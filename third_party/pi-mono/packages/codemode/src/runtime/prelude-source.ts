@@ -146,6 +146,15 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	const ErrorCtor = Error;
 	const TypeErrorCtor = TypeError;
 	const RangeErrorCtor = RangeError;
+	class ToolCallError extends ErrorCtor {
+		constructor(toolName, message) {
+			super(message);
+			this.name = "ToolCallError";
+			this.toolName = toolName;
+		}
+	}
+	Object.freeze(ToolCallError.prototype);
+	Object.freeze(ToolCallError);
 	const pending = new Map();
 	let nextId = 1;
 	let finished = false;
@@ -515,6 +524,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 
 	Object.defineProperty(globalThis, "tools", { value: toolsProxy, enumerable: true });
 	Object.defineProperty(globalThis, "ALL_TOOLS", { value: allTools, enumerable: true });
+	Object.defineProperty(globalThis, "ToolCallError", { value: ToolCallError, enumerable: true });
 	Object.defineProperty(globalThis, "console", { value: console, enumerable: true });
 	Object.defineProperty(globalThis, "text", { value: text, enumerable: true });
 	Object.defineProperty(globalThis, "image", { value: image, enumerable: true });
@@ -526,11 +536,14 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			if (!entry) return;
 			pending.delete(id);
 			if (!ok) {
-				const error = new ErrorCtor(payload);
-				if (propertiesJson !== undefined) {
-					const properties = parse(propertiesJson);
+				const properties = propertiesJson !== undefined ? parse(propertiesJson) : undefined;
+				const error =
+					properties && properties.__toolCallError === true && typeof properties.toolName === "string"
+						? new ToolCallError(properties.toolName, payload)
+						: new ErrorCtor(payload);
+				if (properties !== undefined) {
 					for (const key of Object.keys(properties)) {
-						if (key === "name" || key === "message" || key === "stack") continue;
+						if (key === "name" || key === "message" || key === "stack" || key === "__toolCallError") continue;
 						Object.defineProperty(error, key, { value: properties[key], writable: true, enumerable: true, configurable: true });
 					}
 				}

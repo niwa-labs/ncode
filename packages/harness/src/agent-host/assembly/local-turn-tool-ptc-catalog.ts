@@ -123,7 +123,7 @@ const FAILURE_EXCERPT_CHARS = 200;
  * child calls as `outcome_unknown`. Normal abortable siblings (`read`, `grep`,
  * `bash`) settle in a few milliseconds once `scheduler.stop()` fires.
  */
-const DEFAULT_FINALIZE_CLEANUP_WAIT_MS = 500;
+const DEFAULT_FINALIZE_CLEANUP_WAIT_MS = 1_500;
 
 /** Default `@mavis/codemode-host` worker entry beside this compiled module. */
 export function defaultPtcWorkerUrl(): URL {
@@ -626,6 +626,7 @@ export function createPtcRunCodeTool(
                   };
                 },
                 callSignal,
+                { isErrorResult: (res) => res.isError === true },
               );
             }
 
@@ -776,6 +777,7 @@ export function createPtcRunCodeTool(
                 };
               },
               callSignal,
+              { isErrorResult: (res) => res.isError === true },
             );
           },
         };

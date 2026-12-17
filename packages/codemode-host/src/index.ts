@@ -11,6 +11,7 @@
 export {
   ARGS_PREVIEW_CHARS,
   ERROR_PREVIEW_CHARS,
+  ToolCallError,
   createNestedCodemodeTools,
   extractNestedResultMedia,
   previewArgs,

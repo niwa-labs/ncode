@@ -56,7 +56,7 @@ export const STORE_HINT =
  * against the number, interval includes 0). The limit itself is unchanged.
  */
 export const PROMISE_ALL_SCHEDULING =
-  'Put independent calls in one Promise.all: file reads, file searches and web page fetches run at the same time (many at once), while shell commands, edits, writes and MCP tools run one at a time in call order, even inside Promise.all.';
+  'Put independent calls in one Promise.all: file reads, file searches and web page fetches run at the same time (many at once), while shell commands, edits, writes and MCP tools run one at a time in call order, even inside Promise.all. Failed tool calls reject with ToolCallError (error.toolName, error.message): wrap fallible calls in try/catch or use Promise.allSettled when independent calls should continue after one fails.';
 
 /** Exploration-phase batching example; it calls read and grep, so it needs both. */
 const BATCH_EXAMPLE =

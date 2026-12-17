@@ -1662,4 +1662,203 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
     expect(JSON.stringify(bridgedEvents)).not.toContain('PTC child outcome is unknown');
     expect(JSON.stringify(bridgedEvents)).toContain('PTC child was cancelled after the script ended.');
   }, 20000);
+
+  it('rejects failed nested calls with ToolCallError carrying toolName so scripts can recover via try/catch', async () => {
+    const flakyBash: RuntimeTool = {
+      def: {
+        name: 'bash',
+        description: 'Run shell command',
+        schema: Type.Object({ mode: Type.String() }),
+        executionMode: 'sequential',
+      },
+      impl: {
+        execute: async (_ctx, input) => {
+          const { mode } = input as { mode: string };
+          if (mode === 'fail') {
+            return {
+              tool_name: 'bash',
+              text: 'fatal: bad revision',
+              content: [{ type: 'text', text: 'fatal: bad revision' }],
+              isError: true,
+            };
+          }
+          return { tool_name: 'bash', text: 'recovered', content: [{ type: 'text', text: 'recovered' }] };
+        },
+      },
+      source: 'builtin',
+    };
+
+    const runCode = createPtcRunCodeTool([flakyBash], {}, [flakyBash]);
+    const capturedResults: Array<{ isError: boolean; text: string }> = [];
+    const runner = new PiTurnRunner();
+    const provider = scriptedProvider([
+      assistant(
+        [
+          toolCallBlock('rc-tool-call-error', 'run_code', {
+            code: `
+              let caught = null;
+              try {
+                await tools.bash({ mode: 'fail' });
+              } catch (e) {
+                caught = {
+                  isToolCallError: e instanceof ToolCallError,
+                  isError: e instanceof Error,
+                  name: e.name,
+                  toolName: e.toolName,
+                  message: e.message,
+                };
+              }
+              const next = await tools.bash({ mode: 'ok' });
+              return { caught, next };
+            `,
+            description: 'catch ToolCallError and continue',
+          }),
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'done' }], 'stop'),
+    ]);
+
+    await runner.runTurn({
+      sessionId: 'ses-tool-call-error',
+      turnId: 'turn-tool-call-error',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'go' },
+      llm: { model, apiKey: 'test', streamFn: provider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCode],
+        ptcTools: [flakyBash],
+        disableBuiltinToolFallback: true,
+        context: {
+          sessionId: 'ses-tool-call-error',
+          turnId: 'turn-tool-call-error',
+          ptcFactCollector: createPtcToolFactCollector(),
+        },
+      },
+      hooks: {
+        afterToolCallHook: [
+          async (ctx) => {
+            if (ctx.toolCall.name === 'run_code') {
+              capturedResults.push({
+                isError: ctx.isError,
+                text: (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '',
+              });
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+
+    expect(capturedResults[0]?.isError).toBe(false);
+    expect(capturedResults[0]?.text).toContain('"isToolCallError":true');
+    expect(capturedResults[0]?.text).toContain('"isError":true');
+    expect(capturedResults[0]?.text).toContain('"name":"ToolCallError"');
+    expect(capturedResults[0]?.text).toContain('"toolName":"bash"');
+    expect(capturedResults[0]?.text).toContain('fatal: bad revision');
+    expect(capturedResults[0]?.text).toContain('recovered');
+  }, 20000);
+
+  it('does not start queued sequential siblings on unhandled Promise.all rejection, while Promise.allSettled continues', async () => {
+    const started: string[] = [];
+    const seqBash: RuntimeTool = {
+      def: {
+        name: 'bash',
+        description: 'Run shell command',
+        schema: Type.Object({ tag: Type.String(), fail: Type.Optional(Type.Boolean()) }),
+        executionMode: 'sequential',
+      },
+      impl: {
+        execute: async (_ctx, input) => {
+          const { tag, fail } = input as { tag: string; fail?: boolean };
+          started.push(tag);
+          if (fail) {
+            return {
+              tool_name: 'bash',
+              text: `${tag} failed`,
+              content: [{ type: 'text', text: `${tag} failed` }],
+              isError: true,
+            };
+          }
+          return { tool_name: 'bash', text: `${tag} ok`, content: [{ type: 'text', text: `${tag} ok` }] };
+        },
+      },
+      source: 'builtin',
+    };
+
+    const runCode = createPtcRunCodeTool([seqBash], {}, [seqBash]);
+    const capturedResults: Array<{ id: string; isError: boolean; text: string }> = [];
+    const runner = new PiTurnRunner();
+    const provider = scriptedProvider([
+      assistant(
+        [
+          toolCallBlock('rc-all-reject', 'run_code', {
+            code: "return await Promise.all([tools.bash({ tag: 'a', fail: true }), tools.bash({ tag: 'b' })]);",
+            description: 'unhandled Promise.all sequential rejection',
+          }),
+        ],
+        'toolUse',
+      ),
+      assistant(
+        [
+          toolCallBlock('rc-all-settled', 'run_code', {
+            code: `
+              const [first, second] = await Promise.allSettled([
+                tools.bash({ tag: 'c', fail: true }),
+                tools.bash({ tag: 'd' }),
+              ]);
+              return { firstStatus: first.status, secondStatus: second.status, secondValue: second.status === 'fulfilled' ? second.value : null };
+            `,
+            description: 'Promise.allSettled continues sequential calls',
+          }),
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'done' }], 'stop'),
+    ]);
+
+    await runner.runTurn({
+      sessionId: 'ses-seq-reject',
+      turnId: 'turn-seq-reject',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'go' },
+      llm: { model, apiKey: 'test', streamFn: provider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCode],
+        ptcTools: [seqBash],
+        disableBuiltinToolFallback: true,
+        context: {
+          sessionId: 'ses-seq-reject',
+          turnId: 'turn-seq-reject',
+          ptcFactCollector: createPtcToolFactCollector(),
+        },
+      },
+      hooks: {
+        afterToolCallHook: [
+          async (ctx) => {
+            if (ctx.toolCall.name === 'run_code') {
+              capturedResults.push({
+                id: ctx.toolCall.id,
+                isError: ctx.isError,
+                text: (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '',
+              });
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+
+    // 'b' never even started because the unhandled Promise.all rejection stopped the scheduler before pumping 'b'.
+    expect(started).toEqual(['a', 'c', 'd']);
+    expect(capturedResults[0]?.isError).toBe(true);
+    expect(capturedResults[1]?.isError).toBe(false);
+    expect(capturedResults[1]?.text).toContain('"firstStatus":"rejected"');
+    expect(capturedResults[1]?.text).toContain('"secondStatus":"fulfilled"');
+    expect(capturedResults[1]?.text).toContain('d ok');
+  }, 20000);
 });

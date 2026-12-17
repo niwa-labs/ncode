@@ -124,12 +124,27 @@ export function extractNestedResultMedia(
 }
 
 /**
+ * Typed error thrown inside `run_code` scripts when a nested tool call fails.
+ * Preserves `.toolName` across the QuickJS bridge so scripts can `try/catch`
+ * per-tool failures cleanly (`error instanceof ToolCallError`).
+ */
+export class ToolCallError extends Error {
+  readonly toolName: string;
+
+  constructor(toolName: string, message: string) {
+    super(message);
+    this.name = 'ToolCallError';
+    this.toolName = toolName;
+  }
+}
+
+/**
  * The value a script receives for a nested call — pinned `toScriptValue`
  * semantics against OUR ToolResult.
  */
 export function toScriptValue(tool: CallableToolDeclaration, result: ToolResult, isError: boolean): unknown {
   const text = textOf(result);
-  if (isError) throw new Error(text || `Tool "${tool.name}" failed`);
+  if (isError) throw new ToolCallError(tool.name, text || `Tool "${tool.name}" failed`);
   const hasOutputSchema = tool.outputSchema !== undefined && tool.outputSchema !== false;
   if (hasOutputSchema && result.structuredContent !== undefined) return result.structuredContent;
   return text;
@@ -218,7 +233,8 @@ export function createNestedCodemodeTools(input: CreateNestedToolsInput): Nested
           );
           publish();
         }
-        throw error;
+        if (error instanceof ToolCallError) throw error;
+        throw new ToolCallError(tool.name, error instanceof Error ? error.message : String(error));
       }
     },
   }));

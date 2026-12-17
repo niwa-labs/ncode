@@ -418,7 +418,23 @@ class Execution {
 			reply = { type: "result", id, ok: true, payload: value === undefined ? undefined : JSON.stringify(value) };
 			status = "ok";
 		} catch (error) {
-			reply = { type: "result", id, ok: false, payload: errorMessage(error) };
+			const toolName =
+				error instanceof Error &&
+				error.name === "ToolCallError" &&
+				typeof Reflect.get(error, "toolName") === "string"
+					? (Reflect.get(error, "toolName") as string)
+					: undefined;
+			const properties =
+				toolName !== undefined
+					? JSON.stringify({ __toolCallError: true, toolName })
+					: undefined;
+			reply = {
+				type: "result",
+				id,
+				ok: false,
+				payload: errorMessage(error),
+				...(properties !== undefined ? { properties } : {}),
+			};
 			status = "error";
 		}
 
