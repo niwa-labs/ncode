@@ -1,5 +1,13 @@
 # Ncode changelog
 
+## 0.5.9 · 2026-12-17
+
+- **Automatic stale-daemon recycling after upgrades**: record the real CLI build ID in `daemon.json` and `daemon.status`, and automatically recycle stale idle `ncoded` daemons on startup and right after `ncode update` (fail-closed whenever active turns are in flight), preventing upgraded CLIs from silently running against older daemon tool schemas.
+- **Fix context usage tracking and active-only `/context` view**: restore provider-anchored `ContextUsageTurnTracker` reporting for `build`, `explore`, and `fast` modes (`core` / `mini` prompt tiers) so `/context`, the TUI status bar, and compaction thresholds reflect real token usage instead of `0/1M (0%)`, and show only active contexts and tabs in `/context` (hiding inactive Thinker / Advisor tabs and rows until enabled or used).
+- **Redesigned 2-row dual-rail TUI status bar**: align `5h` and `Wk` quota pace bars vertically on the right rail of a balanced 2-row layout, align the vertical `│` column divider ahead of the Context bar when width allows, clarify prompt tiers (`◈ build · ≡ core prompt`, `◈ fast · ≡ mini prompt`), replace the redundant context glyph with `⛁`, and color-code progressive reasoning effort badges (`○ off`, `◌ minimal`, `◔ low`, `◑ medium`, `◕ high`, `● xhigh`, `◆ max`) using the MiniMax Code Desktop palette.
+- **Live and settled advisor call telemetry**: stream serialized payload size (KB), estimated tokens, and forwarded message/step count immediately when an advisor consultation starts (before the reviewer responds) across both the transcript row and live activity line, then settle with actual input tokens, cache-read percentage, output tokens, and payload KB (retaining payload metrics on overflow or provider errors).
+- Based on MCode 0.8.5 (synced through `787f87af`, with selected 0.8.6–0.8.8 features and fixes) and Pi 1.9.0.
+
 ## 0.5.8 · 2026-12-17
 
 - **Parallel read-only tool waves with write barriers**: partition multi-tool turns across both the Pi agent loop and durable foreground turns so contiguous read-only calls (`read`, `glob`, `grep`, `web_search`, `web_fetch`, `tool_search`, `cron_read`) execute concurrently up to 10-wide around exclusive sequential write/shell barriers, speeding up multi-file research without risking write races while preserving model-order results and mid-batch steering.
