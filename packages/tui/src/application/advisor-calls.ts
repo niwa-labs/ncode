@@ -174,9 +174,17 @@ function hasConsultationFacts(record: Record<string, unknown>): boolean {
     ['toolCallId', 'outcome', 'providerId', 'modelId'].every(
       (key) => record[key] === undefined || typeof record[key] === 'string',
     ) &&
-    ['inputTokens', 'cacheReadTokens', 'outputTokens', 'durationMs', 'omittedMessages'].every(
-      (key) => record[key] === undefined || isNonNegativeNumber(record[key]),
-    )
+    [
+      'inputTokens',
+      'cacheReadTokens',
+      'outputTokens',
+      'durationMs',
+      'payloadBytes',
+      'estimatedInputTokens',
+      'messageCount',
+      'steps',
+      'omittedMessages',
+    ].every((key) => record[key] === undefined || isNonNegativeNumber(record[key]))
   );
 }
 

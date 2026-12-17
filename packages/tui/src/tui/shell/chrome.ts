@@ -8,7 +8,11 @@ import {
   formatTuiPermissionModeCompact,
   isDangerousTuiPermissionMode,
 } from '../../application/permission-mode.js';
-import { tuiChalk as chalk, tuiColors as colors } from '../theme/runtime.js';
+import {
+  getTuiThemeSnapshot,
+  tuiChalk as chalk,
+  tuiColors as colors,
+} from '../theme/runtime.js';
 import { getCapabilities, hyperlink } from '../engine/public.js';
 import type {
   TuiContextStructurerSnapshot,
@@ -27,7 +31,12 @@ import { renderCustomStatusLines } from './custom-status-text.js';
 export { type TuiRuntimeStatus, type TuiShellState } from './contracts.js';
 export { TuiWelcome } from './welcome/component.js';
 
-type ResolvedStatusLineItem = TuiStatusLineItem | 'active-mode' | 'context-mode' | 'non-master';
+type ResolvedStatusLineItem =
+  | TuiStatusLineItem
+  | 'mode-prompt'
+  | 'active-mode'
+  | 'context-mode'
+  | 'non-master';
 
 export class TuiUpdateNotice implements Component {
   private availableVersion: string | undefined;
@@ -116,40 +125,55 @@ export class TuiStatusLine implements Component {
         (this.state.contextStructurer !== undefined ||
           (this.state.contextStructurerActivity !== undefined &&
             this.state.contextStructurerActivity !== 'idle')));
+    const hasTelemetryData = hasStatusTelemetryData(this.state, hasThinkerTelemetry);
     const showTelemetry =
       !items.includes('build-mode') &&
       safeWidth >= 40 &&
+      hasTelemetryData &&
       (this.state.statusLineItems === undefined ||
         (items.length >= 4 &&
           (items.includes('context-meter') ||
             items.includes('context-remaining') ||
             items.includes('token-quota'))));
-    const telemetryLines = showTelemetry
-      ? renderTelemetryBars(this.state, safeWidth, hasThinkerTelemetry)
-      : [];
-    const hideInlineTelemetry = telemetryLines.length > 0;
-    const segments = items
-      .filter((item) => !block || item !== 'custom-command')
-      .filter(
-        (item) =>
-          !hideInlineTelemetry ||
-          (item !== 'context-window' &&
-            item !== 'context-meter' &&
-            item !== 'context-remaining' &&
-            item !== 'token-quota'),
-      )
-      .map((item) => buildStatusSegment(item, this.state, this.customStatusConfig))
-      .filter((segment): segment is StatusSegment => segment !== undefined);
 
-    const line = fitStatusSegments(segments, safeWidth);
-    const originalLines = stripAnsi(line).trim() ? [line] : [];
+    let baseLines: string[];
+    if (showTelemetry && !hasThinkerTelemetry) {
+      baseLines = renderTwoRowStatusDashboard(
+        this.state,
+        items,
+        safeWidth,
+        block,
+        this.customStatusConfig,
+      );
+    } else {
+      const telemetryLines = showTelemetry
+        ? renderTelemetryBars(this.state, safeWidth, hasThinkerTelemetry)
+        : [];
+      const hideInlineTelemetry = telemetryLines.length > 0;
+      const segments = items
+        .filter((item) => !block || item !== 'custom-command')
+        .filter(
+          (item) =>
+            !hideInlineTelemetry ||
+            (item !== 'context-window' &&
+              item !== 'context-meter' &&
+              item !== 'context-remaining' &&
+              item !== 'token-quota'),
+        )
+        .map((item) => buildStatusSegment(item, this.state, this.customStatusConfig))
+        .filter((segment): segment is StatusSegment => segment !== undefined);
+
+      const line = fitStatusSegments(segments, safeWidth);
+      const originalLines = stripAnsi(line).trim() ? [line] : [];
+      baseLines = [...originalLines, ...telemetryLines];
+    }
+
     const customLines = block
-      ? this.renderCustomBlock(safeWidth, height - originalLines.length - telemetryLines.length - 1)
+      ? this.renderCustomBlock(safeWidth, height - baseLines.length - 1)
       : [];
-    if (originalLines.length === 0 && telemetryLines.length === 0 && customLines.length === 0) {
+    if (baseLines.length === 0 && customLines.length === 0) {
       return daemonLine === undefined ? [] : [daemonLine];
     }
-    const baseLines = [...originalLines, ...telemetryLines];
     const lines =
       this.customStatusConfig?.position === 'below'
         ? ['', ...baseLines, ...customLines]
@@ -218,8 +242,15 @@ function resolveStatusLineItems(state: TuiShellState): readonly ResolvedStatusLi
             : item !== 'context-window',
         );
   const resolved: ResolvedStatusLineItem[] = [...visibleItems];
-  if (resolveShellContextMode(state)) resolved.unshift('context-mode');
-  if (state.activeMode?.trim()) resolved.unshift('active-mode');
+  const hasMode = Boolean(state.activeMode?.trim());
+  const hasContextMode = Boolean(resolveShellContextMode(state));
+  if (hasMode && hasContextMode) {
+    resolved.unshift('mode-prompt');
+  } else if (hasContextMode) {
+    resolved.unshift('context-mode');
+  } else if (hasMode) {
+    resolved.unshift('active-mode');
+  }
   if (resolved.length > 0 && state.sessionOwnership?.isMaster === false) {
     resolved.unshift('non-master');
   }
@@ -246,11 +277,28 @@ function buildStatusSegment(
         ),
         { shrinkPriority: 80, preserveWhenNarrow: true },
       );
+    case 'mode-prompt': {
+      const mode = sanitizeTerminalText(state.activeMode?.trim() ?? '');
+      const promptTier = resolveShellContextMode(state);
+      if (!mode || !promptTier) return undefined;
+      const tierLabels = contextModeLabels(promptTier);
+      const tierFull = tierLabels[0] ?? promptTier;
+      const tierCompact = tierLabels[1] ?? tierFull;
+      return createStatusSegment(
+        [
+          `${chalk.bold.hex(colors.accent)(`◈ ${mode}`)}${statusDot()}${chalk.bold.hex(colors.signal)(tierFull)}`,
+          `${chalk.bold.hex(colors.accent)(`◈ ${mode}`)}${statusDot()}${chalk.bold.hex(colors.signal)(tierCompact)}`,
+          chalk.bold.hex(colors.accent)(`◈ ${mode}`),
+          chalk.bold.hex(colors.accent)(mode),
+        ],
+        { shrinkPriority: 74, preserveWhenNarrow: true },
+      );
+    }
     case 'active-mode': {
       const mode = sanitizeTerminalText(state.activeMode?.trim() ?? '');
       if (!mode) return undefined;
       return createStatusSegment(
-        [`Mode ${mode}`, mode].map((label) => chalk.bold.hex(colors.accent)(label)),
+        [`◈ ${mode}`, mode].map((label) => chalk.bold.hex(colors.accent)(label)),
         { shrinkPriority: 74, preserveWhenNarrow: true },
       );
     }
@@ -270,13 +318,14 @@ function buildStatusSegment(
     case 'current-dir': {
       const workspace = formatWorkspace(state.workspace, state.homeDir);
       const workspaceVariants = formatWorkspaceVariants(workspace);
+      const icon = chalk.hex(colors.accent)('⌂');
       return createStatusSegment(
         [
-          workspaceVariants.full,
-          workspaceVariants.medium,
-          workspaceVariants.compact,
-          workspaceVariants.base,
-        ].map((value) => chalk.hex(colors.muted)(value)),
+          `${icon} ${chalk.hex(colors.muted)(workspaceVariants.full)}`,
+          `${icon} ${chalk.hex(colors.muted)(workspaceVariants.medium)}`,
+          `${icon} ${chalk.hex(colors.muted)(workspaceVariants.compact)}`,
+          chalk.hex(colors.muted)(workspaceVariants.base),
+        ],
         { shrinkPriority: 10, dropPriority: 30 },
       );
     }
@@ -317,6 +366,7 @@ function buildStatusSegment(
         [
           renderStatusIdentity(state, 'full'),
           renderStatusIdentity(state, 'compact'),
+          renderStatusIdentity(state, 'effort-only'),
           renderStatusIdentity(state, 'minimal'),
         ],
         { shrinkPriority: 30, dropPriority: 65 },
@@ -446,7 +496,7 @@ function createStatusSegment(
   return { variants: visibleVariants, ...priorities };
 }
 
-function fitStatusSegments(segments: readonly StatusSegment[], width: number): string {
+function selectFittedStatusSegments(segments: readonly StatusSegment[], width: number): string[] {
   const active = segments.map((segment) => ({ segment, variant: 0 }));
   const render = () =>
     joinStatusGroups(active.map(({ segment, variant }) => segment.variants[variant] ?? ''));
@@ -482,7 +532,13 @@ function fitStatusSegments(segments: readonly StatusSegment[], width: number): s
     active.splice(active.indexOf(fallbackDroppable), 1);
   }
 
-  return fitLine(render(), width);
+  return active
+    .map(({ segment, variant }) => segment.variants[variant] ?? '')
+    .filter(Boolean);
+}
+
+function fitStatusSegments(segments: readonly StatusSegment[], width: number): string {
+  return fitLine(joinStatusGroups(selectFittedStatusSegments(segments, width)), width);
 }
 
 function resolveShellContextMode(
@@ -499,11 +555,11 @@ function contextModeLabels(
   const isZh = getRuntimeLocaleLanguage(locale) === 'zh';
   switch (mode) {
     case 'lightweight':
-      return isZh ? ['轻量模式', '轻量', '轻'] : ['Lightweight', 'Light', 'Lite'];
+      return isZh ? ['≡ 轻量模式', '≡ 轻量', '轻'] : ['≡ Lightweight', '≡ Light', 'Lite'];
     case 'core':
-      return isZh ? ['核心模式', '核心', '核'] : ['Core', 'Cor'];
+      return isZh ? ['≡ 核心提示词', '≡ 核心', '核'] : ['≡ core prompt', '≡ core', 'core'];
     case 'mini':
-      return isZh ? ['极简模式', '极简', '简'] : ['Mini', 'Min'];
+      return isZh ? ['≡ 极简提示词', '≡ 极简', '简'] : ['≡ mini prompt', '≡ mini', 'mini'];
   }
 }
 
@@ -544,31 +600,87 @@ function renderSessionTitle(state: TuiShellState, maxWidth?: number): string {
   return `${chalk.hex(colors.signal)('◇')} ${chalk.hex(colors.muted)(visible)}`;
 }
 
+interface EffortVisual {
+  readonly icon: string;
+  readonly darkColor: string;
+  readonly lightColor: string;
+  readonly bold?: boolean;
+}
+
+/**
+ * Effort intensity icons and colors sourced from MiniMax Code Desktop's design palette
+ * (`--cyan`, `--green`, `--blue`, `--orange`, `--purple_300`, and `--bg_category_purple` for `max`).
+ */
+function resolveEffortVisual(effort: string): EffortVisual {
+  const normalized = effort.trim().toLowerCase();
+  if (normalized === 'off' || normalized === 'none') {
+    return { icon: '○', darkColor: colors.dim, lightColor: colors.dim };
+  }
+  if (normalized === 'minimal' || normalized === 'min') {
+    return { icon: '◌', darkColor: '#75dcdf', lightColor: '#008e94' };
+  }
+  if (normalized === 'low' || normalized === 'light') {
+    return { icon: '◔', darkColor: '#4ed082', lightColor: '#009c3d' };
+  }
+  if (
+    normalized === 'medium' ||
+    normalized === 'med' ||
+    normalized === 'normal' ||
+    normalized === 'standard' ||
+    normalized === 'default'
+  ) {
+    return { icon: '◑', darkColor: '#3daeff', lightColor: '#0077d9' };
+  }
+  if (normalized === 'high') {
+    return { icon: '◕', darkColor: '#ffa250', lightColor: '#e67b1c' };
+  }
+  if (normalized === 'xhigh' || normalized === 'x-high') {
+    return { icon: '●', darkColor: '#b887ec', lightColor: '#9a55c2' };
+  }
+  if (normalized === 'max' || normalized === 'maximum' || normalized === 'ultra') {
+    return { icon: '◆', darkColor: '#b06add', lightColor: '#8144a2', bold: true };
+  }
+  return { icon: '◑', darkColor: '#3daeff', lightColor: '#0077d9' };
+}
+
+function styleEffortBadge(label: string, effortKey: string): string {
+  const visual = resolveEffortVisual(effortKey);
+  const isLight = getTuiThemeSnapshot().appearance === 'light';
+  const color = isLight ? visual.lightColor : visual.darkColor;
+  const text = `${visual.icon} ${label}`;
+  return visual.bold ? chalk.bold.hex(color)(text) : chalk.hex(color)(text);
+}
+
 function renderStatusIdentity(
   state: TuiShellState,
-  density: 'full' | 'compact' | 'minimal',
+  density: 'full' | 'compact' | 'effort-only' | 'minimal',
 ): string {
   const model = formatStatusContextLabel(state.model ?? 'no model');
   const thinking =
     density === 'minimal' || !state.thinking || state.effort
       ? undefined
-      : density === 'compact'
-        ? `Think ${state.thinking === 'on' ? 'On' : 'Off'}`
-        : `Thinking ${state.thinking === 'on' ? 'On' : 'Off'}`;
+      : styleEffortBadge(
+          density === 'compact' || density === 'effort-only'
+            ? `Think ${state.thinking === 'on' ? 'On' : 'Off'}`
+            : `Thinking ${state.thinking === 'on' ? 'On' : 'Off'}`,
+          state.thinking === 'on' ? 'medium' : 'off',
+        );
   const effort =
     density === 'minimal' || !state.effort
       ? undefined
-      : density === 'compact'
-        ? `Eff ${state.effort}`
-        : `Effort ${state.effort}`;
-  // The advisor yields with the other details: minimal keeps only the model.
+      : styleEffortBadge(state.effort, state.effort);
+  // The advisor yields before effort/thinking so narrow rows still show model + effort.
   const advisor =
-    density === 'minimal' || !state.advisor
+    density === 'minimal' || density === 'effort-only' || !state.advisor
       ? undefined
-      : `adv ${sanitizeTerminalText(formatStatusContextLabel(state.advisor))}`;
+      : chalk.hex(colors.muted)(
+          density === 'compact'
+            ? `◎ ${sanitizeTerminalText(formatStatusContextLabel(state.advisor)).replace(/^MiniMax-/iu, '')}`
+            : `◎ adv ${sanitizeTerminalText(formatStatusContextLabel(state.advisor))}`,
+        );
   const detail = [thinking, effort, advisor]
     .filter((part): part is string => Boolean(part))
-    .map((part) => `${statusDot()}${chalk.hex(colors.muted)(part)}`)
+    .map((part) => `${statusDot()}${part}`)
     .join('');
   return `${chalk.hex(colors.accent)('✦')} ${chalk.hex(colors.accent)(model)}${detail}`;
 }
@@ -633,7 +745,7 @@ function renderContextRemaining(
 function renderSubagentIdentity(state: TuiShellState, compact = false): string {
   if (state.sessionRole !== 'subagent') return '';
   const agent = formatStatusContextLabel(state.sessionAgentName?.trim() || 'sub-agent');
-  const label = compact ? `Sub:${agent}` : `Sub: ${agent}`;
+  const label = compact ? `↳ ${agent}` : `↳ Sub: ${agent}`;
   return chalk.hex(colors.muted)(label);
 }
 
@@ -789,8 +901,206 @@ function renderTrackBarCells(trackColor: string, count: number): string {
 
 type BarDensity = 'full' | 'compact' | 'minimal';
 
+function hasStatusTelemetryData(state: TuiShellState, thinkerActive: boolean): boolean {
+  const hasWorker =
+    state.contextUsage !== undefined &&
+    Number.isFinite(state.contextUsage.usedTokens) &&
+    contextWindowTokens(state) !== undefined;
+  const thinkerBusy =
+    thinkerActive &&
+    state.contextStructurerActivity !== undefined &&
+    state.contextStructurerActivity !== 'idle';
+  const hasThinker =
+    thinkerActive &&
+    ((state.contextStructurer !== undefined &&
+      state.contextStructurer.usedTokens !== undefined &&
+      Number.isFinite(state.contextStructurer.usedTokens)) ||
+      thinkerBusy);
+  const quota = state.tokenPlanQuotaState === 'available' ? state.tokenPlanQuota : undefined;
+  const hasFiveHour = quota !== undefined && hasQuotaWindowData(quota.fiveHour);
+  const hasWeekly = quota !== undefined && hasQuotaWindowData(quota.weekly);
+  return hasWorker || hasThinker || hasFiveHour || hasWeekly;
+}
+
+const TWO_ROW_BOTTOM_ITEMS: ReadonlySet<ResolvedStatusLineItem> = new Set([
+  'model-with-reasoning',
+  'model',
+  'subagent',
+  'cache-read-ratio',
+]);
+
 /**
- * Dual-rail telemetry bars below the status line:
+ * Balanced 2-row dual-rail status dashboard (standard non-Thinker sessions):
+ *   Row 1: [mode & prompt · workspace · branch · session · permissions]  <->  [5h quota pace bar]
+ *   Row 2: [model · effort · advisor · segmented Context meter]          <->  [Wk quota pace bar]
+ *
+ * Both right-side quota bars share one density so they align column-for-column,
+ * while each left rail shrinks gracefully within the exact remaining width.
+ */
+function renderTwoRowStatusDashboard(
+  state: TuiShellState,
+  items: readonly ResolvedStatusLineItem[],
+  width: number,
+  blockCustomCommand: boolean,
+  customStatusConfig?: TuiCustomStatusLineConfig,
+  nowMs = Date.now(),
+): string[] {
+  const hasWorker =
+    state.contextUsage !== undefined &&
+    Number.isFinite(state.contextUsage.usedTokens) &&
+    contextWindowTokens(state) !== undefined;
+  const hasContextStandby = !hasWorker && contextWindowTokens(state) !== undefined;
+  const quota = state.tokenPlanQuotaState === 'available' ? state.tokenPlanQuota : undefined;
+  const hasFiveHour = quota !== undefined && hasQuotaWindowData(quota.fiveHour);
+  const hasWeekly = quota !== undefined && hasQuotaWindowData(quota.weekly);
+
+  const visibleItems = items
+    .filter((item) => !blockCustomCommand || item !== 'custom-command')
+    .filter(
+      (item) =>
+        item !== 'context-window' &&
+        item !== 'context-meter' &&
+        item !== 'context-remaining' &&
+        item !== 'token-quota',
+    );
+
+  const row1Segments = visibleItems
+    .filter((item) => !TWO_ROW_BOTTOM_ITEMS.has(item))
+    .map((item) => buildStatusSegment(item, state, customStatusConfig))
+    .filter((segment): segment is StatusSegment => segment !== undefined);
+
+  const row2BaseSegments = visibleItems
+    .filter((item) => TWO_ROW_BOTTOM_ITEMS.has(item))
+    .map((item) => buildStatusSegment(item, state, customStatusConfig))
+    .filter((segment): segment is StatusSegment => segment !== undefined);
+
+  const buildRight1 = (density: BarDensity) =>
+    hasFiveHour && quota
+      ? renderQuotaPaceBar('5h', quota.fiveHour, FIVE_HOUR_WINDOW_MS, density, nowMs)
+      : '';
+  const buildRight2 = (density: BarDensity) =>
+    hasWeekly && quota
+      ? renderQuotaPaceBar('Wk', quota.weekly, WEEKLY_WINDOW_MS, density, nowMs)
+      : '';
+  const buildContext = (density: BarDensity) => {
+    if (hasWorker) return renderWorkerContextBar(state, density, false);
+    if (hasContextStandby) return renderWorkerStandbyBar(state, density, false);
+    return '';
+  };
+
+  // Minimum width needed by Row 2's non-context segments (e.g. minimal model label).
+  const minRow2BaseWidth = row2BaseSegments.reduce((sum, seg, idx) => {
+    const narrowest = seg.variants[seg.variants.length - 1] ?? '';
+    return sum + (idx > 0 ? 3 : 0) + visibleWidth(narrowest);
+  }, 0);
+
+  let barDensity: BarDensity = 'minimal';
+  for (const candidate of ['full', 'compact', 'minimal'] as const) {
+    const r1 = buildRight1(candidate);
+    const r2 = buildRight2(candidate);
+    const ctx = buildContext(candidate);
+    const left1Budget = r1 ? width - visibleWidth(r1) - 2 : width;
+    const left2Budget = r2 ? width - visibleWidth(r2) - 2 : width;
+    const row1Ok = left1Budget >= (row1Segments.length > 0 ? 24 : 0);
+    const minRow2Need =
+      minRow2BaseWidth + (ctx ? (minRow2BaseWidth > 0 ? 3 : 0) + visibleWidth(ctx) : 0);
+    const row2Ok = left2Budget >= minRow2Need;
+    if (row1Ok && row2Ok) {
+      barDensity = candidate;
+      break;
+    }
+  }
+
+  const right1 = buildRight1(barDensity);
+  const right2 = buildRight2(barDensity);
+  const left1Budget = right1 ? Math.max(0, width - visibleWidth(right1) - 2) : width;
+  const left2Budget = right2 ? Math.max(0, width - visibleWidth(right2) - 2) : width;
+
+  const parts1 =
+    row1Segments.length > 0 ? selectFittedStatusSegments(row1Segments, left1Budget) : [];
+
+  const contextVariants =
+    barDensity === 'full'
+      ? [buildContext('full'), buildContext('compact'), buildContext('minimal')]
+      : barDensity === 'compact'
+        ? [buildContext('compact'), buildContext('minimal')]
+        : [buildContext('minimal')];
+  const ctxSegment = createStatusSegment(contextVariants, {
+    shrinkPriority: 28,
+    preserveWhenNarrow: true,
+  });
+  const row2Segments = ctxSegment ? [...row2BaseSegments, ctxSegment] : row2BaseSegments;
+  const parts2 =
+    row2Segments.length > 0 ? selectFittedStatusSegments(row2Segments, left2Budget) : [];
+
+  if (ctxSegment && parts1.length >= 2 && parts2.length >= 2) {
+    alignTwoRowColumnDivider(parts1, parts2, left1Budget, left2Budget);
+  }
+
+  const left1Raw = parts1.length > 0 ? fitLine(joinStatusGroups(parts1), left1Budget) : '';
+  const left1 = stripAnsi(left1Raw).trim() ? left1Raw.trimEnd() : '';
+  const left2Raw = parts2.length > 0 ? fitLine(joinStatusGroups(parts2), left2Budget) : '';
+  const left2 = stripAnsi(left2Raw).trim() ? left2Raw.trimEnd() : '';
+
+  const rows: string[] = [];
+  const row1 = formatLeftRightAtDensity(width, left1, right1);
+  if (row1) rows.push(row1);
+  const row2 = formatLeftRightAtDensity(width, left2, right2);
+  if (row2) rows.push(row2);
+  return rows;
+}
+
+const MAX_TWO_ROW_DIVIDER_ALIGN_PAD = 16;
+
+/**
+ * Aligns Row 2's vertical `│` divider before the Context meter with the nearest `│` divider
+ * on Row 1 whenever a small horizontal pad fits comfortably inside the row's left budget.
+ */
+function alignTwoRowColumnDivider(
+  parts1: string[],
+  parts2: string[],
+  left1Budget: number,
+  left2Budget: number,
+): void {
+  const row2SepIndex = parts2.length - 1;
+  const row2SepCol = separatorColumnBefore(parts2, row2SepIndex);
+  const row1Total = visibleWidth(joinStatusGroups(parts1));
+  const row2Total = visibleWidth(joinStatusGroups(parts2));
+  const row1Slack = Math.max(0, left1Budget - row1Total);
+  const row2Slack = Math.max(0, left2Budget - row2Total);
+
+  let best: { readonly row: 1 | 2; readonly partIndex: number; readonly pad: number } | undefined;
+  for (let sepIndex = 1; sepIndex < parts1.length; sepIndex += 1) {
+    const row1SepCol = separatorColumnBefore(parts1, sepIndex);
+    const delta = row2SepCol - row1SepCol;
+    if (delta === 0) return;
+    const pad = Math.abs(delta);
+    if (pad > MAX_TWO_ROW_DIVIDER_ALIGN_PAD) continue;
+    if (delta > 0 && pad <= row1Slack) {
+      if (!best || pad < best.pad) best = { row: 1, partIndex: sepIndex - 1, pad };
+    } else if (delta < 0 && pad <= row2Slack) {
+      if (!best || pad < best.pad) best = { row: 2, partIndex: row2SepIndex - 1, pad };
+    }
+  }
+  if (!best) return;
+  if (best.row === 1) {
+    parts1[best.partIndex] = `${parts1[best.partIndex]}${' '.repeat(best.pad)}`;
+  } else {
+    parts2[best.partIndex] = `${parts2[best.partIndex]}${' '.repeat(best.pad)}`;
+  }
+}
+
+function separatorColumnBefore(parts: readonly string[], index: number): number {
+  let width = 0;
+  for (let i = 0; i < index; i += 1) {
+    if (i > 0) width += 3;
+    width += visibleWidth(parts[i] ?? '');
+  }
+  return width;
+}
+
+/**
+ * Dual-rail telemetry bars below the status line (Thinker 2nd-context mode):
  *   LEFT  = Worker segmented context (Row 1) + Thinker/Companion 2nd context (Row 2)
  *   RIGHT = 5-hour quota with time-pace tick (Row 1) + Weekly quota with time-pace tick (Row 2)
  */
@@ -959,7 +1269,17 @@ function renderWorkerContextBar(
   }
   const used = Math.max(0, usage.usedTokens);
   const pct = Math.min(100, Math.round((used / window) * 100));
-  const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
+  const cells = thinkerActive
+    ? density === 'full'
+      ? 16
+      : density === 'compact'
+        ? 10
+        : 6
+    : density === 'full'
+      ? 12
+      : density === 'compact'
+        ? 8
+        : 6;
   const segments = buildWorkerBarSegments(usage, thinkerActive ? state.contextStructurer : undefined);
   const bar = renderSegmentedBar(segments, used, window, cells);
   const prefix = thinkerActive
@@ -969,10 +1289,10 @@ function renderWorkerContextBar(
         ? chalk.bold.hex(colors.text)('W1')
         : chalk.bold.hex(colors.text)('W')
     : density === 'full'
-      ? chalk.bold.hex(colors.text)('Context')
+      ? `${chalk.hex(colors.accent)('⛁')} ${chalk.bold.hex(colors.text)('Context')}`
       : density === 'compact'
-        ? chalk.bold.hex(colors.text)('Ctx')
-        : chalk.bold.hex(colors.text)('C');
+        ? `${chalk.hex(colors.accent)('⛁')} ${chalk.bold.hex(colors.text)('Ctx')}`
+        : chalk.hex(colors.accent)('⛁');
   const pctColor = pct >= 85 ? COLOR_PACE_CRIT : pct >= 70 ? COLOR_PACE_WARN : colors.text;
   const numbers =
     density === 'minimal'
@@ -1007,7 +1327,17 @@ function renderWorkerStandbyBar(
   density: BarDensity,
   thinkerActive = false,
 ): string {
-  const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
+  const cells = thinkerActive
+    ? density === 'full'
+      ? 16
+      : density === 'compact'
+        ? 10
+        : 6
+    : density === 'full'
+      ? 12
+      : density === 'compact'
+        ? 8
+        : 6;
   const bar = renderTrackBarCells(COLOR_TRACK, cells);
   const prefix = thinkerActive
     ? density === 'full'
@@ -1016,10 +1346,10 @@ function renderWorkerStandbyBar(
         ? chalk.bold.hex(colors.muted)('W1')
         : chalk.bold.hex(colors.muted)('W')
     : density === 'full'
-      ? chalk.bold.hex(colors.muted)('Context')
+      ? `${chalk.hex(colors.muted)('⛁')} ${chalk.bold.hex(colors.muted)('Context')}`
       : density === 'compact'
-        ? chalk.bold.hex(colors.muted)('Ctx')
-        : chalk.bold.hex(colors.muted)('C');
+        ? `${chalk.hex(colors.muted)('⛁')} ${chalk.bold.hex(colors.muted)('Ctx')}`
+        : chalk.hex(colors.muted)('⛁');
   const window = contextWindowTokens(state);
   const label =
     window !== undefined
@@ -1251,7 +1581,7 @@ function renderQuotaPaceBar(
     remainingMs !== undefined ? formatQuotaResetDuration(remainingMs, label === 'Wk') : '';
   const resetText =
     density !== 'minimal'
-      ? `${statusDot()}${chalk.hex(colors.dim)((resetStr || '--').padEnd(7))}`
+      ? `${statusDot()}${chalk.hex(colors.dim)((resetStr || '--').padEnd(6))}`
       : '';
   const suffix =
     density === 'minimal'
@@ -1285,7 +1615,7 @@ function formatCompactTokens(value: number): string {
 
 function renderPlanMode(state: TuiShellState, compact = false): string {
   if (state.planMode !== 'plan' && !state.planModeTransition) return '';
-  const label = state.planMode === 'plan' ? 'PLAN' : 'DEFAULT';
+  const label = state.planMode === 'plan' ? '◈ PLAN' : '◈ DEFAULT';
   const suffix =
     state.planModeTransition === 'next-message'
       ? compact
@@ -1306,11 +1636,11 @@ function renderPermissionMode(state: TuiShellState, compact = false): string {
       : formatTuiPermissionMode(state.permissionMode)
     : 'Permissions';
   const suffix = state.permissionModeUpdating ? '…' : '';
-  const renderedMode = chalk.bold.hex(
-    state.permissionMode && isDangerousTuiPermissionMode(state.permissionMode)
-      ? colors.error
-      : colors.signal,
-  )(`${label}${suffix}`);
+  const dangerous = Boolean(state.permissionMode && isDangerousTuiPermissionMode(state.permissionMode));
+  const glyph = dangerous ? '▲' : state.permissionMode === 'auto' ? '◉' : '◎';
+  const renderedMode = chalk.bold.hex(dangerous ? colors.error : colors.signal)(
+    `${glyph} ${label}${suffix}`,
+  );
   return renderedMode;
 }
 

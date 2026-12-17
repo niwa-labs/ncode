@@ -137,6 +137,17 @@ export class TuiChatController {
         options.onTodoChange?.(items);
       },
       thinkerEnabled: this.thinkerEnabled,
+      readLiveAdvisorContext: () => {
+        const advisor = options.readSelectedAdvisor?.();
+        const modelId = advisor?.enabled ? advisor.modelId?.trim() || undefined : undefined;
+        const usedTokens = this.state.contextSnapshot?.contextUsage?.usedTokens;
+        const hasTokens = typeof usedTokens === 'number' && Number.isFinite(usedTokens) && usedTokens > 0;
+        if (!modelId && !hasTokens) return undefined;
+        return {
+          ...(modelId ? { modelId } : {}),
+          ...(hasTokens ? { usedTokens } : {}),
+        };
+      },
       ...(this.thinkerEnabled
         ? {
             onContextRewrite: (rw) => this.applyLiveContextRewrite(rw),

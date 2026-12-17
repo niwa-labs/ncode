@@ -24,6 +24,7 @@ import {
   TUI_ADVISOR_REVIEW_TOOL_NAME,
   TUI_ADVISOR_TOOL_NAME,
 } from '../../../runtime/stream-events.js';
+import { formatCompactAdvisorTokens } from './turn-tool-projection.js';
 
 export interface ResolveTuiVisiblePresentationInput {
   readonly snapshot: TuiChatSnapshot;
@@ -223,14 +224,27 @@ function resolveAdvisorWait(
   runId: string,
 ): Pick<TuiActivityLineState, 'label' | 'stepStartedAtMs' | 'note'> {
   const consulting = input.transcript.runningToolStartedAt?.(runId, TUI_ADVISOR_TOOL_NAME);
+  const toolName = consulting === undefined ? TUI_ADVISOR_REVIEW_TOOL_NAME : TUI_ADVISOR_TOOL_NAME;
   const stepStartedAtMs =
     consulting ?? input.transcript.runningToolStartedAt?.(runId, TUI_ADVISOR_REVIEW_TOOL_NAME);
   if (stepStartedAtMs === undefined) return {};
   const action = consulting === undefined ? 'Advisor reviewing' : 'Consulting advisor';
-  const modelId = input.selectedAdvisor?.modelId?.trim();
+  const runningSummary = input.transcript.runningToolSummary?.(runId, toolName)?.trim();
+  let detail = runningSummary;
+  if (!detail) {
+    const modelId = input.selectedAdvisor?.modelId?.trim();
+    const usedTokens = input.snapshot.contextSnapshot?.contextUsage?.usedTokens;
+    const parts = [
+      modelId,
+      typeof usedTokens === 'number' && Number.isFinite(usedTokens) && usedTokens > 0
+        ? `~${formatCompactAdvisorTokens(usedTokens)} tok`
+        : undefined,
+    ].filter((part): part is string => Boolean(part));
+    detail = parts.length > 0 ? parts.join(' · ') : undefined;
+  }
   const limit = `max ${String(Math.round(ADVISOR_CALL_TIMEOUT_MS / 60_000))}min`;
   return {
-    label: modelId ? `${action} · ${modelId}` : action,
+    label: detail ? `${action} · ${detail}` : action,
     stepStartedAtMs,
     // A steer ends the call with a normal result; Esc stops the whole run, so it is not offered.
     note: {

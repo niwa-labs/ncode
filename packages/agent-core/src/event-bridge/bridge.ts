@@ -1065,7 +1065,8 @@ export class EventBridge {
     const name = event.toolName.toLowerCase();
     if (
       name !== 'task' &&
-      !(name === 'code_review' && isReviewStartedReceipt(event.partialResult))
+      !(name === 'code_review' && isReviewStartedReceipt(event.partialResult)) &&
+      !(name === 'advisor' && isAdvisorStartedReceipt(event.partialResult))
     ) {
       return this.onPiLifecycleTrace(
         'pi_tool_execution_update',
@@ -1763,6 +1764,21 @@ function normalizePluginProvenances(
       left.plugin_name.localeCompare(right.plugin_name, 'en-US') ||
       (left.plugin_version ?? '').localeCompare(right.plugin_version ?? '', 'en-US') ||
       left.capability_name.localeCompare(right.capability_name, 'en-US'),
+  );
+}
+
+function isAdvisorStartedReceipt(result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false;
+  const details = (result as { details?: unknown }).details;
+  if (!details || typeof details !== 'object') return false;
+  const record = details as Record<string, unknown>;
+  return (
+    record.status === 'started' &&
+    typeof record.modelId === 'string' &&
+    record.modelId.trim().length > 0 &&
+    typeof record.payloadBytes === 'number' &&
+    Number.isFinite(record.payloadBytes) &&
+    record.payloadBytes >= 0
   );
 }
 

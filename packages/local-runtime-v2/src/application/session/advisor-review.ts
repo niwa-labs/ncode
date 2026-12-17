@@ -51,6 +51,7 @@ import {
   writeAdvisorLabStderr,
   type AdvisorConsultationDependencies,
   type AdvisorOutcome,
+  type AdvisorPayloadMetrics,
   type AdvisorSettlement,
 } from './advisor-tool.js';
 
@@ -415,6 +416,9 @@ function createAdvisorReviewHook(
         review: { kind: 'proactive', steps },
         useEvidencePrompt,
         ...(thinkerRequest ? { thinkerRequest } : {}),
+        onPrepared: (payload) => {
+          void row.update(payload);
+        },
       });
       settlement = result.settlement;
       durationMs = result.durationMs;
@@ -578,6 +582,9 @@ function createFinalReviewHook(
         review: { kind: 'final', steps },
         useEvidencePrompt,
         ...(thinkerRequest ? { thinkerRequest } : {}),
+        onPrepared: (payload) => {
+          void row.update(payload);
+        },
       });
       finalSettlement = settlement;
       if (useEvidencePrompt && isAdvice(settlement)) {
@@ -893,6 +900,7 @@ async function consult(
     readonly review: { readonly kind: keyof typeof REVIEW_NOTES; readonly steps: number };
     readonly useEvidencePrompt?: boolean;
     readonly thinkerRequest?: ThinkerAdvisorRequest;
+    readonly onPrepared?: (payload: AdvisorPayloadMetrics) => void;
   },
 ): ReturnType<typeof runAdvisorConsultation> {
   const settled = new AbortController();
@@ -909,6 +917,7 @@ async function consult(
         : reviewSystemPrompt,
       closingNote: buildReviewClosingNote(request.review.kind, request.thinkerRequest),
       review: request.review,
+      ...(request.onPrepared ? { onPrepared: request.onPrepared } : {}),
     });
   } finally {
     settled.abort();

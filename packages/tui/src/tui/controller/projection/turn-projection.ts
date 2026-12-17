@@ -15,7 +15,7 @@ import {
 import { projectHookSystemMessage } from './turn-hook-message-projection.js';
 import { projectModelReplacementMessage } from './turn-model-replacement-projection.js';
 import { TuiLiveTurnProjection } from './turn-live-projection.js';
-import { TuiToolProjection } from './turn-tool-projection.js';
+import { TuiToolProjection, type LiveAdvisorSummaryContext } from './turn-tool-projection.js';
 import { TuiTodoProjection } from './turn-todo-projection.js';
 import { TuiUserProjection } from './turn-user-projection.js';
 import { formatTuiRuntimeFailure } from '../runtime/runtime-error-presentation.js';
@@ -32,6 +32,7 @@ interface TuiTurnProjectionOptions {
   thinkerEnabled?: boolean;
   onContextRewrite?: (payload: Readonly<Record<string, unknown>>) => void;
   onContextStructurerActivity?: (phase: 'planning' | 'updating' | 'structuring' | 'idle') => void;
+  readLiveAdvisorContext?: () => LiveAdvisorSummaryContext | undefined;
 }
 
 export class TuiTurnProjection {
@@ -57,7 +58,10 @@ export class TuiTurnProjection {
     this.thinkerEnabled = options.thinkerEnabled === true;
     this.onContextRewrite = options.onContextRewrite;
     this.onContextStructurerActivity = options.onContextStructurerActivity;
-    this.toolProjection = new TuiToolProjection(options.transcript);
+    this.toolProjection = new TuiToolProjection(
+      options.transcript,
+      options.readLiveAdvisorContext,
+    );
     this.todoProjection = new TuiTodoProjection(options.onTodoChange ?? (() => undefined));
     this.userProjection = new TuiUserProjection(options.transcript);
     this.liveProjection = new TuiLiveTurnProjection({

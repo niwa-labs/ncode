@@ -1214,4 +1214,78 @@ describe('context-structurer TUI surface', () => {
     expect(overviewText).toContain('tail / stages:track');
     expect(overviewText).toContain('tool-output:stub · guards:on');
   });
+
+  it('shows only active contexts and tabs when Thinker and/or Advisor are off', () => {
+    // 1. Standard session with Advisor on and Thinker off (e.g. Mode build):
+    const buildPanel = new TuiContextPagePanel({
+      maxRows: 40,
+      thinkerEnabled: false,
+      requestRender: vi.fn(),
+      onCancel: vi.fn(),
+    });
+    buildPanel.setSnapshot({
+      status: 'live',
+      model: { provider: 'minimax', id: 'DeepSeek-Flash', contextWindow: 1_000_000 },
+      contextUsage: {
+        contextWindowTokens: 1_000_000,
+        usedTokens: 28_400,
+        totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+        components: [{ kind: 'SYSTEM_PROMPT', tokens: 2_400 }],
+      },
+      advisor: {
+        enabled: true,
+        mode: 'tool',
+        model: 'minimax/MiniMax-M4',
+        reviewCount: 1,
+      },
+    });
+    const buildOverview = buildPanel.render(100).map(stripAnsi).join('\n');
+    expect(buildOverview).toContain('1 Overview');
+    expect(buildOverview).toContain('2 Compaction');
+    expect(buildOverview).toContain('3 Advisor');
+    expect(buildOverview).not.toContain('Thinker');
+    expect(buildOverview).toContain('Active Contexts');
+    expect(buildOverview).toContain('● Worker');
+    expect(buildOverview).toContain('◆ Advisor');
+    expect(buildOverview).toContain('Tab/←→/1-3 tabs');
+
+    // Pressing '2' selects Compaction and hides Thinker policy; '3' selects Advisor.
+    buildPanel.handleInput('2');
+    expect(buildPanel.currentTab()).toBe('compaction');
+    const buildCompaction = buildPanel.render(100).map(stripAnsi).join('\n');
+    expect(buildCompaction).not.toContain('Thinker role');
+    expect(buildCompaction).not.toContain('k thinker');
+    buildPanel.handleInput('3');
+    expect(buildPanel.currentTab()).toBe('advisor');
+
+    // 2. Solo session with both Thinker and Advisor off (e.g. Mode fast):
+    const fastPanel = new TuiContextPagePanel({
+      maxRows: 40,
+      thinkerEnabled: false,
+      requestRender: vi.fn(),
+      onCancel: vi.fn(),
+    });
+    fastPanel.setSnapshot({
+      status: 'live',
+      model: { provider: 'minimax', id: 'DeepSeek-Flash', contextWindow: 400_000 },
+      contextUsage: {
+        contextWindowTokens: 400_000,
+        usedTokens: 12_000,
+        totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+        components: [{ kind: 'SYSTEM_PROMPT', tokens: 1_000 }],
+      },
+    });
+    const fastOverview = fastPanel.render(100).map(stripAnsi).join('\n');
+    expect(fastOverview).toContain('1 Overview');
+    expect(fastOverview).toContain('2 Compaction');
+    expect(fastOverview).not.toContain('Thinker');
+    expect(fastOverview).not.toContain('Advisor');
+    expect(fastOverview).toContain('Active Contexts');
+    expect(fastOverview).toContain('● Session');
+    expect(fastOverview).toContain('Tab/←→/1-2 tabs');
+    fastPanel.handleInput('\t');
+    expect(fastPanel.currentTab()).toBe('compaction');
+    fastPanel.handleInput('\t');
+    expect(fastPanel.currentTab()).toBe('overview');
+  });
 });

@@ -182,7 +182,12 @@ describe('advisor tool execution', () => {
       cacheReadTokens: 100,
       outputTokens: 120,
       outcome: 'advice',
+      payloadBytes: expect.any(Number),
+      estimatedInputTokens: expect.any(Number),
+      messageCount: MATERIAL.messages.length,
     });
+    expect((result.details as { payloadBytes?: number }).payloadBytes).toBeGreaterThan(0);
+    expect((result.details as { estimatedInputTokens?: number }).estimatedInputTokens).toBeGreaterThan(0);
     const request = provider.requests[0];
     expect(provider.requests).toHaveLength(1);
     const systemMessage = request?.context.messages.find((m) => m.role === 'system');
@@ -208,6 +213,29 @@ describe('advisor tool execution', () => {
     const logged = JSON.stringify(logger.info.mock.calls);
     expect(logged).not.toContain('Check the tokenizer callers first.');
     expect(logged).not.toContain('advisor-key');
+  });
+
+  it('streams prepared payload size and message count via onUpdate before provider responds', async () => {
+    const updates: Array<Record<string, unknown>> = [];
+    const { tool, ctx } = setup({
+      response: final('stop', [{ type: 'text', text: 'Looks good.' }]),
+    });
+
+    const result = await tool.impl.execute(ctx, {}, undefined, (partial) => {
+      if (partial.details && typeof partial.details === 'object') {
+        updates.push(partial.details as Record<string, unknown>);
+      }
+    });
+
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toEqual({
+      status: 'started',
+      providerId: 'provider-advisor',
+      modelId: 'advisor-large',
+      payloadBytes: (result.details as { payloadBytes?: number }).payloadBytes,
+      estimatedInputTokens: (result.details as { estimatedInputTokens?: number }).estimatedInputTokens,
+      messageCount: MATERIAL.messages.length,
+    });
   });
 
   it('marks advice cut off at the advisor output limit', async () => {

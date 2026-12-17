@@ -54,6 +54,14 @@ export interface TuiAdvisorCallFacts {
   cacheReadTokens?: number;
   outputTokens?: number;
   durationMs?: number;
+  /** Serialized UTF-8 byte size of the prompt + transcript sent to the advisor. */
+  payloadBytes?: number;
+  /** Estimated input tokens sent to the advisor before provider usage is returned. */
+  estimatedInputTokens?: number;
+  /** Number of conversation messages forwarded into the advisor transcript, when applicable. */
+  messageCount?: number;
+  /** Assistant steps reviewed by a proactive advisor review, when applicable. */
+  steps?: number;
   /** Older messages the advisor's transcript left out to fit its input limit; absent when none. */
   omittedMessages?: number;
 }
@@ -858,6 +866,10 @@ function readAdvisorCallFacts(
     cacheReadTokens: readCount(details, 'cacheReadTokens'),
     outputTokens: readCount(details, 'outputTokens'),
     durationMs: readCount(details, 'durationMs'),
+    payloadBytes: readCount(details, 'payloadBytes'),
+    estimatedInputTokens: readCount(details, 'estimatedInputTokens'),
+    messageCount: readCount(details, 'messageCount'),
+    steps: readCount(details, 'steps'),
     omittedMessages: readCount(details, 'omittedMessages'),
   });
   return Object.keys(facts).length > 0 ? facts : undefined;

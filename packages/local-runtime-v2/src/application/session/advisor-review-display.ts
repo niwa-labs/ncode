@@ -12,7 +12,11 @@ import {
 } from '@mavis/agent-core/protocol/agent-message';
 
 import type { ResolvedAdvisorModel } from '../../service/model-system/index.js';
-import { consultationDetails, type AdvisorSettlement } from './advisor-tool.js';
+import {
+  consultationDetails,
+  type AdvisorPayloadMetrics,
+  type AdvisorSettlement,
+} from './advisor-tool.js';
 
 /**
  * The call a review row carries. No model is offered a tool by this name: the row reuses how
@@ -45,6 +49,8 @@ interface AdvisorReviewRowLogger {
 interface AdvisorReviewRow {
   /** Shows the review running, live only, as a tool call streams before its result. */
   start(): Promise<void>;
+  /** Streams prepared payload metrics (size/tokens/messages) right before the LLM request goes out. */
+  update(payload: AdvisorPayloadMetrics): Promise<void>;
   /** Settles the row; the settled message is what history keeps. */
   settle(input: {
     readonly view: AdvisorReviewView;
@@ -95,25 +101,48 @@ export function openAdvisorReviewRow(
       );
     }
   };
+  const pushRunning = (payload?: AdvisorPayloadMetrics): Promise<void> =>
+    push({
+      type: RespDataType.AgentMessageChunk,
+      agent_message_chunk: {
+        msg_id: msgId,
+        role: Role.Assistant,
+        kind: ADVISOR_REVIEW_KIND,
+        timestamp: facts.nowMs(),
+        tool_calls: [
+          {
+            tool_name: ADVISOR_REVIEW_DISPLAY_TOOL,
+            tool_call_id: callId,
+            tool_call_status: ToolCallStatus.Start,
+            tool_call_args: NO_ARGUMENTS,
+            tool_call_result_data: JSON.stringify({
+              content: [],
+              details: {
+                status: 'started',
+                providerId: facts.binding.providerId,
+                modelId: facts.binding.modelId,
+                steps: facts.steps,
+                ...(payload
+                  ? {
+                      payloadBytes: payload.payloadBytes,
+                      estimatedInputTokens: payload.estimatedInputTokens,
+                      ...(payload.messageCount !== undefined
+                        ? { messageCount: payload.messageCount }
+                        : {}),
+                      ...(payload.omittedMessages
+                        ? { omittedMessages: payload.omittedMessages }
+                        : {}),
+                    }
+                  : {}),
+              },
+            }),
+          },
+        ],
+      },
+    });
   return {
-    start: () =>
-      push({
-        type: RespDataType.AgentMessageChunk,
-        agent_message_chunk: {
-          msg_id: msgId,
-          role: Role.Assistant,
-          kind: ADVISOR_REVIEW_KIND,
-          timestamp: facts.nowMs(),
-          tool_calls: [
-            {
-              tool_name: ADVISOR_REVIEW_DISPLAY_TOOL,
-              tool_call_id: callId,
-              tool_call_status: ToolCallStatus.Start,
-              tool_call_args: NO_ARGUMENTS,
-            },
-          ],
-        },
-      }),
+    start: () => pushRunning(),
+    update: (payload) => pushRunning(payload),
     settle: ({ view, settlement, durationMs }) =>
       push({
         type: RespDataType.AgentMessage,

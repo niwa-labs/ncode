@@ -1,11 +1,23 @@
 import type { TuiToolCall } from '../../../runtime/port.js';
+import {
+  TUI_ADVISOR_REVIEW_TOOL_NAME,
+  TUI_ADVISOR_TOOL_NAME,
+} from '../../../runtime/stream-events.js';
 import type { TranscriptCellStatus } from '../../transcript/model.js';
 import type { TranscriptStore } from '../../transcript/store.js';
 import { isExplicitBackgroundBashToolPayload } from '../../transcript/tool-evidence.js';
 import { boundToolText, mergeToolDetail, retainedToolText } from './tool-payload-budget.js';
 
+export interface LiveAdvisorSummaryContext {
+  readonly modelId?: string;
+  readonly usedTokens?: number;
+}
+
 export class TuiToolProjection {
-  constructor(private readonly transcript: TranscriptStore) {}
+  constructor(
+    private readonly transcript: TranscriptStore,
+    private readonly readLiveAdvisorContext?: () => LiveAdvisorSummaryContext | undefined,
+  ) {}
 
   applyLive(
     turnId: string,
@@ -29,8 +41,14 @@ export class TuiToolProjection {
       if (!isVisibleTool(toolCall.name)) return;
       const id = toolCellId(turnId, toolCall, index);
       const existing = this.transcript.get(id);
+      const isAdvisorCall = isAdvisorToolName(toolCall.name);
+      const rawStatus = toTranscriptToolStatus(toolCall.status, toolCall.error);
+      const suppressRunningReceiptDetail =
+        isAdvisorCall && rawStatus === 'running' && isAdvisorStartedReceiptPayload(toolCall.output);
       const outputText =
-        toolCall.output !== undefined ? formatToolResultValue(toolCall.output) : '';
+        toolCall.output !== undefined && !suppressRunningReceiptDetail
+          ? formatToolResultValue(toolCall.output)
+          : '';
       const errorText = toolCall.error !== undefined ? formatToolResultValue(toolCall.error) : '';
       const { status, detailText } = resolveTranscriptToolOutcome(
         toolCall.status,
@@ -59,7 +77,13 @@ export class TuiToolProjection {
         status === 'cancelled'
           ? undefined
           : (extractToolErrorCode(toolCall.output ?? toolCall.error) ?? existing?.toolErrorCode);
-      const toolSummary = resolveToolSummary(toolCall);
+      const toolSummary = resolveToolSummary(
+        toolCall,
+        status,
+        existing?.toolSummary,
+        isAdvisorCall && status === 'running' ? this.readLiveAdvisorContext?.() : undefined,
+        isAdvisorCall && status === 'running' ? this.countPriorAdvisorSteps(id) : 0,
+      );
       const toolPayloadBudget =
         existing?.toolPayloadBudget || content.truncated || detail.truncated
           ? {
@@ -100,6 +124,19 @@ export class TuiToolProjection {
     return hasNewTool;
   }
 
+  private countPriorAdvisorSteps(excludeCellId: string): number {
+    let steps = 0;
+    for (const cell of this.transcript.snapshot()) {
+      if (cell.id === excludeCellId) continue;
+      if (cell.kind === 'tool' && !cell.parentToolCallId) {
+        steps += 1;
+      } else if (cell.kind === 'user') {
+        steps += 1;
+      }
+    }
+    return steps;
+  }
+
   private placeBeforeQuestion(id: string, turnId: string, timestamp: number): void {
     const question = this.transcript
       .snapshot()
@@ -110,9 +147,124 @@ export class TuiToolProjection {
   }
 }
 
-/** The advisor's model is known only from its result; the call itself takes no input. */
-function resolveToolSummary(toolCall: TuiToolCall): string | undefined {
-  return toolCall.advisor?.modelId?.trim() || undefined;
+function isAdvisorToolName(name: string): boolean {
+  const normalized = name.trim().toLocaleLowerCase();
+  return normalized === TUI_ADVISOR_TOOL_NAME || normalized === TUI_ADVISOR_REVIEW_TOOL_NAME;
+}
+
+function isAdvisorStartedReceiptPayload(output: unknown): boolean {
+  const parsed = parseJson(output);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const record = parsed as Record<string, unknown>;
+  const details = record.details;
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return false;
+  if ((details as Record<string, unknown>).status !== 'started') return false;
+  return extractToolResultText(parsed, 0)?.trim() === undefined;
+}
+
+/** Format compact token counts for advisor summaries (e.g. `850`, `28.4k`, `1.05M`). */
+export function formatCompactAdvisorTokens(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens < 0) return '0';
+  if (tokens >= 1_000_000) {
+    const millions = tokens / 1_000_000;
+    return `${millions >= 10 ? millions.toFixed(1) : millions.toFixed(2)}M`;
+  }
+  if (tokens >= 1_000) {
+    const thousands = tokens / 1_000;
+    return `${thousands >= 100 ? String(Math.round(thousands)) : thousands.toFixed(1)}k`;
+  }
+  return String(Math.round(tokens));
+}
+
+function formatAdvisorPayloadSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1_024) return `${String(Math.round(bytes))} B`;
+  if (bytes < 1_024 * 1_024) {
+    const kb = bytes / 1_024;
+    return `${kb >= 10 ? String(Math.round(kb)) : kb.toFixed(1)} KB`;
+  }
+  const mb = bytes / (1_024 * 1_024);
+  return `${mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)} MB`;
+}
+
+/**
+ * Advisor call summary shown inside `Consulting advisor (...)` / `Consulted advisor (...)`.
+ * Before settlement: displays model + estimated tokens / KB size + forwarded msgs/steps.
+ * After settlement: displays model + real input tokens (+ cache %) + output tokens + KB size.
+ */
+function resolveToolSummary(
+  toolCall: TuiToolCall,
+  status: TranscriptCellStatus,
+  existingSummary: string | undefined,
+  liveAdvisor: LiveAdvisorSummaryContext | undefined,
+  priorSteps: number,
+): string | undefined {
+  if (!isAdvisorToolName(toolCall.name)) {
+    return toolCall.advisor?.modelId?.trim() || undefined;
+  }
+  const facts = toolCall.advisor;
+  const modelId =
+    facts?.modelId?.trim() || (status === 'running' ? liveAdvisor?.modelId?.trim() : undefined);
+
+  if (status === 'running') {
+    const parts: string[] = [];
+    if (modelId) parts.push(modelId);
+    const estTokens =
+      facts?.estimatedInputTokens !== undefined && facts.estimatedInputTokens > 0
+        ? facts.estimatedInputTokens
+        : liveAdvisor?.usedTokens !== undefined && liveAdvisor.usedTokens > 0
+          ? liveAdvisor.usedTokens
+          : undefined;
+    if (estTokens !== undefined) {
+      parts.push(`~${formatCompactAdvisorTokens(estTokens)} tok`);
+    }
+    if (facts?.payloadBytes !== undefined && facts.payloadBytes > 0) {
+      parts.push(formatAdvisorPayloadSize(facts.payloadBytes));
+    }
+    if (facts?.steps !== undefined && facts.steps > 0) {
+      parts.push(`${String(facts.steps)} ${facts.steps === 1 ? 'step' : 'steps'}`);
+    } else if (facts?.messageCount !== undefined && facts.messageCount > 0) {
+      parts.push(`${String(facts.messageCount)} ${facts.messageCount === 1 ? 'msg' : 'msgs'}`);
+    } else if (priorSteps > 0) {
+      parts.push(`${String(priorSteps)} ${priorSteps === 1 ? 'step' : 'steps'}`);
+    }
+    if (facts?.omittedMessages !== undefined && facts.omittedMessages > 0) {
+      parts.push(`${String(facts.omittedMessages)} omitted`);
+    }
+    if (parts.length === 0) return existingSummary;
+    // Keep an already-prepared runtime summary (which includes KB) if a bare running frame arrives later.
+    if (
+      existingSummary &&
+      (!facts || (facts.payloadBytes === undefined && facts.estimatedInputTokens === undefined))
+    ) {
+      return existingSummary;
+    }
+    return parts.join(' · ');
+  }
+
+  if (!facts) return existingSummary;
+  const parts: string[] = [];
+  if (modelId) parts.push(modelId);
+  if (facts.inputTokens !== undefined && facts.inputTokens > 0) {
+    let inputPart = `${formatCompactAdvisorTokens(facts.inputTokens)} in`;
+    if (facts.cacheReadTokens !== undefined && facts.cacheReadTokens > 0) {
+      const pct = Math.min(100, Math.round((facts.cacheReadTokens / facts.inputTokens) * 100));
+      inputPart += ` (${pct > 0 ? `${String(pct)}%` : '<1%'} cache)`;
+    }
+    parts.push(inputPart);
+    if (facts.outputTokens !== undefined && facts.outputTokens > 0) {
+      parts.push(`${formatCompactAdvisorTokens(facts.outputTokens)} out`);
+    }
+  } else if (facts.estimatedInputTokens !== undefined && facts.estimatedInputTokens > 0) {
+    parts.push(`~${formatCompactAdvisorTokens(facts.estimatedInputTokens)} tok`);
+  }
+  if (facts.payloadBytes !== undefined && facts.payloadBytes > 0) {
+    parts.push(formatAdvisorPayloadSize(facts.payloadBytes));
+  }
+  if (facts.omittedMessages !== undefined && facts.omittedMessages > 0) {
+    parts.push(`${String(facts.omittedMessages)} omitted`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : existingSummary;
 }
 
 function resolveStructuredPreview(

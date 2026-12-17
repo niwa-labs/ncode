@@ -120,9 +120,11 @@ export function resolveProviderContextMode<TTool>(
     readNonEmptyString(agentConfig?.promptOverrideRawSystemPrompt) ??
     readSystemPromptSection(agentConfig, 'raw');
   if (rawSystemPrompt) {
+    const systemPrompt = joinPrompt(advisorGuidance, rawSystemPrompt);
     return {
-      systemPrompt: joinPrompt(advisorGuidance, rawSystemPrompt),
+      systemPrompt,
       tools,
+      contextUsagePromptRanges: [],
     };
   }
   const customPrompt = readNonEmptyString(agentConfig?.promptOverrideCustomPrompt);
@@ -138,15 +140,19 @@ export function resolveProviderContextMode<TTool>(
   const projectInstructionsBlock = projectInstructions
     ? `# Project Instructions\n\n${projectInstructions}`
     : '';
+  const systemPrompt = joinPrompt(
+    advisorGuidance,
+    identity,
+    workspaceLine,
+    projectInstructionsBlock,
+    appendSystemPrompt,
+  );
+  // Empty `promptRanges` keeps `ContextUsageTurnTracker` active for `core` / `mini` modes
+  // while attributing 100% of `systemPrompt` to `SYSTEM_PROMPT` in `estimatePreparedContext`.
   return {
-    systemPrompt: joinPrompt(
-      advisorGuidance,
-      identity,
-      workspaceLine,
-      projectInstructionsBlock,
-      appendSystemPrompt,
-    ),
+    systemPrompt,
     tools,
+    contextUsagePromptRanges: [],
   };
 }
 

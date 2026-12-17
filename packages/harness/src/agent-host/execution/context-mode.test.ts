@@ -528,7 +528,7 @@ describe('LocalRuntimeTurnExecutor mini and core context modes', () => {
       canConsumeBackgroundTaskOutput: false,
     });
     expect(captured!.unexpectedToolCallFallback).toBeUndefined();
-    expect(captured!.contextUsagePromptRanges).toBeUndefined();
+    expect(captured!.contextUsagePromptRanges).toEqual([]);
 
     // System prompt keeps <advisor>, MINI_SYSTEM_PROMPT, Working directory, and --append-system-prompt,
     // while omitting workspace AGENTS.md, memory-v2, wrap-up, and standard prompt bloat.
@@ -808,6 +808,7 @@ describe('LocalRuntimeTurnExecutor mini and core context modes', () => {
       canConsumeBackgroundBashOutput: true,
       canConsumeBackgroundTaskOutput: true,
     });
+    expect(captured!.contextUsagePromptRanges).toEqual([]);
     expect(captured!.systemPrompt).toContain(ADVISOR_GUIDANCE);
     expect(captured!.systemPrompt).toContain(CORE_SYSTEM_PROMPT);
     expect(captured!.systemPrompt).toContain('Working directory: /repo/core-app');

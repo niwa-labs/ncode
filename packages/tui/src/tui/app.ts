@@ -117,6 +117,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
   let abortLiveTurn: () => Promise<boolean>;
   let goalFlow: TuiGoalFlow | undefined;
   let followChatBottom = (): void => undefined;
+  let readSelectedAdvisor: (() => ReturnType<TuiFeatureFlow['selectedAdvisor']>) | undefined;
   let started = false;
   let stopped = false;
   let suspended = false;
@@ -176,6 +177,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     version: options.version,
     defaultAgentName,
     thinkerEnabled: productFeatures.thinker,
+    readSelectedAdvisor: () => readSelectedAdvisor?.(),
     refreshActiveDelegatedAgentCount: async () => {
       await delegationFlow.refresh();
       return delegationFlow.agentCounts().active;
@@ -393,6 +395,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     hasLiveRun,
     thinkerEnabled: productFeatures.thinker,
   });
+  readSelectedAdvisor = () => featureFlow.selectedAdvisor();
   const businessEventTracker = createTuiBusinessEventTracker({
     telemetry: options.businessTelemetry,
     controller,

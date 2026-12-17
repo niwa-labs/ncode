@@ -75,26 +75,105 @@ describe('TuiStatusLine default items', () => {
     const standard = render(BASE_STATE);
     expect(stripAnsi(standard)).toMatchInlineSnapshot(`
       "
-      ~/repo │ ◇ Ship status line │ ⎇ feat/status-line │ Auto │ ✦ m2 · Thinking On"
+      ⌂ ~/repo │ ◇ Ship status line │ ⎇ feat/status-line │ ◉ Auto │ ✦ m2 · ◑ Thinking On"
     `);
     expect(render({ ...BASE_STATE, lightweightMode: false })).toBe(standard);
 
     const lightweight = stripAnsi(render({ ...BASE_STATE, lightweightMode: true }));
-    expect(lightweight).toContain('Lightweight');
+    expect(lightweight).toContain('≡ Lightweight');
     expect(lightweight).toContain(stripAnsi(standard).trim());
     expect(stripAnsi(render({ ...BASE_STATE, lightweightMode: true }, 12))).toContain('Lite');
 
     const mini = stripAnsi(render({ ...BASE_STATE, contextMode: 'mini' }));
-    expect(mini).toContain('Mini');
+    expect(mini).toContain('≡ mini prompt');
     expect(mini).toContain(stripAnsi(standard).trim());
 
     const core = stripAnsi(render({ ...BASE_STATE, contextMode: 'core' }));
-    expect(core).toContain('Core');
+    expect(core).toContain('≡ core prompt');
     expect(core).toContain(stripAnsi(standard).trim());
 
     const activeMode = stripAnsi(render({ ...BASE_STATE, activeMode: 'fast' }));
-    expect(activeMode).toContain('Mode fast');
+    expect(activeMode).toContain('◈ fast');
     expect(activeMode).toContain(stripAnsi(standard).trim());
+
+    const combined = stripAnsi(render({ ...BASE_STATE, activeMode: 'build', contextMode: 'core' }));
+    expect(combined).toContain('◈ build · ≡ core prompt');
+    expect(combined).toContain(stripAnsi(standard).trim());
+  });
+
+  it('renders a balanced 2-row dual-rail dashboard aligning 5h on row 1 and Wk on row 2', () => {
+    const now = Date.now();
+    const state: TuiShellState = {
+      ...BASE_STATE,
+      activeMode: 'build',
+      contextMode: 'core',
+      model: 'minimax/DeepSeek-Flash-1214',
+      effort: 'xhigh',
+      thinking: undefined,
+      advisor: 'minimax/MiniMax-M4',
+      contextUsage: {
+        usedTokens: 23_800,
+        contextWindowTokens: 1_000_000,
+        components: [
+          { kind: 'SYSTEM_PROMPT', tokens: 1_800 },
+          { kind: 'MESSAGES', tokens: 22_000 },
+        ],
+      },
+      tokenPlanQuotaState: 'available',
+      tokenPlanQuota: {
+        fiveHour: { remainingPercent: 99, resetAtMs: now + 52 * 60_000, unlimited: false },
+        weekly: { remainingPercent: 99, resetAtMs: now + (3 * 24 + 8) * 3_600_000, unlimited: false },
+      },
+    };
+
+    for (const width of [170, 130, 100, 80]) {
+      const rendered = new TuiStatusLine(state).render(width).map(stripAnsi);
+      // Leading blank separator + exactly 2 aligned status rows.
+      expect(rendered).toHaveLength(3);
+      expect(rendered[0]).toBe('');
+      const row1 = rendered[1]!;
+      const row2 = rendered[2]!;
+      expect(visibleWidth(row1)).toBeLessThanOrEqual(width);
+      expect(visibleWidth(row2)).toBeLessThanOrEqual(width);
+      // Row 1 holds workspace/mode/permissions on the left and 5h quota on the right.
+      expect(row1).toContain('◈ build');
+      expect(row1).toMatch(/◉ (?:Auto|AUTO)/u);
+      expect(row1).toContain('5h ');
+      expect(row1).not.toContain('DeepSeek-Flash');
+      // Row 2 holds model/effort/advisor + Context bar on the left and Wk quota on the right.
+      expect(row2).toContain('✦ DeepSeek-Flash-1214');
+      expect(row2).toContain('23.8k/1M');
+      expect(row2).toContain('Wk ');
+      // 5h and Wk align column-for-column on the right rail.
+      expect(row1.indexOf('5h ')).toBe(row2.indexOf('Wk '));
+    }
+
+    const wide = new TuiStatusLine(state).render(170).map(stripAnsi);
+    expect(wide[1]).toContain('◈ build · ≡ core prompt');
+    expect(wide[1]).toContain('⌂ ~/repo');
+    expect(wide[1]).toContain('⎇ feat/status-line');
+    expect(wide[2]).toContain('● xhigh');
+    expect(wide[2]).toContain('◎ adv MiniMax-M4');
+    expect(wide[2]).toContain('⛁ Context ');
+    expect(wide[2]).toContain('23.8k/1M (2%)');
+    // Vertical `│` before Context aligns with a `│` divider on Row 1 when horizontal slack permits.
+    const ctxSepCol = wide[2]!.indexOf('│ ⛁ Context');
+    expect(ctxSepCol).toBeGreaterThan(0);
+    expect(wide[1]![ctxSepCol]).toBe('│');
+
+    // Distinct progressive icons per effort level.
+    for (const [effort, icon] of [
+      ['off', '○'],
+      ['minimal', '◌'],
+      ['low', '◔'],
+      ['medium', '◑'],
+      ['high', '◕'],
+      ['xhigh', '●'],
+      ['max', '◆'],
+    ] as const) {
+      const rendered = new TuiStatusLine({ ...state, effort }).render(170).map(stripAnsi).join('\n');
+      expect(rendered).toContain(`${icon} ${effort}`);
+    }
   });
 
   it('localizes the lightweight indicator for a Chinese runtime locale', () => {

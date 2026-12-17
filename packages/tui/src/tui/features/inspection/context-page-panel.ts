@@ -41,11 +41,11 @@ export const TUI_CONTEXT_PAGE_TABS: readonly TuiContextPageTab[] = [
   'advisor',
 ];
 
-const TAB_LABELS: Readonly<Record<TuiContextPageTab, string>> = {
-  overview: '1 Overview',
-  thinker: '2 Thinker',
-  compaction: '3 Compaction',
-  advisor: '4 Advisor',
+const TAB_NAMES: Readonly<Record<TuiContextPageTab, string>> = {
+  overview: 'Overview',
+  thinker: 'Thinker',
+  compaction: 'Compaction',
+  advisor: 'Advisor',
 };
 
 const CONTEXT_MODE_CYCLE: readonly ContextStrategyPreset[] = ['raw', 'graph', 'fold', 'tail'];
@@ -191,6 +191,10 @@ export class TuiContextPagePanel implements Component, Focusable {
     if (snapshot.strategy) {
       this.strategyOverride = { ...snapshot.strategy, ...this.strategyOverride };
     }
+    const visible = this.visibleTabs();
+    if (!visible.includes(this.activeTab)) {
+      this.activeTab = visible[0] ?? 'overview';
+    }
     if (!wasReady) this.resetScroll();
     this.options.requestRender();
   }
@@ -216,21 +220,12 @@ export class TuiContextPagePanel implements Component, Focusable {
       this.cycleTab(-1);
       return;
     }
-    if (data === '1') {
-      this.setTab('overview');
-      return;
-    }
-    if (data === '2') {
-      this.setTab('thinker');
-      return;
-    }
-    if (data === '3') {
-      this.setTab('compaction');
-      return;
-    }
-    if (data === '4') {
-      this.setTab('advisor');
-      return;
+    if (data >= '1' && data <= '9') {
+      const targetTab = this.visibleTabs()[Number(data) - 1];
+      if (targetTab) {
+        this.setTab(targetTab);
+        return;
+      }
     }
     if (matchesKey(data, Key.up)) {
       this.scrollByRows(-1);
@@ -275,7 +270,7 @@ export class TuiContextPagePanel implements Component, Focusable {
         void this.applyStrategyPatch({ workerCompaction: next }, `Worker compaction → ${next}`);
         return;
       }
-      if (lower === 'k') {
+      if (lower === 'k' && this.isThinkerActive()) {
         const current = this.effectiveThinkerCompaction();
         const next = cycleValue(THINKER_COMPACTION_CYCLE, current);
         void this.applyStrategyPatch({ thinkerCompaction: next }, `Thinker compaction → ${next}`);
@@ -337,10 +332,46 @@ export class TuiContextPagePanel implements Component, Focusable {
     this.options.onDispose?.();
   }
 
+  private isThinkerActive(): boolean {
+    if (this.options.thinkerEnabled === true) return true;
+    if (this.activeTab === 'thinker') return true;
+    if (this.state.kind === 'ready' && this.state.snapshot.structurer !== undefined) return true;
+    if (this.effectiveContextMode() !== 'raw' || this.effectiveStages() !== 'off') return true;
+    if (this.extras.usage?.bySource?.some((row) => row.source === 'thinker' && row.requests > 0)) {
+      return true;
+    }
+    return false;
+  }
+
+  private isAdvisorActive(): boolean {
+    if (this.activeTab === 'advisor') return true;
+    if (this.effectiveAdvisorMode() !== 'off') return true;
+    if (this.extras.selectedAdvisor?.enabled) return true;
+    if (
+      this.state.kind === 'ready' &&
+      (this.state.snapshot.advisor?.enabled || (this.state.snapshot.advisor?.reviewCount ?? 0) > 0)
+    ) {
+      return true;
+    }
+    if (this.extras.usage?.bySource?.some((row) => row.source === 'advisor' && row.requests > 0)) {
+      return true;
+    }
+    return false;
+  }
+
+  private visibleTabs(): readonly TuiContextPageTab[] {
+    const tabs: TuiContextPageTab[] = ['overview'];
+    if (this.isThinkerActive()) tabs.push('thinker');
+    tabs.push('compaction');
+    if (this.isAdvisorActive()) tabs.push('advisor');
+    return tabs;
+  }
+
   private cycleTab(delta: -1 | 1): void {
-    const idx = TUI_CONTEXT_PAGE_TABS.indexOf(this.activeTab);
-    const nextIdx = (idx + delta + TUI_CONTEXT_PAGE_TABS.length) % TUI_CONTEXT_PAGE_TABS.length;
-    this.setTab(TUI_CONTEXT_PAGE_TABS[nextIdx] ?? 'overview');
+    const tabs = this.visibleTabs();
+    const idx = tabs.indexOf(this.activeTab);
+    const nextIdx = (idx + delta + tabs.length) % tabs.length;
+    this.setTab(tabs[nextIdx] ?? 'overview');
   }
 
   private async applyStrategyPatch(
@@ -503,17 +534,19 @@ export class TuiContextPagePanel implements Component, Focusable {
 
   private buildFooterHint(scrollable: boolean): string {
     const actions: string[] = [];
+    const tabs = this.visibleTabs();
     if (this.activeTab === 'thinker') {
       actions.push('m mode', 's stages');
       if (this.options.onOpenThinkerPicker) actions.push('t model');
     } else if (this.activeTab === 'compaction') {
-      actions.push('w worker', 'k thinker');
+      actions.push('w worker');
+      if (this.isThinkerActive()) actions.push('k thinker');
       if (this.options.onTriggerCompact) actions.push('c compact');
     } else if (this.activeTab === 'advisor') {
       actions.push('a mode', 'r source');
       if (this.options.onOpenAdvisorPicker) actions.push('e model');
     }
-    actions.push('Tab/←→/1-4 tabs');
+    actions.push(`Tab/←→/1-${String(tabs.length)} tabs`);
     if (scrollable) actions.push('↑↓ scroll');
     actions.push('Esc close');
     return actions.join(' · ');
@@ -521,12 +554,14 @@ export class TuiContextPagePanel implements Component, Focusable {
 
   private renderPinnedHeader(width: number): string[] {
     const safeWidth = Math.max(1, width);
-    const tabs = TUI_CONTEXT_PAGE_TABS.map((tab) => {
-      const label = TAB_LABELS[tab];
-      return tab === this.activeTab
-        ? chalk.bold.hex(colors.signal)(`[${label}]`)
-        : chalk.hex(colors.muted)(` ${label} `);
-    }).join('  ');
+    const tabs = this.visibleTabs()
+      .map((tab, index) => {
+        const label = `${String(index + 1)} ${TAB_NAMES[tab]}`;
+        return tab === this.activeTab
+          ? chalk.bold.hex(colors.signal)(`[${label}]`)
+          : chalk.hex(colors.muted)(` ${label} `);
+      })
+      .join('  ');
     const lines = [
       truncateToWidth(tabs, safeWidth, '…'),
       chalk.hex(colors.line)('─'.repeat(safeWidth)),
@@ -589,25 +624,13 @@ export class TuiContextPagePanel implements Component, Focusable {
     const workerStrategy = this.effectiveWorkerCompaction();
     const workerUsage = snapshot.contextUsage
       ? `${formatCompact(snapshot.contextUsage.usedTokens)}/${formatCompact(snapshot.contextUsage.contextWindowTokens)}`
-      : 'idle';
+      : snapshot.status === 'live'
+        ? 'active'
+        : 'idle';
 
-    const thinkerPreset = this.effectiveContextMode();
-    const stagesMode = this.effectiveStages();
-    const thinkerModel =
-      snapshot.structurer?.modelId ??
-      this.effectiveStrategy().thinkerModel ??
-      this.extras.selectedThinker?.model ??
-      'same as Worker';
-    const thinkerState = snapshot.structurer
-      ? `${snapshot.structurer.flushCount} flush${snapshot.structurer.flushCount === 1 ? '' : 'es'}`
-      : thinkerPreset !== 'raw' || stagesMode !== 'off'
-        ? 'standby'
-        : 'off';
-
-    const advisorMode = this.effectiveAdvisorMode();
-    const advisorModel = this.resolveAdvisorModelLabel(snapshot);
-    const advisorSource = this.effectiveAdvisorSource();
-    const reviewCount = snapshot.advisor?.reviewCount ?? 0;
+    const thinkerActive = this.isThinkerActive();
+    const advisorActive = this.isAdvisorActive();
+    const multiContext = thinkerActive || advisorActive;
 
     const strategy = this.effectiveStrategy();
     const runtimeBits: string[] = [];
@@ -618,24 +641,53 @@ export class TuiContextPagePanel implements Component, Focusable {
       runtimeBits.push('guards:on');
     }
 
+    const heading =
+      thinkerActive && advisorActive ? '3-Layer Context Stack' : 'Active Contexts';
+    const primaryLabel = multiContext ? '● Worker ' : '● Session';
     const rows = [
-      chalk.bold.hex(colors.text)('3-Layer Context Stack'),
+      chalk.bold.hex(colors.text)(heading),
       truncateToWidth(
-        `${chalk.hex(colors.signal)('● Worker ')}  ${chalk.hex(colors.text)(workerModel)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(colors.accent)(workerStrategy)} ${chalk.hex(colors.dim)(`· ${workerUsage}`)}`,
-        width,
-        '…',
-      ),
-      truncateToWidth(
-        `${chalk.hex(COLOR_THINKER)('◈ Thinker')}  ${chalk.hex(colors.text)(thinkerModel)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(COLOR_THINKER)(`${thinkerPreset} / stages:${stagesMode}`)} ${chalk.hex(colors.dim)(`· ${thinkerState}`)}`,
-        width,
-        '…',
-      ),
-      truncateToWidth(
-        `${chalk.hex(advisorMode === 'off' ? colors.dim : colors.warning)('◆ Advisor')}  ${chalk.hex(colors.text)(advisorModel)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(advisorMode === 'off' ? colors.dim : colors.warning)(`${advisorMode} (${advisorSource})`)} ${chalk.hex(colors.dim)(`· ${reviewCount} review${reviewCount === 1 ? '' : 's'}`)}`,
+        `${chalk.hex(colors.signal)(primaryLabel)}  ${chalk.hex(colors.text)(workerModel)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(colors.accent)(workerStrategy)} ${chalk.hex(colors.dim)(`· ${workerUsage}`)}`,
         width,
         '…',
       ),
     ];
+
+    if (thinkerActive) {
+      const thinkerPreset = this.effectiveContextMode();
+      const stagesMode = this.effectiveStages();
+      const thinkerModel =
+        snapshot.structurer?.modelId ??
+        this.effectiveStrategy().thinkerModel ??
+        this.extras.selectedThinker?.model ??
+        'same as Worker';
+      const thinkerState = snapshot.structurer
+        ? `${snapshot.structurer.flushCount} flush${snapshot.structurer.flushCount === 1 ? '' : 'es'}`
+        : thinkerPreset !== 'raw' || stagesMode !== 'off'
+          ? 'standby'
+          : 'off';
+      rows.push(
+        truncateToWidth(
+          `${chalk.hex(COLOR_THINKER)('◈ Thinker')}  ${chalk.hex(colors.text)(thinkerModel)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(COLOR_THINKER)(`${thinkerPreset} / stages:${stagesMode}`)} ${chalk.hex(colors.dim)(`· ${thinkerState}`)}`,
+          width,
+          '…',
+        ),
+      );
+    }
+
+    if (advisorActive) {
+      const advisorMode = this.effectiveAdvisorMode();
+      const advisorModel = this.resolveAdvisorModelLabel(snapshot);
+      const advisorSource = this.effectiveAdvisorSource();
+      const reviewCount = snapshot.advisor?.reviewCount ?? 0;
+      rows.push(
+        truncateToWidth(
+          `${chalk.hex(advisorMode === 'off' ? colors.dim : colors.warning)('◆ Advisor')}  ${chalk.hex(colors.text)(advisorModel)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(advisorMode === 'off' ? colors.dim : colors.warning)(`${advisorMode} (${advisorSource})`)} ${chalk.hex(colors.dim)(`· ${reviewCount} review${reviewCount === 1 ? '' : 's'}`)}`,
+          width,
+          '…',
+        ),
+      );
+    }
     if (runtimeBits.length > 0) {
       rows.push(
         truncateToWidth(
@@ -766,11 +818,12 @@ export class TuiContextPagePanel implements Component, Focusable {
           })
         : undefined;
 
+    const thinkerActive = this.isThinkerActive();
     const lines: string[] = [
       chalk.bold.hex(colors.text)('Universal Compression Policy'),
       '',
-      keyValueRow('Worker role', workerStrat, colors.signal),
-      keyValueRow('Thinker role', thinkerStrat, COLOR_THINKER),
+      keyValueRow(thinkerActive ? 'Worker role' : 'Session policy', workerStrat, colors.signal),
+      ...(thinkerActive ? [keyValueRow('Thinker role', thinkerStrat, COLOR_THINKER)] : []),
       keyValueRow('Subagents role', subagentStrat, colors.muted),
       keyValueRow(
         'Compaction state',
@@ -831,13 +884,18 @@ export class TuiContextPagePanel implements Component, Focusable {
 
     lines.push('', chalk.bold.hex(colors.text)('Registered Compression Strategies'));
     for (const descriptor of Object.values(BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS)) {
+      if (!thinkerActive && !descriptor.supportedRoles.includes('worker')) continue;
       const activeTags: string[] = [];
-      if (descriptor.id === workerStrat) activeTags.push('Worker');
-      if (descriptor.id === thinkerStrat) activeTags.push('Thinker');
+      if (descriptor.id === workerStrat) activeTags.push(thinkerActive ? 'Worker' : 'Session');
+      if (thinkerActive && descriptor.id === thinkerStrat) activeTags.push('Thinker');
       if (descriptor.id === subagentStrat) activeTags.push('Subagent');
       const marker =
         activeTags.length > 0 ? chalk.hex(colors.success)('●') : chalk.hex(colors.dim)('○');
-      const rolesText = descriptor.supportedRoles.join(', ');
+      const rolesText = (
+        thinkerActive
+          ? descriptor.supportedRoles
+          : descriptor.supportedRoles.filter((role) => role !== 'thinker')
+      ).join(', ');
       const activeBadge =
         activeTags.length > 0
           ? ` ${chalk.bold.hex(colors.signal)(`[${activeTags.join(' · ')}]`)}`
@@ -853,7 +911,9 @@ export class TuiContextPagePanel implements Component, Focusable {
     lines.push(
       '',
       chalk.hex(colors.dim)(
-        'Actions: [w] cycle worker compaction · [k] cycle thinker compaction · [c] run /compact now',
+        thinkerActive
+          ? 'Actions: [w] cycle worker compaction · [k] cycle thinker compaction · [c] run /compact now'
+          : 'Actions: [w] cycle compaction · [c] run /compact now',
       ),
     );
     return lines.map((line) => truncateToWidth(line, width, chalk.hex(colors.dim)('…')));

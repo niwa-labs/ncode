@@ -13,6 +13,8 @@ export interface TranscriptActivitySource {
   hasConcreteTurnActivity(turnId: string): boolean;
   /** Start of the latest still-open `toolName` call in a Turn; undefined once none is open. */
   runningToolStartedAt?(turnId: string, toolName: string): number | undefined;
+  /** Summary of the latest still-open `toolName` call in a Turn; undefined when unavailable. */
+  runningToolSummary?(turnId: string, toolName: string): string | undefined;
 }
 
 export class TranscriptStore implements TranscriptProjectionSource, TranscriptActivitySource {
@@ -123,6 +125,19 @@ export class TranscriptStore implements TranscriptProjectionSource, TranscriptAc
       if (cell?.kind !== 'tool' || cell.turnId !== turnId) continue;
       if (cell.status !== 'pending' && cell.status !== 'running') continue;
       if (normalizeToolName(cell.title) === name) return cell.createdAtMs;
+    }
+    return undefined;
+  }
+
+  runningToolSummary(turnId: string, toolName: string): string | undefined {
+    const name = normalizeToolName(toolName);
+    for (let index = this.orderedIds.length - 1; index >= 0; index -= 1) {
+      const cell = this.cellAt(index);
+      if (cell?.kind !== 'tool' || cell.turnId !== turnId) continue;
+      if (cell.status !== 'pending' && cell.status !== 'running') continue;
+      if (normalizeToolName(cell.title) === name) {
+        return cell.toolSummary?.trim() || undefined;
+      }
     }
     return undefined;
   }

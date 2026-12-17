@@ -1,4 +1,4 @@
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { AgentMessage, AgentToolUpdateCallback } from '@earendil-works/pi-agent-core';
 import {
   normalizeContext,
   type Api,
@@ -339,8 +339,19 @@ export function createAdvisorTool(
     executionMode: 'sequential',
     interruptOnSteer: true,
     source: 'builtin',
-    execute: (ctx, _input, signal) => runAdvisor(dependencies, ctx, signal),
+    execute: (ctx, _input, signal, onUpdate) => runAdvisor(dependencies, ctx, signal, onUpdate),
   });
+}
+
+export interface AdvisorPayloadMetrics {
+  /** Serialized UTF-8 byte length of the advisor system prompt and forwarded content blocks. */
+  readonly payloadBytes: number;
+  /** Estimated input tokens sent to the advisor model (available before the provider responds). */
+  readonly estimatedInputTokens: number;
+  /** Number of conversation messages forwarded into the advisor transcript, when applicable. */
+  readonly messageCount?: number;
+  /** Older messages omitted from the transcript to fit the advisor input limit, when > 0. */
+  readonly omittedMessages?: number;
 }
 
 export interface AdvisorSettlement {
@@ -349,6 +360,12 @@ export interface AdvisorSettlement {
   readonly final?: AssistantMessage;
   /** Messages the transcript left out to fit the advisor's input limit. */
   readonly omittedMessages?: number;
+  /** Serialized UTF-8 byte size of the request sent to the advisor model. */
+  readonly payloadBytes?: number;
+  /** Estimated input tokens sent to the advisor model. */
+  readonly estimatedInputTokens?: number;
+  /** Conversation messages forwarded into the advisor transcript, when applicable. */
+  readonly messageCount?: number;
 }
 
 function extractWorkerDraftText(messages: readonly Message[]): string | undefined {
@@ -394,10 +411,30 @@ function buildSuppressedToolResult(input: {
   };
 }
 
+function emitAdvisorPreparedUpdate(
+  onUpdate: AgentToolUpdateCallback<Record<string, unknown>> | undefined,
+  binding: ResolvedAdvisorModel,
+  payload: AdvisorPayloadMetrics,
+): void {
+  onUpdate?.({
+    content: [],
+    details: {
+      status: 'started',
+      providerId: binding.providerId,
+      modelId: binding.modelId,
+      payloadBytes: payload.payloadBytes,
+      estimatedInputTokens: payload.estimatedInputTokens,
+      ...(payload.messageCount !== undefined ? { messageCount: payload.messageCount } : {}),
+      ...(payload.omittedMessages ? { omittedMessages: payload.omittedMessages } : {}),
+    },
+  });
+}
+
 async function runAdvisor(
   dependencies: AdvisorToolDependencies,
   ctx: LocalRuntimeToolContext,
   signal: AbortSignal | undefined,
+  onUpdate?: AgentToolUpdateCallback<Record<string, unknown>>,
 ): Promise<ToolResult> {
   const material = ctx.toolCallId
     ? dependencies.captures.read(ctx.sessionId, ctx.turnId, ctx.toolCallId)
@@ -498,6 +535,7 @@ async function runAdvisor(
         ...(useEvidencePrompt
           ? { systemPrompt: resolveEvidenceAdvisorSystemPrompt(material.binding) }
           : {}),
+        onPrepared: (payload) => emitAdvisorPreparedUpdate(onUpdate, material.binding, payload),
       });
       counted = settlement.outcome !== 'steered' && settlement.outcome !== 'cancelled';
       if (isAdvisorAnsweredOutcome(settlement.outcome)) {
@@ -531,6 +569,7 @@ async function runAdvisor(
     ...(useEvidencePrompt
       ? { systemPrompt: resolveEvidenceAdvisorSystemPrompt(material.binding) }
       : {}),
+    onPrepared: (payload) => emitAdvisorPreparedUpdate(onUpdate, material.binding, payload),
   });
   return toolResult(settlement, { binding: material.binding, durationMs });
 }
@@ -593,22 +632,33 @@ export async function runAdvisorConsultation(
     readonly closingNote?: string;
     /** Facts only a proactive review knows; they join the settlement log line. */
     readonly review?: { readonly kind: 'proactive' | 'final'; readonly steps: number };
+    /** Called right after the advisor payload is serialized, before the LLM request goes out. */
+    readonly onPrepared?: (payload: AdvisorPayloadMetrics) => void;
   },
 ): Promise<{ readonly settlement: AdvisorSettlement; readonly durationMs: number }> {
   const { scope, material, signal } = request;
   const nowMs = dependencies.nowMs ?? Date.now;
   const startedAtMs = nowMs();
+  let preparedPayload: AdvisorPayloadMetrics | undefined;
   const consultation: Consultation = {
     scope,
     material,
     systemPrompt: request.systemPrompt ?? toolSystemPrompt,
     ...(request.closingNote ? { closingNote: request.closingNote } : {}),
+    onPrepared: (payload) => {
+      preparedPayload = payload;
+      request.onPrepared?.(payload);
+    },
   };
-  const settlement = await withCallLimit(
+  const rawSettlement = await withCallLimit(
     signal,
     dependencies.timeoutMs ?? ADVISOR_CALL_TIMEOUT_MS,
     (callSignal) => settleConsultation(dependencies, consultation, callSignal),
   );
+  const settlement: AdvisorSettlement =
+    preparedPayload && rawSettlement.payloadBytes === undefined
+      ? mergePayloadMetrics(rawSettlement, preparedPayload)
+      : rawSettlement;
   const durationMs = Math.max(0, nowMs() - startedAtMs);
   const finalUsage = settlement.final?.usage;
   if (finalUsage) {
@@ -681,6 +731,7 @@ interface Consultation {
   readonly material: AdvisorCallMaterial;
   readonly systemPrompt: AdvisorSystemPrompt;
   readonly closingNote?: string;
+  readonly onPrepared?: (payload: AdvisorPayloadMetrics) => void;
 }
 
 /**
@@ -757,13 +808,61 @@ async function consultAdvisor(
         ...(consultation.closingNote ? { closingNote: consultation.closingNote } : {}),
         ...(material.compactPayload ? { compactPayload: true } : {}),
       });
+  const payload = measureAdvisorPayload(systemPrompt, transcript.content, {
+    ...(material.evidencePacketText
+      ? {}
+      : { messageCount: Math.max(0, material.messages.length - transcript.omittedMessages) }),
+    omittedMessages: transcript.omittedMessages,
+  });
+  consultation.onPrepared?.(payload);
   const settlement = await adviseOn(
     { dependencies, ctx, resolved, signal, systemPrompt },
     transcript.content,
   );
-  return transcript.omittedMessages > 0
-    ? { ...settlement, omittedMessages: transcript.omittedMessages }
-    : settlement;
+  return mergePayloadMetrics(settlement, payload);
+}
+
+function mergePayloadMetrics(
+  settlement: AdvisorSettlement,
+  payload: AdvisorPayloadMetrics,
+): AdvisorSettlement {
+  return {
+    ...settlement,
+    payloadBytes: payload.payloadBytes,
+    estimatedInputTokens: payload.estimatedInputTokens,
+    ...(payload.messageCount !== undefined ? { messageCount: payload.messageCount } : {}),
+    ...(payload.omittedMessages ? { omittedMessages: payload.omittedMessages } : {}),
+  };
+}
+
+function measureAdvisorPayload(
+  systemPrompt: string,
+  content: AdvisorTranscriptContent,
+  options?: { readonly messageCount?: number; readonly omittedMessages?: number },
+): AdvisorPayloadMetrics {
+  const counter = createDefaultTokenEstimator();
+  let payloadBytes = Buffer.byteLength(systemPrompt, 'utf8');
+  let estimatedInputTokens = counter.estimateTextTokens(systemPrompt);
+  for (const part of content) {
+    if (part.type === 'text') {
+      payloadBytes += Buffer.byteLength(part.text, 'utf8');
+      estimatedInputTokens += counter.estimateTextTokens(part.text);
+    } else if (part.type === 'image') {
+      const padding = part.data.endsWith('==') ? 2 : part.data.endsWith('=') ? 1 : 0;
+      payloadBytes += Math.max(0, Math.floor((part.data.length * 3) / 4) - padding);
+      estimatedInputTokens += counter.estimateVisualTokens();
+    }
+  }
+  return {
+    payloadBytes,
+    estimatedInputTokens,
+    ...(options?.messageCount !== undefined && options.messageCount >= 0
+      ? { messageCount: options.messageCount }
+      : {}),
+    ...(options?.omittedMessages && options.omittedMessages > 0
+      ? { omittedMessages: options.omittedMessages }
+      : {}),
+  };
 }
 
 function promptFor(prompt: AdvisorSystemPrompt, sight: { readonly seesImages: boolean }): string {
@@ -958,6 +1057,11 @@ export function consultationDetails(
     cacheReadTokens: usage ? count(usage.cacheRead) : 0,
     outputTokens: usage ? count(usage.output) : 0,
     outcome: settlement.outcome,
+    ...(settlement.payloadBytes !== undefined ? { payloadBytes: settlement.payloadBytes } : {}),
+    ...(settlement.estimatedInputTokens !== undefined
+      ? { estimatedInputTokens: settlement.estimatedInputTokens }
+      : {}),
+    ...(settlement.messageCount !== undefined ? { messageCount: settlement.messageCount } : {}),
     ...(settlement.omittedMessages ? { omittedMessages: settlement.omittedMessages } : {}),
   };
 }

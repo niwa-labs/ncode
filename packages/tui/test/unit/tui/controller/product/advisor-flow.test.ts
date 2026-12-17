@@ -9,6 +9,7 @@ import {
   projectAdvisorRoster,
   TuiAdvisorFlow,
 } from '../../../../../src/tui/controller/product/advisor-flow.js';
+import { TuiToolProjection } from '../../../../../src/tui/controller/projection/turn-tool-projection.js';
 import { resolveTuiVisiblePresentation } from '../../../../../src/tui/controller/projection/visible-presentation.js';
 import { stripAnsi } from '../../../../../src/tui/rendering/text.js';
 import { TuiActivityLine } from '../../../../../src/tui/shell/activity-line.js';
@@ -626,5 +627,159 @@ describe('TUI /advisor catalog gating, invalid usage, transcript labels & activi
     const after = line.render(120).join('');
     expect(after).toContain('Consulting advisor · gpt-5');
     expect(after).toContain('max 5min · steering interrupts it');
+  });
+
+  it('projects live advisor model/size/steps before settlement and real tokens/cache/KB after settlement', () => {
+    const store = new TranscriptStore();
+    store.upsert({
+      id: 'user-1',
+      kind: 'user',
+      status: 'succeeded',
+      turnId: 'turn-1',
+      content: 'Fix the parser',
+      createdAtMs: 1_000,
+    });
+    store.upsert({
+      id: 'tool-read-1',
+      kind: 'tool',
+      status: 'succeeded',
+      turnId: 'turn-1',
+      title: 'read',
+      content: '{"path":"src/parser.ts"}',
+      createdAtMs: 2_000,
+    });
+    const projection = new TuiToolProjection(store, () => ({
+      modelId: 'MiniMax-M4',
+      usedTokens: 23_800,
+    }));
+
+    // 1. Immediately when advisor starts (before runtime sends prepared receipt):
+    projection.applyLive(
+      'turn-1',
+      [{ id: 'call-adv', name: 'advisor', status: 'running', input: {} }],
+      3_000,
+      () => undefined,
+    );
+    const initialCell = store.get('tool:turn-1:call-adv');
+    expect(initialCell?.toolSummary).toBe('MiniMax-M4 · ~23.8k tok · 2 steps');
+    expect(initialCell?.detail).toBe('');
+
+    // 2. Runtime streams exact prepared payload metrics before the advisor HTTP call responds:
+    projection.applyLive(
+      'turn-1',
+      [
+        {
+          id: 'call-adv',
+          name: 'advisor',
+          status: 'running',
+          output: {
+            content: [],
+            details: {
+              status: 'started',
+              providerId: 'minimax',
+              modelId: 'MiniMax-M4',
+              payloadBytes: 114_688,
+              estimatedInputTokens: 28_400,
+              messageCount: 14,
+            },
+          },
+          advisor: {
+            providerId: 'minimax',
+            modelId: 'MiniMax-M4',
+            payloadBytes: 114_688,
+            estimatedInputTokens: 28_400,
+            messageCount: 14,
+          },
+        },
+      ],
+      3_100,
+      () => undefined,
+    );
+    const preparedCell = store.get('tool:turn-1:call-adv');
+    expect(preparedCell?.toolSummary).toBe('MiniMax-M4 · ~28.4k tok · 112 KB · 14 msgs');
+    expect(preparedCell?.detail).toBe('');
+
+    // Activity line mirrors the exact live summary while waiting for the advisor.
+    const presentation = resolveTuiVisiblePresentation({
+      snapshot: {
+        session: { sessionId: 's-1', agentName: 'mavis', workspaceDir: '/tmp/ws', status: 'running' },
+        sessions: [],
+        activeTurnId: 'turn-1',
+        status: 'running',
+      } as never,
+      connection: { phase: 'connected', generation: 1 },
+      surface: 'conversation',
+      currentLiveRunId: 'turn-1',
+      transcript: store,
+      runtimeQueuedCount: 0,
+      queueEnabled: true,
+      activePermission: false,
+      activeQuestionnaire: false,
+      compacting: false,
+      attachmentCount: 0,
+      version: '0.5.9',
+      workspace: '/tmp/ws',
+      selectedAdvisor: { enabled: true, providerId: 'minimax', modelId: 'MiniMax-M4' },
+    });
+    expect(presentation.activity.label).toBe(
+      'Consulting advisor · MiniMax-M4 · ~28.4k tok · 112 KB · 14 msgs',
+    );
+
+    // 3. Settled response updates the row with real input tokens, cache %, output tokens, and KB:
+    projection.applyLive(
+      'turn-1',
+      [
+        {
+          id: 'call-adv',
+          name: 'advisor',
+          status: 'completed',
+          output: 'Check the empty-input branch in parseToken().',
+          advisor: {
+            outcome: 'advice',
+            providerId: 'minimax',
+            modelId: 'MiniMax-M4',
+            inputTokens: 28_400,
+            cacheReadTokens: 22_152,
+            outputTokens: 615,
+            payloadBytes: 114_688,
+            estimatedInputTokens: 28_400,
+            messageCount: 14,
+          },
+        },
+      ],
+      6_000,
+      () => undefined,
+    );
+    const settledCell = store.get('tool:turn-1:call-adv');
+    expect(settledCell?.toolSummary).toBe('MiniMax-M4 · 28.4k in (78% cache) · 615 out · 112 KB');
+    expect(settledCell?.detail).toBe('Check the empty-input branch in parseToken().');
+
+    // 4. Overflow / provider error with 0 input tokens still shows estimated tokens + KB size:
+    projection.applyLive(
+      'turn-1',
+      [
+        {
+          id: 'call-adv-fail',
+          name: 'advisor',
+          status: 'failed',
+          error: 'Context overflow',
+          advisor: {
+            outcome: 'context_overflow',
+            providerId: 'minimax',
+            modelId: 'MiniMax-M4',
+            inputTokens: 0,
+            cacheReadTokens: 0,
+            outputTokens: 0,
+            payloadBytes: 860_160,
+            estimatedInputTokens: 215_000,
+          },
+        },
+      ],
+      7_000,
+      () => undefined,
+    );
+    expect(store.get('tool:turn-1:call-adv-fail')?.toolSummary).toBe(
+      'MiniMax-M4 · ~215k tok · 840 KB',
+    );
   });
 });

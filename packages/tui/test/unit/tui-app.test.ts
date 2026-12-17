@@ -5309,7 +5309,7 @@ describe("createTuiApp", () => {
       expect.any(AbortSignal),
     );
     expect(app.tui.render(100).join("\n")).toContain(
-      "/workspace │ PLAN │ Auto",
+      "⌂ /workspace │ ◈ PLAN │ ◉ Auto",
     );
 
     await app.submit("/plan off");
@@ -5380,7 +5380,7 @@ describe("createTuiApp", () => {
 
     expect(runtime.getSession).toHaveBeenCalledWith("session-1");
     expect(app.tui.render(100).join("\n")).toContain(
-      "/workspace │ PLAN │ Auto",
+      "⌂ /workspace │ ◈ PLAN │ ◉ Auto",
     );
     expect(app.tui.render(100).join("\n")).not.toContain("PLAN next");
     await app.stop();
@@ -5407,7 +5407,7 @@ describe("createTuiApp", () => {
       expect.objectContaining({ content: "OK", clientIntent: "plan-entry" }),
       expect.any(AbortSignal),
     );
-    expect(app.tui.render(100).join("\n")).not.toContain("/workspace │ PLAN");
+    expect(app.tui.render(100).join("\n")).not.toContain("⌂ /workspace │ ◈ PLAN");
     expect(app.tui.render(100).join("\n")).not.toContain("DEFAULT next");
     await app.stop();
   });
@@ -5620,7 +5620,7 @@ describe("createTuiApp", () => {
     const planTurn = app.submit("Draft a plan");
     await vi.waitFor(() =>
       expect(app.tui.render(100).join("\n")).toContain(
-        "/workspace │ PLAN │ Auto",
+        "⌂ /workspace │ ◈ PLAN │ ◉ Auto",
       ),
     );
     await app.submit("/plan off");
@@ -5695,7 +5695,7 @@ describe("createTuiApp", () => {
 
     expect(app.interaction.isActive()).toBe(true);
     expect(app.tui.render(100).join("\n")).toContain(
-      "/workspace │ PLAN │ Auto",
+      "⌂ /workspace │ ◈ PLAN │ ◉ Auto",
     );
     expect(app.tui.render(100).join("\n")).not.toContain("DEFAULT next");
 
@@ -5703,7 +5703,7 @@ describe("createTuiApp", () => {
 
     expect(app.interaction.isActive()).toBe(true);
     expect(app.tui.render(100).join("\n")).toContain(
-      "/workspace │ PLAN │ Auto",
+      "⌂ /workspace │ ◈ PLAN │ ◉ Auto",
     );
     expect(app.tui.render(100).join("\n")).not.toContain("DEFAULT next");
     expect(runtime.sendMessage).toHaveBeenCalledTimes(1);
@@ -5723,7 +5723,7 @@ describe("createTuiApp", () => {
     );
     await vi.waitFor(() => expect(app.interaction.isActive()).toBe(false));
     expect(app.tui.render(100).join("\n")).toContain(
-      "/workspace │ PLAN │ Auto",
+      "⌂ /workspace │ ◈ PLAN │ ◉ Auto",
     );
     await app.stop();
   });

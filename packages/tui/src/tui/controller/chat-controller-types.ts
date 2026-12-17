@@ -2,6 +2,7 @@ import type { TuiRunCoordinator, TuiRunRequest } from '../../application/run-coo
 import type { ExecResultV1 } from '../../application/exec-result.js';
 import type {
   TuiAccountStatus,
+  TuiAdvisor,
   TuiClientIntent,
   TuiSession,
   TuiSessionUsageSummary,
@@ -75,6 +76,8 @@ export interface CreateTuiChatControllerOptions {
   onAutomationResultPublished?: (result: ExecResultV1) => void;
   /** True only when Thinker / structured-context mode is explicitly enabled. */
   thinkerEnabled?: boolean;
+  /** Reads the active session's selected advisor so running advisor rows display model info immediately. */
+  readSelectedAdvisor?: () => TuiAdvisor | undefined;
 }
 
 export interface TuiSubmitOptions {

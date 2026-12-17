@@ -165,6 +165,36 @@ describe("Minimax Code stream event projection", () => {
     expect(
       normalizeTuiMessage({ role: 'assistant', tool_calls: [toolCall('advisor')] }).toolCalls?.[0],
     ).not.toHaveProperty('advisor');
+
+    const startedMessage = normalizeTuiMessage({
+      msg_id: 'message-advisor-started',
+      role: 'assistant',
+      tool_calls: [
+        {
+          tool_name: 'advisor',
+          tool_call_id: 'call-advisor-live',
+          tool_call_status: 1,
+          tool_call_result_data: JSON.stringify({
+            content: [],
+            details: {
+              status: 'started',
+              providerId: 'minimax',
+              modelId: 'MiniMax-M4',
+              payloadBytes: 98_304,
+              estimatedInputTokens: 24_000,
+              messageCount: 11,
+            },
+          }),
+        },
+      ],
+    });
+    expect(startedMessage.toolCalls?.[0]?.advisor).toEqual({
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      payloadBytes: 98_304,
+      estimatedInputTokens: 24_000,
+      messageCount: 11,
+    });
   });
 
   it('restores the PTC parent of a history Tool Call view from the message rawJson', () => {
