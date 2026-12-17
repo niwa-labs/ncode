@@ -552,4 +552,158 @@ describe('native Pi named prompt section integration', () => {
     } });
     expect(provider.requests[0]).toContain('Remember the project');
   });
+
+  it('partitions mixed batches into parallel read groups around sequential barriers with a rolling pool cap', async () => {
+    const timeline: string[] = [];
+    let inFlightReads = 0;
+    let maxInFlightReads = 0;
+    let editStartedWhileReadsActive = false;
+
+    const readTool: RuntimeTool = {
+      def: {
+        name: 'read_probe',
+        description: 'parallel read probe',
+        executionMode: 'parallel',
+        schema: Type.Object({ id: Type.String() }),
+      },
+      impl: {
+        execute: async (_ctx, args) => {
+          const { id } = args as { id: string };
+          inFlightReads += 1;
+          maxInFlightReads = Math.max(maxInFlightReads, inFlightReads);
+          timeline.push(`start:${id}`);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          timeline.push(`end:${id}`);
+          inFlightReads -= 1;
+          return { tool_name: 'read_probe', text: `read:${id}`, content: [{ type: 'text', text: `read:${id}` }] };
+        },
+      },
+    };
+
+    const editTool: RuntimeTool = {
+      def: {
+        name: 'edit_probe',
+        description: 'sequential edit barrier',
+        executionMode: 'sequential',
+        schema: Type.Object({ id: Type.String() }),
+      },
+      impl: {
+        execute: async (_ctx, args) => {
+          const { id } = args as { id: string };
+          if (inFlightReads > 0) editStartedWhileReadsActive = true;
+          timeline.push(`start:${id}`);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          timeline.push(`end:${id}`);
+          return { tool_name: 'edit_probe', text: `edit:${id}`, content: [{ type: 'text', text: `edit:${id}` }] };
+        },
+      },
+    };
+
+    // 12 leading reads (exceeds pool cap 10) -> sequential edit barrier -> 2 trailing reads.
+    const leadingReads = Array.from({ length: 12 }, (_, idx) => ({
+      type: 'toolCall' as const,
+      id: `r${idx + 1}`,
+      name: 'read_probe',
+      arguments: { id: `r${idx + 1}` },
+    }));
+    const provider = scriptedProvider([
+      assistant(
+        [
+          ...leadingReads,
+          { type: 'toolCall', id: 'e1', name: 'edit_probe', arguments: { id: 'e1' } },
+          { type: 'toolCall', id: 't1', name: 'read_probe', arguments: { id: 't1' } },
+          { type: 'toolCall', id: 't2', name: 'read_probe', arguments: { id: 't2' } },
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'all done' }]),
+    ]);
+
+    const { input } = turnInput({
+      streamFn: provider.streamFn,
+      toolConfig: {
+        tools: [readTool, editTool],
+        disableBuiltinToolFallback: true,
+        context: { sessionId: 'session-w04', turnId: 'turn-w04' },
+      },
+    });
+    await new PiTurnRunner().runTurn(input);
+    expect(provider.requests).toHaveLength(2);
+    // Leading reads overlapped up to the rolling pool cap of 10.
+    expect(maxInFlightReads).toBeGreaterThan(1);
+    expect(maxInFlightReads).toBeLessThanOrEqual(10);
+    // Edit never overlapped any active read, ran after all 12 leading reads, and finished before trailing reads.
+    expect(editStartedWhileReadsActive).toBe(false);
+    const editStartIdx = timeline.indexOf('start:e1');
+    const editEndIdx = timeline.indexOf('end:e1');
+    expect(editStartIdx).toBeGreaterThan(0);
+    for (let idx = 1; idx <= 12; idx += 1) {
+      expect(timeline.indexOf(`end:r${idx}`)).toBeLessThan(editStartIdx);
+    }
+    expect(timeline.indexOf('start:t1')).toBeGreaterThan(editEndIdx);
+    expect(timeline.indexOf('start:t2')).toBeGreaterThan(editEndIdx);
+    // Trailing reads also overlapped each other.
+    expect(timeline.indexOf('start:t2')).toBeLessThan(timeline.indexOf('end:t1'));
+  });
+
+  it('yields to steering between groups of a mixed parallel/sequential batch', async () => {
+    const executed: string[] = [];
+    let generation = 0;
+    const readTool: RuntimeTool = {
+      def: {
+        name: 'read_probe',
+        description: 'parallel read probe',
+        executionMode: 'parallel',
+        schema: Type.Object({ id: Type.String() }),
+      },
+      impl: {
+        execute: async (_ctx, args) => {
+          const { id } = args as { id: string };
+          executed.push(id);
+          generation = 1;
+          return { tool_name: 'read_probe', text: `read:${id}`, content: [{ type: 'text', text: `read:${id}` }] };
+        },
+      },
+    };
+    const editTool: RuntimeTool = {
+      def: {
+        name: 'edit_probe',
+        description: 'sequential edit barrier',
+        executionMode: 'sequential',
+        schema: Type.Object({ id: Type.String() }),
+      },
+      impl: {
+        execute: async (_ctx, args) => {
+          const { id } = args as { id: string };
+          executed.push(id);
+          return { tool_name: 'edit_probe', text: `edit:${id}`, content: [{ type: 'text', text: `edit:${id}` }] };
+        },
+      },
+    };
+
+    const provider = scriptedProvider([
+      assistant(
+        [
+          { type: 'toolCall', id: 'r1', name: 'read_probe', arguments: { id: 'r1' } },
+          { type: 'toolCall', id: 'r2', name: 'read_probe', arguments: { id: 'r2' } },
+          { type: 'toolCall', id: 'e1', name: 'edit_probe', arguments: { id: 'e1' } },
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'reconsidered' }]),
+    ]);
+    const { input } = turnInput({
+      streamFn: provider.streamFn,
+      toolConfig: {
+        tools: [readTool, editTool],
+        disableBuiltinToolFallback: true,
+        context: { sessionId: 'session-w04', turnId: 'turn-w04' },
+      },
+      ownerInputGeneration: () => generation,
+    });
+    await new PiTurnRunner().runTurn(input);
+    expect(provider.requests).toHaveLength(2);
+    expect(executed).toEqual(['r1', 'r2']);
+    expect(provider.requests[1]).toContain('not started because new user input was accepted');
+  });
 });

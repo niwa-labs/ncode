@@ -566,8 +566,49 @@ export async function failToolCallsFromTruncatedMessage(
 	return { messages, terminate: false };
 }
 
+const DEFAULT_MAX_PARALLEL_TOOL_CALLS = 10;
+
+type ToolCallExecutionGroup =
+	| { mode: "sequential"; calls: AgentToolCall[] }
+	| { mode: "parallel"; calls: AgentToolCall[] };
+
+function isSequentialToolCall(
+	toolCall: AgentToolCall,
+	batchContext: AgentContext,
+	config: AgentLoopConfig,
+): boolean {
+	if (config.toolExecution === "sequential") return true;
+	return batchContext.tools?.find((t) => t.name === toolCall.name)?.executionMode === "sequential";
+}
+
+function partitionToolCallGroups(
+	toolCalls: readonly AgentToolCall[],
+	batchContext: AgentContext,
+	config: AgentLoopConfig,
+): ToolCallExecutionGroup[] {
+	const groups: ToolCallExecutionGroup[] = [];
+	for (const toolCall of toolCalls) {
+		if (isSequentialToolCall(toolCall, batchContext, config)) {
+			groups.push({ mode: "sequential", calls: [toolCall] });
+			continue;
+		}
+		const previous = groups.at(-1);
+		if (previous?.mode === "parallel") {
+			previous.calls.push(toolCall);
+		} else {
+			groups.push({ mode: "parallel", calls: [toolCall] });
+		}
+	}
+	return groups;
+}
+
 /**
  * Execute tool calls from an assistant message.
+ *
+ * Contiguous parallel-safe tool calls run concurrently up to a bounded rolling
+ * pool, while `sequential` tools act as exclusive barriers so mixed batches
+ * like `[read, read, edit, read, read]` overlap reads around mutations instead
+ * of demoting the entire batch to sequential execution.
  */
 async function executeToolCalls(
 	currentContext: AgentContext,
@@ -578,13 +619,93 @@ async function executeToolCalls(
 ): Promise<ExecutedToolCallBatch> {
 	const toolCalls = assistantMessage.content.filter((c) => c.type === "toolCall");
 	const batchContext = withResolvedMissingTools(currentContext, toolCalls, config);
-	const hasSequentialToolCall = toolCalls.some(
-		(tc) => batchContext.tools?.find((t) => t.name === tc.name)?.executionMode === "sequential",
-	);
-	if (config.toolExecution === "sequential" || hasSequentialToolCall) {
+	if (config.toolExecution === "sequential") {
 		return executeToolCallsSequential(batchContext, assistantMessage, toolCalls, config, signal, emit);
 	}
-	return executeToolCallsParallel(batchContext, assistantMessage, toolCalls, config, signal, emit);
+	const groups = partitionToolCallGroups(toolCalls, batchContext, config);
+	if (groups.length === 1 && groups[0]!.mode === "parallel") {
+		return executeToolCallsParallel(batchContext, assistantMessage, toolCalls, config, signal, emit);
+	}
+	if (groups.every((group) => group.mode === "sequential")) {
+		return executeToolCallsSequential(batchContext, assistantMessage, toolCalls, config, signal, emit);
+	}
+
+	const messages: ToolResultMessage[] = [];
+	const ownerInputGenerationAtBatchStart = await config.ownerInputGeneration?.();
+	let nextCallOffset = 0;
+
+	for (const [groupIndex, group] of groups.entries()) {
+		if (
+			groupIndex > 0 &&
+			ownerInputGenerationAtBatchStart !== undefined &&
+			(await config.ownerInputGeneration?.()) !== ownerInputGenerationAtBatchStart &&
+			!signal?.aborted
+		) {
+			const skippedMessages = await emitSkippedToolCallsForReason(
+				toolCalls.slice(nextCallOffset),
+				(skipped) =>
+					`Tool call "${skipped.name}" was not started because new user input was accepted while this batch was running; reconsider this call against the new instruction and issue it again if it is still needed.`,
+				emit,
+			);
+			messages.push(...skippedMessages);
+			return { messages, terminate: false };
+		}
+
+		const groupOutcome =
+			group.mode === "parallel"
+				? await executeToolCallsParallel(batchContext, assistantMessage, group.calls, config, signal, emit)
+				: await executeToolCallsSequential(
+						batchContext,
+						assistantMessage,
+						group.calls,
+						config,
+						signal,
+						emit,
+						ownerInputGenerationAtBatchStart,
+					);
+		messages.push(...groupOutcome.messages);
+		nextCallOffset += group.calls.length;
+
+		if (groupOutcome.terminate) {
+			if (nextCallOffset < toolCalls.length) {
+				const skippedMessages = await emitSkippedToolCallsForReason(
+					toolCalls.slice(nextCallOffset),
+					() => "Tool execution skipped because the agent was stopped by a hook",
+					emit,
+				);
+				messages.push(...skippedMessages);
+			}
+			return { messages, terminate: true };
+		}
+	}
+
+	return { messages, terminate: false };
+}
+
+async function emitSkippedToolCallsForReason(
+	toolCalls: readonly AgentToolCall[],
+	reasonFor: (toolCall: AgentToolCall) => string,
+	emit: AgentEventSink,
+): Promise<ToolResultMessage[]> {
+	const messages: ToolResultMessage[] = [];
+	for (const skippedToolCall of toolCalls) {
+		await emit({
+			type: "tool_execution_start",
+			toolCallId: skippedToolCall.id,
+			toolName: skippedToolCall.name,
+			args: skippedToolCall.arguments,
+		});
+		const skipped: FinalizedToolCallOutcome = {
+			toolCall: skippedToolCall,
+			result: createErrorToolResult(reasonFor(skippedToolCall)),
+			isError: true,
+		};
+		await emitToolExecutionEnd(skipped, emit);
+		const skippedMessage = createToolResultMessage(skipped);
+		await emitToolResultMessage(skippedMessage, emit);
+		messages.push(skippedMessage);
+	}
+	return messages;
 }
 
 /**
@@ -620,6 +741,7 @@ async function executeToolCallsSequential(
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
+	inheritedOwnerInputGeneration?: number,
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	const messages: ToolResultMessage[] = [];
@@ -628,7 +750,10 @@ async function executeToolCallsSequential(
 	// here already reflects inputs accepted and drained BEFORE this batch; a
 	// CHANGE at an inter-call boundary means an owner input arrived while the
 	// earlier calls of THIS batch were running.
-	const ownerInputGenerationAtBatchStart = await config.ownerInputGeneration?.();
+	const ownerInputGenerationAtBatchStart =
+		inheritedOwnerInputGeneration !== undefined
+			? inheritedOwnerInputGeneration
+			: await config.ownerInputGeneration?.();
 
 	for (const [toolIndex, toolCall] of toolCalls.entries()) {
 		if (
@@ -781,41 +906,56 @@ async function executeToolCallsParallel(
 		finalizedCalls.push({ kind: "prepared-entry", preparation });
 	}
 
-	const orderedFinalizedCalls = await Promise.all(
-		finalizedCalls.map((entry) =>
-			isPreparedToolCallEntry(entry)
-				? (async () => {
-						if (signal?.aborted) {
-							const finalized: FinalizedToolCallOutcome = {
-								toolCall: entry.preparation.toolCall,
-								result: createErrorToolResult("Operation aborted"),
-								isError: true,
-							};
-							await emitToolExecutionEnd(finalized, emit);
-							return finalized;
-						}
-						const executed = await executePreparedToolCall(
-							currentContext,
-							assistantMessage,
-							entry.preparation,
-							signal,
-							emitToolExecutionUpdate(entry.preparation.toolCall, emit),
-							admittedExecutionStart(config, currentContext, assistantMessage, entry.preparation),
-						);
-						const finalized = await finalizeExecutedToolCall(
-							currentContext,
-							assistantMessage,
-							entry.preparation,
-							executed,
-							config,
-							signal,
-						);
-						await emitToolExecutionEnd(finalized, emit);
-						return finalized;
-					})()
-				: Promise.resolve(entry),
-		),
-	);
+	const orderedFinalizedCalls = new Array<FinalizedToolCallOutcome>(finalizedCalls.length);
+	const preparedIndices: number[] = [];
+	for (const [index, entry] of finalizedCalls.entries()) {
+		if (isPreparedToolCallEntry(entry)) {
+			preparedIndices.push(index);
+		} else {
+			orderedFinalizedCalls[index] = entry;
+		}
+	}
+
+	let nextPreparedCursor = 0;
+	const workerCount = Math.min(DEFAULT_MAX_PARALLEL_TOOL_CALLS, preparedIndices.length);
+	const runPreparedWorker = async (): Promise<void> => {
+		for (;;) {
+			const cursor = nextPreparedCursor;
+			if (cursor >= preparedIndices.length) return;
+			nextPreparedCursor += 1;
+			const slotIndex = preparedIndices[cursor]!;
+			const entry = finalizedCalls[slotIndex] as { kind: "prepared-entry"; preparation: PreparedToolCall };
+			if (signal?.aborted) {
+				const finalized: FinalizedToolCallOutcome = {
+					toolCall: entry.preparation.toolCall,
+					result: createErrorToolResult("Operation aborted"),
+					isError: true,
+				};
+				await emitToolExecutionEnd(finalized, emit);
+				orderedFinalizedCalls[slotIndex] = finalized;
+				continue;
+			}
+			const executed = await executePreparedToolCall(
+				currentContext,
+				assistantMessage,
+				entry.preparation,
+				signal,
+				emitToolExecutionUpdate(entry.preparation.toolCall, emit),
+				admittedExecutionStart(config, currentContext, assistantMessage, entry.preparation),
+			);
+			const finalized = await finalizeExecutedToolCall(
+				currentContext,
+				assistantMessage,
+				entry.preparation,
+				executed,
+				config,
+				signal,
+			);
+			await emitToolExecutionEnd(finalized, emit);
+			orderedFinalizedCalls[slotIndex] = finalized;
+		}
+	};
+	await Promise.all(Array.from({ length: workerCount }, () => runPreparedWorker()));
 	const messages: ToolResultMessage[] = [];
 	for (const finalized of orderedFinalizedCalls) {
 		const toolResultMessage = createToolResultMessage(finalized);

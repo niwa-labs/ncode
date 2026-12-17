@@ -176,6 +176,7 @@ export function createToolSearchTool(
 
   return defineRuntimeTool({
     name: 'tool_search',
+    executionMode: 'parallel',
     description: renderToolSearchDescription(
       'Discover additional integration tools provided by configured MCP servers that are NOT listed in your tools.',
       { ...(opts.ptc ? { ptc: true } : {}), namespaces: index.namespaces },

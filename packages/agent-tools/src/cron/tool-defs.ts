@@ -193,6 +193,7 @@ export function cronToolDefinitions(idField: 'cron_id' | 'task_id'): readonly To
     },
     {
       name: 'cron_read',
+      executionMode: 'parallel',
       ...namespaced,
       loading: 'on_demand',
       description: 'List scheduled tasks, inspect a task, or read its run history.',

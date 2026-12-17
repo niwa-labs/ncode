@@ -3,6 +3,7 @@ import type { ToolDefinition } from '@mavis/agent-core/tools';
 
 export const WebSearchToolDef = {
   name: 'web_search',
+  executionMode: 'parallel',
   description: [
     'Search the web for external facts and current information such as news, prices, places, and recent posts.',
     'Use before answering or asking for clarification when external facts are unfamiliar or unsupported, including recent, changeable, niche, or user-provided claims. Skip verification when facts are clearly stable or already supported by the conversation, local files, or stable general knowledge.',

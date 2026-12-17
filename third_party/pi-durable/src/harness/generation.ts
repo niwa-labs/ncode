@@ -119,10 +119,12 @@ export type GenerationCheckpoint =
 			phase: "tools";
 			/** The tool-calling answer. */
 			assistant: EntryId;
-			/** Tool tasks created so far, in call order; grows by one per started call of a sequential round. */
+			/** Tool tasks created so far, in call order; grows as each wave of the round starts. */
 			tools: TaskId<ToolTaskResult>[];
-			/** Calls of a sequential round not started yet, in call order. */
+			/** Calls of the round not started yet, in call order. */
 			pending: string[];
+			/** Wave sizes for `pending`; absent in checkpoints from earlier versions (defaults to 1 per wave). */
+			pendingWaveSizes?: number[];
 	  }
 	| {
 			/**
@@ -367,22 +369,31 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 		},
 		tools: async (task, runtime, context) => {
 			if (cutOffTooOften(task, runtime)) return endCutOff(runtime, task, context);
-			const { assistant, tools, pending } = task.state.checkpoint;
-			const [next, ...rest] = pending;
-			if (next === undefined) return finishToolRound(runtime, assistant, tools, context);
-			// Sequential round: start the next call and wait for it.
+			const { assistant, tools, pending, pendingWaveSizes } = task.state.checkpoint;
+			if (pending.length === 0) return finishToolRound(runtime, assistant, tools, context);
+			const rawWaveSize = pendingWaveSizes?.[0] ?? 1;
+			const waveSize = Math.max(1, Math.min(rawWaveSize, pending.length));
+			const waveCallIds = pending.slice(0, waveSize);
+			const rest = pending.slice(waveSize);
+			const restWaveSizes = pendingWaveSizes ? pendingWaveSizes.slice(1) : undefined;
+			// Start the next barrier/parallel wave of calls and wait for them.
 			await runtime.commit(async (tx): Promise<Next> => {
 				const live = await tx.doc(LiveDoc, runtime.conversationId);
-				const slot = live.tools?.find((slot) => slot.callId === next && slot.taskId === undefined);
-				const taskId = await createToolTask(tx, runtime, assistant, next, slot?.unoffered);
-				if (slot !== undefined) slot.taskId = taskId;
+				const waveTasks: TaskId<ToolTaskResult>[] = [];
+				for (const callId of waveCallIds) {
+					const slot = live.tools?.find((slot) => slot.callId === callId && slot.taskId === undefined);
+					const taskId = await createToolTask(tx, runtime, assistant, callId, slot?.unoffered);
+					if (slot !== undefined) slot.taskId = taskId;
+					waveTasks.push(taskId);
+				}
 				const checkpoint: GenerationCheckpoint = {
 					phase: "tools",
 					assistant,
-					tools: [...tools, taskId],
+					tools: [...tools, ...waveTasks],
 					pending: rest,
+					...(restWaveSizes && restWaveSizes.length > 0 ? { pendingWaveSizes: restWaveSizes } : {}),
 				};
-				return { status: "waiting", checkpoint, on: [taskId], policy: "allSettled" };
+				return { status: "waiting", checkpoint, on: waveTasks, policy: "allSettled" };
 			}, context);
 		},
 		/**
@@ -1162,11 +1173,41 @@ function takesContinuation(continuation: UserInput | undefined, boundary: Bounda
 	);
 }
 
+const DEFAULT_MAX_PARALLEL_TOOL_WAVE = 10;
+
+function partitionDurableToolWaveSizes(
+	calls: readonly ToolCall[],
+	sequentialAll: boolean,
+	isSequentialCall: (call: ToolCall) => boolean,
+): number[] {
+	if (calls.length === 0) return [];
+	if (sequentialAll) return calls.map(() => 1);
+	const waveSizes: number[] = [];
+	let currentParallelCount = 0;
+	for (const call of calls) {
+		if (isSequentialCall(call)) {
+			if (currentParallelCount > 0) {
+				waveSizes.push(currentParallelCount);
+				currentParallelCount = 0;
+			}
+			waveSizes.push(1);
+			continue;
+		}
+		currentParallelCount += 1;
+		if (currentParallelCount >= DEFAULT_MAX_PARALLEL_TOOL_WAVE) {
+			waveSizes.push(currentParallelCount);
+			currentParallelCount = 0;
+		}
+	}
+	if (currentParallelCount > 0) waveSizes.push(currentParallelCount);
+	return waveSizes;
+}
+
 /**
  * Append the tool-calling answer and start its tool round in one commit (spec §8.3). Every call gets a tool task owned by
- * the generation, in call order, only the first one now when the round is sequential; a call to a tool the request did
- * not offer is flagged, and its task settles `tool_unavailable`. The generation then waits for them in its `tools`
- * phase, keeping the run.
+ * the generation, in call order. Contiguous parallel-safe calls launch in bounded waves separated by exclusive sequential
+ * barriers; a call to a tool the request did not offer is flagged, and its task settles `tool_unavailable`. The
+ * generation then waits for them in its `tools` phase, keeping the run.
  */
 async function startToolRound(
 	runtime: Runtime,
@@ -1184,18 +1225,22 @@ async function startToolRound(
 	const tools = (await runtime.agent(context)).tools;
 	const isOffered = (name: string) => offered.has(name) || allowedUnoffered.has(name);
 	const findTool = (name: string) => tools.find((tool) => tool.name === name) ?? allowedUnoffered.get(name);
-	const sequential =
-		runtime.settings.toolExecution === "sequential" ||
-		calls.some((call) => isOffered(call.name) && findTool(call.name)?.executionMode === "sequential");
+	const waveSizes = partitionDurableToolWaveSizes(
+		calls,
+		runtime.settings.toolExecution === "sequential",
+		(call) => isOffered(call.name) && findTool(call.name)?.executionMode === "sequential",
+	);
+	const firstWaveSize = waveSizes[0] ?? 0;
+	const pendingWaveSizes = waveSizes.slice(1);
 	await runtime.commit(async (tx): Promise<Next> => {
 		const live = await tx.doc(LiveDoc, conversationId);
 		const entry = await appendAssistant(tx, conversationId, message);
 		const slots: ToolSlot[] = [];
 		const tools: TaskId<ToolTaskResult>[] = [];
 		const pending: string[] = [];
-		for (const call of calls) {
+		for (const [index, call] of calls.entries()) {
 			const unoffered = isOffered(call.name) ? {} : ({ unoffered: true } as const);
-			if (sequential && tools.length > 0) {
+			if (index >= firstWaveSize) {
 				pending.push(call.id);
 				slots.push({ callId: call.id, name: call.name, status: "pending", ...unoffered });
 				continue;
@@ -1212,7 +1257,13 @@ async function startToolRound(
 			// A run its boundary started without placing anything, as a continue after an answer, begins here.
 			live.run.first ??= entry.id;
 		}
-		const checkpoint = { phase: "tools", assistant: entry.id, tools, pending } as const;
+		const checkpoint: GenerationCheckpoint = {
+			phase: "tools",
+			assistant: entry.id,
+			tools,
+			pending,
+			...(pendingWaveSizes.length > 0 ? { pendingWaveSizes } : {}),
+		};
 		return { status: "waiting", checkpoint, on: tools, policy: "allSettled" };
 	}, context);
 }

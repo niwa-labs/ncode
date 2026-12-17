@@ -115,6 +115,7 @@ export function createBoundedToolSearchTool(
 
   return defineRuntimeTool({
     name: 'tool_search',
+    executionMode: 'parallel',
     description: renderToolSearchDescription(
       'Discover on-demand tools, including scheduled-task management and configured integrations, that are absent from your default tool list.',
       {

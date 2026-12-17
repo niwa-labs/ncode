@@ -343,6 +343,57 @@ describe("tool round", () => {
 		expect(events).toEqual(["a", "b"]);
 		await result.harness.close(context);
 	});
+
+	it("overlaps contiguous parallel calls around sequential barriers in mixed rounds", async () => {
+		const setup = chatSetup();
+		const events: string[] = [];
+		let activeReads = 0;
+		let maxActiveReads = 0;
+		let writeOverlappedRead = false;
+		const readExec =
+			(name: string): Execute =>
+			async () => {
+				activeReads += 1;
+				maxActiveReads = Math.max(maxActiveReads, activeReads);
+				events.push(`start:${name}`);
+				await new Promise((resolve) => setTimeout(resolve, 25));
+				events.push(`end:${name}`);
+				activeReads -= 1;
+				return { output: [] };
+			};
+		addTool(setup.registry, tool("r1", readExec("r1"), { executionMode: "parallel" }));
+		addTool(setup.registry, tool("r2", readExec("r2"), { executionMode: "parallel" }));
+		addTool(
+			setup.registry,
+			tool(
+				"w1",
+				async () => {
+					if (activeReads > 0) writeOverlappedRead = true;
+					events.push("start:w1");
+					await new Promise((resolve) => setTimeout(resolve, 10));
+					events.push("end:w1");
+					return { output: [] };
+				},
+				{ executionMode: "sequential" },
+			),
+		);
+		addTool(setup.registry, tool("r3", readExec("r3"), { executionMode: "parallel" }));
+		addTool(setup.registry, tool("r4", readExec("r4"), { executionMode: "parallel" }));
+		const result = await run(setup, [
+			calls(["r1", {}, "c1"], ["r2", {}, "c2"], ["w1", {}, "c3"], ["r3", {}, "c4"], ["r4", {}, "c5"]),
+			DONE,
+		]);
+		expect(result.status).toBe("done");
+		expect(maxActiveReads).toBe(2);
+		expect(writeOverlappedRead).toBe(false);
+		const w1Start = events.indexOf("start:w1");
+		const w1End = events.indexOf("end:w1");
+		expect(events.indexOf("end:r1")).toBeLessThan(w1Start);
+		expect(events.indexOf("end:r2")).toBeLessThan(w1Start);
+		expect(events.indexOf("start:r3")).toBeGreaterThan(w1End);
+		expect(events.indexOf("start:r4")).toBeGreaterThan(w1End);
+		await result.harness.close(context);
+	});
 });
 
 describe("tool results", () => {
