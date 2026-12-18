@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "forkState": "pi_canonical_with_recorded_local_changes",
-  "baselineAdaptedTreeDigest": "b9664a663d6156d7c4be7bfd277ac35ba3884f3c00079875de891554ab8c9252",
+  "baselineAdaptedTreeDigest": "fb9a27954caa1d1362192b975e0d0dde75c571c118624e1f7b0d4254ea003472",
   "typescriptContract": {
     "config": "packages/tui/tsconfig.json",
     "target": "ES2022",
@@ -48,14 +48,15 @@
     },
     {
       "path": "components/markdown.ts",
-      "currentSha256": "f6e92d17592d31656bb3327a4784c0ec8420657d92029c47fc72a1a64ca1d475",
+      "currentSha256": "4838659a0bb2093bd4a9d234e63191ea445ac93a2ff6c2d37d8430bfd68e59d6",
       "changeIds": [
         "L007",
         "L029",
-        "L045"
+        "L045",
+        "L060"
       ],
-      "reason": "Keep plain code-block chrome (L007), isolated link-label styling (L029) and getStableLineCount committed-block prefix (L045) on the target Markdown component.",
-      "behaviorImpact": "MCode keeps compact code blocks, link colors independent of enclosing heading/paragraph colors, and a stable committed prefix for regular-mode streaming history. The target block cache supersedes L026 and target #12045 supersedes L050."
+      "reason": "Keep plain code-block chrome (L007), isolated label styling (L029), getStableLineCount committed-block prefix (L045) and isolated product dependency aliases (L060) on the target Markdown component.",
+      "behaviorImpact": "MCode keeps compact code blocks, link colors independent of enclosing heading/paragraph colors, and a stable committed prefix for regular-mode streaming history; Markdown runs on the target marked 18.0.11 alias while product marked 18.0.12 stays available. The target block cache supersedes L026 and target #12045 supersedes L050."
     },
     {
       "path": "components/scroll-view.ts",
@@ -78,13 +79,14 @@
     },
     {
       "path": "index.ts",
-      "currentSha256": "985a2ca3cf45bbf7130058ff531a4ecef3aa0c9e777facd9b950781e2f6cb53b",
+      "currentSha256": "f8eb1cce2e1f7be062813fc34a688efcd1df4bbd7e5f377dc2d65f02068b5016",
       "changeIds": [
         "L009",
-        "L023"
+        "L023",
+        "L060"
       ],
-      "reason": "Rebuild the engine barrel from the 5262a58d NodeNext target while retaining the EditorStateSnapshot type export (L009) and local terminal-color helper exports OscColorTarget, parseOscColorResponse and parseOsc11BackgroundColor (L023). L021 retires because the target barrel already exports the capability override API.",
-      "behaviorImpact": "Product imports keep the Editor snapshot type and local terminal-color helpers; all target exports are available through the same public boundary."
+      "reason": "Rebuild the engine barrel from the 5262a58d NodeNext target while retaining the EditorStateSnapshot type export (L009), local terminal-color helper exports OscColorTarget, parseOscColorResponse and parseOsc11BackgroundColor (L023), and the target marked 18.0.11 alias export (L060). L021 retires because the target barrel already exports the capability override API.",
+      "behaviorImpact": "Product imports keep the Editor snapshot type and local terminal-color helpers; all target exports are available through the same public boundary on the target marked 18.0.11 instance."
     },
     {
       "path": "keybindings.ts",

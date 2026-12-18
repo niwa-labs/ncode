@@ -1399,9 +1399,12 @@ importers:
       marked:
         specifier: 18.0.12
         version: 18.0.12
-      marked-cjk-friendly:
-        specifier: 0.1.2
-        version: 0.1.2(marked@18.0.12)
+      marked-cjk-friendly-product:
+        specifier: npm:marked-cjk-friendly@0.1.2
+        version: marked-cjk-friendly@0.1.2(marked@18.0.12)
+      marked-pi:
+        specifier: npm:marked@18.0.11
+        version: marked@18.0.11
       saxes:
         specifier: 6.0.0
         version: 6.0.0

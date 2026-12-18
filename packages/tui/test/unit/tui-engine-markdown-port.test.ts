@@ -4,7 +4,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import { Chalk } from "chalk";
-import { Lexer, type Token } from "marked";
+import { Lexer, type Token } from "marked-pi";
 import { Markdown, type MarkdownTheme } from "../../src/tui/engine/components/markdown.js";
 import { resetCapabilitiesCache, setCapabilities } from "../../src/tui/engine/terminal-image.js";
 import type { Component, TUI } from "../../src/tui/engine/tui.js";

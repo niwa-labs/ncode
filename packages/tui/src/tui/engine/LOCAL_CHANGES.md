@@ -16,8 +16,8 @@ digests cover the single target tree. Historical W09 rebase context (2026-10-26,
 `BASELINE.json.rebase.history`.
 Current ledger files and IDs are the 20 entries in `LOCAL_CHANGES.json`; retired entries are marked
 below (L005 remains only on files with strict type fixes; L013, L018, L021, L026, L031, L033,
-L049, L050, L051 and L052 are retired; L058 records latex drift and L059 the PI_DEBUG_REDRAW
-debug-log compatibility exception).
+L049, L050, L051 and L052 are retired; L058 records latex drift, L059 the PI_DEBUG_REDRAW
+debug-log compatibility exception and L060 the product dependency alias isolation).
 
 | ID   | Origin                 | Scope                                                                   | Change                                                                                                                                                                                          | Behavior impact                                                                                                                                   | Evidence                                                                                   |
 | ---- | ---------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -49,6 +49,7 @@ debug-log compatibility exception).
 | L030 | Shell completion | `autocomplete.ts` and `components/editor.ts` | Add optional `shouldAutoTriggerCompletion` and candidate `applyOnEnter` policies so providers control automatic triggering and Enter behavior. | Shell typing does not open completion automatically. Tab opens or accepts it; Enter always submits current text. Open menus keep filtering. Invalid forced-completion context immediately cancels requests and clears menus, including removal of the shell marker or an empty command prefix. `/` and `@` keep their defaults. | `tui-engine-editor-port.test.ts`, `tui-engine-input-port.test.ts`, and editor behavior tests |
 | L058 | LaTeX compatibility | `latex.ts` | Preserve the earlier local LaTeX symbol/layout feature set; target mappings (`bowtie`, `Join`, `ltimes`, `rtimes`, `leftouterjoin`, `rightouterjoin`, `fullouterjoin`), display-script layout, font-switch commands and cases layout are intentionally not adopted per #76. | Local LaTeX rendering remains at the pre-5262a58d feature set; no W12 behavior change. | `tui-engine-local-deltas.test.ts`; baseline verifier |
 | L059 | Debug compatibility | `tui-main-screen.ts` | Keep local `PI_DEBUG_REDRAW` / `pi-debug.log` (pid, deferral, masked row shape) and `mcode:tui` structured reconstruction logging; the target `PI_TUI_DEBUG_REDRAW` / `pi-tui-debug.log` rename is not adopted. | Existing debug-log workflows keep working; default rendering is unchanged. | `tui-engine-main-port.test.ts`; `tui-engine-local-deltas.test.ts` |
+| L060 | Dependency isolation | `components/markdown.ts`, `index.ts` | Import the target Markdown parser through the product `marked-pi` alias (`npm:marked@18.0.11`) and the CJK extension through `marked-cjk-friendly-product` (`npm:marked-cjk-friendly@0.1.2`) so the hoisted pnpm install keeps both `marked` 18.0.11 and 18.0.12 without peer type collisions. | Markdown and CJK emphasis run on the target marked 18.0.11 types while product marked 18.0.12 remains resolved for other workspace consumers; no runtime behavior change. | `tui-engine-markdown-port.test.ts`; fresh frozen pnpm 9.12 hoisted install + `tsc -p tsconfig.standalone.json --noEmit`; baseline verifier |
 
 `L010` was retired after the ownership review. cmux owns focused-surface notification suppression
 and does not provide a reliable product-level focus contract through `CSI 1004`; gating notification
@@ -353,6 +354,18 @@ resize replay and optional focus-report contracts (`L025` was retired at the W09
   this is a long-standing local difference (#170).
 - Evidence: `tui-engine-main-port.test.ts` and `tui-engine-local-deltas.test.ts` assert the
   `PI_DEBUG_REDRAW` dump.
+
+## L060: Isolate product Markdown dependency aliases from the hoisted package graph
+
+- Product contract: Markdown rendering and CJK emphasis use the 5262a58d `marked` 18.0.11 API while
+  the workspace retains its existing `marked` 18.0.12 dependency for other consumers.
+- Actual drift: `packages/tui/package.json` binds `marked-pi` to `npm:marked@18.0.11` and
+  `marked-cjk-friendly-product` to `npm:marked-cjk-friendly@0.1.2`; `components/markdown.ts` and
+  `index.ts` import `marked-pi` and the Markdown component imports
+  `marked-cjk-friendly-product`. This prevents the hoisted pnpm 9.12 install from resolving the
+  CJK extension's peer types against the wrong `marked` copy.
+- Evidence: fresh frozen pnpm 9.12 hoisted install, `tsc -p tsconfig.standalone.json --noEmit`,
+  `tui-engine-markdown-port.test.ts`, `tui-engine-local-deltas.test.ts` and baseline verification.
 
 ## Unnumbered local additions
 
