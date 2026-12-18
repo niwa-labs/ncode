@@ -66,6 +66,187 @@ const PTC_RUNNING_CHILD_LIMIT = 3;
 const PTC_PROBLEM_CHILD_LIMIT = 3;
 /** Leave room for the program description before giving up on keeping the row metadata. */
 const MIN_PTC_DESCRIPTION_WIDTH = 8;
+const TRANSCRIPT_VIEW_NOTICE_KEY = 'notice:hidden-turns';
+const TRANSCRIPT_VIEW_SEPARATOR_PREFIX = 'separator:';
+
+export interface TranscriptViewAnchor {
+  readonly key: string;
+  /** Visible text characters before the anchor point inside its rendered entry. */
+  readonly textBefore: number;
+  /** Offset from the reference character (or line end) to the anchor column. */
+  readonly columnDelta: number;
+  readonly place:
+    | { readonly kind: 'text'; readonly atEnd: boolean }
+    | { readonly kind: 'blank'; readonly blankRowsAbove: number; readonly column: number };
+}
+
+export interface TranscriptViewPosition {
+  readonly row: number;
+  readonly col: number;
+}
+
+export interface TranscriptViewRowMap {
+  readonly width: number;
+  readonly height: number;
+  /** Immutable lines of the rendered frame this map describes. */
+  readonly lines: readonly string[];
+  anchorAt(row: number, col?: number): TranscriptViewAnchor | undefined;
+  positionOf(anchor: TranscriptViewAnchor): TranscriptViewPosition | undefined;
+}
+
+interface ViewRowMapEntry {
+  readonly key: string;
+  readonly row: number;
+  readonly lines: readonly string[];
+}
+
+interface ViewTextChar {
+  readonly col: number;
+  readonly width: number;
+}
+
+class TranscriptFrameRowMap implements TranscriptViewRowMap {
+  readonly height: number;
+  private readonly entries: readonly ViewRowMapEntry[];
+  private readonly entriesByKey: ReadonlyMap<string, ViewRowMapEntry>;
+
+  constructor(
+    readonly width: number,
+    readonly lines: readonly string[],
+    entries: readonly ViewRowMapEntry[],
+  ) {
+    this.height = lines.length;
+    this.entries = entries.filter((entry) => entry.lines.length > 0);
+    this.entriesByKey = new Map(this.entries.map((entry) => [entry.key, entry]));
+  }
+
+  anchorAt(row: number, col = 0): TranscriptViewAnchor | undefined {
+    if (!Number.isInteger(row) || row < 0 || row >= this.height) return undefined;
+    const entry = this.entryAtRow(row);
+    if (!entry) return undefined;
+    const rowOffset = row - entry.row;
+    const line = entry.lines[rowOffset];
+    if (line === undefined) return undefined;
+    const normalizedCol = Number.isFinite(col) ? Math.max(0, Math.floor(col)) : 0;
+    const beforeChars = sumLineTextChars(entry.lines, 0, rowOffset);
+    const currentChars = lineTextChars(line);
+    if (currentChars.length === 0) {
+      let blankRowsAbove = 0;
+      for (let index = rowOffset - 1; index >= 0; index -= 1) {
+        if (lineTextChars(entry.lines[index] ?? '').length > 0) break;
+        blankRowsAbove += 1;
+      }
+      return {
+        key: entry.key,
+        textBefore: beforeChars,
+        columnDelta: 0,
+        place: { kind: 'blank', blankRowsAbove, column: normalizedCol },
+      };
+    }
+    let consumed = 0;
+    let reference: ViewTextChar | undefined;
+    for (const char of currentChars) {
+      if (char.col + char.width <= normalizedCol) {
+        consumed += 1;
+        continue;
+      }
+      reference = char;
+      break;
+    }
+    if (!reference) {
+      return {
+        key: entry.key,
+        textBefore: beforeChars + currentChars.length,
+        columnDelta: normalizedCol - visibleWidth(stripAnsi(line)),
+        place: { kind: 'text', atEnd: true },
+      };
+    }
+    return {
+      key: entry.key,
+      textBefore: beforeChars + consumed,
+      columnDelta: normalizedCol - reference.col,
+      place: { kind: 'text', atEnd: false },
+    };
+  }
+
+  positionOf(anchor: TranscriptViewAnchor): TranscriptViewPosition | undefined {
+    if (!anchor || typeof anchor.key !== 'string' || !anchor.place) return undefined;
+    const entry = this.entriesByKey.get(anchor.key);
+    if (!entry) return undefined;
+    const rawTextBefore = Number.isFinite(anchor.textBefore)
+      ? Math.max(0, Math.floor(anchor.textBefore))
+      : 0;
+    const rawDelta = Number.isFinite(anchor.columnDelta) ? Math.floor(anchor.columnDelta) : 0;
+    if (anchor.place.kind === 'blank') {
+      let index = 0;
+      let count = 0;
+      while (index < entry.lines.length && count < rawTextBefore) {
+        count += lineTextChars(entry.lines[index] ?? '').length;
+        index += 1;
+      }
+      const blankRowsAbove = Number.isFinite(anchor.place.blankRowsAbove)
+        ? Math.max(0, Math.floor(anchor.place.blankRowsAbove))
+        : 0;
+      for (
+        let blank = 0;
+        blank < blankRowsAbove && index + 1 < entry.lines.length;
+        blank += 1
+      ) {
+        if (lineTextChars(entry.lines[index + 1] ?? '').length > 0) break;
+        index += 1;
+      }
+      const rowOffset = Math.min(index, entry.lines.length - 1);
+      const line = entry.lines[rowOffset] ?? '';
+      const width = visibleWidth(stripAnsi(line));
+      const requested = Number.isFinite(anchor.place.column)
+        ? Math.max(0, Math.floor(anchor.place.column))
+        : 0;
+      return {
+        row: entry.row + Math.max(0, rowOffset),
+        col: Math.max(0, Math.min(requested, width)),
+      };
+    }
+    let remaining = rawTextBefore;
+    for (let lineIndex = 0; lineIndex < entry.lines.length; lineIndex += 1) {
+      const line = entry.lines[lineIndex] ?? '';
+      const chars = lineTextChars(line);
+      if (remaining >= chars.length) {
+        remaining -= chars.length;
+        continue;
+      }
+      const char = chars[remaining];
+      if (!char) break;
+      const width = visibleWidth(stripAnsi(line));
+      return {
+        row: entry.row + lineIndex,
+        col: Math.max(0, Math.min(char.col + rawDelta, width)),
+      };
+    }
+    // Text cut off at this width can leave less text than was above the anchor.
+    // Clamp to the entry's last row, matching the engine ChildLines fallback.
+    const lastIndex = Math.max(0, entry.lines.length - 1);
+    const lastLine = entry.lines[lastIndex] ?? '';
+    const lastWidth = visibleWidth(stripAnsi(lastLine));
+    return {
+      row: entry.row + lastIndex,
+      col: Math.max(0, Math.min(lastWidth + rawDelta, lastWidth)),
+    };
+  }
+
+  private entryAtRow(row: number): ViewRowMapEntry | undefined {
+    let low = 0;
+    let high = this.entries.length - 1;
+    while (low <= high) {
+      const middle = Math.floor((low + high) / 2);
+      const entry = this.entries[middle];
+      if (!entry) break;
+      if (row < entry.row) high = middle - 1;
+      else if (row >= entry.row + entry.lines.length) low = middle + 1;
+      else return entry;
+    }
+    return undefined;
+  }
+}
 
 export class TranscriptView implements Component {
   private readonly unitCache = new Map<string, TranscriptRenderedUnit>();
@@ -86,6 +267,7 @@ export class TranscriptView implements Component {
         appendOnly: boolean;
         stableRows: number;
         holdMutableRows: boolean;
+        rowMap: TranscriptViewRowMap;
       }
     | undefined;
   private performanceSnapshot = {
@@ -104,6 +286,7 @@ export class TranscriptView implements Component {
   };
   private frameUnitCacheHits = 0;
   private frameUnitCacheMisses = 0;
+  private currentRowMap: TranscriptViewRowMap | undefined;
   private readonly projectionWindow: TranscriptProjectionWindow;
 
   private readonly displayModes: TranscriptDisplayModeResolver;
@@ -179,6 +362,7 @@ export class TranscriptView implements Component {
     this.replayCache.clear();
     for (const markdown of this.markdownComponents.values()) markdown.invalidate();
     this.frameCache = undefined;
+    this.currentRowMap = undefined;
   }
 
   /**
@@ -189,6 +373,7 @@ export class TranscriptView implements Component {
   resetNativeHistory(): void {
     this.resetRetainedDocumentState();
     this.frameCache = undefined;
+    this.currentRowMap = undefined;
   }
 
   dispose(): void {
@@ -199,6 +384,7 @@ export class TranscriptView implements Component {
     this.markdownComponents.clear();
     this.markdownThemes.clear();
     this.frameCache = undefined;
+    this.currentRowMap = undefined;
     this.projectionWindow.reset();
   }
 
@@ -247,17 +433,21 @@ export class TranscriptView implements Component {
     ) {
       this.stableRows = this.frameCache.stableRows;
       this.holdMutableRows = this.frameCache.holdMutableRows;
+      this.currentRowMap = this.frameCache.rowMap;
       this.recordFrameCacheHit();
       return this.frameCache.lines;
     }
 
-    const projection = this.projectionWindow.project(sourceCells, { appendOnly });
-    let projectedCells = projection.cells;
     if (!appendOnly) {
       this.trimmedBeforeCellId = undefined;
       this.replayCache.clear();
     }
-    if (this.trimmedBeforeCellId) {
+    const projection = this.projectionWindow.project(sourceCells, {
+      appendOnly,
+      ...(appendOnly && this.trimmedBeforeCellId ? { afterCellId: this.trimmedBeforeCellId } : {}),
+    });
+    let projectedCells = projection.cells;
+    if (this.trimmedBeforeCellId && !projection.trimmedFromAnchor) {
       const firstKept = projectedCells.findIndex((cell) => cell.id === this.trimmedBeforeCellId);
       // The source was replaced (new or switched Session); start from its projection.
       if (firstKept < 0) this.trimmedBeforeCellId = undefined;
@@ -285,6 +475,7 @@ export class TranscriptView implements Component {
     ) {
       this.stableRows = this.frameCache.stableRows;
       this.holdMutableRows = this.frameCache.holdMutableRows;
+      this.currentRowMap = this.frameCache.rowMap;
       this.recordFrameCacheHit();
       return this.frameCache.lines;
     }
@@ -292,7 +483,7 @@ export class TranscriptView implements Component {
     this.resetFrameCacheMetrics();
     this.frameHeldStreamingUnit = false;
     const activeUnitKeys = new Set<string>();
-    let lines: string[] =
+    const noticeLines =
       projection.hiddenTurns > 0 && !trimmed
         ? [
             chalk.hex(colors.muted)(
@@ -301,6 +492,15 @@ export class TranscriptView implements Component {
             ' ',
           ]
         : [];
+    let lines: string[] = [...noticeLines];
+    const rowMapEntries: ViewRowMapEntry[] = [];
+    if (noticeLines.length > 0) {
+      rowMapEntries.push({
+        key: TRANSCRIPT_VIEW_NOTICE_KEY,
+        row: 0,
+        lines: noticeLines,
+      });
+    }
     // Rows before the first unit that can still change are final. Everything at
     // or after it stays live: its text may change, so it must not enter history.
     let stableRows = lines.length;
@@ -317,6 +517,7 @@ export class TranscriptView implements Component {
       const unitFrameSignature = `${unitSignatures[index] ?? ''}\u001E${connectedToNext ? 'connected' : 'closed'}`;
       const rowsStart = lines.length;
       unitRowStarts.push(rowsStart);
+      rowMapEntries.push({ key, row: rowsStart, lines: rendered });
       lines.push(...rendered);
       if (frontierOpen) {
         const finalRows = this.finalRowCount(unit, next, rendered.length);
@@ -331,6 +532,11 @@ export class TranscriptView implements Component {
       }
       blockStart = lines.length;
       if (next && rendered.length > 0 && !connectedToNext && !isPendingSteerUnit(next)) {
+        rowMapEntries.push({
+          key: `${TRANSCRIPT_VIEW_SEPARATOR_PREFIX}${key}`,
+          row: lines.length,
+          lines: [' '],
+        });
         lines.push(' ');
       }
     });
@@ -358,6 +564,7 @@ export class TranscriptView implements Component {
         ? Math.min(stableRows, unitRowStarts[eligibleStableUnitCount - 1] ?? stableRows)
         : 0;
     let renderedStableUnits = stableUnits;
+    let cutRow = 0;
     if (appendOnly && eligibleStableRows > this.retainedRows.high) {
       // Drop whole leading units that were already emitted and are far above the
       // screen. Retained units render independently of earlier ones, so the result
@@ -375,17 +582,24 @@ export class TranscriptView implements Component {
         cutUnit = index;
       }
       const cut = cutUnit > 0 ? units[cutUnit] : undefined;
-      const cutRow = unitRowStarts[cutUnit] ?? 0;
-      if (cut && cutRow > 0) {
+      const cutStart = unitRowStarts[cutUnit] ?? 0;
+      if (cut && cutStart > 0) {
         this.trimmedBeforeCellId = renderUnitCells(cut)[0]?.id;
-        this.discardedRows += cutRow;
-        lines = lines.slice(cutRow);
-        stableRows -= cutRow;
+        this.discardedRows += cutStart;
+        lines = lines.slice(cutStart);
+        stableRows -= cutStart;
         renderedStableUnits = stableUnits.slice(cutUnit);
+        cutRow = cutStart;
       }
     }
     this.pruneUnitCaches(activeUnitKeys);
     this.stableRows = stableRows;
+    const rowMap = new TranscriptFrameRowMap(
+      normalizedWidth,
+      lines,
+      cutRow > 0 ? shiftRowMapEntries(rowMapEntries, cutRow) : rowMapEntries,
+    );
+    this.currentRowMap = rowMap;
     // A frame that re-presented earlier streaming lines is behind its source;
     // the trailing render must build it again rather than reuse it.
     this.frameCache = this.frameHeldStreamingUnit
@@ -400,6 +614,7 @@ export class TranscriptView implements Component {
           appendOnly,
           stableRows,
           holdMutableRows: this.holdMutableRows,
+          rowMap,
         };
     this.previousStableUnits = appendOnly ? renderedStableUnits : [];
     this.previousStableRows = appendOnly ? stableRows : 0;
@@ -446,6 +661,24 @@ export class TranscriptView implements Component {
     const rows = this.discardedRows;
     this.discardedRows = 0;
     return rows;
+  }
+
+  /**
+   * Map a rendered frame address to a stable anchor that survives rewrapping.
+   * Anchors are resolved against the cached frame units without rendering them again.
+   */
+  anchorAt(row: number, col = 0): TranscriptViewAnchor | undefined {
+    return this.currentRowMap?.anchorAt(row, col);
+  }
+
+  /** Resolve an anchor in the latest rendered frame. */
+  positionOf(anchor: TranscriptViewAnchor): TranscriptViewPosition | undefined {
+    return this.currentRowMap?.positionOf(anchor);
+  }
+
+  /** Immutable row mapping of the latest rendered frame; identical across frame-cache hits. */
+  getRowMap(): TranscriptViewRowMap | undefined {
+    return this.currentRowMap;
   }
 
   private finalRowCount(
@@ -506,6 +739,7 @@ export class TranscriptView implements Component {
   toggleDetailMode(): TranscriptMainMode {
     const mode = this.displayModes.toggleMainMode?.() ?? 'compact';
     this.frameCache = undefined;
+    this.currentRowMap = undefined;
     return mode;
   }
 
@@ -655,6 +889,63 @@ export class TranscriptView implements Component {
     }
     this.streamingPresentation?.retain(activeUnitKeys);
   }
+}
+
+function shiftRowMapEntries(
+  entries: readonly ViewRowMapEntry[],
+  cutRow: number,
+): ViewRowMapEntry[] {
+  const shifted: ViewRowMapEntry[] = [];
+  for (const entry of entries) {
+    const end = entry.row + entry.lines.length;
+    if (end <= cutRow) continue;
+    if (entry.row >= cutRow) {
+      shifted.push({ ...entry, row: entry.row - cutRow });
+      continue;
+    }
+    shifted.push({
+      ...entry,
+      row: 0,
+      lines: entry.lines.slice(cutRow - entry.row),
+    });
+  }
+  return shifted;
+}
+
+function sumLineTextChars(
+  lines: readonly string[],
+  start: number,
+  end: number,
+): number {
+  let total = 0;
+  for (let index = start; index < end; index += 1) {
+    total += lineTextChars(lines[index] ?? '').length;
+  }
+  return total;
+}
+
+/**
+ * Visible text characters of a rendered line with their cell columns. Layout
+ * whitespace and box-drawing/block glyphs are skipped, so rewrapping at another
+ * width keeps the text count stable for anchor mapping.
+ */
+function lineTextChars(line: string): ViewTextChar[] {
+  const chars: ViewTextChar[] = [];
+  let col = 0;
+  for (const part of Array.from(stripAnsi(line))) {
+    const width = visibleWidth(part);
+    const code = part.codePointAt(0) ?? 0;
+    if (
+      width > 0 &&
+      code > 0x20 &&
+      code !== 0xa0 &&
+      (code < 0x2500 || code > 0x259f)
+    ) {
+      chars.push({ col, width });
+    }
+    col += width;
+  }
+  return chars;
 }
 
 type TranscriptRenderUnit =

@@ -65,7 +65,7 @@ export class TranscriptVisibilityProjection implements TranscriptProjectionSourc
   }
 
   cellRevision(cell: TranscriptCell): number | undefined {
-    return this.source.cellRevision?.(cell);
+    return this.source.cellRevision(cell);
   }
 
   locateCell(id: string): TranscriptCellLocation | undefined {

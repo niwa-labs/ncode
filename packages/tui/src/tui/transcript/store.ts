@@ -23,6 +23,8 @@ export class TranscriptStore implements TranscriptProjectionSource, TranscriptAc
   private readonly indexById = new Map<string, number>();
   private readonly turnStarts: number[] = [];
   private readonly pendingTextDeltas = new Map<string, string>();
+  private readonly pendingSteerIds = new Set<string>();
+  private readonly questionIds = new Set<string>();
   private revisionValue = 0;
   private readonly cellRevisions = new Map<string, number>();
 
@@ -154,6 +156,7 @@ export class TranscriptStore implements TranscriptProjectionSource, TranscriptAc
       if (!previous || turnKey(previous) !== turnKey(next)) this.turnStarts.push(index);
     }
     this.cells.set(next.id, next);
+    this.syncAuxiliaryIndexes(next);
     if (current && turnKey(current) !== turnKey(next)) this.rebuildIndexes();
     this.revisionValue += 1;
     this.cellRevisions.set(next.id, this.revisionValue);
@@ -163,6 +166,8 @@ export class TranscriptStore implements TranscriptProjectionSource, TranscriptAc
   remove(id: string): boolean {
     if (!this.cells.delete(id)) return false;
     this.cellRevisions.delete(id);
+    this.pendingSteerIds.delete(id);
+    this.questionIds.delete(id);
     const index = this.orderedIds.indexOf(id);
     if (index >= 0) this.orderedIds.splice(index, 1);
     this.pendingTextDeltas.delete(id);
@@ -198,6 +203,36 @@ export class TranscriptStore implements TranscriptProjectionSource, TranscriptAc
     this.rebuildIndexes();
     this.revisionValue += 1;
     return true;
+  }
+
+  /** Fast O(1) no-op when no active `pending-steer` user prompt is present. */
+  keepPendingSteersTrailing(): void {
+    if (this.pendingSteerIds.size === 0) return;
+    const ids = [...this.pendingSteerIds].sort(
+      (left, right) => (this.indexById.get(left) ?? 0) - (this.indexById.get(right) ?? 0),
+    );
+    for (const id of ids) {
+      this.moveToEnd(id);
+    }
+  }
+
+  /** Fast O(1) lookup of a turn's question cell without cloning the transcript. */
+  findTurnQuestion(
+    turnId: string,
+  ): { readonly id: string; readonly createdAtMs: number } | undefined {
+    if (this.questionIds.size === 0) return undefined;
+    let earliest: { id: string; index: number; createdAtMs: number } | undefined;
+    for (const id of this.questionIds) {
+      const cell = this.cells.get(id);
+      const index = this.indexById.get(id);
+      if (!cell || index === undefined || cell.kind !== 'question' || cell.turnId !== turnId) {
+        continue;
+      }
+      if (!earliest || index < earliest.index) {
+        earliest = { id, index, createdAtMs: cell.createdAtMs };
+      }
+    }
+    return earliest ? { id: earliest.id, createdAtMs: earliest.createdAtMs } : undefined;
   }
 
   queueTextDelta(id: string, delta: string): void {
@@ -236,7 +271,26 @@ export class TranscriptStore implements TranscriptProjectionSource, TranscriptAc
     this.indexById.clear();
     this.turnStarts.length = 0;
     this.pendingTextDeltas.clear();
+    this.pendingSteerIds.clear();
+    this.questionIds.clear();
     if (hadCells) this.revisionValue += 1;
+  }
+
+  private syncAuxiliaryIndexes(cell: TranscriptCell): void {
+    if (
+      cell.kind === 'user' &&
+      cell.userPresentation === 'pending-steer' &&
+      (cell.status === 'pending' || cell.status === 'running')
+    ) {
+      this.pendingSteerIds.add(cell.id);
+    } else {
+      this.pendingSteerIds.delete(cell.id);
+    }
+    if (cell.kind === 'question') {
+      this.questionIds.add(cell.id);
+    } else {
+      this.questionIds.delete(cell.id);
+    }
   }
 
   replaceDurableProjection(projectDurable: () => void): void {
