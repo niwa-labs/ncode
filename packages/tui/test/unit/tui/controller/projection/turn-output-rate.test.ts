@@ -249,6 +249,111 @@ describe("TuiTurnOutputRate", () => {
     ).toBeUndefined();
     expect(rate.current()).toBeUndefined();
   });
+
+  it("resets pre-compaction degraded samples when intra-turn compaction completes", () => {
+    const rate = new TuiTurnOutputRate();
+    rate.beginTurn("turn-1");
+
+    expect(
+      rate.apply("turn-1", {
+        type: "message",
+        message: {
+          id: "pre-compaction",
+          role: "assistant",
+          usage: {
+            outputTokens: 400,
+            requestDurationMs: 22_000,
+            decodeDurationMs: 20_000,
+          },
+        },
+      }),
+    ).toBe(20);
+
+    // Starting or failing a compaction must not drop the confirmed sample prematurely.
+    expect(
+      rate.apply("turn-1", {
+        type: "message",
+        message: {
+          id: "compaction-1",
+          role: "assistant",
+          kind: "compaction_start",
+        },
+      }),
+    ).toBe(20);
+    expect(
+      rate.apply("turn-1", {
+        type: "message",
+        message: {
+          id: "compaction-1",
+          role: "assistant",
+          kind: "compaction_failed",
+        },
+      }),
+    ).toBe(20);
+
+    expect(
+      rate.apply("turn-1", {
+        type: "message",
+        message: { id: "compaction-2", role: "assistant", kind: "compaction" },
+      }),
+    ).toBeUndefined();
+
+    expect(
+      rate.apply("turn-1", {
+        type: "message",
+        message: {
+          id: "post-compaction",
+          role: "assistant",
+          usage: {
+            outputTokens: 400,
+            requestDurationMs: 5_000,
+            decodeDurationMs: 4_000,
+          },
+        },
+      }),
+    ).toBe(100);
+  });
+
+  it("resets samples on messages-replaced and context_reset while keeping the turn open", () => {
+    const rate = new TuiTurnOutputRate();
+    rate.beginTurn("turn-1");
+    const confirmed = () =>
+      rate.apply("turn-1", {
+        type: "message",
+        message: {
+          id: "before-reset",
+          role: "assistant",
+          usage: { outputTokens: 100, decodeDurationMs: 2_000 },
+        },
+      });
+    expect(confirmed()).toBe(50);
+    expect(
+      rate.apply("turn-1", {
+        type: "messages-replaced",
+        messages: [],
+      }),
+    ).toBeUndefined();
+
+    expect(confirmed()).toBe(50);
+    expect(
+      rate.apply("turn-1", {
+        type: "message",
+        message: { id: "reset-1", role: "assistant", kind: "context_reset" },
+      }),
+    ).toBeUndefined();
+
+    expect(
+      rate.apply("turn-1", {
+        type: "message",
+        message: {
+          id: "post-reset",
+          role: "assistant",
+          usage: { outputTokens: 200, decodeDurationMs: 2_000 },
+        },
+      }),
+    ).toBe(100);
+    expect(rate.currentEstimated()).toBe(false);
+  });
 });
 
 it.each([

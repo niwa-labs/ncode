@@ -785,6 +785,9 @@ export class TuiRuntimeEventFlow {
       return true;
     }
     if (matchesCurrentSession && isCompactionEvent(event)) {
+      if (event.type === 'session.compaction.completed') {
+        this.options.controller.resetActiveTurnOutputRate?.();
+      }
       const visible = event.display !== false;
       if (event.type === 'session.compaction.completed' && event.sessionId) {
         this.options.controller.applyCompactionBuffer?.(event.sessionId, undefined);

@@ -143,6 +143,7 @@ function createFixture(options?: {
   };
   const settleRuntimeTurnProjection = vi.fn();
   const reconcileOwnerHistory = vi.fn(async () => true);
+  const resetActiveTurnOutputRate = vi.fn();
   const transcript = new TranscriptStore();
   const onCompactingChanged = vi.fn();
   const turnStarts = new TuiTurnStartLedger();
@@ -173,6 +174,7 @@ function createFixture(options?: {
     },
     latestDurableMessageId: vi.fn(() => 'message-anchor'),
     reconcileOwnerHistory,
+    resetActiveTurnOutputRate,
     refreshStatusMetricsNow: vi.fn(),
     refreshSessionUsageNow: vi.fn(),
   };
@@ -227,6 +229,7 @@ function createFixture(options?: {
     refreshQueue,
     settleRuntimeTurnProjection,
     reconcileOwnerHistory,
+    resetActiveTurnOutputRate,
     transcript,
     onCompactingChanged,
   };
@@ -776,6 +779,31 @@ it('projects automatic compaction indicator and live transcript cell while a tur
     stepsAfter: 4,
     turnId: 'turn-live',
   });
+  fixture.flow.stop();
+});
+
+it('resets the active turn output rate only when compaction completes', async () => {
+  const fixture = createFixture({ currentControllerTurnId: () => 'turn-live' });
+  fixture.reconcileOwnerHistory.mockResolvedValue(false);
+
+  await handle(fixture.flow, {
+    type: 'session.compaction.started',
+    timestampMs: 100,
+    source: 'runtime',
+    sessionId: 'session-1',
+    compactionId: 'cmp-rate-1',
+  });
+  expect(fixture.resetActiveTurnOutputRate).not.toHaveBeenCalled();
+
+  await handle(fixture.flow, {
+    type: 'session.compaction.completed',
+    timestampMs: 250,
+    source: 'runtime',
+    sessionId: 'session-1',
+    compactionId: 'cmp-rate-1',
+  });
+  expect(fixture.resetActiveTurnOutputRate).toHaveBeenCalledTimes(1);
+  expect(fixture.reconcileOwnerHistory).toHaveBeenCalledWith(false);
   fixture.flow.stop();
 });
 

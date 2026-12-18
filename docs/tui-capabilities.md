@@ -15,7 +15,10 @@ Multiple responses in a turn use total tokens divided by total generation time.
 
 Speed appears after the first response with both provider usage and generation timing;
 streaming text is not estimated. Confirmed speed stays visible during later requests
-and tools, duplicate messages do not count twice, and a new turn resets the samples.
+and tools, duplicate messages do not count twice, and a new turn or in-turn context
+compaction resets the samples. Compaction clears pre-compaction samples when it
+completes (and on history replacement or context reset), so post-compaction speed
+reflects the new request window while the turn remains open.
 Messages without generation timing are excluded. Values below 10 tok/s use one decimal
 place; higher values are rounded to integers. Batched provider events measure the
 observed generation window, not server hardware throughput.
@@ -329,6 +332,15 @@ dropping earlier steps, so ordinary progress never needs reconstruction. To keep
 long sessions responsive, MCode stops retaining final rows that are far above
 the screen; they remain in the terminal's own scrollback. A later reconstruction,
 such as after a resize, redraws only the retained recent rows.
+
+Transcript trimming is a projection concern, not payload eviction: canonical
+thinking and tool details stay in process memory for replay, `/transcript`
+inspection and `/fork` history search, while the view renders only a bounded
+recent window in regular mode and a bounded per-frame row cache in fullscreen
+mode. Narrowing or widening a detached fullscreen transcript keeps the logical
+top row, selection endpoints and selected search occurrence; an end-following
+resize drops stale selection and keeps following. The tradeoff is higher memory
+for long turns in exchange for complete search and replay.
 
 Rewind and Fork history-loading hints disappear as soon as their lists are ready.
 Returning from a cancelled operation must not leave a stale loading message in the
