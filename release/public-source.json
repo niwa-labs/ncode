@@ -683,6 +683,7 @@
     "packages/agent-tools/test/desktop/local-bash-output.test.ts",
     "packages/agent-tools/test/desktop/local-bash-timeout.test.ts",
     "packages/agent-tools/test/desktop/local-bash-toolenv.test.ts",
+    "packages/agent-tools/test/desktop/local-edit-line-number-retry.test.ts",
     "packages/agent-tools/test/desktop/local-mavis-history.test.ts",
     "packages/agent-tools/test/desktop/local-memory.test.ts",
     "packages/agent-tools/test/desktop/local-todowrite.test.ts",
