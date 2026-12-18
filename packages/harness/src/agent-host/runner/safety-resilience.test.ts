@@ -12,7 +12,7 @@ import { LocalAgentTurnRunner } from './local-agent-turn-runner.js';
 import { LocalOutputSafetyEventWriter } from './output/output-safety-event-writer.js';
 import { reviewInputText } from './policy/input-review.js';
 
-function finalMessage(content: string): IRuntimeEvent {
+function finalMessage(content: string, msgId = 'answer'): IRuntimeEvent {
   return {
     schema: 'runtime.event/v1',
     event_id: `evt-${Math.random().toString(36).slice(2)}`,
@@ -22,13 +22,13 @@ function finalMessage(content: string): IRuntimeEvent {
     payload: {
       stream_resp: JSON.stringify({
         type: RespDataType.AgentMessage,
-        agent_message: { msg_id: 'answer', msg_content: content },
+        agent_message: { msg_id: msgId, msg_content: content },
       }),
     },
   } as IRuntimeEvent;
 }
 
-function chunkMessage(content: string): IRuntimeEvent {
+function chunkMessage(content: string, msgId = 'answer'): IRuntimeEvent {
   return {
     schema: 'runtime.event/v1',
     event_id: 'chunk',
@@ -38,7 +38,7 @@ function chunkMessage(content: string): IRuntimeEvent {
     payload: {
       stream_resp: JSON.stringify({
         type: RespDataType.AgentMessageChunk,
-        agent_message_chunk: { msg_id: 'answer', msg_content: content },
+        agent_message_chunk: { msg_id: msgId, msg_content: content },
       }),
     },
   } as IRuntimeEvent;
@@ -316,6 +316,104 @@ describe('managed gateway review default routing', () => {
     );
     expect(reviewContent).not.toHaveBeenCalled();
     expect(captured[1]?.contentReview).toBeUndefined();
+  });
+
+  it('invokes gateway regeneration callbacks without client review calls', async () => {
+    const reviewContent = vi.fn(async () => ({ pass: true, action: 'allow' as const }));
+    const onOutputRecall = vi.fn(async () => {});
+    const eventWriter = makeEventWriter();
+    const captured: { readonly hasReviewResponse: boolean }[] = [];
+    const runner = new LocalAgentTurnRunner({
+      reviewContent,
+      gatewayReviewEnabled: () => true,
+      piRunner: {
+        async runTurn(input) {
+          const contentReview = input.contentReview;
+          if (!contentReview) throw new Error('expected gateway content review options');
+          captured.push({ hasReviewResponse: contentReview.reviewResponse !== undefined });
+          await input.eventWriter.pushRuntime(chunkMessage('rejected draft', 'msg-rejected'));
+          await contentReview.onRejected?.({
+            kind: 'regenerate',
+            assistantMessageId: 'msg-rejected',
+            regenerations: 0,
+          });
+          await input.eventWriter.pushRuntime(finalMessage('accepted answer', 'msg-answer'));
+        },
+      },
+    });
+    const result = await runner.runTurn(
+      makeTurnInput(eventWriter, {
+        contentReviewRequired: true,
+        userTypedTurn: true,
+        onOutputRecall,
+      }),
+    );
+    expect(reviewContent).not.toHaveBeenCalled();
+    expect(captured[0]?.hasReviewResponse).toBe(false);
+    expect(onOutputRecall).toHaveBeenCalledTimes(1);
+    expect(onOutputRecall).toHaveBeenCalledWith({
+      attempt: 1,
+      messageIds: ['msg-rejected'],
+      messagesOnly: true,
+    });
+    expect(result.retracted).toBe(false);
+    expect(result.networkStopped).toBe(false);
+    expect(result.approvedPartial?.content).toBe('accepted answer');
+  });
+
+  it('invokes gateway final recall callbacks without client review calls', async () => {
+    const reviewContent = vi.fn(async () => ({ pass: true, action: 'allow' as const }));
+    const onOutputRecall = vi.fn(async () => {});
+    const eventWriter = makeEventWriter();
+    const runner = new LocalAgentTurnRunner({
+      reviewContent,
+      gatewayReviewEnabled: () => true,
+      piRunner: {
+        async runTurn(input) {
+          const contentReview = input.contentReview;
+          if (!contentReview) throw new Error('expected gateway content review options');
+          await input.eventWriter.pushRuntime(chunkMessage('rejected draft', 'msg-rejected'));
+          await contentReview.onRejected?.({
+            kind: 'regenerate',
+            assistantMessageId: 'msg-rejected',
+            regenerations: 0,
+          });
+          await input.eventWriter.pushRuntime(chunkMessage('final draft', 'msg-final'));
+          await contentReview.onRejected?.({
+            kind: 'exhausted',
+            assistantMessageId: 'msg-final',
+            regenerations: 1,
+          });
+          return {
+            contentReview: {
+              kind: 'exhausted' as const,
+              assistantMessageId: 'msg-final',
+              regenerations: 1,
+            },
+          };
+        },
+      },
+    });
+    const result = await runner.runTurn(
+      makeTurnInput(eventWriter, {
+        contentReviewRequired: true,
+        userTypedTurn: true,
+        onOutputRecall,
+      }),
+    );
+    expect(reviewContent).not.toHaveBeenCalled();
+    expect(onOutputRecall).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      retracted: true,
+      networkStopped: false,
+      retractionVariant: 'content',
+      reconcile: { kind: 'output-recall', source: 'output-review', variant: 'content' },
+    });
+    expect(
+      result.events
+        .filter((event) => event.type === RuntimeEventType.SESSION_STATUS)
+        .map((event) => event.payload?.status),
+    ).toEqual([RuntimeEventStatus.COMPLETED]);
   });
 
   it('keeps client-side review when the gateway switch explicitly opts out', async () => {
