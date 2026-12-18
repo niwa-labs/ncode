@@ -231,7 +231,7 @@ export class TuiActiveRunFlow {
       ptcEnabled?: () => boolean | undefined;
       onOpenThinkerPicker?: () => void | Promise<void>;
       onOpenAdvisorPicker?: () => void | Promise<void>;
-      onTriggerCompact?: () => void | Promise<void>;
+      onOpenAutoCompact?: () => void | Promise<void>;
       /** Rereads the Session Queue after the runtime queued a steer that lost a race. */
       refreshQueue?(sessionId: string): Promise<unknown>;
       isStopped?: () => boolean;
@@ -484,8 +484,8 @@ export class TuiActiveRunFlow {
       ...(this.options.onOpenAdvisorPicker
         ? { onOpenAdvisorPicker: this.options.onOpenAdvisorPicker }
         : {}),
-      ...(this.options.onTriggerCompact
-        ? { onTriggerCompact: this.options.onTriggerCompact }
+      ...(this.options.onOpenAutoCompact
+        ? { onOpenAutoCompact: this.options.onOpenAutoCompact }
         : {}),
     });
     this.showContextPage(session.sessionId, panel);

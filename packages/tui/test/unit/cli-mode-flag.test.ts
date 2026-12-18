@@ -59,11 +59,9 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
           model: 'minimax/DeepSeek-Flash',
           effort: 'xhigh',
           contextLimit: 400_000,
-          advisor: 'minimax/MiniMax-M4',
+          advisor: 'off',
           ptc: false,
           contextMode: 'core',
-          advisorEffort: 'max',
-          advisorMode: 'tool',
         },
       },
       {
@@ -188,13 +186,8 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
     expect(resolved.model).toBe('minimax/DeepSeek-Flash');
     expect(resolved.effort).toBe('xhigh');
     expect(resolved.contextLimit).toBe(400_000);
-    expect(resolved.advisor).toEqual({
-      enabled: true,
-      providerId: 'minimax',
-      modelId: 'MiniMax-M4',
-      thinking: { effort: 'max' },
-    });
-    expect(resolved.contextStrategyPayload?.advisorEffort).toBe('max');
+    expect(resolved.advisor).toEqual({ enabled: false });
+    expect(resolved.contextStrategyPayload?.advisorMode).toBe('off');
     expect(resolved.ptc).toBe(false);
 
     const fastCli = makeProgram();
@@ -246,8 +239,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
     expect(acpCall).toBeDefined();
     expect(acpCall?.[2]).toBe(false); // ptc from build mode
     expect(acpCall?.[9]).toMatchObject({
-      advisorModel: 'minimax/MiniMax-M4',
-      advisorEffort: 'max',
+      advisorMode: 'off',
     });
     expect(acpCall?.[10]).toEqual({
       mode: 'build',
@@ -467,10 +459,7 @@ describe('TUI /mode slash command & TuiModeFlow', () => {
     expect(setPtcMode).toHaveBeenCalledWith(false, 'sess-active');
     expect(selectSessionAdvisor).toHaveBeenCalledWith(
       expect.objectContaining({
-        enabled: true,
-        providerId: 'minimax',
-        modelId: 'MiniMax-M4',
-        thinking: { effort: 'max' },
+        enabled: false,
       }),
       'sess-active',
     );

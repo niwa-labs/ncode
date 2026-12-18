@@ -219,6 +219,13 @@ export function createSessionContextStrategyRegistry(
       const normalized = normalizeEntry(entry);
       const current = setOptions?.replace ? undefined : readEntry(sessionId);
       const base: Record<string, unknown> = { ...(current ?? {}) };
+      if (Array.isArray(entry.clearFields)) {
+        for (const field of entry.clearFields) {
+          if (typeof field === 'string' && field !== 'clearFields') {
+            delete base[field];
+          }
+        }
+      }
       if (entry.compactionBackgroundPercent === null) {
         delete base.compactionBackgroundPercent;
       }

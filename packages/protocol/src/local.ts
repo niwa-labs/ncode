@@ -203,6 +203,8 @@ export interface SessionContextStrategyPayload {
   readonly toolOutputFilterModel?: string;
   readonly toolOutputFilterEffort?: string;
   readonly maxSteps?: number;
+  /** Optional list of per-session override field names to clear back to defaults. */
+  readonly clearFields?: readonly string[];
 }
 
 /**
