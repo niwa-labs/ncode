@@ -462,24 +462,47 @@ Ported paths: `utils.ts`, `fuzzy.ts`, `keys.ts`, `keybindings.ts`, `undo-stack.t
 `program-status.ts`. `BASELINE.json.upstream.head` stays `48c8f322` until W7; the six entries pin
 `upstreamSha256`/`upstreamRevision` to `5262a58d`, and `partialRebase.paths` lists them explicitly.
 Every other engine file remains at `48c8f322`, so `upstreamTreeDigest` is the mixed baseline.
+Provenance: before W3 the engine was not uniformly at nominal `48c8f322` — the W09 log covers Part A
+core only, and Part B never landed — so `utils.ts`, `keys.ts` and `keybindings.ts` carried older
+carried content rather than the pin. W3 therefore rebuilds all six from `5262a58d` instead of
+hand-applying a non-applying `48c8f322..5262a58d` patch. The residual diff against NodeNext-adapted
+`5262a58d` is empty for `utils.ts`, `fuzzy.ts` and `undo-stack.ts`, only `./utils.js` for
+`program-status.ts`, only `./keys.js` plus L005's `!` for `keybindings.ts`, and only L024 for
+`keys.ts`.
 
 - **`utils.ts`** takes the target file verbatim (no relative imports to rewrite). It absorbs the
   target `flattenLines`, `replaceControlCharacters`, `cjkPunctuationRegex`,
   `autocompleteSeparatorRegex`/`autocompleteBoundaryRegex`, the widened width cache and
   standalone-grapheme fast paths, and the styled-wrap boundary fixes. Its W09 `L005`/`L006` entry is
   retired because the file no longer diverges from the target; those IDs remain on the files that
-  still carry them.
+  still carry them. The prior Ncode file was carried content that lacked those pin exports and
+  retained older regex/ANSI/grapheme code. The **L006 public utility surface** is maintained:
+  `applyBackgroundToLine`, `cjkBreakRegex`, `extractAnsiCode`, `extractSegments`,
+  `getGraphemeSegmenter`, `getWordSegmenter`, `isPunctuationChar`, `isWhitespaceChar`,
+  `normalizeTerminalOutput`, `PUNCTUATION_REGEX`, `sliceWithWidth`, `getOsc8LinkAtColumn`,
+  `sliceByColumn`, `stripTerminalSequences`, `truncateToWidth`, `visibleWidth` and
+  `wrapTextWithAnsi` remain exported through `public.ts` and are asserted in
+  `tui-engine-leaves.test.ts`.
 - **`fuzzy.ts`** and **`undo-stack.ts`** take the target files verbatim. `program-status.ts` takes
   the target file with only the L001 import rewrite (`./utils.js`) and no ledger entry.
 - **`keys.ts`** takes the target file (Kitty F1–F12, F13+ PUA rejection, DEL/C1 printable
   rejection, shift/event sequence handling) and re-applies **L024**: legacy `Ctrl+/` maps to `0x1F`
-  in `rawCtrlChar`, matching the `/btw` side-session shortcut.
+  in `rawCtrlChar`, matching the `/btw` side-session shortcut. The prior Ncode file was carried
+  content missing the pin/target functional-key, shifted-symbol and printable-decode fixes; L024 is
+  the only residual difference from target, and the full impact is recorded in `LOCAL_CHANGES.json`.
 - **`keybindings.ts`** takes the target file with only L001 (`./keys.js`) and **L005**
-  (`this.definitions[keybinding]!`). The target defaults (`ctrl+shift+up`/`ctrl+up` prompt
-  navigation, `ctrl+home`/`ctrl+end` viewport ends, `shift+backspace`/`shift+delete`) replace the
-  0.84.2-era carried values.
+  (`this.definitions[keybinding]!`), a type-only hook with no runtime effect. The target defaults
+  change Ncode behavior: `altScreen.top`/`bottom` become `ctrl+home`/`ctrl+end` (were `home`/`end`);
+  `previousPrompt`/`nextPrompt` become `ctrl+shift+up`+`ctrl+up`/`ctrl+shift+down`+`ctrl+down`
+  (were `ctrl+shift+up`/`ctrl+shift+down` only); `cursorLineStart`/`End` lose the carried
+  `ctrl+home`/`ctrl+end` aliases; `deleteCharBackward`/`Forward` add `shift+backspace`/`shift+delete`;
+  `getSelectPageIndex` is newly exported; `select.up`/`down` stay `up`/`down`. The prior Ncode file
+  was carried pre-pin content, not the nominal `48c8f322` baseline; the complete predecessor and
+  behavior-impact record lives in `LOCAL_CHANGES.json`.
 - **Evidence:** `packages/tui/test/unit/tui-engine-leaves.test.ts` ports the target fuzzy, keys,
   slice-graphemes, tab-width, undo-stack, visible-width, wrap-ansi, keybindings and program-status
-  regressions; `tui-engine-local-deltas.test.ts`, `tui-keybindings.test.ts` and
-  `tui-provider-keys-editor.test.ts` stay green; the baseline verifier runs against a fresh mixed
-  root assembled with `git archive 48c8f322` plus `git show 5262a58d` for these six paths only.
+  regressions and adds focused checks for the adopted default bindings, `getSelectPageIndex`, L024
+  and the L006 public utility surface; `tui-engine-local-deltas.test.ts`, `tui-keybindings.test.ts`
+  and `tui-provider-keys-editor.test.ts` stay green; the baseline verifier runs against a fresh
+  mixed root assembled with `git archive 48c8f322` plus `git show 5262a58d` for these six paths
+  only, and the residual diff against NodeNext-adapted target is checked explicitly.

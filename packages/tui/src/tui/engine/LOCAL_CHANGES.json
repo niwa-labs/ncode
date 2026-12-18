@@ -120,8 +120,8 @@
       "changeIds": [
         "L005"
       ],
-      "reason": "Make the exhaustive keybinding definition lookup explicit under the shared MCode strict TypeScript contract.",
-      "behaviorImpact": "none_intended"
+      "reason": "L005 is type-only: make the exhaustive keybinding definition lookup explicit with `this.definitions[keybinding]!` under the strict TypeScript contract; the rest of this file is the 5262a58d target with only the L001 `.js` import rewrite. The prior Ncode file was stale carried pre-pin content (0.84.2-era), not the nominal 48c8f322 baseline: it had cursorLineStart [home, ctrl+home, ctrl+a], cursorLineEnd [end, ctrl+end, ctrl+e], deleteCharBackward [backspace], deleteCharForward [delete, ctrl+d], previousPrompt ctrl+shift+up, nextPrompt ctrl+shift+down, top home, bottom end, and no getSelectPageIndex export.",
+      "behaviorImpact": "Adopts 5262a58d key defaults, changing Ncode behavior: altScreen.top/bottom are ctrl+home/ctrl+end (were home/end); previousPrompt/nextPrompt are [ctrl+shift+up, ctrl+up]/[ctrl+shift+down, ctrl+down] (were ctrl+shift+up/ctrl+shift+down only); cursorLineStart/End drop ctrl+home/ctrl+end; deleteCharBackward/Forward add shift+backspace/shift+delete; getSelectPageIndex is newly exported; select up/down stay up/down. L005 itself has no runtime effect."
     },
     {
       "path": "keys.ts",
@@ -129,8 +129,8 @@
       "changeIds": [
         "L024"
       ],
-      "reason": "登记 /btw 侧会话快捷键所需的最小兼容改动：传统终端将 Ctrl+/ 编码为与 Ctrl+_ 相同的 0x1F。",
-      "behaviorImpact": "传统终端可匹配 Ctrl+/；kitty 和 modifyOtherKeys 终端继续使用可区分的键序列。"
+      "reason": "L024: keep the minimal legacy-terminal mapping Ctrl+/ -> 0x1F in rawCtrlChar for the /btw side-session shortcut. The prior Ncode keys.ts was stale carried pre-pin content (0.84.2-era), not the nominal 48c8f322 baseline (missing pin/target functional-key, shifted-symbol and printable-decode fixes); W3 rebuilds from 5262a58d and re-applies only L024.",
+      "behaviorImpact": "Legacy terminals match Ctrl+/ as 0x1F; kitty and modifyOtherKeys terminals keep distinguishable Ctrl+/ sequences. The 5262a58d base also brings Kitty F1-F12 matching/parsing, F13+ PUA rejection, DEL/C1 printable rejection and base-layout symbol handling; L024 is the only residual difference from target."
     },
     {
       "path": "latex.ts",

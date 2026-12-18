@@ -2,7 +2,11 @@ import assert from 'node:assert';
 import { afterEach, describe, it, vi } from 'vitest';
 
 import { fuzzyFilter, fuzzyMatch } from '../../src/tui/engine/fuzzy.js';
-import { KeybindingsManager, TUI_KEYBINDINGS } from '../../src/tui/engine/keybindings.js';
+import {
+  getSelectPageIndex,
+  KeybindingsManager,
+  TUI_KEYBINDINGS,
+} from '../../src/tui/engine/keybindings.js';
 import {
   decodeKittyPrintable,
   decodePrintableKey,
@@ -14,14 +18,21 @@ import {
   setKittyProtocolActive,
 } from '../../src/tui/engine/keys.js';
 import { formatProgramStatus, isProgramStatusReply } from '../../src/tui/engine/program-status.js';
+import * as enginePublic from '../../src/tui/engine/public.js';
 import { UNDO_STACK_LIMIT, UndoStack } from '../../src/tui/engine/undo-stack.js';
 import { type Component, CURSOR_MARKER, type TUI } from '../../src/tui/engine/tui.js';
 import { TuiMainScreen } from '../../src/tui/engine/tui-main-screen.js';
 import {
+  autocompleteBoundaryRegex,
+  autocompleteSeparatorRegex,
+  cjkPunctuationRegex,
   extractSegments,
+  flattenLines,
+  getActiveBackgroundAnsi,
   getGraphemeCellRange,
   getGraphemeSegmenter,
   normalizeTerminalOutput,
+  replaceControlCharacters,
   sliceWithWidth,
   truncateToWidth,
   visibleWidth,
@@ -1545,5 +1556,89 @@ describe("isProgramStatusReply", () => {
 		assert.equal(isProgramStatusReply("\x1b]7501;?version=2\x1b\\"), true);
 		assert.equal(isProgramStatusReply("\x1b]7501;state=idle\x1b\\"), false);
 		assert.equal(isProgramStatusReply("\x1b]11;rgb:0000/0000/0000\x07"), false);
+	});
+});
+
+describe("W3 adopted keybinding defaults and residual hooks", () => {
+	it("exposes the 5262a58d defaults for changed bindings", () => {
+		const keybindings = new KeybindingsManager(TUI_KEYBINDINGS);
+
+		assert.deepStrictEqual(keybindings.getKeys("tui.altScreen.top"), ["ctrl+home"]);
+		assert.deepStrictEqual(keybindings.getKeys("tui.altScreen.bottom"), ["ctrl+end"]);
+		assert.deepStrictEqual(keybindings.getKeys("tui.altScreen.previousPrompt"), ["ctrl+shift+up", "ctrl+up"]);
+		assert.deepStrictEqual(keybindings.getKeys("tui.altScreen.nextPrompt"), ["ctrl+shift+down", "ctrl+down"]);
+		assert.deepStrictEqual(keybindings.getKeys("tui.editor.cursorLineStart"), ["home", "ctrl+a"]);
+		assert.deepStrictEqual(keybindings.getKeys("tui.editor.cursorLineEnd"), ["end", "ctrl+e"]);
+		assert.deepStrictEqual(keybindings.getKeys("tui.editor.deleteCharBackward"), [
+			"backspace",
+			"shift+backspace",
+		]);
+		assert.deepStrictEqual(keybindings.getKeys("tui.editor.deleteCharForward"), [
+			"delete",
+			"shift+delete",
+			"ctrl+d",
+		]);
+		assert.deepStrictEqual(keybindings.getKeys("tui.select.up"), ["up"]);
+		assert.deepStrictEqual(keybindings.getKeys("tui.select.down"), ["down"]);
+		assert.deepStrictEqual(keybindings.getKeys("tui.select.pageUp"), ["pageUp"]);
+		assert.deepStrictEqual(keybindings.getKeys("tui.select.pageDown"), ["pageDown"]);
+	});
+
+	it("maps selection page keys and clamps the resulting index", () => {
+		const keybindings = new KeybindingsManager(TUI_KEYBINDINGS);
+
+		assert.strictEqual(getSelectPageIndex(keybindings, "\x1b[5~", 5, 10, 3), 2);
+		assert.strictEqual(getSelectPageIndex(keybindings, "\x1b[6~", 8, 10, 3), 9);
+		assert.strictEqual(getSelectPageIndex(keybindings, "\x1b[6~", 0, 0, 3), 0);
+		assert.strictEqual(getSelectPageIndex(keybindings, "x", 5, 10, 3), undefined);
+	});
+
+	it("keeps L024 legacy Ctrl+/ matching alongside distinct kitty and modifyOtherKeys forms", () => {
+		assert.strictEqual(matchesKey("\x1f", "ctrl+/"), true);
+		assert.strictEqual(matchesKey("\x1f", "ctrl+-"), true);
+		assert.strictEqual(matchesKey("\x1b[47;5u", "ctrl+/"), true);
+		assert.strictEqual(matchesKey("\x1b[27;5;47~", "ctrl+/"), true);
+	});
+});
+
+describe("L006 public utility surface and target leaf exports", () => {
+	it("keeps every product-facing utility export", () => {
+		const functions = [
+			"applyBackgroundToLine",
+			"extractAnsiCode",
+			"extractSegments",
+			"getGraphemeSegmenter",
+			"getOsc8LinkAtColumn",
+			"getWordSegmenter",
+			"isPunctuationChar",
+			"isWhitespaceChar",
+			"normalizeTerminalOutput",
+			"sliceByColumn",
+			"sliceWithWidth",
+			"stripTerminalSequences",
+			"truncateToWidth",
+			"visibleWidth",
+			"wrapTextWithAnsi",
+		] as const;
+		for (const name of functions) {
+			assert.strictEqual(typeof enginePublic[name], "function", name);
+		}
+		assert.ok(enginePublic.cjkBreakRegex instanceof RegExp);
+		assert.ok(enginePublic.PUNCTUATION_REGEX instanceof RegExp);
+		assert.strictEqual(typeof enginePublic.decodePrintableKey, "function");
+	});
+
+	it("retains target leaf exports including the pin additions", () => {
+		assert.strictEqual(typeof flattenLines, "function");
+		assert.strictEqual(typeof replaceControlCharacters, "function");
+		assert.strictEqual(typeof getActiveBackgroundAnsi, "function");
+		assert.ok(cjkPunctuationRegex instanceof RegExp);
+		assert.ok(autocompleteSeparatorRegex instanceof RegExp);
+		assert.ok(autocompleteBoundaryRegex instanceof RegExp);
+	});
+
+	it("L024 changes only rawCtrlChar matching for legacy Ctrl+/", () => {
+		assert.strictEqual(parseKey("\x1f"), "ctrl+-");
+		assert.strictEqual(matchesKey("\x1f", "ctrl+/"), true);
 	});
 });
