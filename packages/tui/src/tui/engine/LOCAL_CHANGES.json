@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "forkState": "pi_canonical_with_recorded_local_changes",
-  "baselineAdaptedTreeDigest": "5441f15dc1c33dd7b8f095ee0ab3213b60921680a8054ddc584f40bccd4162f4",
+  "baselineAdaptedTreeDigest": "136ffbc9b61333b11d2f130557c174677933aa93d182a6ea1a66a8fb17681ee7",
   "typescriptContract": {
     "config": "packages/tui/tsconfig.json",
     "target": "ES2022",
@@ -120,8 +120,8 @@
       "changeIds": [
         "L005"
       ],
-      "reason": "L005 is type-only: make the exhaustive keybinding definition lookup explicit with `this.definitions[keybinding]!` under the strict TypeScript contract; the rest of this file is the 5262a58d target with only the L001 `.js` import rewrite. The prior Ncode file was stale carried pre-pin content (0.84.2-era), not the nominal 48c8f322 baseline: it had cursorLineStart [home, ctrl+home, ctrl+a], cursorLineEnd [end, ctrl+end, ctrl+e], deleteCharBackward [backspace], deleteCharForward [delete, ctrl+d], previousPrompt ctrl+shift+up, nextPrompt ctrl+shift+down, top home, bottom end, and no getSelectPageIndex export.",
-      "behaviorImpact": "Adopts 5262a58d key defaults, changing Ncode behavior: altScreen.top/bottom are ctrl+home/ctrl+end (were home/end); previousPrompt/nextPrompt are [ctrl+shift+up, ctrl+up]/[ctrl+shift+down, ctrl+down] (were ctrl+shift+up/ctrl+shift+down only); cursorLineStart/End drop ctrl+home/ctrl+end; deleteCharBackward/Forward add shift+backspace/shift+delete; getSelectPageIndex is newly exported; select up/down stay up/down. L005 itself has no runtime effect."
+      "reason": "L005 is type-only: make the exhaustive keybinding definition lookup explicit with `this.definitions[keybinding]!` under the strict TypeScript contract; the rest of this file is the 5262a58d target with only the L001 `.js` import rewrite. The prior Ncode file was 836aee6d (the 0.84.2 import) plus the L005 hook (2 diff lines), not the nominal 48c8f322 baseline: it had cursorLineStart [home, ctrl+home, ctrl+a], cursorLineEnd [end, ctrl+end, ctrl+e], deleteCharBackward [backspace], deleteCharForward [delete, ctrl+d], previousPrompt ctrl+shift+up, nextPrompt ctrl+shift+down, top home, bottom end, and no getSelectPageIndex export.",
+      "behaviorImpact": "Adopts 5262a58d key defaults, changing Ncode behavior: altScreen.top/bottom are ctrl+home/ctrl+end (were home/end); previousPrompt/nextPrompt are [ctrl+shift+up, ctrl+up]/[ctrl+shift+down, ctrl+down] (were ctrl+shift+up/ctrl+shift+down only); cursorLineStart/End drop ctrl+home/ctrl+end; deleteCharBackward/Forward add shift+backspace/shift+delete; getSelectPageIndex is newly exported; select up/down stay up/down. L005 itself has no runtime effect. Product host overrides in `shell/keybindings.ts` (582-588) already bind previousPrompt/nextPrompt to these same keys, so product behavior for those two is unchanged."
     },
     {
       "path": "keys.ts",
@@ -129,7 +129,7 @@
       "changeIds": [
         "L024"
       ],
-      "reason": "L024: keep the minimal legacy-terminal mapping Ctrl+/ -> 0x1F in rawCtrlChar for the /btw side-session shortcut. The prior Ncode keys.ts was stale carried pre-pin content (0.84.2-era), not the nominal 48c8f322 baseline (missing pin/target functional-key, shifted-symbol and printable-decode fixes); W3 rebuilds from 5262a58d and re-applies only L024.",
+      "reason": "L024: keep the minimal legacy-terminal mapping Ctrl+/ -> 0x1F in rawCtrlChar for the /btw side-session shortcut. The prior Ncode keys.ts was 836aee6d (the 0.84.2 import) plus the L024 hook (5 diff lines), not the nominal 48c8f322 baseline (missing pin/target functional-key, shifted-symbol and printable-decode fixes); W3 rebuilds from 5262a58d and re-applies only L024.",
       "behaviorImpact": "Legacy terminals match Ctrl+/ as 0x1F; kitty and modifyOtherKeys terminals keep distinguishable Ctrl+/ sequences. The 5262a58d base also brings Kitty F1-F12 matching/parsing, F13+ PUA rejection, DEL/C1 printable rejection and base-layout symbol handling; L024 is the only residual difference from target."
     },
     {
@@ -174,13 +174,13 @@
     },
     {
       "path": "stdin-buffer.ts",
-      "currentSha256": "523f4e4f13e5df72c834dec3c475e16a302cdf4e1cfcc27957cae3d407380061",
+      "currentSha256": "1576ef0c98f6fa5a57448fc061056768ea2cd3c2218625f37e87b5c388b43014",
       "changeIds": [
         "L005",
         "L036",
         "L054"
       ],
-      "reason": "Take the pin terminal-reply batching (recognized OSC/DCS/APC reply headers hold for their terminator, CAN/SUB cancel the string, an aborting ESC stays buffered, and a flushed Alt-key pair reparses its tail) so fragmented color replies cannot become keypresses; keep the strict TypeScript guards, the L036 unframed multiline text chunk before key splitting, and L054: arm the final 1ms of the sequence timeout from inside the timer so stdin already queued while the event loop was blocked is read before the timeout fires.",
+      "reason": "Rebase onto 5262a58d target: take the target terminal-reply batching (recognized OSC/DCS/APC reply headers hold for their terminator, CAN/SUB cancel the string, an aborting ESC stays buffered, and a flushed Alt-key pair reparses its tail) so fragmented color replies cannot become keypresses; keep the strict TypeScript guards (L005), the L036 unframed multiline text chunk before key splitting, and L054: arm the final 1ms of the sequence timeout from inside the timer so stdin already queued while the event loop was blocked is read before the timeout fires.",
       "behaviorImpact": "Plain-text chunks with internal line endings use the existing paste path; standalone Enter and control sequences retain key semantics. While a render blocks the event loop, a split SGR mouse report no longer reaches the composer as text and no longer reads as Escape; the total timeout and genuinely late input are unchanged."
     },
     {
@@ -194,25 +194,14 @@
       "behaviorImpact": "An asynchronous color reply or DEC 2031 report is still recognized when it arrives coalesced with unrelated input; the remaining bytes stay dispatchable."
     },
     {
-      "path": "terminal-image.ts",
-      "currentSha256": "887c5d9711ee64f10aa65c44981c78aea4bdc63d5c70166860a2716d0ebdbd07",
-      "changeIds": [
-        "L052"
-      ],
-      "reason": "Backport Pi #12109 extent and image escape handling for overlay compositing.",
-      "behaviorImpact": "Image coordinates include the full placement for Kitty and iTerm2."
-    },
-    {
       "path": "terminal.ts",
-      "currentSha256": "8d88bdd66b95028a03d0a82fd7ebc561cc9d320dee7548aa681ab33e7e3327b0",
+      "currentSha256": "81602733dfdf820c74048360ce82fb9eddb24481f2ef545a761d03e46822963d",
       "changeIds": [
-        "L005",
-        "L014",
         "L028",
         "L044"
       ],
-      "reason": "Rebase onto pin 48c8f3228: take OSC 7501 program status, best-effort SIGWINCH refresh, native-platform helpers and the DA1 negotiation rework; keep L014 package-aware native resolution, restore L028 focus reporting (mode 1004, focused) that the pin removed, and route every control write through the L044 ordered async bounded fs.write queue with drain-aware input idle windows. MCODE_TUI_TRACE frame boundaries unchanged.",
-      "behaviorImpact": "Packaged native helpers load from the installed product root; product notification policy still reads Terminal.focused; slow or paused POSIX output never blocks input/cancel and all controls share the ordered queue; handoffs drain before another process owns the terminal."
+      "reason": "Rebase onto 5262a58d target: take OSC 7501 program status, best-effort SIGWINCH refresh, native-platform helpers and the DA1 negotiation rework; restore L028 focus reporting (mode 1004, `focused`, including the `?1004l` reset in `stop()` and `restoreOnExit()`) that the target removed; route every control write through the L044 ordered async bounded fs.write queue with drain-aware input idle windows; keep the MCODE_TUI_TRACE frame hooks and optional Terminal surface members for product/test doubles. Audit after W4: no L005 or L014 lines remain in this file; L014 lives only in native-module-path.ts.",
+      "behaviorImpact": "Product notification policy still reads Terminal.focused; exit restores focus reporting off; slow or paused POSIX output never blocks input/cancel and all controls share the ordered queue; handoffs drain before another process owns the terminal."
     },
     {
       "path": "tui-alt-screen.ts",

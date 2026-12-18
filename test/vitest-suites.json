@@ -687,6 +687,7 @@
       "packages/tui/test/unit/tui-duration.test.ts",
       "packages/tui/test/unit/tui-engine-leaves.test.ts",
       "packages/tui/test/unit/tui-engine-local-deltas.test.ts",
+      "packages/tui/test/unit/tui-engine-terminal.test.ts",
       "packages/tui/test/unit/tui-feature-viewport-contract.test.ts",
       "packages/tui/test/unit/tui-goal-banner.test.ts",
       "packages/tui/test/unit/tui-hook-system-message.test.ts",

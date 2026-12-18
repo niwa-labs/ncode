@@ -348,7 +348,7 @@ describe("Scrollbar interaction boundaries", () => {
         expect(tui.viewportTop).toBe(anchor);
         expect(tui.isFollowingOutput).toBe(false);
       }
-      terminal.sendInput("\x1b[F");
+      terminal.sendInput("\x1b[1;5F");
       await terminal.waitForRender();
       expect(tui.isFollowingOutput).toBe(true);
       expect(viewportText(terminal)).toContain("streamed-19");
@@ -394,7 +394,7 @@ describe("Scrollbar interaction boundaries", () => {
     expect(viewportText(terminal)).toContain("line-00");
     expect(viewportText(terminal)).not.toContain("line-60");
 
-    terminal.sendInput("\x1b[F");
+    terminal.sendInput("\x1b[1;5F");
     await terminal.waitForRender();
     expect(viewportText(terminal)).toContain("line-60");
 
@@ -413,7 +413,7 @@ describe("Scrollbar interaction boundaries", () => {
     await terminal.waitForRender();
     expect(tui.viewportTop).toBe(resizedTop);
 
-    terminal.sendInput("\x1b[F");
+    terminal.sendInput("\x1b[1;5F");
     await terminal.waitForRender();
     expect(viewportText(terminal)).toContain("line-61");
 
