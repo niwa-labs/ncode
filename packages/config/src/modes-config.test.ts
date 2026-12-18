@@ -27,8 +27,7 @@ describe('modes-config', () => {
       model: 'minimax/DeepSeek-Flash',
       effort: 'xhigh',
       contextLimit: 400_000,
-      advisor: 'minimax/MiniMax-M4',
-      advisorEffort: 'max',
+      advisor: 'off',
       ptc: false,
     });
     expect(modes.find((m) => m.id === 'deep')).toMatchObject({
