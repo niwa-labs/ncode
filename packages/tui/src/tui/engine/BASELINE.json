@@ -12,14 +12,34 @@
   },
   "importedAt": "2026-08-18",
   "forkEstablishedAt": "2026-08-19",
-  "rebasedAt": "2026-10-26",
+  "rebasedAt": "2026-12-18",
   "rebase": {
-    "fromCommit": "836aee6d38f60428ab6bd2679f93dce43a55dab3",
-    "fromVersion": "0.84.2",
-    "method": "three-way merge per file against the imported 0.84.2 tree; ledger in LOCAL_CHANGES.md (W09 engine rebase log)",
-    "digestAlgorithm": "sha256 over sorted \"<path>\\n<sha256>\\n\" blocks; upstreamTreeDigest hashes the per-file upstreamSha256, adaptedTreeDigest the per-file adaptedSha256 (W09 scheme; the upstreamTreeDigest is content-addressed since the round-2 ledger fix)",
-    "previousUpstreamTreeDigest": "3e0601b9e99f2a2f09fc746d40be14b1ffd9bb3a118a20c0c1bc0ad17185e48a",
-    "previousAdaptedTreeDigest": "53d36cf6f27850da54cd0345869b19797c00d21855ba1c930fbb059ad04d4bfd"
+    "fromCommit": "48c8f322844087ff6cd80885f093ad44557647d1",
+    "fromVersion": "1.3.0",
+    "method": "W0-W11 phased adaptation of Pi 48c8f322 (1.3.0) to the 5262a58d (1.10.0) target; W12 reconciled the single pin and refreshed every hash and tree digest; ledger and historical W09/W3-W5 logs in LOCAL_CHANGES.md",
+    "digestAlgorithm": "sha256 over sorted \"<path>\\n<sha256>\\n\" blocks; upstreamTreeDigest hashes the per-file upstreamSha256, adaptedTreeDigest the per-file adaptedSha256 for the single target tree",
+    "previousUpstreamTreeDigest": "dd90269799a60f39f0b70d0f3a5f082a1888c5cdfe0c938102d60dda52449583",
+    "previousAdaptedTreeDigest": "580a02265574b743532f06dc3dd0e519abb3b8637d646a85ff39ad334724de7c",
+    "previousBaseline": {
+      "wave": "W0",
+      "commit": "58de0621aba14e91c76bea2688ae5161dfd8b779",
+      "upstreamHead": "48c8f322844087ff6cd80885f093ad44557647d1",
+      "upstreamVersion": "1.3.0",
+      "sourceFileCount": 46,
+      "note": "pre-port tree digests at nominal 48c8f322 1.3.0; older pre-W3 drift from the nominal pin is documented in the W3-W5 provenance logs in LOCAL_CHANGES.md"
+    },
+    "history": [
+      {
+        "wave": "W09",
+        "date": "2026-10-26",
+        "fromCommit": "836aee6d38f60428ab6bd2679f93dce43a55dab3",
+        "fromVersion": "0.84.2",
+        "toCommit": "48c8f322844087ff6cd80885f093ad44557647d1",
+        "method": "three-way merge per file against the imported 0.84.2 tree; ledger in LOCAL_CHANGES.md (W09 engine rebase log)",
+        "previousUpstreamTreeDigest": "3e0601b9e99f2a2f09fc746d40be14b1ffd9bb3a118a20c0c1bc0ad17185e48a",
+        "previousAdaptedTreeDigest": "53d36cf6f27850da54cd0345869b19797c00d21855ba1c930fbb059ad04d4bfd"
+      }
+    ]
   },
   "adaptation": {
     "id": "relative-typescript-imports-to-nodenext-javascript-specifiers",

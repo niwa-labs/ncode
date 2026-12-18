@@ -7,7 +7,8 @@
 - Upstream package version: `1.10.0`
 - Imported at: `2026-08-18` (Pi `0.84.2`, commit `836aee6d38f60428ab6bd2679f93dce43a55dab3`)
 - Fork established: `2026-08-19`
-- Rebased through the W09 pin `48c8f322844087ff6cd80885f093ad44557647d1` (`2026-10-26`) and reconciled to the current single target pin `5262a58d0eaabda452c14f86e2036bab48a68e90` in W12; see the rebase log and W12 reconciliation note in `LOCAL_CHANGES.md`.
+- Historical W09 rebase: `2026-10-26`, Pi `0.84.2` (`836aee6d`) to nominal pin `48c8f322844087ff6cd80885f093ad44557647d1` (`1.3.0`); the historical rebase log and context are preserved in `LOCAL_CHANGES.md` and `BASELINE.json.rebase.history`.
+- Current adaptation: `2026-12-18`, phased W0–W11 adaptation from nominal `48c8f322844087ff6cd80885f093ad44557647d1` (`1.3.0`) to the single target pin `5262a58d0eaabda452c14f86e2036bab48a68e90` (`1.10.0`), reconciled in W12. The W0 commit `58de0621aba14e91c76bea2688ae5161dfd8b779` pre-port tree digests are recorded in `BASELINE.json`; older drift from the nominal pin is documented in the W3–W5 provenance logs in `LOCAL_CHANGES.md`.
 - Local baseline adaptation: relative `.ts` import suffixes are rewritten to `.js` for the MCode
   NodeNext build; no product behavior is added.
 
@@ -20,7 +21,9 @@ former selective Pi `0.84.4` maintenance deltas L019/L020, the Engine source del
 the fork search-index reuse L025 are upstream-equivalent and retired in `LOCAL_CHANGES.md`; W12
 also retires L013, L018, L026, L031, L033, L049, L050, L051 and L052, and records the remaining
 residual hooks (including the L058 latex exception and L059 `PI_DEBUG_REDRAW` exception). The
-rebase log records every carried or retired local delta and the W12 single-pin reconciliation.
+rebase log records every carried or retired local delta and the W12 single-pin reconciliation. The
+current baseline metadata describes the December phased adaptation; the older W09 0.84.2→48c8f322
+context is retained separately for provenance.
 
 The engine is compiled by the MCode package and is the only terminal/input/render foundation used by
 the product startup path. Product code may only import `public.ts`; direct imports into

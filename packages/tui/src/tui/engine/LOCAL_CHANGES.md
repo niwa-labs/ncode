@@ -3,11 +3,17 @@
 This ledger starts at the exact Pi source baseline recorded in `BASELINE.json`. It records every
 MCode-owned difference from that baseline.
 
-W12 single-pin reconciliation: `BASELINE.json` now records the Pi target revision
+W12 single-pin reconciliation (2026-12-18): `BASELINE.json` now records the Pi target revision
 `5262a58d0eaabda452c14f86e2036bab48a68e90` (package version `1.10.0`, describe unavailable because
-no tags are reachable locally) for every upstream file. The W3–W11 partial-port notes below are
-historical records of the mixed interim tree; per-file `upstreamRevision` fields and
-`rebase.partialRebase` have been removed, and the tree digests cover the single target tree.
+no tags are reachable locally) for every upstream file. Current metadata describes the December
+phased adaptation from nominal Pi `48c8f322844087ff6cd80885f093ad44557647d1` (`1.3.0`) through
+W0–W11; the W0 commit `58de0621aba14e91c76bea2688ae5161dfd8b779` pre-port tree digests are recorded
+as the `previous*` fields, and older pre-W3 drift from the nominal pin is documented in the W3–W5
+provenance logs below. The W3–W11 partial-port notes are historical records of the mixed interim
+tree; per-file `upstreamRevision` fields and `rebase.partialRebase` have been removed, and the tree
+digests cover the single target tree. Historical W09 rebase context (2026-10-26, `0.84.2`
+`836aee6d` → nominal `48c8f322`) is preserved in the W09 engine rebase log and
+`BASELINE.json.rebase.history`.
 Current ledger files and IDs are the 20 entries in `LOCAL_CHANGES.json`; retired entries are marked
 below (L005 remains only on files with strict type fixes; L013, L018, L021, L026, L031, L033,
 L049, L050, L051 and L052 are retired; L058 records latex drift and L059 the PI_DEBUG_REDRAW
