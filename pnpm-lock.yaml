@@ -1399,6 +1399,9 @@ importers:
       marked:
         specifier: 18.0.12
         version: 18.0.12
+      marked-cjk-friendly:
+        specifier: 0.1.2
+        version: 0.1.2(marked@18.0.12)
       saxes:
         specifier: 6.0.0
         version: 6.0.0
@@ -8768,6 +8771,10 @@ snapshots:
   marked-cjk-friendly@0.1.2(marked@18.0.11):
     dependencies:
       marked: 18.0.11
+
+  marked-cjk-friendly@0.1.2(marked@18.0.12):
+    dependencies:
+      marked: 18.0.12
 
   marked@18.0.11: {}
 
