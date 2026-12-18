@@ -10,6 +10,7 @@ import {
 import type { Component } from '../rendering/component.js';
 import { stripAnsi, truncateToWidth } from '../rendering/text.js';
 import { tuiChalk as chalk, tuiColors as colors } from '../theme/runtime.js';
+import type { TranscriptViewAnchor, TranscriptViewRowMap } from '../transcript/view.js';
 import { resolveTuiLayoutPolicy } from './layout-policy.js';
 
 const OSC133_ZONE_PREFIX = /^(?:\x1b\]133;[ABC](?:\x07|\x1b\\))+/;
@@ -64,12 +65,35 @@ interface MouseAwareComponent extends Component {
   handleLayoutMouse(event: TuiMouseEvent): boolean;
 }
 
+interface TranscriptRowMapComponent extends Component {
+  getRowMap(): TranscriptViewRowMap | undefined;
+}
+
+interface LayoutScrollSnapshot {
+  readonly width: number;
+  readonly height: number;
+  anchorAt(row: number, col?: number): TranscriptViewAnchor | undefined;
+  positionOf(anchor: TranscriptViewAnchor): { readonly row: number; readonly col: number } | undefined;
+}
+
+interface FullscreenBodyComponent extends MouseAwareComponent {
+  getScrollSnapshot(): LayoutScrollSnapshot | undefined;
+}
+
 export class TuiChatLayout implements Component {
   private viewportLayoutKey: string | undefined;
   private lastFlightStateFingerprint: string | undefined;
   /** Rows above the transcript in the latest regular conversation frame. */
   private documentPreludeRows = 0;
   private discardedRows = 0;
+  private cachedInsetTranscript:
+    | {
+        readonly raw: readonly string[];
+        readonly padding: number;
+        readonly lines: readonly string[];
+      }
+    | undefined;
+  private fullscreenBodySnapshot: LayoutScrollSnapshot | undefined;
 
   takeDiscardedRows(): number {
     const rows = this.discardedRows;
@@ -105,13 +129,15 @@ export class TuiChatLayout implements Component {
     private readonly parts: TuiChatLayoutParts,
     private readonly viewport: () => TuiViewportPolicy = () => 'document',
   ) {
-    const body: MouseAwareComponent = {
+    const body: FullscreenBodyComponent = {
       render: (width) => this.renderFullscreenBody(width),
       handleLayoutMouse: (event) => this.handleFullscreenBodyMouse(event),
+      getScrollSnapshot: () => this.fullscreenBodySnapshot,
       invalidate: () => {
         this.pendingFullscreenFrame = undefined;
         this.fullscreenBodyMouseTarget = undefined;
         this.fullscreenBodyMouseRange = undefined;
+        this.fullscreenBodySnapshot = undefined;
       },
     };
     const goalSection = this.createFullscreenFooterSection(0);
@@ -207,6 +233,8 @@ export class TuiChatLayout implements Component {
     this.parts.tasks?.invalidate();
     this.parts.composer.invalidate();
     this.parts.status.invalidate();
+    this.cachedInsetTranscript = undefined;
+    this.fullscreenBodySnapshot = undefined;
     this.pendingFullscreenFrame = undefined;
     this.fullscreenFooterFrame = undefined;
     this.fullscreenBodyMouseTarget = undefined;
@@ -395,7 +423,20 @@ export class TuiChatLayout implements Component {
       ? insetPart(welcomePart.renderPreludeNotice(frame.contentWidth))
       : [];
     const transcriptPart = this.parts.transcript;
-    const transcript = insetPart(transcriptPart.render(frame.contentWidth));
+    const rawTranscript = transcriptPart.render(frame.contentWidth);
+    const transcript =
+      this.cachedInsetTranscript?.raw === rawTranscript &&
+      this.cachedInsetTranscript.padding === frame.horizontalPadding
+        ? this.cachedInsetTranscript.lines
+        : (() => {
+            const lines = insetPart(rawTranscript);
+            this.cachedInsetTranscript = {
+              raw: rawTranscript,
+              padding: frame.horizontalPadding,
+              lines,
+            };
+            return lines;
+          })();
     const stableAware = isStableRowsAwareComponent(transcriptPart);
     const transcriptFinalRows = stableAware
       ? Math.max(0, Math.min(transcript.length, transcriptPart.getStableRowCount()))
@@ -460,7 +501,8 @@ export class TuiChatLayout implements Component {
     this.fullscreenBodyMouseTarget = frame.bodyMouseTarget;
     this.fullscreenBodyHorizontalPadding = frame.horizontalPadding;
     this.fullscreenBodyMouseRange = frame.bodyMouseRange;
-    return [...frame.body];
+    this.fullscreenBodySnapshot = frame.bodySnapshot;
+    return frame.body;
   }
 
   private handleFullscreenBodyMouse(event: TuiMouseEvent): boolean {
@@ -569,12 +611,21 @@ export class TuiChatLayout implements Component {
         ...welcomeAndTranscript,
         ...(transcript.length > 0 && interaction.length > 0 ? [''] : []),
       ];
+      const body = [...prelude, ...interaction];
       return {
-        body: [...prelude, ...interaction],
+        body,
         footerSections: [[], [], [], activity, [], status],
         bodyMouseTarget: this.parts.interaction,
         bodyMouseRange: { start: prelude.length, end: prelude.length + interaction.length },
         horizontalPadding: frame.horizontalPadding,
+        bodySnapshot: createBodyRowSnapshot(
+          getTranscriptRowMap(this.parts.transcript),
+          transcript,
+          welcomeAndTranscript.length - transcript.length,
+          frame.horizontalPadding,
+          width,
+          body.length,
+        ),
       };
     }
 
@@ -627,13 +678,20 @@ export class TuiChatLayout implements Component {
             frame.horizontalPadding,
           )
         : renderPart(this.parts.welcome);
+    const joined = joinWelcomeAndTranscript(welcome, transcript);
+    const body = [...joined, ...(transcript.length > 0 ? [''] : [])];
     return {
-      body: [
-        ...joinWelcomeAndTranscript(welcome, transcript),
-        ...(transcript.length > 0 ? [''] : []),
-      ],
+      body,
       footerSections: [goal, followUp, tasks, activity, composer, status],
       horizontalPadding: frame.horizontalPadding,
+      bodySnapshot: createBodyRowSnapshot(
+        getTranscriptRowMap(this.parts.transcript),
+        transcript,
+        joined.length - transcript.length,
+        frame.horizontalPadding,
+        width,
+        body.length,
+      ),
     };
   }
 
@@ -717,11 +775,12 @@ interface ChatFrameRange {
 }
 
 interface FullscreenChatFrame {
-  readonly body: readonly string[];
+  readonly body: string[];
   readonly footerSections: readonly (readonly string[])[];
   readonly bodyMouseTarget?: Component;
   readonly bodyMouseRange?: ChatFrameRange;
   readonly horizontalPadding: number;
+  readonly bodySnapshot?: LayoutScrollSnapshot;
 }
 
 interface ChatFrameLayout {
@@ -780,6 +839,43 @@ function isPreludeAwareComponent(component: Component): component is PreludeAwar
     'renderPreludeNotice' in component &&
     typeof component.renderPreludeNotice === 'function'
   );
+}
+
+function getTranscriptRowMap(component: Component): TranscriptViewRowMap | undefined {
+  return 'getRowMap' in component && typeof component.getRowMap === 'function'
+    ? (component as TranscriptRowMapComponent).getRowMap()
+    : undefined;
+}
+
+/**
+ * Bridge per-frame transcript row maps into fullscreen body coordinates: welcome rows
+ * before the transcript and trailing interaction/tail rows stay unanchored so the
+ * scroll view falls back to numeric clamping there.
+ */
+function createBodyRowSnapshot(
+  rowMap: TranscriptViewRowMap | undefined,
+  transcript: readonly string[],
+  transcriptOffset: number,
+  horizontalPadding: number,
+  width: number,
+  bodyHeight: number,
+): LayoutScrollSnapshot | undefined {
+  if (!rowMap || transcript.length === 0 || rowMap.height !== transcript.length) return undefined;
+  const transcriptEnd = transcriptOffset + transcript.length;
+  return {
+    width,
+    height: bodyHeight,
+    anchorAt(row, col = 0) {
+      if (!Number.isInteger(row) || row < transcriptOffset || row >= transcriptEnd) return undefined;
+      const contentCol = Number.isFinite(col) ? Math.max(0, Math.floor(col) - horizontalPadding) : 0;
+      return rowMap.anchorAt(row - transcriptOffset, contentCol);
+    },
+    positionOf(anchor) {
+      const position = rowMap.positionOf(anchor);
+      if (!position) return undefined;
+      return { row: position.row + transcriptOffset, col: position.col + horizontalPadding };
+    },
+  };
 }
 
 function isVisuallyBlank(line: string): boolean {

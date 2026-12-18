@@ -679,6 +679,7 @@
       "packages/tui/test/unit/tui-bunny-space.test.ts",
       "packages/tui/test/unit/tui-capability-inspection.test.ts",
       "packages/tui/test/unit/tui-chat-controller.test.ts",
+      "packages/tui/test/unit/tui-chat-layout.test.ts",
       "packages/tui/test/unit/tui-codex-login.test.ts",
       "packages/tui/test/unit/tui-composer.test.ts",
       "packages/tui/test/unit/tui-daemon-connection-bridge.test.ts",

@@ -9,6 +9,8 @@ import { StreamingPresentationPacer } from '../../src/tui/transcript/streaming-p
 import { TranscriptPresentationController } from '../../src/tui/transcript/presentation/state.js';
 import { TuiTurnProjection } from '../../src/tui/controller/projection/turn-projection.js';
 import { TuiMainScreen } from '../../src/tui/engine/tui-main-screen.js';
+import { renderLayoutFrame } from '../../src/tui/engine/layout.js';
+import type { ScrollView } from '../../src/tui/engine/public.js';
 import { TuiChatLayout } from '../../src/tui/shell/chat-layout.js';
 import { tuiMarkdownTheme } from '../../src/tui/theme/runtime.js';
 import { TuiTranscriptPanel } from '../../src/tui/features/transcript/panel.js';
@@ -1092,6 +1094,30 @@ describe('cached view anchor mapping', () => {
     expect(reorderView.positionOf(secondAnchor!)?.row).toBe(nextSecondRow);
   });
 
+  it('keeps an atEnd boundary on the last text row before trailing blank rows', () => {
+    const store = new TranscriptStore([
+      createTranscriptCell({
+        id: 'user-boundary',
+        turnId: 'turn-1',
+        kind: 'user',
+        status: 'succeeded',
+        content: 'boundary',
+        createdAtMs: 1,
+      }),
+    ]);
+    const view = new TranscriptView(store);
+    const frame = view.render(40);
+    const plain = frame.map((line) => stripVTControlCharacters(line));
+    const row = plain.findIndex((line) => line.includes('boundary'));
+    expect(row).toBeGreaterThanOrEqual(0);
+    expect(plain[row + 1]).toBeDefined();
+    const endCol = plain[row]!.indexOf('boundary') + 'boundary'.length;
+    const anchor = view.anchorAt(row, endCol);
+    expect(anchor).toBeDefined();
+    expect(anchor?.place).toMatchObject({ kind: 'text', atEnd: true });
+    expect(view.positionOf(anchor!)).toEqual({ row, col: endCol });
+  });
+
   it('maps post-trim rows to the retained suffix and keeps old snapshots immutable across replay', () => {
     const store = new TranscriptStore(
       Array.from({ length: 10 }, (_, index) =>
@@ -1165,6 +1191,127 @@ describe('cached view anchor mapping', () => {
     );
     expect(replayRow).toBeGreaterThanOrEqual(0);
     expect(view.positionOf(retainedAnchor!)?.row).toBe(replayRow);
+  });
+});
+
+describe('detached fullscreen resize with layout bridge', () => {
+  it('keeps the top logical cell while streaming and retains canonical payloads', () => {
+    const terminal = {
+      columns: 60,
+      rows: 16,
+      start() {},
+      stop() {},
+      write() {},
+      hideCursor() {},
+      showCursor() {},
+      clearScreen() {},
+      setTitle() {},
+    };
+    const store = new TranscriptStore([
+      createTranscriptCell({
+        id: 'user-anchor',
+        turnId: 'turn-anchor',
+        kind: 'user',
+        status: 'succeeded',
+        content: 'Question before marker',
+        createdAtMs: 1,
+      }),
+      createTranscriptCell({
+        id: 'assistant-anchor',
+        turnId: 'turn-anchor',
+        kind: 'assistant',
+        status: 'succeeded',
+        content: 'DETACHEDMARKER alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi',
+        createdAtMs: 2,
+      }),
+      createTranscriptCell({
+        id: 'think-retain',
+        turnId: 'turn-anchor',
+        kind: 'thinking',
+        status: 'succeeded',
+        content: 'THINKRETAIN detailed reasoning',
+        durationMs: 10,
+        createdAtMs: 3,
+      }),
+      createTranscriptCell({
+        id: 'tool-retain',
+        turnId: 'turn-anchor',
+        kind: 'tool',
+        status: 'succeeded',
+        title: 'bash',
+        content: 'echo retained',
+        detail: 'TOOLRETAIN detail output',
+        createdAtMs: 4,
+      }),
+      ...Array.from({ length: 12 }, (_, index) =>
+        createTranscriptCell({
+          id: `filler-${index}`,
+          turnId: `turn-filler-${index}`,
+          kind: 'final-summary',
+          status: 'succeeded',
+          content: `Filler message ${index}\nsecond line of filler ${index}`,
+          createdAtMs: 10 + index,
+        }),
+      ),
+      createTranscriptCell({
+        id: 'live-answer',
+        turnId: 'turn-live',
+        kind: 'assistant',
+        status: 'running',
+        content: 'streaming answer starts',
+        createdAtMs: 100,
+      }),
+    ]);
+    const view = new TranscriptView(store);
+    const empty = { render: () => [] as string[], invalidate: () => undefined };
+    const layout = new TuiChatLayout(
+      terminal as never,
+      {
+        surface: () => 'conversation',
+        welcome: empty,
+        transcript: view,
+        interaction: empty,
+        activity: empty,
+        followUp: empty,
+        composer: empty,
+        status: { render: () => ['status'], invalidate: () => undefined },
+      },
+      () => 'fixed',
+    );
+
+    const wide = renderLayoutFrame(layout.fullscreenLayoutRoot, 60, 12, () => undefined);
+    const scrollView = wide.primaryScrollView as ScrollView | undefined;
+    expect(scrollView).toBeDefined();
+    const bodyLines = (scrollView!.render(60) as string[]).map((line) =>
+      stripVTControlCharacters(line).trimEnd(),
+    );
+    const markerRow = bodyLines.findIndex((line) => line.includes('DETACHEDMARKER'));
+    expect(markerRow).toBeGreaterThanOrEqual(0);
+
+    scrollView!.scrollTo(markerRow, { disableFollow: true });
+    const detached = renderLayoutFrame(layout.fullscreenLayoutRoot, 60, 12, () => undefined);
+    expect(stripVTControlCharacters(detached.lines[0] ?? '')).toContain('DETACHEDMARKER');
+    expect(scrollView!.isFollowingEnd).toBe(false);
+
+    const narrow = renderLayoutFrame(layout.fullscreenLayoutRoot, 40, 12, () => undefined);
+    expect(scrollView!.didLayoutWidthChange).toBe(true);
+    expect(scrollView!.isFollowingEnd).toBe(false);
+    expect(stripVTControlCharacters(narrow.lines[0] ?? '')).toContain('DETACHEDMARKER');
+
+    store.upsert({
+      id: 'live-answer',
+      content: 'streaming answer starts and continues after resize',
+      updatedAtMs: 200,
+    });
+    const streamingNarrow = renderLayoutFrame(layout.fullscreenLayoutRoot, 40, 12, () => undefined);
+    expect(stripVTControlCharacters(streamingNarrow.lines[0] ?? '')).toContain('DETACHEDMARKER');
+    expect(scrollView!.isFollowingEnd).toBe(false);
+    const performance = view.getPerformanceSnapshot();
+    expect(performance.unitCacheHits).toBeGreaterThan(0);
+    expect(performance.unitCacheMisses).toBeLessThanOrEqual(2);
+    expect(performance.projectionVisitedCells).toBeLessThanOrEqual(store.length);
+    expect(store.get('think-retain')?.content).toContain('THINKRETAIN');
+    expect(store.get('tool-retain')?.detail).toContain('TOOLRETAIN');
   });
 });
 
@@ -1369,4 +1516,87 @@ it('keeps pending-steer and question auxiliary indexes aligned with snapshot ord
     'steer-1',
     'steer-2',
   ]);
+});
+
+it('clears and rebuilds pending-steer and question indexes on clear and replaceDurableProjection', () => {
+  const store = new TranscriptStore();
+  store.upsert({
+    id: 'durable-old',
+    turnId: 'turn-1',
+    kind: 'assistant',
+    status: 'succeeded',
+    content: 'old',
+    createdAtMs: 1,
+  });
+  store.upsert({
+    id: 'question-old',
+    turnId: 'turn-1',
+    kind: 'question',
+    status: 'blocked',
+    content: 'old question',
+    createdAtMs: 2,
+  });
+  store.upsert({
+    id: 'steer-old',
+    turnId: 'turn-1',
+    kind: 'user',
+    status: 'running',
+    userPresentation: 'pending-steer',
+    content: 'old steer',
+    createdAtMs: 3,
+  });
+  store.upsert({
+    id: 'question-ephemeral',
+    turnId: 'turn-2',
+    kind: 'question',
+    status: 'blocked',
+    content: 'ephemeral question',
+    ephemeral: true,
+    createdAtMs: 4,
+  });
+  store.upsert({
+    id: 'steer-ephemeral',
+    turnId: 'turn-2',
+    kind: 'user',
+    status: 'pending',
+    userPresentation: 'pending-steer',
+    content: 'ephemeral steer',
+    ephemeral: true,
+    createdAtMs: 5,
+  });
+  const indexes = store as unknown as {
+    readonly questionIds: Set<string>;
+    readonly pendingSteerIds: Set<string>;
+  };
+  expect([...indexes.questionIds]).toEqual(['question-old', 'question-ephemeral']);
+  expect([...indexes.pendingSteerIds]).toEqual(['steer-old', 'steer-ephemeral']);
+
+  const moveSpy = vi.spyOn(store, 'moveToEnd');
+  store.replaceDurableProjection(() => {
+    store.upsert({
+      id: 'durable-new',
+      turnId: 'turn-3',
+      kind: 'assistant',
+      status: 'succeeded',
+      content: 'new',
+      createdAtMs: 10,
+    });
+  });
+  expect([...indexes.questionIds]).toEqual(['question-ephemeral']);
+  expect([...indexes.pendingSteerIds]).toEqual(['steer-ephemeral']);
+  expect(store.findTurnQuestion('turn-1')).toBeUndefined();
+  expect(store.findTurnQuestion('turn-2')).toEqual({
+    id: 'question-ephemeral',
+    createdAtMs: 4,
+  });
+  store.keepPendingSteersTrailing();
+  expect(moveSpy.mock.calls.map(([id]) => id)).toEqual(['steer-ephemeral']);
+
+  moveSpy.mockClear();
+  store.clear();
+  expect(indexes.questionIds.size).toBe(0);
+  expect(indexes.pendingSteerIds.size).toBe(0);
+  store.keepPendingSteersTrailing();
+  expect(moveSpy).not.toHaveBeenCalled();
+  moveSpy.mockRestore();
 });

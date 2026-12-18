@@ -215,16 +215,42 @@ class TranscriptFrameRowMap implements TranscriptViewRowMap {
       };
     }
     let remaining = rawTextBefore;
+    let lastTextRow = -1;
+    let lastTextWidth = 0;
     for (let lineIndex = 0; lineIndex < entry.lines.length; lineIndex += 1) {
       const line = entry.lines[lineIndex] ?? '';
       const chars = lineTextChars(line);
+      const width = visibleWidth(stripAnsi(line));
+      if (chars.length > 0) {
+        lastTextRow = lineIndex;
+        lastTextWidth = width;
+      }
+      if (anchor.place.atEnd) {
+        if (remaining === chars.length && chars.length > 0) {
+          // Keep an end-of-line boundary on the row holding its last character; trailing
+          // blank rows must not move it, and the next wrapped row starts after it.
+          return {
+            row: entry.row + lineIndex,
+            col: Math.max(0, Math.min(width + rawDelta, width)),
+          };
+        }
+        if (remaining < chars.length) {
+          const char = chars[remaining];
+          if (!char) break;
+          return {
+            row: entry.row + lineIndex,
+            col: Math.max(0, Math.min(char.col + rawDelta, width)),
+          };
+        }
+        remaining -= chars.length;
+        continue;
+      }
       if (remaining >= chars.length) {
         remaining -= chars.length;
         continue;
       }
       const char = chars[remaining];
       if (!char) break;
-      const width = visibleWidth(stripAnsi(line));
       return {
         row: entry.row + lineIndex,
         col: Math.max(0, Math.min(char.col + rawDelta, width)),
@@ -232,6 +258,12 @@ class TranscriptFrameRowMap implements TranscriptViewRowMap {
     }
     // Text cut off at this width can leave less text than was above the anchor.
     // Clamp to the entry's last row, matching the engine ChildLines fallback.
+    if (anchor.place.atEnd && lastTextRow >= 0) {
+      return {
+        row: entry.row + lastTextRow,
+        col: lastTextWidth,
+      };
+    }
     const lastIndex = Math.max(0, entry.lines.length - 1);
     const lastLine = entry.lines[lastIndex] ?? '';
     const lastWidth = visibleWidth(stripAnsi(lastLine));

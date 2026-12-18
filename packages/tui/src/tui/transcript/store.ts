@@ -216,7 +216,7 @@ export class TranscriptStore implements TranscriptProjectionSource, TranscriptAc
     }
   }
 
-  /** Fast O(1) lookup of a turn's question cell without cloning the transcript. */
+  /** Fast no-op when no question cells exist; otherwise scans active question cells (O(questions)) without cloning the transcript. */
   findTurnQuestion(
     turnId: string,
   ): { readonly id: string; readonly createdAtMs: number } | undefined {
