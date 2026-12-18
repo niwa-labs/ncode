@@ -33,11 +33,17 @@ import {
   type SafetyScene,
   type SafetyCheckResult,
 } from '@mavis/shared/local-runtime-safety';
+import {
+  safetyBackoffDelayMs,
+  waitSafetyRetryDelay,
+} from '@mavis/shared/safety-check-v2';
 import { isSendToUserDeliveryBoundary } from './send-to-user-display-projection.js';
 
 export const OUTPUT_SAFETY_CHUNK_THRESHOLD = 80;
 export const OUTPUT_SAFETY_LOCAL_ERROR_MAX_RETRIES = 3;
+export const OUTPUT_SAFETY_LOCAL_ERROR_RETRY_BASE_DELAY_MS = 1_000;
 export const OUTPUT_SAFETY_LOCAL_ERROR_RETRY_MAX_DELAY_MS = 5_000;
+const OUTPUT_SAFETY_LOCAL_ERROR_RETRY_JITTER_RATIO = 0.2;
 /**
  * 送审等到这么久，多半是本机后台进程太忙、没及时读到回包，而不是网络问题：失败时网络停止
  * 提示改为引导用户检查电脑负荷；不管成功失败，都会通知界面在输入框上方提示。
@@ -69,7 +75,7 @@ export interface LocalOutputSafetyOptions {
   readonly checkText: ContentSafetyReviewPort;
   readonly chunkThreshold?: number;
   readonly localErrorMaxRetries?: number;
-  readonly retryDelay?: () => Promise<void>;
+  readonly retryDelay?: (delayMs: number, signal?: AbortSignal) => Promise<void> | void;
   readonly onBlocked?: () => void;
   readonly persistApprovedPartialOnNetworkStop?: boolean;
   readonly authErrorVariant?: 'auth';
@@ -123,7 +129,10 @@ export class LocalOutputSafetyEventWriter implements PiEventWriter {
   private readonly contentWindow: PendingEvent[] = [];
   private readonly threshold: number;
   private readonly localErrorMaxRetries: number;
-  private readonly retryDelay: () => Promise<void>;
+  private readonly retryDelay: (
+    delayMs: number,
+    signal?: AbortSignal,
+  ) => Promise<void> | void;
   private readonly deliveryLane = new KeyedOperationLane<'delivery'>();
   private thinkingText = '';
   private contentText = '';
@@ -147,7 +156,9 @@ export class LocalOutputSafetyEventWriter implements PiEventWriter {
     this.threshold = options.chunkThreshold ?? OUTPUT_SAFETY_CHUNK_THRESHOLD;
     this.localErrorMaxRetries =
       options.localErrorMaxRetries ?? OUTPUT_SAFETY_LOCAL_ERROR_MAX_RETRIES;
-    this.retryDelay = options.retryDelay ?? defaultLocalErrorRetryDelay;
+    this.retryDelay =
+      options.retryDelay ??
+      ((delayMs, signal) => waitSafetyRetryDelay(delayMs, signal).then(() => undefined));
   }
 
   getApprovedPartial(): {
@@ -626,12 +637,26 @@ export class LocalOutputSafetyEventWriter implements PiEventWriter {
     metrics?.counter('output_safety_error_total', 1, {
       errorKind: result.errorKind === 'api_error' ? 'api_error' : 'local_error',
     });
+    // The transport already spent its bounded retry budget, or the failure is
+    // permanent: do not multiply retries at the output layer.
+    if (result.retryable === false) {
+      metrics?.counter('output_safety_check_total', 1, { decision: 'soft_stop_network' });
+      this.noticeSlowReview(elapsedMs);
+      this.options.onReviewUnavailable?.(scene);
+      await this.softStopNetwork('network', elapsedMs >= SAFETY_REVIEW_SLOW_READ_MS);
+      return undefined;
+    }
     // A reconnect starts a fresh retry budget; an in-place retry spends one.
     if (await this.waitWhileOffline()) return -1;
     if (this.options.signal?.aborted) return undefined;
     if (attempt < this.localErrorMaxRetries) {
       metrics?.counter('output_safety_check_total', 1, { decision: 'local_error' });
-      await this.retryDelay();
+      const delayMs = safetyBackoffDelayMs(attempt, {
+        baseDelayMs: OUTPUT_SAFETY_LOCAL_ERROR_RETRY_BASE_DELAY_MS,
+        maxDelayMs: OUTPUT_SAFETY_LOCAL_ERROR_RETRY_MAX_DELAY_MS,
+        jitterRatio: OUTPUT_SAFETY_LOCAL_ERROR_RETRY_JITTER_RATIO,
+      });
+      await this.retryDelay(delayMs, this.options.signal);
       return this.options.signal?.aborted ? undefined : attempt;
     }
     metrics?.counter('output_safety_check_total', 1, { decision: 'soft_stop_network' });
@@ -887,11 +912,6 @@ function dropPendingMessage(queue: PendingEvent[], messageId: string): void {
 
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
-}
-
-function defaultLocalErrorRetryDelay(): Promise<void> {
-  const delayMs = Math.floor(Math.random() * (OUTPUT_SAFETY_LOCAL_ERROR_RETRY_MAX_DELAY_MS + 1));
-  return new Promise((resolve) => setTimeout(resolve, delayMs));
 }
 
 function parseStreamResp(event: IRuntimeEvent): RespData | undefined {

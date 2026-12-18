@@ -19,6 +19,7 @@ import type { RuntimeConversation } from "@mavis/conversation-contract";
 import type { CronStorePort } from "@mavis/cron";
 import type { PermissionRuleMatcher, ShellFamily } from "@mavis/permission";
 import type { GlobalEventPayloadMap } from "@mavis/shared/global-events";
+import type { SafetyCheckV2RetryOptions } from "@mavis/shared/safety-check-v2";
 import type { AgentReferenceResolver } from "../agent/port.js";
 import type { LocalAgentRuntimePort } from "../agent/runtime-port.js";
 import type { LocalBrowserBroker } from "../browser/api.js";
@@ -155,6 +156,8 @@ export interface LocalRuntimeApiHostOptions {
   isContextWindowUsageEnabled?: () => boolean;
   /** Electron: pass `net.fetch` for VPN proxy / enterprise CA trust. */
   fetchImpl?: typeof fetch;
+  /** Injectable V2 content-safety transport retry policy for tests/embedders. */
+  contentSafetyRetry?: SafetyCheckV2RetryOptions;
   /** Process-level desktop error reporter, shut down by API Host and exposed to v2 through a narrow callback. */
   errorReporter?: DesktopErrorReporter;
   /** Failure callback shared with the v1 runner and supplied to v2. */

@@ -5,6 +5,12 @@ export interface SafetyCheckResult {
   readonly guide_prompt?: string;
   /** Keep retries on V2 after a streaming-window V2 transport failure. */
   readonly retryWithV2?: boolean;
+  /**
+   * False when another client-side review attempt cannot help: the transport
+   * already spent its bounded retry budget, or the failure is permanent.
+   * Outer input/output retry policies must stop instead of multiplying retries.
+   */
+  readonly retryable?: boolean;
   readonly reason?: string;
   readonly suggestion?: string;
   readonly errorKind?: 'rejected' | 'api_error' | 'local_error' | 'auth_error';

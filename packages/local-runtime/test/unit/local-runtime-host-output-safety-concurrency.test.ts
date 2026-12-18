@@ -59,13 +59,14 @@ describe('LocalRuntimeHost output safety — concurrency isolation', () => {
     delete process.env.IDC;
   });
 
-  it('records a review stop while retaining completed terminal semantics', async () => {
+  it('retracts an empty output-review stop instead of reporting a silent completed turn', async () => {
     const log = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
       .mockRejectedValue(new DOMException('timeout', 'TimeoutError'));
     const host = new LocalRuntimeHost({
       safetyApiVersion: 'v2',
+      safetyRetry: { maxRetries: 0 },
       outputSafetyRetryDelay: async () => {},
       piRunner: {
         async runTurn(input) {
@@ -81,8 +82,12 @@ describe('LocalRuntimeHost output safety — concurrency isolation', () => {
       sessionId: 'ses',
       turnId: 'turn',
     });
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(output).toMatchObject({ networkStopped: true, retracted: false });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(output).toMatchObject({
+      networkStopped: false,
+      retracted: true,
+      retractionVariant: 'network',
+    });
     expect(output.events.filter((event) => event.type === RuntimeEventType.STREAM_RESP)).toEqual(
       [],
     );
@@ -98,7 +103,7 @@ describe('LocalRuntimeHost output safety — concurrency isolation', () => {
         turnId: 'turn',
         reviewOutcome: 'unavailable',
         outputSuppressed: true,
-        terminalStatus: 'completed',
+        terminalStatus: 'failed',
       },
       '[content-safety] output review stopped turn',
     );
@@ -137,10 +142,15 @@ describe('LocalRuntimeHost output safety — concurrency isolation', () => {
     if (runnerFailed) {
       expect(log).not.toHaveBeenCalled();
     } else {
-      expect(output).toMatchObject({ networkStopped: true, retracted: false, reconcile: { kind: 'network-reconcile' } });
+      expect(output).toMatchObject({
+        networkStopped: false,
+        retracted: true,
+        retractionVariant: 'network',
+        reconcile: { kind: 'output-recall', source: 'output-review', variant: 'network' },
+      });
       expect(log).toHaveBeenCalledWith({
         sessionId: 'ses', turnId: 'turn', reviewOutcome: 'unavailable',
-        outputSuppressed: true, terminalStatus: 'completed',
+        outputSuppressed: true, terminalStatus: 'failed',
       }, '[content-safety] output review stopped turn');
     }
   });

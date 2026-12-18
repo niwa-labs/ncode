@@ -2,6 +2,7 @@ import type { LocalSandboxBashExecutionPort } from '@mavis/agent-tools/desktop';
 import type { RuntimeConversation } from '@mavis/conversation-contract';
 import type { PromptSnapshotSource } from '@mavis/agent-core';
 import type { PromptSuggestionRemotePolicy } from '@mavis/config';
+import type { SafetyCheckV2RetryOptions } from '@mavis/shared/safety-check-v2';
 
 import type { AgentReferenceResolver } from '../agent/port.js';
 import type { LocalAgentRuntimePort } from '../agent/runtime-port.js';
@@ -96,6 +97,8 @@ export interface LocalRuntimeProductHostOptions {
   routingContextGetter?: () => LocalRuntimeRoutingContext | undefined;
   isContextWindowUsageEnabled?: () => boolean;
   fetchImpl?: typeof fetch;
+  /** Injectable V2 content-safety transport retry policy for tests/embedders. */
+  contentSafetyRetry?: SafetyCheckV2RetryOptions;
   /** Optional fail-open eval capture transport supplied by packaged Electron builds. */
   evalCapture?: LocalEvalReporterFactoryOptions;
   configUpdater?: (body: Record<string, unknown>) => Promise<LocalConfigUpdateResult>;

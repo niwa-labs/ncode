@@ -1,3 +1,6 @@
+import {
+  SAFETY_CHECK_V2_RETRY_BUDGET_MS,
+} from '@mavis/shared/safety-check-v2';
 import type { SafetyCheck, SafetyCheckInput, SafetyPolicy, SafetyVerdict } from './contracts.js';
 
 /**
@@ -5,13 +8,14 @@ import type { SafetyCheck, SafetyCheckInput, SafetyPolicy, SafetyVerdict } from 
  * - stages: the desktop reviews user input, assistant output and thinking; it has no
  *   tool-stage review backend.
  * - maxRetries 3: `OUTPUT_SAFETY_LOCAL_ERROR_MAX_RETRIES` (runner/output/output-safety-event-writer.ts).
- * - timeoutMs 20 s: `SAFETY_CHECK_V2_TIMEOUT_MS` (`@mavis/shared/safety-check-v2`), the
- *   timeout of the V2 review the desktop dialog uses.
+ * - timeoutMs 60 s: a V2 review owns its own bounded retry budget
+ *   (`SAFETY_CHECK_V2_RETRY_BUDGET_MS`, ~55 s), so one policy check must outlast
+ *   that budget instead of preempting it after a single request timeout.
  */
 export const DEFAULT_SAFETY_POLICY: SafetyPolicy = Object.freeze({
   enabledStages: Object.freeze(['input', 'output', 'thinking'] as const),
   maxRetries: 3,
-  timeoutMs: 20_000,
+  timeoutMs: SAFETY_CHECK_V2_RETRY_BUDGET_MS + 5_000,
 });
 
 /** Random backoff bound before a retry: `OUTPUT_SAFETY_LOCAL_ERROR_RETRY_MAX_DELAY_MS`. */

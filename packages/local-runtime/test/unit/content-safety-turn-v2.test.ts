@@ -8,6 +8,7 @@ const deps = {
   apiVersion: 'v2' as const,
   region: () => 'cn' as const,
   buildEnv: () => 'test' as const,
+  retry: { maxRetries: 0 },
 };
 
 describe('production turn safety routing', () => {
@@ -120,7 +121,11 @@ describe('production turn safety routing', () => {
       .mockImplementationOnce(async () => Response.json(body));
     const inner = { pushRuntime: vi.fn(), appendEvents: vi.fn() };
     const writer = new LocalOutputSafetyEventWriter(inner, {
-      checkText: createContentSafetyChecker({ ...deps, fetchImpl }),
+      checkText: createContentSafetyChecker({
+        ...deps,
+        fetchImpl,
+        retry: { maxRetries: 2, baseDelayMs: 0, sleep: async () => {} },
+      }),
       retryDelay: async () => {},
       chunkThreshold: 1,
     });
@@ -163,7 +168,11 @@ describe('production turn safety routing', () => {
     const writer = new LocalOutputSafetyEventWriter(
       { pushRuntime: vi.fn(), appendEvents: vi.fn() },
       {
-        checkText: createContentSafetyChecker({ ...deps, fetchImpl }),
+        checkText: createContentSafetyChecker({
+          ...deps,
+          fetchImpl,
+          retry: { maxRetries: 2, baseDelayMs: 0, sleep: async () => {} },
+        }),
         retryDelay: async () => {},
         chunkThreshold: 1,
       },
@@ -365,10 +374,70 @@ describe('production turn safety routing', () => {
       expect(result).toMatchObject({
         pass: false,
         errorKind: status === 401 ? 'auth_error' : 'local_error',
+        retryable: false,
       });
       expect(fetchImpl).toHaveBeenCalledOnce();
     },
   );
+
+  it('backs off exponentially between local_error retries and stays bounded', async () => {
+    const retryDelay = vi.fn(async (_delayMs: number) => {});
+    const checkText = vi.fn(async () => ({ pass: false, errorKind: 'local_error' as const }));
+    const writer = new LocalOutputSafetyEventWriter(
+      { pushRuntime: vi.fn(), appendEvents: vi.fn() },
+      { checkText, chunkThreshold: 1, retryDelay },
+    );
+    await writer.pushRuntime({
+      schema: 'runtime.event/v1',
+      event_id: 'chunk-retry',
+      type: RuntimeEventType.STREAM_RESP,
+      payload: {
+        stream_resp: JSON.stringify({
+          type: RespDataType.AgentMessageChunk,
+          agent_message_chunk: { msg_id: 'm', msg_content: 'draft' },
+        }),
+      },
+    } as IRuntimeEvent);
+    expect(checkText).toHaveBeenCalledTimes(4);
+    expect(retryDelay).toHaveBeenCalledTimes(3);
+    const delays = retryDelay.mock.calls.map(([delayMs]) => delayMs);
+    expect(delays[0]).toBeGreaterThanOrEqual(800);
+    expect(delays[0]).toBeLessThanOrEqual(1_200);
+    expect(delays[1]).toBeGreaterThanOrEqual(1_600);
+    expect(delays[1]).toBeLessThanOrEqual(2_400);
+    expect(delays[2]).toBeGreaterThanOrEqual(3_200);
+    expect(delays[2]).toBeLessThanOrEqual(4_800);
+    expect(delays[0]).toBeLessThan(delays[1]!);
+    expect(delays[1]).toBeLessThan(delays[2]!);
+    expect(writer.networkStopped).toBe(true);
+  });
+
+  it('does not multiply output retries when the transport already exhausted them', async () => {
+    const retryDelay = vi.fn(async (_delayMs: number) => {});
+    const checkText = vi.fn(async () => ({
+      pass: false,
+      errorKind: 'local_error' as const,
+      retryable: false,
+    }));
+    const writer = new LocalOutputSafetyEventWriter(
+      { pushRuntime: vi.fn(), appendEvents: vi.fn() },
+      { checkText, chunkThreshold: 1, retryDelay },
+    );
+    await writer.pushRuntime({
+      schema: 'runtime.event/v1',
+      event_id: 'chunk-exhausted',
+      type: RuntimeEventType.STREAM_RESP,
+      payload: {
+        stream_resp: JSON.stringify({
+          type: RespDataType.AgentMessageChunk,
+          agent_message_chunk: { msg_id: 'm', msg_content: 'draft' },
+        }),
+      },
+    } as IRuntimeEvent);
+    expect(checkText).toHaveBeenCalledOnce();
+    expect(retryDelay).not.toHaveBeenCalled();
+    expect(writer.networkStopped).toBe(true);
+  });
 
   it('keeps default V1 thinking on scene 3 without consuming extra guide fields', async () => {
     const legacyDeps = { region: deps.region, buildEnv: deps.buildEnv };

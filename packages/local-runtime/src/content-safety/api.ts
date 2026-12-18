@@ -2,6 +2,7 @@ import { withNcodeUserAgent } from "@mavis/shared/product-build-identity";
 import {
   classifySafetyTransportError,
   isSafetyCheckV2Record,
+  type SafetyCheckV2RetryOptions,
 } from "@mavis/shared/safety-check-v2";
 import { createSafetyFailureReporter } from "./diagnostics.js";
 import {
@@ -31,6 +32,13 @@ export type SafetyCheckResult = {
   action?: "allow" | "reject" | "replace" | "guide";
   /** Retry the same failed V2 output review without returning to a V1 window check. */
   retryWithV2?: boolean;
+  /**
+   * False once retrying this verdict is known to be useless: the transport
+   * already exhausted its bounded retry budget, or the failure is permanent
+   * (auth / non-retryable 4xx / invalid response). Callers must not multiply
+   * client-side retries across layers when this is false.
+   */
+  readonly retryable?: boolean;
   /**
    * Why a `pass:false` result is not always a policy verdict:
    *   - `rejected`    — the gateway DID review and rejected the content.
@@ -113,6 +121,8 @@ export async function callSafetyApi(input: {
   buildEnv?: () => MavisBuildEnv;
   /** Loopback-only endpoint used by deterministic external tests in test builds. */
   testBaseURL?: string;
+  /** Injectable transport retry options for V2 turn reviews. */
+  retry?: SafetyCheckV2RetryOptions;
 }): Promise<SafetyCheckResult> {
   const region = input.region ?? getRuntimeRegion;
   const buildEnv = input.buildEnv ?? getRuntimeBuildEnv;
@@ -309,6 +319,7 @@ export function createContentSafetyChecker(deps: {
   region?: () => MavisRegion;
   buildEnv?: () => MavisBuildEnv;
   testBaseURLGetter?: () => string | undefined;
+  retry?: SafetyCheckV2RetryOptions;
 }): ContentSafetyChecker {
   const callApi = deps.apiVersion === "v2" ? callTurnSafetyApi : callSafetyApi;
   return async (content, scene) => {
@@ -329,6 +340,7 @@ export function createContentSafetyChecker(deps: {
         ...(deps.testBaseURLGetter
           ? { testBaseURL: deps.testBaseURLGetter() }
           : {}),
+        ...(deps.retry ? { retry: deps.retry } : {}),
       };
       const result = await callApi(request);
       if (

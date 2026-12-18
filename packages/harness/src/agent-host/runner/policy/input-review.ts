@@ -3,6 +3,10 @@ import {
   type ContentSafetyReviewPort,
   type SafetyCheckResult,
 } from '@mavis/shared/local-runtime-safety';
+import {
+  safetyBackoffDelayMs,
+  waitSafetyRetryDelay,
+} from '@mavis/shared/safety-check-v2';
 import { reviewBlocksInput } from '../input-safety.js';
 import type { LocalRuntimeTurnRunnerInput } from '../../execution/executor.js';
 import {
@@ -13,12 +17,11 @@ import {
 
 type InputReviewVariant = 'content' | 'network' | 'auth' | undefined;
 
-/**
- * Transport retries allowed once the device came back from offline: the first
- * requests after a reconnect often fail while DNS / TLS are still settling.
- */
+/** Bounded exponential backoff retries for transient input-review failures. */
 const RECOVERED_REVIEW_MAX_RETRIES = 3;
 const RECOVERED_REVIEW_RETRY_BASE_MS = 500;
+const RECOVERED_REVIEW_RETRY_MAX_DELAY_MS = 5_000;
+const RECOVERED_REVIEW_RETRY_JITTER_RATIO = 0.2;
 
 export type InputReviewObservers = [
   observe: (
@@ -36,6 +39,11 @@ export type InputReviewObservers = [
 export interface InputReviewDeps {
   readonly reviewContent: ContentSafetyReviewPort;
   readonly offlineWait?: ReviewOfflineWait;
+  /** Injectable backoff sleep for fast tests; return false to stop retrying. */
+  readonly retryDelay?: (
+    delayMs: number,
+    signal?: AbortSignal,
+  ) => Promise<boolean | void> | boolean | void;
 }
 
 /**
@@ -51,9 +59,11 @@ export async function reviewInputText(
   deps: InputReviewDeps,
   ...[observe, observeNetworkFailure, observeSlowReview]: InputReviewObservers
 ): Promise<boolean> {
-  const retryNetworkFailure = deps.offlineWait
-    ? createNetworkFailureRetry(deps.offlineWait, input.signal)
-    : undefined;
+  const retryNetworkFailure = createNetworkFailureRetry(
+    deps.offlineWait,
+    input.signal,
+    deps.retryDelay,
+  );
   for (;;) {
     const startMs = Date.now();
     const startPerfMs = performance.now();
@@ -62,7 +72,11 @@ export async function reviewInputText(
     const verdict = classifyInputReview(result, input.contentReviewRequired === true);
     // 慢送审只算这一次审核本身，不含下面的离线等待与系统休眠时间。
     const elapsedMs = measureReviewElapsedMs(startMs, startPerfMs);
-    if (verdict.variant === 'network' && retryNetworkFailure) {
+    const retryableFailure =
+      verdict.variant === 'network' &&
+      result?.errorKind !== 'auth_error' &&
+      result?.retryable !== false;
+    if (retryableFailure) {
       const retry = await retryNetworkFailure();
       if (input.signal?.aborted) return false;
       if (retry) continue;
@@ -85,40 +99,32 @@ export function reportInputReviewResolution(
 }
 
 /**
- * Decides whether a transport-failed review runs again: always after waiting
- * out an offline period, and a few times with backoff once a reconnect happened.
+ * Decides whether a transiently failed review runs again: always after waiting
+ * out an offline period, and a bounded number of exponential-backoff retries
+ * even when no offline wait is configured (CLI/ACP).
  */
 function createNetworkFailureRetry(
-  offlineWait: ReviewOfflineWait,
+  offlineWait: ReviewOfflineWait | undefined,
   signal?: AbortSignal,
+  retryDelay?: InputReviewDeps['retryDelay'],
 ): () => Promise<boolean> {
-  let recovered = false;
-  let recoveredRetries = 0;
+  let retries = 0;
   return async () => {
-    if (await offlineWait.untilOnline()) {
-      recovered = true;
-      return true;
+    if (signal?.aborted) return false;
+    if (offlineWait && (await offlineWait.untilOnline())) return true;
+    if (signal?.aborted || retries >= RECOVERED_REVIEW_MAX_RETRIES) return false;
+    const delayMs = safetyBackoffDelayMs(retries, {
+      baseDelayMs: RECOVERED_REVIEW_RETRY_BASE_MS,
+      maxDelayMs: RECOVERED_REVIEW_RETRY_MAX_DELAY_MS,
+      jitterRatio: RECOVERED_REVIEW_RETRY_JITTER_RATIO,
+    });
+    retries += 1;
+    if (retryDelay) {
+      const outcome = await retryDelay(delayMs, signal);
+      return outcome !== false && signal?.aborted !== true;
     }
-    if (!recovered || recoveredRetries >= RECOVERED_REVIEW_MAX_RETRIES) return false;
-    const delayMs = RECOVERED_REVIEW_RETRY_BASE_MS * 2 ** recoveredRetries;
-    recoveredRetries += 1;
-    return waitForBackoff(delayMs, signal);
+    return waitSafetyRetryDelay(delayMs, signal);
   };
-}
-
-function waitForBackoff(delayMs: number, signal?: AbortSignal): Promise<boolean> {
-  if (signal?.aborted) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve(true);
-    }, delayMs);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 /** One input review; undefined when it threw, which counts as a transport failure. */

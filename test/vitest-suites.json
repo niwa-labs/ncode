@@ -247,6 +247,7 @@
       "packages/harness/src/agent-host/runner/prompt-suggestion/recent-context.test.ts",
       "packages/harness/src/agent-host/runner/ptc/ptc-codemode-parity.test.ts",
       "packages/harness/src/agent-host/runner/reminder/session-identity-reminder.test.ts",
+      "packages/harness/src/agent-host/runner/safety-resilience.test.ts",
       "packages/harness/src/compaction/algorithm/compact-context.test.ts",
       "packages/harness/src/compaction/automatic-context-compactor.test.ts",
       "packages/harness/src/compaction/execution/checkpoint-prompt.test.ts",

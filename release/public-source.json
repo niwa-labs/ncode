@@ -1400,6 +1400,7 @@
     "packages/harness/src/agent-host/runner/reminder/session-identity-reminder.ts",
     "packages/harness/src/agent-host/runner/reminder/todo-cadence-reminder.ts",
     "packages/harness/src/agent-host/runner/reminder/window-frozen-reminder.ts",
+    "packages/harness/src/agent-host/runner/safety-resilience.test.ts",
     "packages/harness/src/agent-host/runner/turn-close-error.ts",
     "packages/harness/src/agent-host/runner/turn-outcome.ts",
     "packages/harness/src/agent-host/runner/turn-runner-support.ts",

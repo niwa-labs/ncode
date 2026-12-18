@@ -9,6 +9,7 @@ import {
   GATEWAY_SAFETY_CHECK_V2_HTTP_ACTION,
   postSafetyCheckV2,
   SafetyCheckV2Error,
+  type SafetyCheckV2RetryOptions,
   type SafetyCheckV2Scene,
 } from '@mavis/shared/safety-check-v2';
 
@@ -51,6 +52,8 @@ export async function callLocalSafetyCheckV2(input: {
   testBaseURL?: string;
   signal?: AbortSignal;
   certReloadRetryBaseMs?: number;
+  /** Injectable bounded retry policy; production defaults cover a ~55 s blip. */
+  retry?: SafetyCheckV2RetryOptions;
 }): Promise<LocalSafetyCheckV2Result> {
   const buildEnv = (input.buildEnv ?? getRuntimeBuildEnv)();
   const region = (input.region ?? getRuntimeRegion)();
@@ -77,6 +80,7 @@ export async function callLocalSafetyCheckV2(input: {
         input.certReloadRetryBaseMs ?? 150,
       ),
       signal: input.signal,
+      ...(input.retry ? { retry: input.retry } : {}),
     });
     return parseLocalSafetyCheckV2Result(result);
   } catch (error) {

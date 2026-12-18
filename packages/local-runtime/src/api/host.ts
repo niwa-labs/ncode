@@ -691,6 +691,7 @@ export class LocalRuntimeApiHost {
       routingContextGetter: this.routingContextGetter,
       fetchImpl: this.fetchImpl,
       testBaseURLGetter: () => this.configGetter().contentReview?.testBaseURL,
+      ...(options.contentSafetyRetry ? { retry: options.contentSafetyRetry } : {}),
     });
     this.contentSafetyChecker = contentSafetyChecker;
     this.agentName = hostAgentName;

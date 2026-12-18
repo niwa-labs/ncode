@@ -128,6 +128,7 @@ export class LocalRuntimeHost {
       authContextGetter: options.authContextGetter,
       routingContextGetter: options.routingContextGetter,
       fetchImpl: options.fetchImpl,
+      ...(options.safetyRetry ? { retry: options.safetyRetry } : {}),
     });
   }
 
@@ -438,21 +439,30 @@ export class LocalRuntimeHost {
         // writer, so keep it authoritative and do not append a synthetic
         // COMPLETED/network-notice outcome.
         if (safetyWriter.terminalFailed) break;
+        const stoppedPartial = safetyWriter.getApprovedPartial();
+        // No approved text reached the client: treating this as a successful
+        // empty answer hides the failure. Retract the turn with the network
+        // variant instead so clients surface CONTENT_REVIEW_UNAVAILABLE.
+        const retractEmptyStop = !stoppedPartial.content.trim();
         logger.warn(
           {
             sessionId: input.sessionId,
             turnId: input.turnId,
             reviewOutcome: "unavailable",
             outputSuppressed: true,
-            terminalStatus: "completed",
+            terminalStatus: retractEmptyStop ? "failed" : "completed",
           },
           "[content-safety] output review stopped turn",
         );
-        networkStopped = true;
         retractionVariant = "network";
         // Capture the approved prefix so the orchestration can rewrite pi history
         // (the ungated history lane already persisted pi's full output).
-        approvedPartial = safetyWriter.getApprovedPartial();
+        approvedPartial = stoppedPartial;
+        if (retractEmptyStop) {
+          retracted = true;
+        } else {
+          networkStopped = true;
+        }
         await input.eventWriter.appendEvents([
           buildCompletedTerminalStatusEvent({
             sessionId: input.sessionId,

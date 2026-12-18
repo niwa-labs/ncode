@@ -173,6 +173,7 @@ import {
   SAFETY_SCENE,
   type ContentSafetyService,
 } from "./service/content-safety/index.js";
+import { serverReviewEnabledFromEnvironment } from "./service/content-safety/transport/review-mode.js";
 import {
   createOptionalRuntimeCronTurnDelivery,
   createRuntimeCronSessionPorts,
@@ -777,8 +778,12 @@ export async function createRuntimeServices(
   const workspace = createServiceWorkspace(writeGlobalEvent);
   const turnCapabilities = new AgentHostTurnCapabilityLifecycle();
   options.overrides?.inspectTurnCapabilities?.(turnCapabilities);
+  const safetyServerReviewEnabled =
+    options.compatibility.safety.serverReviewEnabled ??
+    (() => serverReviewEnabledFromEnvironment());
   const safety = initializeContentSafetyService({
     review: options.compatibility.safety.review,
+    serverReviewEnabled: safetyServerReviewEnabled,
   });
   const globalInstructions = new GlobalInstructions(options.dataDir);
   const promptSupport = await initializeRuntimeServicePromptSupport({
@@ -1809,6 +1814,7 @@ async function initializeRuntimeTurnSystem(
         preparation: input.preparation,
         sessions: input.sessionSystem,
         safety: input.safety,
+        gatewayReviewEnabled: () => input.safety.serverReviewEnabled(),
         ...capabilities,
         publishCompactionProgress: input.writeGlobalEvent,
         onCompactionBufferChanged: (sessionId, state) => {

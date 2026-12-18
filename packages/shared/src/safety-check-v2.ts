@@ -119,19 +119,179 @@ export function isSafetyCheckV2Record(value: unknown): value is Record<string, u
 /** 单次 SafetyCheckV2 请求的超时时间。 */
 export const SAFETY_CHECK_V2_TIMEOUT_MS = 20_000;
 
-/** No retry or V1 fallback: transport failures never manufacture an Allow verdict. */
+/** Total wall-clock budget for one V2 review, including transient retries. */
+export const SAFETY_CHECK_V2_RETRY_BUDGET_MS = 55_000;
+export const SAFETY_CHECK_V2_RETRY_MAX_RETRIES = 6;
+export const SAFETY_CHECK_V2_RETRY_BASE_DELAY_MS = 1_000;
+export const SAFETY_CHECK_V2_RETRY_MAX_DELAY_MS = 20_000;
+export const SAFETY_CHECK_V2_RETRY_JITTER_RATIO = 0.1;
+
+const RETRYABLE_SAFETY_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
+
+export interface SafetyBackoffOptions {
+  readonly baseDelayMs: number;
+  readonly maxDelayMs: number;
+  /** Fractional jitter applied symmetrically around the exponential delay. */
+  readonly jitterRatio?: number;
+  readonly random?: () => number;
+}
+
+/** Bounded exponential backoff with symmetric jitter; attempt 0 is the first retry delay. */
+export function safetyBackoffDelayMs(
+  attempt: number,
+  options: SafetyBackoffOptions,
+): number {
+  const exponential = Math.min(
+    options.maxDelayMs,
+    options.baseDelayMs * 2 ** Math.max(0, attempt),
+  );
+  const jitterRatio = options.jitterRatio ?? 0.1;
+  const random = options.random ?? Math.random;
+  const jitter = exponential * jitterRatio * (2 * random() - 1);
+  return Math.max(0, Math.round(exponential + jitter));
+}
+
+/** Waits `delayMs`, resolving false immediately when the signal aborts. */
+export function waitSafetyRetryDelay(
+  delayMs: number,
+  signal?: AbortSignal | null,
+): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, delayMs);
+    (timer as { unref?: () => void }).unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export interface SafetyCheckV2RetryOptions {
+  readonly maxRetries?: number;
+  readonly baseDelayMs?: number;
+  readonly maxDelayMs?: number;
+  readonly jitterRatio?: number;
+  readonly budgetMs?: number;
+  readonly random?: () => number;
+  readonly now?: () => number;
+  /**
+   * Injectable sleep hook for fast tests. Return false (or abort the signal) to
+   * stop retrying. Defaults to a real timer that ends immediately on abort.
+   */
+  readonly sleep?: (
+    delayMs: number,
+    signal?: AbortSignal,
+  ) => Promise<boolean | void> | boolean | void;
+}
+
+/**
+ * Bounded transient retry around one SafetyCheckV2 request: transport failures
+ * (connect/DNS/timeout/aborted proxy tunnel) and retryable HTTP statuses are
+ * re-submitted with exponential backoff + jitter; auth, other 4xx and invalid
+ * response bodies are never retried. The whole call stays within a ~55 s
+ * wall-clock budget in production and never manufactures an Allow verdict.
+ */
 export async function postSafetyCheckV2(input: {
   url: string;
   headers?: SafetyCheckV2Headers;
   body: unknown;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  retry?: SafetyCheckV2RetryOptions;
 }): Promise<Record<string, unknown>> {
+  if (input.signal?.aborted) {
+    throw new SafetyCheckV2Error('transport', undefined, 'aborted');
+  }
+  const retry = resolveRetryOptions(input.retry);
+  const startedAt = retry.now();
+  let lastError: SafetyCheckV2Error | undefined;
+  for (let attempt = 0; ; attempt += 1) {
+    const remainingMs = retry.budgetMs - (retry.now() - startedAt);
+    if (attempt > 0 && remainingMs <= 0) {
+      throw lastError ?? new SafetyCheckV2Error('transport', undefined, 'timeout');
+    }
+    try {
+      return await postSafetyCheckV2Once(
+        input,
+        Math.max(1, Math.min(SAFETY_CHECK_V2_TIMEOUT_MS, remainingMs)),
+      );
+    } catch (error) {
+      const failure =
+        error instanceof SafetyCheckV2Error
+          ? error
+          : new SafetyCheckV2Error(
+              'transport',
+              undefined,
+              classifySafetyTransportError(error),
+            );
+      lastError = failure;
+      if (
+        input.signal?.aborted ||
+        attempt >= retry.maxRetries ||
+        !isRetryableSafetyCheckV2Error(failure)
+      ) {
+        throw failure;
+      }
+      const delayMs = safetyBackoffDelayMs(attempt, {
+        baseDelayMs: retry.baseDelayMs,
+        maxDelayMs: retry.maxDelayMs,
+        jitterRatio: retry.jitterRatio,
+        ...(retry.random ? { random: retry.random } : {}),
+      });
+      if (delayMs >= retry.budgetMs - (retry.now() - startedAt)) throw failure;
+      if (!(await waitForNextAttempt(delayMs, input.signal, retry.sleep))) {
+        throw failure;
+      }
+    }
+  }
+}
+
+interface ResolvedRetryOptions {
+  readonly maxRetries: number;
+  readonly baseDelayMs: number;
+  readonly maxDelayMs: number;
+  readonly jitterRatio: number;
+  readonly budgetMs: number;
+  readonly random?: () => number;
+  readonly now: () => number;
+  readonly sleep?: SafetyCheckV2RetryOptions['sleep'];
+}
+
+function resolveRetryOptions(
+  options: SafetyCheckV2RetryOptions | undefined,
+): ResolvedRetryOptions {
+  return {
+    maxRetries: options?.maxRetries ?? SAFETY_CHECK_V2_RETRY_MAX_RETRIES,
+    baseDelayMs: options?.baseDelayMs ?? SAFETY_CHECK_V2_RETRY_BASE_DELAY_MS,
+    maxDelayMs: options?.maxDelayMs ?? SAFETY_CHECK_V2_RETRY_MAX_DELAY_MS,
+    jitterRatio: options?.jitterRatio ?? SAFETY_CHECK_V2_RETRY_JITTER_RATIO,
+    budgetMs: options?.budgetMs ?? SAFETY_CHECK_V2_RETRY_BUDGET_MS,
+    ...(options?.random ? { random: options.random } : {}),
+    now: options?.now ?? Date.now,
+    ...(options?.sleep ? { sleep: options.sleep } : {}),
+  };
+}
+
+async function postSafetyCheckV2Once(
+  input: {
+    url: string;
+    headers?: SafetyCheckV2Headers;
+    body: unknown;
+    fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
+  },
+  timeoutMs: number,
+): Promise<Record<string, unknown>> {
   let response: Response;
   try {
     const headers = new Headers(input.headers);
     headers.set('Content-Type', 'application/json');
-    const timeout = AbortSignal.timeout(SAFETY_CHECK_V2_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(timeoutMs);
     response = await (input.fetchImpl ?? fetch)(input.url, {
       method: 'POST',
       headers,
@@ -161,4 +321,30 @@ export async function postSafetyCheckV2(input: {
   }
   if (!isSafetyCheckV2Record(body)) throw new SafetyCheckV2Error('response');
   return body;
+}
+
+function isRetryableSafetyCheckV2Error(error: SafetyCheckV2Error): boolean {
+  if (error.kind === 'http') {
+    return (
+      error.statusCode !== undefined &&
+      RETRYABLE_SAFETY_HTTP_STATUSES.has(error.statusCode)
+    );
+  }
+  if (error.kind !== 'transport') return false;
+  // TLS certificate errors are configuration/permanent; every other transport
+  // category is a transient connection or proxy tunnel failure.
+  return error.transportKind !== 'tls';
+}
+
+async function waitForNextAttempt(
+  delayMs: number,
+  signal: AbortSignal | undefined,
+  sleep: SafetyCheckV2RetryOptions['sleep'],
+): Promise<boolean> {
+  if (signal?.aborted) return false;
+  if (sleep) {
+    const outcome = await sleep(delayMs, signal);
+    return outcome !== false && signal?.aborted !== true;
+  }
+  return waitSafetyRetryDelay(delayMs, signal);
 }

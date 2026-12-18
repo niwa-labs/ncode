@@ -70,6 +70,7 @@ import type {
   AgentSystemFactCallbacks,
 } from "../../service/agent/index.js";
 import type { ContentSafetyReviewPort } from "../../service/content-safety/index.js";
+import { serverReviewEnabledFromEnvironment } from "../../service/content-safety/transport/review-mode.js";
 import type { CronService } from "../../service/cron/index.js";
 import type { PluginServiceCompatibility } from "../../service/plugin-system/index.js";
 import {
@@ -384,6 +385,8 @@ export interface V1ServiceCompatibility extends V1ProcessLocalSupport {
   readonly miniAppSurface?: MiniAppPresenter;
   readonly safety: {
     readonly review: ContentSafetyReviewPort;
+    /** Managed-turn gateway/fallback review switch; omitted defaults to gateway review. */
+    readonly serverReviewEnabled?: () => boolean;
   };
   readonly greeting: {
     canSend(): boolean;
@@ -649,7 +652,9 @@ export function createV1RuntimeCompatibility(
         ...(options.miniAppSurface
           ? { miniAppSurface: options.miniAppSurface }
           : {}),
-        safety: { review: (api.contentSafetyChecker) as any,
+        safety: {
+          review: (api.contentSafetyChecker) as any,
+          serverReviewEnabled: () => serverReviewEnabledFromEnvironment(),
         },
         greeting: {
           canSend: () =>

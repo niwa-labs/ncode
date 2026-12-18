@@ -1,6 +1,7 @@
 import type { MavisBuildEnv, MavisRegion } from '@mavis/config';
 import type { ManagedBackendRoutingContext } from '@mavis/agent-tools/desktop';
 import type { SafetyScene, SafetyAttachment } from '@mavis/shared/local-runtime-safety';
+import type { SafetyCheckV2RetryOptions } from '@mavis/shared/safety-check-v2';
 
 export {
   SAFETY_SCENE,
@@ -22,4 +23,6 @@ export interface SafetyApiInput {
   buildEnv?: () => MavisBuildEnv;
   /** Loopback-only endpoint used by deterministic external tests in test builds. */
   testBaseURL?: string;
+  /** Injectable V2 transport retry options for fast tests. */
+  retry?: SafetyCheckV2RetryOptions;
 }

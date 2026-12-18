@@ -1,5 +1,6 @@
 import type { MavisBuildEnv, MavisRegion } from '@mavis/config';
 import type { ManagedBackendRoutingContext } from '@mavis/agent-tools/desktop';
+import type { SafetyCheckV2RetryOptions } from '@mavis/shared/safety-check-v2';
 import { SAFETY_SCENE, type SafetyScene, type SafetyCheckResult } from '../contracts.js';
 import { callSafetyApi } from './api.js';
 import { callTurnSafetyApi } from './turn-api.js';
@@ -31,6 +32,7 @@ interface ContentSafetyCheckerOptions {
   region?: () => MavisRegion;
   buildEnv?: () => MavisBuildEnv;
   testBaseURLGetter?: () => string | undefined;
+  retry?: SafetyCheckV2RetryOptions;
 }
 
 export function createContentSafetyChecker(
@@ -84,6 +86,7 @@ function createRequest(
     ...(deps.region ? { region: deps.region } : {}),
     ...(deps.buildEnv ? { buildEnv: deps.buildEnv } : {}),
     ...(deps.testBaseURLGetter ? { testBaseURL: deps.testBaseURLGetter() } : {}),
+    ...(deps.retry ? { retry: deps.retry } : {}),
   };
 }
 
