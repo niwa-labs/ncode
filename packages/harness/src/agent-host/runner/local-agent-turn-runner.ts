@@ -35,6 +35,7 @@ import {
 import {
   reportInputReviewResolution,
   reviewInputText,
+  type InputReviewDeps,
   type InputReviewObservers,
 } from './policy/input-review.js';
 import { closeSideEventRouter } from '../events/turn-side-event-router.js';
@@ -104,13 +105,19 @@ export interface LocalAgentTurnRunnerOptions {
   /** SafetyPolicy timeout and retries of `reviewContent`, and the safety metric label. */
   readonly contentSafety?: HarnessSafetyConfig;
   readonly outputSafetyMaxRegenerations?: number;
-  readonly outputSafetyRetryDelay?: () => Promise<void>;
+  /** Injectable output-review retry sleep for fast tests; receives the computed delay. */
+  readonly outputSafetyRetryDelay?: (
+    delayMs: number,
+    signal?: AbortSignal,
+  ) => Promise<void> | void;
   /** Builds the per-Turn offline wait for content reviews; see `ReviewOfflineWait`. */
   readonly reviewOfflineWait?: (turn: {
     readonly sessionId: string;
     readonly turnId: string;
     readonly signal?: AbortSignal;
   }) => ReviewOfflineWait;
+  /** Injectable input-review backoff sleep for fast tests. */
+  readonly inputReviewRetryDelay?: InputReviewDeps['retryDelay'];
   readonly metricsClient?: PiTurnRunnerOptions['metricsClient'];
   readonly logger?: PiTurnRunnerLogger;
   /** Display ids of assistant messages; absent keeps Pi's default allocator. */
@@ -698,6 +705,9 @@ export class LocalAgentTurnRunner implements LocalRuntimeTurnRunnerPort {
         // The dialog review port: policy timeout, stage gate and safety metrics.
         reviewContent: this.dialogSafety.review,
         ...this.reviewOfflineWaitOption(input, reviewSignals),
+        ...(this.options.inputReviewRetryDelay
+          ? { retryDelay: this.options.inputReviewRetryDelay }
+          : {}),
       },
       (rejected, variant, safetyReviewUnknown, result) => {
         // A review that gave no verdict is counted as unavailable and blocks.
@@ -930,20 +940,31 @@ async function settleNetworkStop(
   logger?: PiTurnRunnerLogger,
 ): Promise<void> {
   if (safetyWriter.terminalFailed) return;
+  const approvedPartial = safetyWriter.getApprovedPartial();
+  // Nothing approved reached the client. Keeping a synthetic COMPLETED
+  // terminal here would present the turn as a successful empty answer; retract
+  // it with the network variant so clients receive the retryable
+  // CONTENT_REVIEW_UNAVAILABLE failure.
+  const retractEmptyStop = !approvedPartial.content.trim();
   logger?.warn?.(
     {
       sessionId: input.sessionId,
       turnId: input.turnId,
       reviewOutcome: safetyWriter.reviewStopVariant === 'auth' ? 'auth_error' : 'unavailable',
       outputSuppressed: true,
-      terminalStatus: 'completed',
+      terminalStatus: retractEmptyStop ? 'failed' : 'completed',
     },
     '[content-safety] output review stopped turn',
   );
-  state.networkStopped = true;
   state.retractionVariant = safetyWriter.reviewStopVariant;
   state.slowNetworkRead = safetyWriter.slowNetworkRead;
-  state.approvedPartial = safetyWriter.getApprovedPartial();
+  state.approvedPartial = approvedPartial;
+  if (retractEmptyStop) {
+    state.retracted = true;
+    state.retractionSource = 'output-review';
+  } else {
+    state.networkStopped = true;
+  }
   await appendSyntheticCompleted(input, `local-output-network-stopped-${input.turnId}-status`);
 }
 

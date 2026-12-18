@@ -76,7 +76,7 @@ export {
 export class LocalRuntimeHost {
   private readonly piRunner: LocalTurnRunner;
   private readonly outputSafetyMaxRegenerations: number;
-  private readonly outputSafetyRetryDelay?: () => Promise<void>;
+  private readonly outputSafetyRetryDelay?: (delayMs?: number, signal?: AbortSignal) => Promise<void> | void;
   private readonly reviewContent: ContentSafetyChecker;
   private readonly metricsClient?: MetricsClient;
   private readonly evalReporterFactory?: LocalEvalReporterFactoryLike;
@@ -128,6 +128,7 @@ export class LocalRuntimeHost {
       authContextGetter: options.authContextGetter,
       routingContextGetter: options.routingContextGetter,
       fetchImpl: options.fetchImpl,
+      ...(options.safetyRetry ? { retry: options.safetyRetry } : {}),
     });
   }
 
@@ -236,10 +237,13 @@ export class LocalRuntimeHost {
     const inputReviewPending = (async () => {
       if (!input.reviewUserInput?.trim()) return;
       try {
-        const result = await this.reviewContent(
-          input.reviewUserInput,
-          SAFETY_SCENE.UserInput,
-        );
+        const result = input.signal
+          ? await this.reviewContent(
+              input.reviewUserInput,
+              SAFETY_SCENE.UserInput,
+              input.signal,
+            )
+          : await this.reviewContent(input.reviewUserInput, SAFETY_SCENE.UserInput);
         if (input.signal?.aborted) return;
         inputSafety.replacement =
           result.action === "replace" ? result.suggestion : undefined;
@@ -317,7 +321,11 @@ export class LocalRuntimeHost {
       const isRegeneration = regenerationCount > 0;
       const safetyAbort = new AbortController();
       const safetyWriter = new LocalOutputSafetyEventWriter(input.eventWriter, {
-        checkText: (content, scene) => this.reviewContent(content, scene),
+        checkText: (content, scene, signal) =>
+          signal
+            ? this.reviewContent(content, scene, signal)
+            : this.reviewContent(content, scene),
+        ...(input.signal ? { signal: input.signal } : {}),
         onBlocked: () => abortSafetyAttempt(safetyAbort),
         ...(this.outputSafetyRetryDelay
           ? { retryDelay: this.outputSafetyRetryDelay }
@@ -438,21 +446,30 @@ export class LocalRuntimeHost {
         // writer, so keep it authoritative and do not append a synthetic
         // COMPLETED/network-notice outcome.
         if (safetyWriter.terminalFailed) break;
+        const stoppedPartial = safetyWriter.getApprovedPartial();
+        // No approved text reached the client: treating this as a successful
+        // empty answer hides the failure. Retract the turn with the network
+        // variant instead so clients surface CONTENT_REVIEW_UNAVAILABLE.
+        const retractEmptyStop = !stoppedPartial.content.trim();
         logger.warn(
           {
             sessionId: input.sessionId,
             turnId: input.turnId,
             reviewOutcome: "unavailable",
             outputSuppressed: true,
-            terminalStatus: "completed",
+            terminalStatus: retractEmptyStop ? "failed" : "completed",
           },
           "[content-safety] output review stopped turn",
         );
-        networkStopped = true;
         retractionVariant = "network";
         // Capture the approved prefix so the orchestration can rewrite pi history
         // (the ungated history lane already persisted pi's full output).
-        approvedPartial = safetyWriter.getApprovedPartial();
+        approvedPartial = stoppedPartial;
+        if (retractEmptyStop) {
+          retracted = true;
+        } else {
+          networkStopped = true;
+        }
         await input.eventWriter.appendEvents([
           buildCompletedTerminalStatusEvent({
             sessionId: input.sessionId,

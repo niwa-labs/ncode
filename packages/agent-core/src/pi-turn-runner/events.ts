@@ -423,15 +423,17 @@ export function subscribeEvents(
   ): Promise<ContentReviewError | undefined> => {
     const review = turn.contentReview.options?.reviewResponse;
     if (!review) return undefined;
+    const signal = turn.input.signal;
+    const signalField = signal ? { signal } : {};
     try {
       const thinking = extractAssistantThinking(message);
       if (thinking.trim()) {
-        const rejected = await review({ stage: 'thinking', content: thinking });
+        const rejected = await review({ stage: 'thinking', content: thinking, ...signalField });
         if (rejected) return rejected;
       }
       const text = extractAssistantText(message);
       if (text.trim()) {
-        return await review({ stage: 'output', content: text });
+        return await review({ stage: 'output', content: text, ...signalField });
       }
       return undefined;
     } catch (err) {

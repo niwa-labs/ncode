@@ -5,6 +5,12 @@ export interface SafetyCheckResult {
   readonly guide_prompt?: string;
   /** Keep retries on V2 after a streaming-window V2 transport failure. */
   readonly retryWithV2?: boolean;
+  /**
+   * False when another client-side review attempt cannot help: the transport
+   * already spent its bounded retry budget, or the failure is permanent.
+   * Outer input/output retry policies must stop instead of multiplying retries.
+   */
+  readonly retryable?: boolean;
   readonly reason?: string;
   readonly suggestion?: string;
   readonly errorKind?: 'rejected' | 'api_error' | 'local_error' | 'auth_error';
@@ -53,6 +59,8 @@ export type SafetyScene = (typeof SAFETY_SCENE)[keyof typeof SAFETY_SCENE];
 export type ContentSafetyReviewPort = (
   content: string,
   scene: SafetyScene,
+  /** Optional turn/request abort signal; the transport must abort the request and waits promptly. */
+  signal?: AbortSignal,
 ) => Promise<SafetyCheckResult>;
 
 export function reviewBlocks(result: SafetyCheckResult): boolean {
@@ -101,8 +109,8 @@ export type SafetyV2Result =
 /** Legacy delivery borrows this capability; only V2 owns HTTP clients. */
 export interface RuntimeContentSafetyCapability {
   review: ContentSafetyReviewPort;
-  reviewText(input: SafetyTextRequest): Promise<SafetyCheckResult>;
-  reviewV2(input: SafetyV2Request): Promise<SafetyV2Result>;
+  reviewText(input: SafetyTextRequest, signal?: AbortSignal): Promise<SafetyCheckResult>;
+  reviewV2(input: SafetyV2Request, signal?: AbortSignal): Promise<SafetyV2Result>;
 }
 export function createDeferredContentSafetyCapability(): {
   capability: RuntimeContentSafetyCapability;
@@ -119,9 +127,9 @@ export function createDeferredContentSafetyCapability(): {
         if (!current) return { pass: false, errorKind: 'local_error' };
         return current.review(...args);
       },
-      reviewText: async (input) =>
-        current ? current.reviewText(input) : { pass: false, errorKind: 'local_error' },
-      reviewV2: async (input) => requireOwner().reviewV2(input),
+      reviewText: async (input, signal) =>
+        current ? current.reviewText(input, signal) : { pass: false, errorKind: 'local_error' },
+      reviewV2: async (input, signal) => requireOwner().reviewV2(input, signal),
     },
     bind: (owner) => {
       if (current) throw new Error('Content safety owner already bound');

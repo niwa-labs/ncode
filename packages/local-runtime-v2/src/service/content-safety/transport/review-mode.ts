@@ -5,6 +5,21 @@ import type { CommonConfigStore, CommonConfigValue } from '../../model-system/in
 /** common_config（Apollo）里的服务端审核开关。 */
 export const CONTENT_REVIEW_MODE_CONFIG_KEY = 'agent_desktop_server_content_review';
 
+/** Explicit rollback to client-side review for CLI/ACP managed turns. */
+export const CLIENT_CONTENT_REVIEW_ENV = 'NCODE_CLIENT_CONTENT_REVIEW';
+
+/**
+ * Process-level rollback switch for runtimes that do not read the desktop
+ * common_config probe. Gateway review is the default; only an explicit
+ * `NCODE_CLIENT_CONTENT_REVIEW=1` (or true) opts back into client review.
+ */
+export function serverReviewEnabledFromEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = env[CLIENT_CONTENT_REVIEW_ENV]?.trim().toLowerCase();
+  return raw !== '1' && raw !== 'true';
+}
+
 /** 一次读开关的结论；`reason` 说明为什么交给网关或留在本地。 */
 interface ReviewModeAnswer {
   readonly serverReview: boolean;

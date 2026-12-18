@@ -1856,6 +1856,11 @@ async function assertRuntimeServicesComposition() {
       ]),
     },
   });
+  const gatewayReviewEnabled = mocked.agentHostOptions?.[
+    "gatewayReviewEnabled"
+  ] as (() => boolean) | undefined;
+  expect(gatewayReviewEnabled?.()).toBe(true);
+  expect(services.safety.serverReviewEnabled()).toBe(true);
   expect(mocked.agentHostOptions).not.toHaveProperty("contentReviewEnabled");
   expect(mocked.agentHostOptions).not.toHaveProperty("tuiProductPolicy");
   expect(mocked.agentHostOptions).not.toHaveProperty("cliProductPolicy");
@@ -2590,6 +2595,69 @@ describe("runtime services region content-review policy", () => {
     expect(mocked.agentHostOptions).toMatchObject({ cliProductPolicy: true });
     expect(mocked.agentHostOptions).not.toHaveProperty("tuiProductPolicy");
     expect(mocked.agentHostOptions).not.toHaveProperty("contentReviewEnabled");
+  });
+});
+
+describe("runtime services gateway content-review default", () => {
+  it("routes managed turns to gateway review by default", async () => {
+    const services = await createRuntimeServices({
+      db: {} as AppDb,
+      dataDir: "/data",
+      scheduler: {} as SchedulerClient,
+      eventBus: new EventBus<GlobalEvent>(),
+      compatibility: defaultCompatibility(),
+      agentService: localAgentService,
+      runtimeOwnerKind: "cli",
+      capabilityProfile: "cli",
+    });
+    const gatewayReviewEnabled = mocked.agentHostOptions?.[
+      "gatewayReviewEnabled"
+    ] as () => boolean;
+    expect(services.safety.serverReviewEnabled()).toBe(true);
+    expect(gatewayReviewEnabled()).toBe(true);
+    await services.close();
+  });
+
+  it("honors NCODE_CLIENT_CONTENT_REVIEW=1 as the explicit client-review rollback", async () => {
+    vi.stubEnv("NCODE_CLIENT_CONTENT_REVIEW", "1");
+    const services = await createRuntimeServices({
+      db: {} as AppDb,
+      dataDir: "/data",
+      scheduler: {} as SchedulerClient,
+      eventBus: new EventBus<GlobalEvent>(),
+      compatibility: defaultCompatibility(),
+      agentService: localAgentService,
+      runtimeOwnerKind: "cli",
+      capabilityProfile: "cli",
+    });
+    const gatewayReviewEnabled = mocked.agentHostOptions?.[
+      "gatewayReviewEnabled"
+    ] as () => boolean;
+    expect(services.safety.serverReviewEnabled()).toBe(false);
+    expect(gatewayReviewEnabled()).toBe(false);
+    await services.close();
+  });
+
+  it("lets the compatibility safety port override the environment default", async () => {
+    vi.stubEnv("NCODE_CLIENT_CONTENT_REVIEW", "1");
+    const compatibility = defaultCompatibility();
+    compatibility.safety.serverReviewEnabled = () => true;
+    const services = await createRuntimeServices({
+      db: {} as AppDb,
+      dataDir: "/data",
+      scheduler: {} as SchedulerClient,
+      eventBus: new EventBus<GlobalEvent>(),
+      compatibility,
+      agentService: localAgentService,
+      runtimeOwnerKind: "cli",
+      capabilityProfile: "cli",
+    });
+    const gatewayReviewEnabled = mocked.agentHostOptions?.[
+      "gatewayReviewEnabled"
+    ] as () => boolean;
+    expect(services.safety.serverReviewEnabled()).toBe(true);
+    expect(gatewayReviewEnabled()).toBe(true);
+    await services.close();
   });
 });
 

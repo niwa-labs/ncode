@@ -48,7 +48,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
     const runTurn = vi.fn(async (input) => {
       await input.eventWriter.pushRuntime(finalMessage('answer'));
     });
-    const run = new LocalRuntimeHost({ safetyApiVersion: 'v2', piRunner: { runTurn } }).runTurn(
+    const run = new LocalRuntimeHost({ safetyApiVersion: 'v2', safetyRetry: { maxRetries: 0 }, piRunner: { runTurn } }).runTurn(
       baseTurn,
     );
     await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
@@ -79,6 +79,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
     const run = (async () => {
       output = await new LocalRuntimeHost({
         safetyApiVersion: 'v2',
+        safetyRetry: { maxRetries: 0 },
         piRunner: { runTurn },
       }).runTurn({
         ...baseTurn,
@@ -131,7 +132,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
     });
     const onOutputRecall = vi.fn();
     const rewindPiHistory = vi.fn();
-    const run = new LocalRuntimeHost({ safetyApiVersion: 'v2', piRunner: { runTurn } }).runTurn({
+    const run = new LocalRuntimeHost({ safetyApiVersion: 'v2', safetyRetry: { maxRetries: 0 }, piRunner: { runTurn } }).runTurn({
       ...baseTurn,
       onOutputRecall,
       rewindPiHistory,
@@ -195,7 +196,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
               };
         await input.eventWriter.pushRuntime(event);
       });
-      const run = new LocalRuntimeHost({ safetyApiVersion: 'v2', piRunner: { runTurn } }).runTurn(
+      const run = new LocalRuntimeHost({ safetyApiVersion: 'v2', safetyRetry: { maxRetries: 0 }, piRunner: { runTurn } }).runTurn(
         baseTurn,
       );
       await vi.waitFor(() => expect(outputReviewStarted).toHaveBeenCalledOnce());
@@ -242,7 +243,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
         await input.eventWriter.pushRuntime(finalMessage(`draft-${prompts.length}`));
       },
     };
-    const output = await new LocalRuntimeHost({ safetyApiVersion: 'v2', piRunner }).runTurn({
+    const output = await new LocalRuntimeHost({ safetyApiVersion: 'v2', safetyRetry: { maxRetries: 0 }, piRunner }).runTurn({
       ...baseTurn,
       onInputReviewResolved,
       rewindPiHistory: vi.fn(),
@@ -268,7 +269,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
       await input.eventWriter.pushRuntime(finalMessage('original answer'));
       expect(input.signal?.aborted).toBe(false);
     });
-    const output = await new LocalRuntimeHost({ safetyApiVersion: 'v2', piRunner: { runTurn } }).runTurn({
+    const output = await new LocalRuntimeHost({ safetyApiVersion: 'v2', safetyRetry: { maxRetries: 0 }, piRunner: { runTurn } }).runTurn({
       ...baseTurn, onInputReviewResolved, onOutputRecall, rewindPiHistory,
     });
     expect(runTurn).toHaveBeenCalledOnce();
@@ -290,6 +291,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
     const history = vi.fn();
     const output = await new LocalRuntimeHost({
       safetyApiVersion: 'v2',
+      safetyRetry: { maxRetries: 0 },
       piRunner: { runTurn },
     }).runTurn({
       ...baseTurn,
@@ -316,6 +318,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
     const onInputReviewResolved = vi.fn();
     const output = await new LocalRuntimeHost({
       safetyApiVersion: 'v2',
+      safetyRetry: { maxRetries: 0 },
       piRunner: { runTurn },
     }).runTurn({
       ...baseTurn,
@@ -338,6 +341,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
       const runTurn = vi.fn();
       const output = await new LocalRuntimeHost({
         safetyApiVersion: 'v2',
+        safetyRetry: { maxRetries: 0 },
         piRunner: { runTurn },
       }).runTurn(baseTurn);
       expect(runTurn).toHaveBeenCalledOnce();
@@ -351,6 +355,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
     const onInputReviewResolved = vi.fn();
     const output = await new LocalRuntimeHost({
       safetyApiVersion: 'v2',
+      safetyRetry: { maxRetries: 0 },
       piRunner: { runTurn },
     }).runTurn({
       ...baseTurn,
@@ -375,7 +380,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
     const history = vi.fn();
     const observer = vi.fn();
     const abort = new AbortController();
-    const run = new LocalRuntimeHost({ safetyApiVersion: 'v2', piRunner: { runTurn } }).runTurn({
+    const run = new LocalRuntimeHost({ safetyApiVersion: 'v2', safetyRetry: { maxRetries: 0 }, piRunner: { runTurn } }).runTurn({
       ...baseTurn,
       signal: abort.signal,
       onInputReviewResolved: observer,
@@ -408,7 +413,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
     const runTurn = vi.fn();
     const abort = new AbortController();
     const baseline = [{ role: 'user' as const, content: 'PRIOR', timestamp: 1 }];
-    const pending = new LocalRuntimeHost({ safetyApiVersion: 'v2', piRunner: { runTurn } }).runTurn(
+    const pending = new LocalRuntimeHost({ safetyApiVersion: 'v2', safetyRetry: { maxRetries: 0 }, piRunner: { runTurn } }).runTurn(
       {
         ...baseTurn,
         history: baseline,
@@ -438,6 +443,7 @@ describe('LocalRuntimeHost V2 input safety', () => {
     const { reviewUserInput: _, ...continuation } = baseTurn;
     const output = await new LocalRuntimeHost({
       safetyApiVersion: 'v2',
+      safetyRetry: { maxRetries: 0 },
       piRunner: { runTurn },
     }).runTurn(continuation);
     expect(output.retracted).toBe(false);

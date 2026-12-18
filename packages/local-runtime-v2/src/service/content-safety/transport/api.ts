@@ -35,7 +35,9 @@ export async function callSafetyApi(input: SafetyApiInput): Promise<SafetyCheckR
       method: 'POST',
       headers: requestHeaders(input, accessToken, resolvedBuildEnv),
       body: JSON.stringify(requestBody(input)),
-      signal: AbortSignal.timeout(CONTENT_REVIEW_TIMEOUT_MS),
+      signal: input.signal
+        ? AbortSignal.any([input.signal, AbortSignal.timeout(CONTENT_REVIEW_TIMEOUT_MS)])
+        : AbortSignal.timeout(CONTENT_REVIEW_TIMEOUT_MS),
     });
   } catch (error) {
     reportFailure({ failureKind: 'transport', transportKind: classifySafetyTransportError(error) });

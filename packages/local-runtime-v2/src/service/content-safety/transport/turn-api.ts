@@ -30,12 +30,17 @@ async function reviewV2(input: Parameters<typeof callSafetyApi>[0]): Promise<Saf
     return mapV2Result(result, input.scene);
   } catch (error) {
     // No V2 verdict is fail-closed, including gateway 5xx; never retry through V1.
+    const authError = error instanceof SafetyCheckV2Error && error.kind === 'auth';
     return {
       pass: false,
       reason: 'Service unavailable',
       retryWithV2: true,
-      errorKind:
-        error instanceof SafetyCheckV2Error && error.kind === 'auth' ? 'auth_error' : 'local_error',
+      errorKind: authError ? 'auth_error' : 'local_error',
+      // Transport retries and permanent failures are final; only an
+      // application-level upstream error may still be retried by outer policy.
+      ...(error instanceof SafetyCheckV2Error && error.kind === 'upstream'
+        ? {}
+        : { retryable: false }),
     };
   }
 }

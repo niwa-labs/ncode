@@ -37,6 +37,7 @@ export {
   LocalOutputSafetyEventWriter,
   OUTPUT_SAFETY_CHUNK_THRESHOLD,
   OUTPUT_SAFETY_LOCAL_ERROR_MAX_RETRIES,
+  OUTPUT_SAFETY_LOCAL_ERROR_RETRY_BASE_DELAY_MS,
   OUTPUT_SAFETY_LOCAL_ERROR_RETRY_MAX_DELAY_MS,
 } from './output/output-safety-event-writer.js';
 export { deriveLocalTurnRuntimeOutcome } from './turn-outcome.js';

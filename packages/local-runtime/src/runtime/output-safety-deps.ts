@@ -1,5 +1,6 @@
 import type { MetricsClient } from '../common/metrics.js';
 import type { SafetyCheckResult, SafetyScene } from '../content-safety/api.js';
+import { waitSafetyRetryDelay } from '@mavis/shared/safety-check-v2';
 
 /** Sliding-window flush threshold in characters (matches archon-server charsThreshold). */
 export const OUTPUT_SAFETY_CHUNK_THRESHOLD = 80;
@@ -13,6 +14,9 @@ export const OUTPUT_SAFETY_CHUNK_THRESHOLD = 80;
  */
 export const OUTPUT_SAFETY_LOCAL_ERROR_MAX_RETRIES = 3;
 
+/** Base delay of the bounded exponential backoff before each `local_error` retry. */
+export const OUTPUT_SAFETY_LOCAL_ERROR_RETRY_BASE_DELAY_MS = 1_000;
+
 /**
  * Upper bound (ms) of the randomized backoff before each `local_error` retry:
  * a uniform random in `[0, this]`, jitter that avoids hammering an unreachable
@@ -21,10 +25,12 @@ export const OUTPUT_SAFETY_LOCAL_ERROR_MAX_RETRIES = 3;
  */
 export const OUTPUT_SAFETY_LOCAL_ERROR_RETRY_MAX_DELAY_MS = 5_000;
 
-/** Default randomized backoff before re-submitting one `local_error` review window. */
-export function defaultOutputSafetyLocalErrorRetryDelay(): Promise<void> {
-  const delayMs = Math.floor(Math.random() * (OUTPUT_SAFETY_LOCAL_ERROR_RETRY_MAX_DELAY_MS + 1));
-  return new Promise((resolve) => setTimeout(resolve, delayMs));
+/** Default bounded backoff before re-submitting one `local_error` review window. */
+export function defaultOutputSafetyLocalErrorRetryDelay(
+  delayMs: number = OUTPUT_SAFETY_LOCAL_ERROR_RETRY_BASE_DELAY_MS,
+  signal?: AbortSignal,
+): Promise<void> {
+  return waitSafetyRetryDelay(delayMs, signal).then(() => undefined);
 }
 
 export interface LocalOutputSafetyDeps {
@@ -34,7 +40,11 @@ export interface LocalOutputSafetyDeps {
    * not block model output on infra errors, whether the gateway was degraded or
    * unreachable).
    */
-  checkText: (content: string, scene: SafetyScene) => Promise<SafetyCheckResult>;
+  checkText: (
+    content: string,
+    scene: SafetyScene,
+    signal?: AbortSignal
+  ) => Promise<SafetyCheckResult>;
   /** Sliding-window flush threshold in characters (default 80). */
   chunkThreshold?: number;
   /**
@@ -48,10 +58,12 @@ export interface LocalOutputSafetyDeps {
    * Sleep hook used to wait a randomized backoff before each `local_error`
    * retry. Defaults to a real `setTimeout` for a uniform-random delay in
    * `[0, OUTPUT_SAFETY_LOCAL_ERROR_RETRY_MAX_DELAY_MS]`. Injectable so tests run
-   * instantly (pass a no-op) and so the randomness stays out of the hot path.
+   * instantly (pass a no-op) and keep the wait out of the hot path.
    * Called once per retry, never before the initial review call.
    */
-  retryDelay?: () => Promise<void>;
+  retryDelay?: (delayMs: number, signal?: AbortSignal) => Promise<void> | void;
+  /** The Turn's stop signal: a canceled turn aborts the pending review and its backoff promptly. */
+  signal?: AbortSignal;
   /**
    * Invoked the first time review blocks this attempt. The host wires this to an
    * internal AbortController so pi stops generating the rest of the (doomed) turn

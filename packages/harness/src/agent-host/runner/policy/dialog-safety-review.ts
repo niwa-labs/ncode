@@ -37,20 +37,26 @@ export function createDialogSafetyReview(options: {
   const policy = resolveSafetyPolicy(options.contentSafety?.policy);
   const metrics = createSafetyMetrics(options.metricsClient, options.contentSafety?.host);
   return {
-    review: async (content, scene) => {
+    review: async (content, scene, signal) => {
       const stage = dialogStageOf(scene);
       if (!policy.enabledStages.includes(stage)) return STAGE_DISABLED;
+      if (signal?.aborted) return REVIEW_TIMED_OUT;
       let result: SafetyCheckResult;
       try {
         result = await withSafetyTimeout(
-          options.reviewContent(content, scene),
+          signal
+            ? options.reviewContent(content, scene, signal)
+            : options.reviewContent(content, scene),
           policy.timeoutMs,
           REVIEW_TIMED_OUT,
+          signal,
         );
       } catch (error) {
+        if (signal?.aborted) return REVIEW_TIMED_OUT;
         metrics.check(stage, 'unavailable');
         throw error;
       }
+      if (signal?.aborted) return REVIEW_TIMED_OUT;
       metrics.check(stage, dialogVerdictKind(result));
       return result;
     },

@@ -7,6 +7,7 @@ import type {
 } from '@mavis/agent-core/pi-turn-runner';
 import type { RuntimeTool } from '@mavis/agent-core/tools';
 import type { IRuntimeEvent } from '@mavis/protocol';
+import type { SafetyCheckV2RetryOptions } from '@mavis/shared/safety-check-v2';
 
 import type { MetricsClient } from '../common/metrics.js';
 import type { ContextUsageDebugMeasurement, PromptRange } from '../context/context-usage.js';
@@ -37,7 +38,9 @@ export interface LocalRuntimeHostOptions {
   outputSafetyMaxRegenerations?: number;
   authContextGetter?: () => LocalRuntimeAuthContext | undefined;
   routingContextGetter?: () => LocalRuntimeRoutingContext | undefined;
-  outputSafetyRetryDelay?: () => Promise<void>;
+  outputSafetyRetryDelay?: (delayMs?: number, signal?: AbortSignal) => Promise<void> | void;
+  /** Injectable V2 transport retry policy; production defaults cover a ~55 s blip. */
+  safetyRetry?: SafetyCheckV2RetryOptions;
   metricsClient?: MetricsClient;
   fetchImpl?: typeof fetch;
   /** Desktop error reporter shared by the process composition layer. */

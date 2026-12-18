@@ -101,6 +101,8 @@ export interface ContentReviewTurnOptions {
   readonly reviewResponse?: (input: {
     readonly stage: 'thinking' | 'output';
     readonly content: string;
+    /** Turn abort signal; hosts with HTTP review transports stop promptly on abort. */
+    readonly signal?: AbortSignal;
   }) => Promise<ContentReviewError | undefined>;
 }
 
