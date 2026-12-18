@@ -44,7 +44,7 @@ function scopeOptions(): readonly ScopeOption[] {
 export class TuiSessionMutationScopePicker implements TuiFeatureScreen, Component, Focusable {
   readonly id = 'session-mutation:scope';
   readonly layoutRoot: Component = this;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private readonly list: SelectList;
   private _focused = false;
   private cancelInvoked = false;

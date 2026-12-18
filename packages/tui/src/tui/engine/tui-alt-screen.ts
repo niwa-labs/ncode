@@ -353,7 +353,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.requestRender();
 	}
 
-	override render(width: number): string[] {
+	override render(width: number): readonly string[] {
 		return this.layoutRoot?.render(width) ?? super.render(width);
 	}
 
@@ -767,9 +767,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				return { consume: true };
 			}
 		}
-		// L031: a focused panel that declares keyboard-paging ownership keeps PgUp/PgDn;
-		// the outer viewport must not steal them from standalone fixed-frame readers.
-		if (this.shouldDeferViewportInputToOverlay() || this.getFocusedComponent()?.handlesViewportKeys)
+		// L031 compatibility (retired at the Component surface in W5): a focused panel that
+		// declares capturesViewportInput keeps PgUp/PgDn; the outer viewport must not steal
+		// them from standalone fixed-frame readers until W7/8 ports this renderer.
+		if (this.shouldDeferViewportInputToOverlay() || this.getFocusedComponent()?.capturesViewportInput)
 			return undefined;
 		if (keybindings.matches(data, "tui.altScreen.pageUp")) {
 			if (!isRelease) {

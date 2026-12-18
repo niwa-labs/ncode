@@ -25,7 +25,7 @@ interface CodexLoginOptions {
 /** Pi's method selector and device-code prompt, projected from the Runtime-owned login. */
 export class TuiCodexLogin implements Component {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private readonly methods: SelectList;
   private phase: 'loading' | 'select' | 'starting' | 'waiting' | 'failed' = 'loading';
   private method: McodeCodexOAuthLoginMethod = 'browser';

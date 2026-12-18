@@ -48,7 +48,7 @@ export function getOrderedLoginRegions(
 
 export class TuiLoginRegionPicker implements Component {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private readonly list: SelectList;
 
   constructor(

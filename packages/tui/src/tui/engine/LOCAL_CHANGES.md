@@ -108,10 +108,10 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 ## L031: Focused panel keyboard paging ownership
 
 - Product contract: standalone readers such as changelog draw fixed headers and footers at actual window height and scroll their own body. Outer fullscreen handling of PgUp / PgDn would consume those keys first.
-- Minimal difference: optional `handlesViewportKeys` on Component; TuiAltScreen checks the focused component before keyboard viewport navigation. Components without it retain existing behavior; mouse and global search are unchanged.
+- W5 retirement at the Component surface: Pi `5262a58d` provides `Component.capturesViewportInput` and the target `TuiAltScreen` consumes it, so `tui.ts` no longer carries `handlesViewportKeys`; the 19 product panels declare `readonly capturesViewportInput = true` and `tui-alt-screen.ts` keeps the same focused-component deferral through that property until W7/8 ports the renderer. Components without it retain existing behavior; mouse and global search are unchanged.
 - User impact: paging scrolls fixed-frame panel content instead of being swallowed by an empty outer viewport.
-- Evidence: `tui-chat-layout.test.ts` sends actual PgDn / PgUp sequences through VirtualTerminal; `tui-alt-screen.test.ts` verifies default scrolling; built CLI regular / fullscreen PTY checks at 40×12 change changelog lines from 1–5 to 5–9.
-- Removal condition: the pinned baseline provides equivalent focused-component keyboard-navigation ownership and MCode migrates to it.
+- Evidence: `tui-engine-tui-hooks.test.ts` sends PgDn through VirtualTerminal to a focused panel declaring `capturesViewportInput` and asserts the panel receives it; the product panel suites and built CLI regular / fullscreen PTY checks at 40×12 (changelog lines 1–5 to 5–9) cover the panel behavior. The `tui-chat-layout.test.ts` / `tui-alt-screen.test.ts` citations from earlier waves do not exist in this repository.
+- Removal condition: W8 replaces the compatibility reader in `tui-alt-screen.ts` with the target renderer; the Component property itself is upstream.
 
 ## L032: Continuous command-argument completion
 
@@ -206,7 +206,7 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 
 - Product contract: a detached fullscreen transcript remains detached when the viewport grows or content shrinks.
 - Minimal difference: `ScrollView.updateLayout` clamps the scroll position without changing follow state. Explicit scrolling and follow requests retain their existing behavior.
-- Evidence: `tui-scrollbar-interaction.test.ts` covers wheel detachment, viewport growth, footer/content shrink, temporarily fitting all content, subsequent output and re-arming with End.
+- Evidence: `tui-scrollbar-interaction.test.ts` covers wheel detachment, viewport growth, footer/content shrink, temporarily fitting all content, subsequent output and re-arming with Ctrl+End (`ESC[1;5F`, matching the adopted `tui.altScreen.bottom` binding).
 - Removal condition: the pinned baseline preserves follow state through layout clamping.
 
 ## L044: Keep terminal backpressure off the input loop
@@ -261,8 +261,8 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 ## L052: Hide images covered by overlays
 
 - Pi #12109 with placement geometry needed by the overlay compositor. When a text panel intersects Kitty or iTerm2 image cells, omit that image from the composited frame. The underlying renderer can draw it when the overlay closes.
-- After W4 `terminal-image.ts` matches NodeNext-adapted `5262a58d` byte for byte: the target supplies the #12109 extent and image escape handling, so the `terminal-image.ts` ledger entry is retired. The `tui.ts` image-aware overlay-compositing site keeps `L052` until verified in a later wave.
-- Evidence is in `tui-engine-local-deltas.test.ts` and the upstream overlay suite. Remove the adaptation when the engine baseline includes the fix.
+- W4 `terminal-image.ts` matches NodeNext-adapted `5262a58d` byte for byte, and W5 `tui.ts` takes the target `hideImagesUnderOverlay` (getImageLineExtent/getMaxKittyImageRows/stripImageSequences) verbatim, so the `L052` ledger entry is retired completely: no engine file carries it.
+- Evidence is in `tui-engine-local-deltas.test.ts` and the W5 `tui-engine-overlay-terminal-image.test.ts` cases (the fullscreen image-beside-overlay case stays with W8's alt-screen renderer).
 
 ## L053: Explicit submitOnEnter command completion
 
@@ -540,3 +540,47 @@ filenames do not exist in the repository).
   `tui-terminal-text-paste.test.ts`, `tui-terminal-presentation.test.ts`, `tui-trace.test.ts` and
   `tui-render-observability.test.ts`. The baseline verifier runs against a fresh mixed root
   assembled with `git archive 48c8f322` plus `git show 5262a58d` for exactly the ten approved paths.
+
+## W5 core TUI partial port (48c8f322 → 5262a58d, two paths plus reader rename)
+
+Ported paths: `tui.ts` and `layout.ts`. Together with the ten W3/W4 paths,
+`partialRebase.paths` now lists the twelve approved paths (`tui-alt-screen.ts` remains at the
+`48c8f322` pin until W7/8) and both `BASELINE.json` tree digests cover this mixed tree;
+`BASELINE.json.upstream.head` stays `48c8f322` until W12 and `sourceFileCount` stays 47.
+`layout.ts` takes the target renderer with only the `L011` product mouse-dispatch block; its former
+`L005` entry retires because the target file compiles under strict NodeNext unchanged. `tui.ts`
+takes the target file and re-applies `L015`, `L023`, `L027`, `L040`, `L041`, `L044`, `L046`, `L047`
+and `L057`; `L031` retires at the Component surface (`capturesViewportInput`) and `L052` retires
+because the target supplies the #12109 overlay image hiding. The merged `renderFrame()` keeps
+target frame pacing (twice the median cost of the last five content frames, capped at 100ms) with
+the L044 backpressure deferral, local observability and `MCODE_TUI_TRACE`; a frame skipped for
+pending output never samples pacing cost, and a drain wait is recorded separately through
+`observeRenderWait`. `requestImmediateRender()` remains public and `PI_HARDWARE_CURSOR` /
+`PI_CLEAR_ON_SHRINK` keep their env initializers. The target `process.on("exit", ...)` handler is
+wired to `terminal.restoreOnExit(getExitRestorePrefix(), getExitRestoreSuffix())`, activating the W4
+L028 `?1004l` exit reset; the target `setSuspendSignalHandler`/SIGTSTP listener lives only while the
+TUI owns the terminal. The same commit retires `handlesViewportKeys`: the 19 product panels and the
+pre-W8 `tui-alt-screen.ts` reader use `capturesViewportInput`, and the six readonly call sites
+(`mouse-region.ts`, `scroll-view.ts`, `settings-list.ts`, `tui-alt-screen.ts`, `surface-host.ts`)
+return or declare `readonly string[]` to satisfy the 5262a58d Component contract. The type-only
+signature edits add `L005` to `components/scroll-view.ts` and the new
+`components/mouse-region.ts` entry; `components/settings-list.ts` already carried `L005`. W5 adds no
+new L-id.
+
+- **Residual diff vs NodeNext-adapted 5262a58d:** `layout.ts` only the `L011` block; `tui.ts` only the
+  local hooks listed above; `components/scroll-view.ts`/`mouse-region.ts`/`settings-list.ts` type
+  annotations as recorded; `tui-alt-screen.ts` the `capturesViewportInput` compatibility reader and
+  readonly `render()`.
+- **Evidence:** W5 suites `tui-engine-container.test.ts`, `tui-engine-layout.test.ts`,
+  `tui-engine-suspend.test.ts`, `tui-engine-exit-restore.test.ts` (tsx fixture; exit without `stop()`
+  restores once, normal `stop()` does not restore twice), `tui-engine-overlay-options.test.ts`,
+  `tui-engine-overlay-non-capturing.test.ts`, `tui-engine-overlay-short-content.test.ts`,
+  `tui-engine-overlay-terminal-image.test.ts`, `tui-engine-overlay-style-leak.test.ts`,
+  `tui-engine-overlay-cjk-boundary.test.ts`, `tui-engine-render-pacing.test.ts` (5 upstream pacing
+  cases plus the two cursor-marker leak regressions) and `tui-engine-tui-hooks.test.ts` (backpressure
+  skips pacing cost; `capturesViewportInput` paging). Target cases that depend on files owned by
+  other waves stay with those waves: Box/Spacer/Text reuse (W6), ScrollView #13299 resize anchoring
+  (W7), main-screen row reuse/debug log/crash dump/kitty cleanup/shrink (W7/W10) and the fullscreen
+  alt-screen exit/image cases (W8). The mixed-root baseline verifier runs against a fresh root
+  assembled with the `48c8f322` archive plus the `5262a58d` blobs for exactly the twelve approved
+  paths; `tui-alt-screen.ts` keeps its `48c8f322` upstream hash.

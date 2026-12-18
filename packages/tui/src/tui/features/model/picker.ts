@@ -55,7 +55,7 @@ interface ModelGroup {
 
 export class TuiModelPicker implements Component, Focusable {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private list: SelectList;
   private focusedModelKey: ModelKey | undefined;
   private readonly selectedModelKey: ModelKey | undefined;

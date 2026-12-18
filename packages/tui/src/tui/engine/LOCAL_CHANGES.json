@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "forkState": "pi_canonical_with_recorded_local_changes",
-  "baselineAdaptedTreeDigest": "136ffbc9b61333b11d2f130557c174677933aa93d182a6ea1a66a8fb17681ee7",
+  "baselineAdaptedTreeDigest": "bfce657a2de7c451a59ae8b9817acd947e44ab86ea474858d9bb8b049e59b167",
   "typescriptContract": {
     "config": "packages/tui/tsconfig.json",
     "target": "ES2022",
@@ -22,8 +22,8 @@
         "L053"
       ],
       "upstreamCommit": "b37ebb7f22ec1a8fbf882366dc20ae6d6010a6e2",
-      "reason": "Contain fd child stdout and stderr stream failures at the autocomplete owner and order nested matches after shallower same-score matches. 提供方通过上下文回调控制自动触发，并通过 applyOnEnter 控制 Enter 是否填入候选。 命令参数候选标记阶段与显式 submitOnEnter 属性，接受命令后续查参数，并隔离参数回调失败。",
-      "behaviorImpact": "A failed background file-autocomplete scan returns no suggestions while the active MCode session remains usable, and direct paths remain visible when recursive results are abundant. Shell 补全只由 Tab 打开，菜单内输入继续过滤；Enter 执行当前输入，Tab 填入选中项。其他提供方沿用默认行为。 带参数候选的命令支持连续补全，显式声明 submitOnEnter 的命令在命令阶段 Enter 直接提交，其余命令 Enter 续查参数，参数阶段 Enter 仅填入，Esc 保留草稿；无参数命令保持原行为。"
+      "reason": "Contain fd child stdout and stderr stream failures at the autocomplete owner and order nested matches after shallower same-score matches. \u63d0\u4f9b\u65b9\u901a\u8fc7\u4e0a\u4e0b\u6587\u56de\u8c03\u63a7\u5236\u81ea\u52a8\u89e6\u53d1\uff0c\u5e76\u901a\u8fc7 applyOnEnter \u63a7\u5236 Enter \u662f\u5426\u586b\u5165\u5019\u9009\u3002 \u547d\u4ee4\u53c2\u6570\u5019\u9009\u6807\u8bb0\u9636\u6bb5\u4e0e\u663e\u5f0f submitOnEnter \u5c5e\u6027\uff0c\u63a5\u53d7\u547d\u4ee4\u540e\u7eed\u67e5\u53c2\u6570\uff0c\u5e76\u9694\u79bb\u53c2\u6570\u56de\u8c03\u5931\u8d25\u3002",
+      "behaviorImpact": "A failed background file-autocomplete scan returns no suggestions while the active MCode session remains usable, and direct paths remain visible when recursive results are abundant. Shell \u8865\u5168\u53ea\u7531 Tab \u6253\u5f00\uff0c\u83dc\u5355\u5185\u8f93\u5165\u7ee7\u7eed\u8fc7\u6ee4\uff1bEnter \u6267\u884c\u5f53\u524d\u8f93\u5165\uff0cTab \u586b\u5165\u9009\u4e2d\u9879\u3002\u5176\u4ed6\u63d0\u4f9b\u65b9\u6cbf\u7528\u9ed8\u8ba4\u884c\u4e3a\u3002 \u5e26\u53c2\u6570\u5019\u9009\u7684\u547d\u4ee4\u652f\u6301\u8fde\u7eed\u8865\u5168\uff0c\u663e\u5f0f\u58f0\u660e submitOnEnter \u7684\u547d\u4ee4\u5728\u547d\u4ee4\u9636\u6bb5 Enter \u76f4\u63a5\u63d0\u4ea4\uff0c\u5176\u4f59\u547d\u4ee4 Enter \u7eed\u67e5\u53c2\u6570\uff0c\u53c2\u6570\u9636\u6bb5 Enter \u4ec5\u586b\u5165\uff0cEsc \u4fdd\u7559\u8349\u7a3f\uff1b\u65e0\u53c2\u6570\u547d\u4ee4\u4fdd\u6301\u539f\u884c\u4e3a\u3002"
     },
     {
       "path": "components/editor.ts",
@@ -38,8 +38,8 @@
         "L049",
         "L053"
       ],
-      "reason": "Preserve product history metadata through a generic text transform and draft extension state. Keep strict TypeScript fixes and add the smallest generic snapshot, paste, telemetry, programmatic submission, undo-extension and empty-placeholder hooks needed by the MCode product wrapper. 提供方通过上下文回调控制自动触发，并通过 applyOnEnter 控制 Enter 是否填入候选。 强制补全上下文失效时立即取消请求并清空菜单。 支持单帧 placeholder 覆盖，由 Editor 统一保留 padding、可见光标和 IME 定位标记。 命令参数候选标记阶段，Tab 续查参数，Enter 仅对显式声明 submitOnEnter 的命令直接提交，并隔离参数回调失败。 Backport Pi #12312 and #12370 while preserving typed command menus and transport history.",
-      "behaviorImpact": "MCode Draft, attachment, product-level submission-intent and empty-input guidance semantics use the canonical Pi Editor cursor, width, padding, history, undo, paste-marker and autocomplete behavior. Shell 补全只由 Tab 打开，菜单内输入继续过滤；Enter 执行当前输入，Tab 填入选中项。其他提供方沿用默认行为。 删除 Shell 标记或命令名前缀后立即关闭候选；已取消请求的延迟结果无法恢复旧菜单。 带参数候选的命令支持连续补全，显式声明 submitOnEnter 的命令在命令阶段 Enter 直接提交，其余命令 Enter 续查参数，参数阶段 Enter 仅填入，Esc 保留草稿；无参数命令保持原行为。 Absolute path completion keeps the prompt in the editor, and repeated prompt entries move to the front."
+      "reason": "Preserve product history metadata through a generic text transform and draft extension state. Keep strict TypeScript fixes and add the smallest generic snapshot, paste, telemetry, programmatic submission, undo-extension and empty-placeholder hooks needed by the MCode product wrapper. \u63d0\u4f9b\u65b9\u901a\u8fc7\u4e0a\u4e0b\u6587\u56de\u8c03\u63a7\u5236\u81ea\u52a8\u89e6\u53d1\uff0c\u5e76\u901a\u8fc7 applyOnEnter \u63a7\u5236 Enter \u662f\u5426\u586b\u5165\u5019\u9009\u3002 \u5f3a\u5236\u8865\u5168\u4e0a\u4e0b\u6587\u5931\u6548\u65f6\u7acb\u5373\u53d6\u6d88\u8bf7\u6c42\u5e76\u6e05\u7a7a\u83dc\u5355\u3002 \u652f\u6301\u5355\u5e27 placeholder \u8986\u76d6\uff0c\u7531 Editor \u7edf\u4e00\u4fdd\u7559 padding\u3001\u53ef\u89c1\u5149\u6807\u548c IME \u5b9a\u4f4d\u6807\u8bb0\u3002 \u547d\u4ee4\u53c2\u6570\u5019\u9009\u6807\u8bb0\u9636\u6bb5\uff0cTab \u7eed\u67e5\u53c2\u6570\uff0cEnter \u4ec5\u5bf9\u663e\u5f0f\u58f0\u660e submitOnEnter \u7684\u547d\u4ee4\u76f4\u63a5\u63d0\u4ea4\uff0c\u5e76\u9694\u79bb\u53c2\u6570\u56de\u8c03\u5931\u8d25\u3002 Backport Pi #12312 and #12370 while preserving typed command menus and transport history.",
+      "behaviorImpact": "MCode Draft, attachment, product-level submission-intent and empty-input guidance semantics use the canonical Pi Editor cursor, width, padding, history, undo, paste-marker and autocomplete behavior. Shell \u8865\u5168\u53ea\u7531 Tab \u6253\u5f00\uff0c\u83dc\u5355\u5185\u8f93\u5165\u7ee7\u7eed\u8fc7\u6ee4\uff1bEnter \u6267\u884c\u5f53\u524d\u8f93\u5165\uff0cTab \u586b\u5165\u9009\u4e2d\u9879\u3002\u5176\u4ed6\u63d0\u4f9b\u65b9\u6cbf\u7528\u9ed8\u8ba4\u884c\u4e3a\u3002 \u5220\u9664 Shell \u6807\u8bb0\u6216\u547d\u4ee4\u540d\u524d\u7f00\u540e\u7acb\u5373\u5173\u95ed\u5019\u9009\uff1b\u5df2\u53d6\u6d88\u8bf7\u6c42\u7684\u5ef6\u8fdf\u7ed3\u679c\u65e0\u6cd5\u6062\u590d\u65e7\u83dc\u5355\u3002 \u5e26\u53c2\u6570\u5019\u9009\u7684\u547d\u4ee4\u652f\u6301\u8fde\u7eed\u8865\u5168\uff0c\u663e\u5f0f\u58f0\u660e submitOnEnter \u7684\u547d\u4ee4\u5728\u547d\u4ee4\u9636\u6bb5 Enter \u76f4\u63a5\u63d0\u4ea4\uff0c\u5176\u4f59\u547d\u4ee4 Enter \u7eed\u67e5\u53c2\u6570\uff0c\u53c2\u6570\u9636\u6bb5 Enter \u4ec5\u586b\u5165\uff0cEsc \u4fdd\u7559\u8349\u7a3f\uff1b\u65e0\u53c2\u6570\u547d\u4ee4\u4fdd\u6301\u539f\u884c\u4e3a\u3002 Absolute path completion keeps the prompt in the editor, and repeated prompt entries move to the front."
     },
     {
       "path": "components/input.ts",
@@ -64,17 +64,27 @@
         "L045",
         "L050"
       ],
-      "reason": "Keep strict TypeScript fixes and product Markdown hooks, plus Pi's post-baseline wrapped-table style restoration. 链接标签使用独立样式上下文，防止外层正文或标题颜色覆盖链接颜色。 稳定 Markdown 块缓存 Backport Pi #12045 to the cached Markdown token renderer.",
-      "behaviorImpact": "MCode keeps its compact code presentation without reimplementing Pi Markdown or leaking wrapped link styles into table borders and adjacent cells. 链接保留嵌套强调与行内代码，并在结束后恢复外层样式。 保留两个尾部块并对引用回退全文。 Markdown hard breaks preserve rows following inline image escapes."
+      "reason": "Keep strict TypeScript fixes and product Markdown hooks, plus Pi's post-baseline wrapped-table style restoration. \u94fe\u63a5\u6807\u7b7e\u4f7f\u7528\u72ec\u7acb\u6837\u5f0f\u4e0a\u4e0b\u6587\uff0c\u9632\u6b62\u5916\u5c42\u6b63\u6587\u6216\u6807\u9898\u989c\u8272\u8986\u76d6\u94fe\u63a5\u989c\u8272\u3002 \u7a33\u5b9a Markdown \u5757\u7f13\u5b58 Backport Pi #12045 to the cached Markdown token renderer.",
+      "behaviorImpact": "MCode keeps its compact code presentation without reimplementing Pi Markdown or leaking wrapped link styles into table borders and adjacent cells. \u94fe\u63a5\u4fdd\u7559\u5d4c\u5957\u5f3a\u8c03\u4e0e\u884c\u5185\u4ee3\u7801\uff0c\u5e76\u5728\u7ed3\u675f\u540e\u6062\u590d\u5916\u5c42\u6837\u5f0f\u3002 \u4fdd\u7559\u4e24\u4e2a\u5c3e\u90e8\u5757\u5e76\u5bf9\u5f15\u7528\u56de\u9000\u5168\u6587\u3002 Markdown hard breaks preserve rows following inline image escapes."
+    },
+    {
+      "path": "components/mouse-region.ts",
+      "currentSha256": "ca4a9764dd4bcc9ec20f490eee9da03ecfd52d74f027dbd77f4d12098a329dfb",
+      "changeIds": [
+        "L005"
+      ],
+      "reason": "W5 L005 type-only: render(width): readonly string[] so the MouseRegion passthrough satisfies the 5262a58d Component.render contract that may return cached readonly arrays; no runtime behavior change.",
+      "behaviorImpact": "None; the renderer passes the child's lines through unchanged and callers must not mutate Component.render output."
     },
     {
       "path": "components/scroll-view.ts",
-      "currentSha256": "ca20629345089ec58a0852d4805a9e56bdc507ff475ea3e695645a93ba82703e",
+      "currentSha256": "4c6b94ce63bc39b89bd8acd6d4d061106ec729db026f302d6cd6d11c67dbca6d",
       "changeIds": [
         "L035",
-        "L043"
+        "L043",
+        "L005"
       ],
-      "reason": "Take the pin scroll view (TuiMouseEventResult mouse contract, scrollbar hide-delay activity, clamped layout updates) and keep the L035 scrollbarGutter reserved-column option plus track/thumb styles, padding each rendered row by the full reserved gutter width. L043 clamp-without-rearm stays local: the pin updateLayout re-arms follow-end when clamped content fits again, while the local updateLayout clamps without changing follow state.",
+      "reason": "Take the pin scroll view (TuiMouseEventResult mouse contract, scrollbar hide-delay activity, clamped layout updates) and keep the L035 scrollbarGutter reserved-column option plus track/thumb styles, padding each rendered row by the full reserved gutter width. L043 clamp-without-rearm stays local: the pin updateLayout re-arms follow-end when clamped content fits again, while the local updateLayout clamps without changing follow state. W5 adds only the type-level L005 render(width): readonly string[] signature so the delegating override satisfies the 5262a58d Component.render contract; runtime output is unchanged.",
       "behaviorImpact": "Always-visible bars reserve their gutter and pad rows to the full terminal width; wheel/track interaction follows the pin result contract; detached scrolling stays detached across layout clamps."
     },
     {
@@ -88,11 +98,11 @@
     },
     {
       "path": "components/settings-list.ts",
-      "currentSha256": "77a2395a2956d383c805d848c3aa57292a70d7b3978de88686bb2752699cdcc4",
+      "currentSha256": "3f76de86dcedc7f348e75462e78a9f3a28b6a0ea1cd303bab46b0b8a944b76f9",
       "changeIds": [
         "L005"
       ],
-      "reason": "Make modulo-bounded value access explicit under the shared MCode strict TypeScript contract.",
+      "reason": "W09 L005: make modulo-bounded value access explicit and the optional Input mouse handler structural under the shared strict TypeScript contract; W5 adds the type-only readonly render(width): readonly string[] signature for the 5262a58d Component.render contract (no runtime change).",
       "behaviorImpact": "none_intended"
     },
     {
@@ -143,13 +153,12 @@
     },
     {
       "path": "layout.ts",
-      "currentSha256": "f86b60743522ad465a47d5ad43f4373b7a21c5b093157fa17d946eae9e327128",
+      "currentSha256": "2bba834500823030a99b2dfcd0c069fe916d0b8c17108ae82c1b1dfcf581eb0b",
       "changeIds": [
-        "L011",
-        "L005"
+        "L011"
       ],
-      "reason": "Take the pin renderer (getLayoutBoxesAt, primaryScrollView, includeHiddenAuto geometry) and keep the product L011 dispatch as a self-contained contract: dispatchLayoutMouseEvent walks the pin layout and calls the dedicated handleLayoutMouse(event): boolean (intersection predicate, decoupled from the pin Component.handleMouse).",
-      "behaviorImpact": "Fullscreen product interactions stay mouse-operable through the product layout contract while engine internals use the pin event model."
+      "reason": "Take the 5262a58d layout renderer (LayoutRenderCache, required LayoutFrame.renderCache, renderLayoutFrame(..., reusableOutput?) view-only output reuse, cached readonly component output, Kitty image crop search bounded by getMaxKittyImageRows) and keep the product L011 dispatch as a self-contained contract: dispatchLayoutMouseEvent walks the target layout and calls the dedicated handleLayoutMouse(event): boolean (intersection predicate, decoupled from the target Component.handleMouse). No L005 strict change is needed on the target file.",
+      "behaviorImpact": "Fullscreen product interactions stay mouse-operable through the product layout contract while layout frames can reuse the previous frame's component output on view-only frames and crop tall Kitty images bounded by the tallest registered image. The L005 entry is retired from this file because the 5262a58d layout compiles exactly under strict NodeNext."
     },
     {
       "path": "native-module-path.ts",
@@ -205,7 +214,7 @@
     },
     {
       "path": "tui-alt-screen.ts",
-      "currentSha256": "205d08c748064c330e01d23625148013e9885d7dcc144a1aa35c218722f50356",
+      "currentSha256": "c5dcc6e5a170614783078db35b7d55b9349ebf899a81d304ffb84bdb20066c68",
       "changeIds": [
         "L005",
         "L011",
@@ -213,8 +222,8 @@
         "L035",
         "L051"
       ],
-      "reason": "Rebase onto pin 48c8f3228 (layout-targeted mouse dispatch, primaryScrollView, search overlay navigation directions, wheel-scroll, WezTerm kitty ordering); restore the L011 product layout dispatch before Alt text selection (toLayoutMouseEvent + dispatchLayoutMouseEvent, clearing selection on press); keep the L031 focused-panel handlesViewportKeys paging clause and the L035 reserved-gutter hit test plus scrollbarGutter option; take the pin jump-then-drag scrollbar mechanics and event-result contract in place of the fork dragScrollbarTo; L019/L020/L025 are upstream-equivalent in the pin. Backport Pi #12047 to the fullscreen renderer (L051).",
-      "behaviorImpact": "Fullscreen product interactions receive layout-targeted clicks before Alt text selection; standalone fixed-frame panels keep PgUp/PgDn; always-visible scrollbars never swallow content clicks beside the painted bar; track jumps and thumb drags follow the pin semantics. Cached Kitty images survive a full redraw such as terminal resize."
+      "reason": "Rebase onto pin 48c8f3228 (layout-targeted mouse dispatch, primaryScrollView, search overlay navigation directions, wheel-scroll, WezTerm kitty ordering); restore the L011 product layout dispatch before Alt text selection (toLayoutMouseEvent + dispatchLayoutMouseEvent, clearing selection on press); keep the L031 focused-panel handlesViewportKeys paging clause and the L035 reserved-gutter hit test plus scrollbarGutter option; take the pin jump-then-drag scrollbar mechanics and event-result contract in place of the fork dragScrollbarTo; L019/L020/L025 are upstream-equivalent in the pin. Backport Pi #12047 to the fullscreen renderer (L051). W5 compatibility: while this renderer stays at pin 48c8f3228 until W7/8, the L031 focused-panel paging reader checks the 5262a58d Component.capturesViewportInput property that replaces the retired local handlesViewportKeys, and override render() returns readonly string[] to match the 5262a58d Component contract. No screen behavior is ported in W5.",
+      "behaviorImpact": "Unchanged from the pin renderer in W5: fullscreen panel paging still defers viewport keys to a focused panel, now via capturesViewportInput; product layout clicks, reserved scrollbar gutter and cached Kitty redraws keep their behavior until W7/8."
     },
     {
       "path": "tui-main-screen.ts",
@@ -244,36 +253,32 @@
       "path": "tui-trace.ts",
       "currentSha256": "9791714c8c9220fc94feb87754c23825804884af269160a40f3529762eac1d98",
       "changeIds": [],
-      "reason": "MCode-owned local file (origin: W01 tui-trace sidecar, review recommendation R2), kept unnumbered — it is fork infrastructure, not a delta against an upstream file, and the L0xx registry stays reserved for pin deltas. NCODE_TUI_TRACE/MCODE_TUI_TRACE sidecar: JSONL frame-boundary trace fed by the optional Terminal.traceFrameBegin/End hooks, driven from TuiBase.renderFrame(). NCODE_TUI_TRACE takes precedence over the legacy MCODE_TUI_TRACE path. No upstream equivalent at the pin.",
+      "reason": "MCode-owned local file (origin: W01 tui-trace sidecar, review recommendation R2), kept unnumbered \u2014 it is fork infrastructure, not a delta against an upstream file, and the L0xx registry stays reserved for pin deltas. NCODE_TUI_TRACE/MCODE_TUI_TRACE sidecar: JSONL frame-boundary trace fed by the optional Terminal.traceFrameBegin/End hooks, driven from TuiBase.renderFrame(). NCODE_TUI_TRACE takes precedence over the legacy MCODE_TUI_TRACE path. No upstream equivalent at the pin.",
       "behaviorImpact": "Opt-in only (NCODE_TUI_TRACE=<path>, with legacy MCODE_TUI_TRACE=<path> as fallback; NCODE_TUI_TRACE wins when both are set): out-of-band JSONL frame/write/drop records join render-frame boundaries against terminal output; with tracing off the render hot path pays one undefined check per write."
     },
     {
       "path": "components/box.ts",
       "currentSha256": "8ef6766a1c4470986c88c3e3f9d285efdd27290154589f96947b87f3cc0fe0fc",
       "changeIds": [],
-      "reason": "Carried 0.84.2-era Box (background compositing through utils.applyBackgroundToLine; no mouse dispatch, no setPaddingX). The W09 pin rework of Box (mouse-layout dispatch, flattened child lines, cache identity) was deferred per state/w09-part-b.md section 2 — the port needs flattenLines from pin utils.ts — so the file diverges from the pin beyond L001 without a numbered delta. Unnumbered until the pin port lands; no product importer exists (engine barrel re-export only).",
+      "reason": "Carried 0.84.2-era Box (background compositing through utils.applyBackgroundToLine; no mouse dispatch, no setPaddingX). The W09 pin rework of Box (mouse-layout dispatch, flattened child lines, cache identity) was deferred per state/w09-part-b.md section 2 \u2014 the port needs flattenLines from pin utils.ts \u2014 so the file diverges from the pin beyond L001 without a numbered delta. Unnumbered until the pin port lands; no product importer exists (engine barrel re-export only).",
       "behaviorImpact": "none_intended for current product surfaces (Box is re-exported but unused); taking the pin Box adds fullscreen mouse dispatch through boxed containers once landed."
     },
     {
       "path": "tui.ts",
-      "currentSha256": "84dbe5c65881fe17836b32ce105537b3d50e5f868acd0d1ebd55138c404e2f18",
+      "currentSha256": "5dda266efa9c9f3e8effb08f1df7a03dfe308198d06cfa1f305360f2fed27ccd",
       "changeIds": [
-        "L005",
         "L015",
         "L023",
         "L027",
-        "L028",
-        "L031",
         "L040",
         "L041",
         "L044",
         "L046",
         "L047",
-        "L052",
         "L057"
       ],
-      "reason": "Rebase onto pin 48c8f3228: take queryTerminalColors (fragmented replies, palette), onTerminalColorSchemeChange, program-status plumbing, wheel-scroll input, overlay focus restore and resolveFakeCursors; keep the observability render frame (observeRender/observeRenderWait/transcript performance), L023 within-chunk color dispatch over the pin query system (reply consumption gated on a pending query, matching the pin: with no query pending an OSC color reply is ordinary input again), the L027 onTerminalResize hook (pin wires resize straight to requestRender), L040 immediate-render-before-dispatch ordering, L044 backpressure deferral in renderFrame, the L046/L041 Component surface, the L047 onUserInput/containsUserInput classification and the L057 optional Component.resetNativeHistory hook; requestImmediateRender stays public; PI_HARDWARE_CURSOR/PI_CLEAR_ON_SHRINK env initializers stay authoritative; queryTerminalBackgroundColor remains as a product wrapper. Backport Pi #12109 image-aware overlay compositing.",
-      "behaviorImpact": "Urgent product interactions render immediately without resetting differential state; color replies sharing a chunk with keys no longer swallow the keys; resize still replays through the renderer hook; synchronous submission renders exactly one frame; output-driven reconstruction waits for user input; slow terminals coalesce to the latest model. Overlapping overlays hide image placements until dismissed. A full regular-mode reconstruction restores rows trimmed from native history before replaying."
+      "reason": "Take the 5262a58d tui.ts (ChildLines/Container reuse, capturesViewportInput superseding L031, SEGMENT_RESET export, prepareTextLine + resolveFakeCursor, suspend signal handler, exit restore wiring to terminal.restoreOnExit, requestViewRender, 2x-median frame pacing, composite overlay image hiding #12109 retiring L052) and re-apply the local hooks: L023 within-chunk color dispatch over the combined color query (reply consumption gated on a pending query; with no query pending an OSC color reply is ordinary input again) plus the queryTerminalBackgroundColor product wrapper, L027 onTerminalResize hook (start passes resize to the hook; default delegates to requestRender), L040 immediate-render-before-dispatch ordering, L041/L046/L057 optional Component hooks (getViewportLayoutKey, takeDiscardedRows, resetNativeHistory), L044 backpressure deferral merged into the pacing renderFrame (a skipped frame never samples frame cost; skipped waits record observeRenderWait), and the local render observability frame (setObservability/setTranscriptPerformanceProvider, traceFrameBegin/End, observeRender, transcript performance once per second). requestImmediateRender stays public (L015); PI_HARDWARE_CURSOR/PI_CLEAR_ON_SHRINK env initializers stay authoritative. The prior Ncode file was the 48c8f322 pin plus the W09 hooks, not the 5262a58d target. One lint-only line adds the repo's no-this-alias suppression on ChildLines.anchorAt's nested walk (behavior unchanged from target).",
+      "behaviorImpact": "Adopts 5262a58d frame pacing (content frames wait twice the median cost of the last five, capped at 100ms; view changes at the minimum interval once a renderer uses requestViewRender), the suspend signal handler (SIGTSTP listener only while started), exit restore when a process exits without stop(), readonly Component.render output with ChildLines reuse, all-marker stripping in prepareTextLine/extractCursorPosition, and L031 retirement in favor of capturesViewportInput. Local hooks stay: immediate rendering without resetting differential state, within-chunk color report dispatch, resize hook, synchronous submission renders exactly one frame, output backpressure coalescing without sampling skipped frames, user-input classification, and observability/trace hooks."
     }
   ]
 }

@@ -28,7 +28,7 @@ export interface TuiHelpPanelOptions {
 
 export class TuiHelpPanel implements Component {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private readonly commands: readonly TuiCommand[];
   private readonly options: TuiHelpPanelOptions;
   private scrollTop = 0;

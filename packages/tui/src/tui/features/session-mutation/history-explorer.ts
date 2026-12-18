@@ -49,7 +49,7 @@ const MAX_VISIBLE_HISTORY_ROWS = 8;
 export class TuiSessionHistoryExplorer implements TuiFeatureScreen, Component, Focusable {
   readonly id = 'session-history:explorer';
   readonly layoutRoot: Component = this;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private readonly searchInput = new Input();
   private summaries: readonly TuiSessionInputSummary[];
   private readonly nowMs: () => number;

@@ -32,9 +32,11 @@
         "terminal.ts",
         "stdin-buffer.ts",
         "terminal-image.ts",
-        "program-resume.ts"
+        "program-resume.ts",
+        "tui.ts",
+        "layout.ts"
       ],
-      "note": "W3–W11 partial Pi port: these paths pin upstreamSha256/upstreamRevision to targetRevision; all other files stay at upstream.head until W12. upstreamTreeDigest covers this mixed tree."
+      "note": "W3\u2013W11 partial Pi port: these paths pin upstreamSha256/upstreamRevision to targetRevision; all other files stay at upstream.head until W12. upstreamTreeDigest covers this mixed tree."
     }
   },
   "adaptation": {
@@ -43,8 +45,8 @@
     "description": "Relative .ts module specifiers are rewritten to .js for the MCode NodeNext build."
   },
   "sourceFileCount": 47,
-  "upstreamTreeDigest": "a712e96e72f981ab8b16804ef8c39ea141843913026f1e178257a5734e385c0e",
-  "adaptedTreeDigest": "136ffbc9b61333b11d2f130557c174677933aa93d182a6ea1a66a8fb17681ee7",
+  "upstreamTreeDigest": "c5bed1ff7d3099b04d599b941fbe4075728dbc63d20539bdf2ec16995ae52287",
+  "adaptedTreeDigest": "bfce657a2de7c451a59ae8b9817acd947e44ab86ea474858d9bb8b049e59b167",
   "localSourceFiles": [
     {
       "path": "public.ts",
@@ -119,12 +121,12 @@
     {
       "path": "components/mouse-region.ts",
       "upstreamSha256": "9dbcac616e8f8271b522b374bae29ab0b829d3771ce0ed228d6ae3da1c2be759",
-      "adaptedSha256": "39ac0c474e982da14b9f93d1552e731f7c89298d25802328f17e77ff3e916aca"
+      "adaptedSha256": "ca4a9764dd4bcc9ec20f490eee9da03ecfd52d74f027dbd77f4d12098a329dfb"
     },
     {
       "path": "components/scroll-view.ts",
       "upstreamSha256": "76dfd9f8a88cabc064f0652b83f16a945fbc988c9fe7c0423a4cd796907ef77d",
-      "adaptedSha256": "ca20629345089ec58a0852d4805a9e56bdc507ff475ea3e695645a93ba82703e"
+      "adaptedSha256": "4c6b94ce63bc39b89bd8acd6d4d061106ec729db026f302d6cd6d11c67dbca6d"
     },
     {
       "path": "components/select-list.ts",
@@ -134,7 +136,7 @@
     {
       "path": "components/settings-list.ts",
       "upstreamSha256": "8d6b91d3c4aaaf11225854847d42ae6da852ef2646d54542c5b51a97dde15605",
-      "adaptedSha256": "77a2395a2956d383c805d848c3aa57292a70d7b3978de88686bb2752699cdcc4"
+      "adaptedSha256": "3f76de86dcedc7f348e75462e78a9f3a28b6a0ea1cd303bab46b0b8a944b76f9"
     },
     {
       "path": "components/spacer.ts",
@@ -206,8 +208,9 @@
     },
     {
       "path": "layout.ts",
-      "upstreamSha256": "7530a8eaa30f44fef82e8b7020b5068ba89d34884463c6cb526073b20fcdeef0",
-      "adaptedSha256": "f86b60743522ad465a47d5ad43f4373b7a21c5b093157fa17d946eae9e327128"
+      "upstreamSha256": "a90c6e73ff1647ac77596e62768b21f41f6f0bf0321208c45685f113d6ff11d4",
+      "adaptedSha256": "2bba834500823030a99b2dfcd0c069fe916d0b8c17108ae82c1b1dfcf581eb0b",
+      "upstreamRevision": "5262a58d0eaabda452c14f86e2036bab48a68e90"
     },
     {
       "path": "native-modifiers.ts",
@@ -267,7 +270,7 @@
     {
       "path": "tui-alt-screen.ts",
       "upstreamSha256": "dd978db4f24a07e58a6e63819388a07700cb6237bbc0c8e9994bfc5f5d656800",
-      "adaptedSha256": "205d08c748064c330e01d23625148013e9885d7dcc144a1aa35c218722f50356"
+      "adaptedSha256": "c5dcc6e5a170614783078db35b7d55b9349ebf899a81d304ffb84bdb20066c68"
     },
     {
       "path": "tui-main-screen.ts",
@@ -276,8 +279,9 @@
     },
     {
       "path": "tui.ts",
-      "upstreamSha256": "206519884c4cb27096d00048a2fc4e8a0c404714e548c8dd5b62c38060d3b240",
-      "adaptedSha256": "84dbe5c65881fe17836b32ce105537b3d50e5f868acd0d1ebd55138c404e2f18"
+      "upstreamSha256": "c7cf89673d034f6e7c83530ce49a512653245cb75a6079888d50444698f2c69d",
+      "adaptedSha256": "5dda266efa9c9f3e8effb08f1df7a03dfe308198d06cfa1f305360f2fed27ccd",
+      "upstreamRevision": "5262a58d0eaabda452c14f86e2036bab48a68e90"
     },
     {
       "path": "undo-stack.ts",

@@ -143,7 +143,7 @@ type ContextPageState =
  */
 export class TuiContextPagePanel implements Component, Focusable {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private _focused = false;
   private disposed = false;
   private activeTab: TuiContextPageTab;

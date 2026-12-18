@@ -114,7 +114,7 @@ type StatusTone = 'success' | 'warning' | 'error' | 'muted';
  */
 export class TuiMcpManager implements Component, Focusable {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   focused = false;
   private rows: McpServerRow[] = [];
   private authError: string | undefined;

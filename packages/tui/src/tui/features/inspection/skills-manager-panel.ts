@@ -41,7 +41,7 @@ export function isPluginManagedSkill(skill: TuiSkill): boolean {
  */
 export class TuiSkillsManagerPanel implements Component, Focusable {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   focused = false;
   private result: TuiSkillList;
   private groups: SkillGroup[] = [];

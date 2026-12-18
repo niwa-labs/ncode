@@ -45,7 +45,7 @@ export interface TuiInspectionPanelOptions {
  */
 export class TuiInspectionPanel implements Component, Focusable {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private _focused = false;
   private scrollOffset = 0;
   private lastPageSize = 1;

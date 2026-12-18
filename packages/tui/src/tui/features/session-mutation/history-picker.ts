@@ -40,7 +40,7 @@ export const TUI_SESSION_MUTATION_HISTORY_PICKER_SCREEN_ID = 'session-mutation:h
 export class TuiSessionMutationHistoryPicker implements TuiFeatureScreen, Component, Focusable {
   readonly id = TUI_SESSION_MUTATION_HISTORY_PICKER_SCREEN_ID;
   readonly layoutRoot: Component = this;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private readonly summaries: readonly TuiSessionInputSummary[];
   private readonly hiddenIncompleteCount: number;
   private readonly list: SelectList | undefined;

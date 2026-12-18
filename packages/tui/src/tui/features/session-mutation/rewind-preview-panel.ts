@@ -69,7 +69,7 @@ export class TuiSessionMutationRewindPreviewPanel
 {
   readonly id = 'session-mutation:rewind-preview';
   readonly layoutRoot: Component = this;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private _focused = false;
   private closed = false;
   private busy = false;

@@ -32,7 +32,7 @@ export interface TuiQueuePanelOptions {
 
 export class TuiQueuePanel implements Component, Focusable {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private items: TuiQueuePanelItem[];
   private readonly input = new Input();
   private mode: QueuePanelMode = 'list';

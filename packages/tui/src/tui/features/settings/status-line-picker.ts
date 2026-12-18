@@ -38,7 +38,7 @@ export interface TuiStatusLinePickerOptions {
 /** A local draft: preview never applies configuration or executes custom commands. */
 export class TuiStatusLinePicker implements Component, Focusable {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private items: SelectableItem[] = [];
   private enabled = new Set<TuiStatusLineItem>();
   private useDefaults: boolean;

@@ -15,7 +15,7 @@ export interface TuiChangelogPanelOptions {
 
 export class TuiChangelogPanel implements Component {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private readonly markdown: Markdown;
   private viewportOffset = 0;
   private viewportRows = 0;

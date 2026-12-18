@@ -233,7 +233,7 @@ export class TuiSurfaceHost implements Component {
     this.chatComponent.resetNativeHistory?.();
   }
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     const active = this.activeFeature();
     if (!active || this.currentMode() === 'regular') return this.chatComponent.render(width);
     if (

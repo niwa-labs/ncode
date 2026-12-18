@@ -317,7 +317,7 @@ export function autoCompactSettingsEqual(
  */
 export class TuiAutoCompactPanel implements Component, Focusable {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   focused = true;
 
   private draft: TuiAutoCompactSettings;

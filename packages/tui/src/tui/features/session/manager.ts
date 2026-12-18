@@ -218,7 +218,7 @@ export class TuiSessionManager implements Component, Focusable {
   }
 
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
 
   render(width: number): string[] {
     return this.renderViewport(width, this.currentMaxRows() ?? Infinity);

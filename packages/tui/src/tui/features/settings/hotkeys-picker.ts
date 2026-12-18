@@ -26,7 +26,7 @@ export interface TuiHotkeysPickerOptions {
 /** Pi-style shortcut list with an explicit key-capture edit state. */
 export class TuiHotkeysPicker implements Component {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   private list: SelectList;
   private selectedIndex = 0;
   private editing = false;
