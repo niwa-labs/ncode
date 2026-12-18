@@ -1,5 +1,5 @@
 import assert from "node:assert";
-import { describe, it } from "vitest";
+import { afterEach, describe, it, vi } from "vitest";
 import type { Terminal } from "../../src/tui/engine/terminal.js";
 import { type Component, CURSOR_MARKER, type TUI } from "../../src/tui/engine/tui.js";
 import { TuiMainScreen } from "../../src/tui/engine/tui-main-screen.js";
@@ -9,6 +9,11 @@ import { VirtualTerminal } from "../pi-084-upstream/virtual-terminal.js";
 // port: frame pacing (5 cases) and the two cursor-marker leak regressions.
 // Main-screen-only cases (row reuse, debug log, crash dump, kitty cleanup, shrink)
 // remain with W7/W10.
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.useRealTimers();
+});
 
 class TestComponent implements Component {
 	lines: string[] = [];
@@ -80,62 +85,178 @@ describe("TUI render scheduling", () => {
 	});
 
 	it("spaces out content frames by twice their median cost", async () => {
-		const { tui, component, lastFrameStart } = startSlowTui();
+		let clock: VirtualClock | undefined;
+		let tui: ViewChangeTui | undefined;
+		try {
+			clock = installVirtualClock();
+			const started = startSlowTui(clock);
+			tui = started.tui;
+			const before = started.component.renderStarts.length;
 
-		component.lines = ["next"];
-		tui.requestRender();
-		const frameAt = await waitForRenderOf(component);
+			started.component.lines = ["next"];
+			started.tui.requestRender();
+			await nextTick();
+			advanceTo(clock, started.lastFrameStart + 79);
 
-		// Five 40 ms frames make the interval 80 ms, measured from the start of the last frame.
-		assert.ok(frameAt - lastFrameStart >= 75, `content frame after ${frameAt - lastFrameStart} ms`);
-		tui.stop();
+			assert.strictEqual(started.component.renderStarts.length, before, "content frame must not render before +80 ms");
+			clock.tick();
+			assert.strictEqual(started.component.renderStarts.length, before + 1);
+			assert.strictEqual(
+				started.component.renderStarts.at(-1)! - started.lastFrameStart,
+				80,
+				"five 40 ms frames space the next content frame to +80 ms",
+			);
+		} finally {
+			tui?.stop();
+			clock?.restore();
+		}
 	});
 
 	it("does not space out frames after a single slow frame", async () => {
-		// The median of the last five costs is 2 ms; their average would make the interval about 70 ms.
-		const { tui, component, lastFrameStart } = startSlowTui([160, 2, 2, 2, 2]);
+		let clock: VirtualClock | undefined;
+		let tui: ViewChangeTui | undefined;
+		try {
+			clock = installVirtualClock();
+			// The median of the last five costs is 2 ms; the [16, 100] floor makes the interval 16 ms,
+			// not the 70 ms average or the unclamped 4 ms.
+			const started = startSlowTui(clock, [160, 2, 2, 2, 2]);
+			tui = started.tui;
+			const before = started.component.renderStarts.length;
 
-		component.lines = ["next"];
-		tui.requestRender();
-		const frameAt = await waitForRenderOf(component);
+			started.component.lines = ["next"];
+			started.tui.requestRender();
+			await nextTick();
+			advanceTo(clock, started.lastFrameStart + 15);
 
-		assert.ok(frameAt - lastFrameStart < 50, `content frame after ${frameAt - lastFrameStart} ms`);
-		tui.stop();
+			assert.strictEqual(started.component.renderStarts.length, before, "content frame must not render before +16 ms");
+			clock.tick();
+			assert.strictEqual(started.component.renderStarts.length, before + 1);
+			assert.strictEqual(
+				started.component.renderStarts.at(-1)! - started.lastFrameStart,
+				16,
+				"the minimum render interval floor clamps [160, 2, 2, 2, 2] to +16 ms",
+			);
+		} finally {
+			tui?.stop();
+			clock?.restore();
+		}
 	});
 
 	it("renders a view change at the minimum interval after expensive frames", async () => {
-		const { tui, component, lastFrameStart } = startSlowTui();
+		let clock: VirtualClock | undefined;
+		let tui: ViewChangeTui | undefined;
+		try {
+			clock = installVirtualClock();
+			const started = startSlowTui(clock);
+			tui = started.tui;
+			const before = started.component.renderStarts.length;
 
-		tui.requestViewChange();
-		const frameAt = await waitForRenderOf(component);
+			started.tui.requestViewChange();
+			await nextTick();
+			assert.strictEqual(started.component.renderStarts.length, before, "view frame waits for its due instant");
+			assert.strictEqual(clock.now() - started.lastFrameStart, 40);
 
-		assert.ok(frameAt - lastFrameStart < 75, `view frame after ${frameAt - lastFrameStart} ms`);
-		tui.stop();
+			// The minimum interval is already elapsed, so the view frame is due with zero virtual wait.
+			clock.flushZeroDelayTimer();
+			assert.strictEqual(started.component.renderStarts.length, before + 1);
+			assert.strictEqual(
+				started.component.renderStarts.at(-1)! - started.lastFrameStart,
+				40,
+				"view change renders at the last frame start plus the minimum interval",
+			);
+		} finally {
+			tui?.stop();
+			clock?.restore();
+		}
 	});
 
 	it("lets a view change preempt a content frame waiting for its longer interval", async () => {
-		const { tui, component, lastFrameStart } = startSlowTui();
+		let clock: VirtualClock | undefined;
+		let tui: ViewChangeTui | undefined;
+		try {
+			clock = installVirtualClock();
+			const started = startSlowTui(clock);
+			tui = started.tui;
+			const before = started.component.renderStarts.length;
+			const baseTimers = clock.timerCount();
 
-		component.lines = ["next"];
-		tui.requestRender();
-		await new Promise<void>((resolve) => process.nextTick(resolve));
-		tui.requestViewChange();
-		const frameAt = await waitForRenderOf(component);
+			started.component.lines = ["next"];
+			started.tui.requestRender();
+			await nextTick();
+			assert.strictEqual(started.component.renderStarts.length, before, "content frame is still pending");
+			assert.strictEqual(clock.timerCount(), baseTimers + 1, "content frame has one pending timer");
 
-		assert.ok(frameAt - lastFrameStart < 75, `frame after ${frameAt - lastFrameStart} ms`);
-		tui.stop();
+			started.tui.requestViewChange();
+			assert.strictEqual(clock.timerCount(), baseTimers + 1, "view change replaces the content timer");
+			clock.flushZeroDelayTimer();
+			assert.strictEqual(started.component.renderStarts.length, before + 1);
+			assert.strictEqual(
+				started.component.renderStarts.at(-1)! - started.lastFrameStart,
+				40,
+				"preempting view frame renders at the minimum interval with zero virtual wait",
+			);
+			assert.strictEqual(clock.timerCount(), baseTimers, "no stale content timer remains");
+
+			advanceTo(clock, clock.now() + 100);
+			assert.strictEqual(started.component.renderStarts.length, before + 1, "the cancelled content timer never fires");
+		} finally {
+			tui?.stop();
+			clock?.restore();
+		}
 	});
 });
 
-/** A component whose render takes `costMs` of wall time and records when each render started. */
+interface VirtualClock {
+	now(): number;
+	addElapsed(ms: number): void;
+	tick(ms?: number): void;
+	flushZeroDelayTimer(): void;
+	timerCount(): number;
+	restore(): void;
+}
+
+/** Virtual performance clock paired with fake setTimeout/clearTimeout so cancelled timers are observable. */
+function installVirtualClock(): VirtualClock {
+	let now = 0;
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const performanceNow = vi.spyOn(performance, "now").mockImplementation(() => now);
+	return {
+		now: () => now,
+		addElapsed: (ms) => {
+			now += ms;
+		},
+		tick: (ms = 1) => {
+			now += ms;
+			vi.advanceTimersByTime(ms);
+		},
+		flushZeroDelayTimer: () => {
+			vi.advanceTimersByTime(0);
+		},
+		timerCount: () => vi.getTimerCount(),
+		restore: () => {
+			performanceNow.mockRestore();
+			vi.useRealTimers();
+		},
+	};
+}
+
+async function nextTick(): Promise<void> {
+	await new Promise<void>((resolve) => process.nextTick(resolve));
+}
+
+function advanceTo(clock: VirtualClock, target: number): void {
+	while (clock.now() < target) clock.tick();
+}
+
+/** A component whose render adds `costMs` of virtual time and records when each render started. */
 class SlowComponent extends TestComponent {
 	costMs = 40;
 	renderStarts: number[] = [];
+	clock: VirtualClock | undefined;
 
 	override render(width: number): string[] {
 		this.renderStarts.push(performance.now());
-		const end = performance.now() + this.costMs;
-		while (performance.now() < end) {}
+		this.clock?.addElapsed(this.costMs);
 		return super.render(width);
 	}
 }
@@ -147,13 +268,14 @@ class ViewChangeTui extends TuiMainScreen {
 }
 
 /** Start a TUI whose last frames took `costs` ms each, by default five frames of 40 ms. */
-function startSlowTui(costs = [40, 40, 40, 40, 40]): {
+function startSlowTui(clock: VirtualClock, costs = [40, 40, 40, 40, 40]): {
 	tui: ViewChangeTui;
 	component: SlowComponent;
 	lastFrameStart: number;
 } {
 	const tui = new ViewChangeTui(new VirtualTerminal(40, 10));
 	const component = new SlowComponent();
+	component.clock = clock;
 	component.lines = ["initial"];
 	tui.addChild(component);
 	tui.start();
@@ -163,12 +285,6 @@ function startSlowTui(costs = [40, 40, 40, 40, 40]): {
 	}
 	component.costMs = 0;
 	return { tui, component, lastFrameStart: component.renderStarts.at(-1)! };
-}
-
-async function waitForRenderOf(component: SlowComponent): Promise<number> {
-	const count = component.renderStarts.length;
-	while (component.renderStarts.length === count) await new Promise((resolve) => setTimeout(resolve, 1));
-	return component.renderStarts.at(-1)!;
 }
 
 
