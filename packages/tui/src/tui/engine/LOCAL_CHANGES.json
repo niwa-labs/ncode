@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "forkState": "pi_canonical_with_recorded_local_changes",
-  "baselineAdaptedTreeDigest": "580a02265574b743532f06dc3dd0e519abb3b8637d646a85ff39ad334724de7c",
+  "baselineAdaptedTreeDigest": "5441f15dc1c33dd7b8f095ee0ab3213b60921680a8054ddc584f40bccd4162f4",
   "typescriptContract": {
     "config": "packages/tui/tsconfig.json",
     "target": "ES2022",
@@ -116,7 +116,7 @@
     },
     {
       "path": "keybindings.ts",
-      "currentSha256": "19d60011a07509eaa1fe808a5856d7c29eb62c65f2001d7460b7ee79b202b976",
+      "currentSha256": "11c53624d0d50fb83e36af24f3a48db43447813f994e831677e02d1c354fa2b3",
       "changeIds": [
         "L005"
       ],
@@ -125,7 +125,7 @@
     },
     {
       "path": "keys.ts",
-      "currentSha256": "77f291399218bdc0fd849fb95c9c5dfc31ff9232516283e7f25781bef60a132f",
+      "currentSha256": "682aca9b4d53c1a92f9d6a8590427e1b2f361ff0fdf7b5557b56d85707789586",
       "changeIds": [
         "L024"
       ],
@@ -285,16 +285,6 @@
       ],
       "reason": "Rebase onto pin 48c8f3228: take queryTerminalColors (fragmented replies, palette), onTerminalColorSchemeChange, program-status plumbing, wheel-scroll input, overlay focus restore and resolveFakeCursors; keep the observability render frame (observeRender/observeRenderWait/transcript performance), L023 within-chunk color dispatch over the pin query system (reply consumption gated on a pending query, matching the pin: with no query pending an OSC color reply is ordinary input again), the L027 onTerminalResize hook (pin wires resize straight to requestRender), L040 immediate-render-before-dispatch ordering, L044 backpressure deferral in renderFrame, the L046/L041 Component surface, the L047 onUserInput/containsUserInput classification and the L057 optional Component.resetNativeHistory hook; requestImmediateRender stays public; PI_HARDWARE_CURSOR/PI_CLEAR_ON_SHRINK env initializers stay authoritative; queryTerminalBackgroundColor remains as a product wrapper. Backport Pi #12109 image-aware overlay compositing.",
       "behaviorImpact": "Urgent product interactions render immediately without resetting differential state; color replies sharing a chunk with keys no longer swallow the keys; resize still replays through the renderer hook; synchronous submission renders exactly one frame; output-driven reconstruction waits for user input; slow terminals coalesce to the latest model. Overlapping overlays hide image placements until dismissed. A full regular-mode reconstruction restores rows trimmed from native history before replaying."
-    },
-    {
-      "path": "utils.ts",
-      "currentSha256": "d23bcf53fa5ab40ef7c972484b5a8e1c3be8545986dacecb89ea04fea2f5793f",
-      "changeIds": [
-        "L006",
-        "L005"
-      ],
-      "reason": "Keep the product utility surface and port getActiveBackgroundAnsi (AnsiCodeTracker.getActiveBackgroundCode) required by the pin layout renderer.",
-      "behaviorImpact": "Pin layout rendering composites background-aware lines over the L006 product surface."
     }
   ]
 }

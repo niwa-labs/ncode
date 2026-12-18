@@ -54,6 +54,9 @@ W09 pin that is the complete list `alt-screen-search.ts`, `colors.ts`, `oklab.ts
 `components/stack.ts`, `components/truncated-text.ts`, `components/v-stack.ts` (import-specifier
 only) and `fuzzy.ts`, `kill-ring.ts`, `program-status.ts`, `undo-stack.ts`, `wheel-scroll.ts`
 (byte-identical). `BASELINE.json.files[]` remains the complete per-file inventory.
+With the W3 partial port recorded at the end of this file, `utils.ts` is now byte-identical to the
+target revision and leaves the ledger; `fuzzy.ts` and `undo-stack.ts` remain byte-identical and
+`program-status.ts` remains import-specifier-only.
 `packages/tui/scripts/verify-tui-engine-baseline.mjs` checks baseline hashes, tree digests and this
 coverage mechanically against an upstream checkout: every engine file that diverges beyond L001
 must carry a ledger entry (numbered or unnumbered), and every ledger entry must match the disk.
@@ -452,3 +455,31 @@ imported 0.84.2 tree, upstream-equivalents taken from the pin, local deltas re-a
   `terminal-colors.test.ts` (ported pin suite, incl. the Ghostty fragmented-reply case),
   `tui-terminal-color-sequences.test.ts` (L023), `tui-terminal-text-paste.test.ts`,
   `tui-app.test.ts` green.
+
+## W3 engine leaves partial port (48c8f322 → 5262a58d, six paths)
+
+Ported paths: `utils.ts`, `fuzzy.ts`, `keys.ts`, `keybindings.ts`, `undo-stack.ts`,
+`program-status.ts`. `BASELINE.json.upstream.head` stays `48c8f322` until W7; the six entries pin
+`upstreamSha256`/`upstreamRevision` to `5262a58d`, and `partialRebase.paths` lists them explicitly.
+Every other engine file remains at `48c8f322`, so `upstreamTreeDigest` is the mixed baseline.
+
+- **`utils.ts`** takes the target file verbatim (no relative imports to rewrite). It absorbs the
+  target `flattenLines`, `replaceControlCharacters`, `cjkPunctuationRegex`,
+  `autocompleteSeparatorRegex`/`autocompleteBoundaryRegex`, the widened width cache and
+  standalone-grapheme fast paths, and the styled-wrap boundary fixes. Its W09 `L005`/`L006` entry is
+  retired because the file no longer diverges from the target; those IDs remain on the files that
+  still carry them.
+- **`fuzzy.ts`** and **`undo-stack.ts`** take the target files verbatim. `program-status.ts` takes
+  the target file with only the L001 import rewrite (`./utils.js`) and no ledger entry.
+- **`keys.ts`** takes the target file (Kitty F1–F12, F13+ PUA rejection, DEL/C1 printable
+  rejection, shift/event sequence handling) and re-applies **L024**: legacy `Ctrl+/` maps to `0x1F`
+  in `rawCtrlChar`, matching the `/btw` side-session shortcut.
+- **`keybindings.ts`** takes the target file with only L001 (`./keys.js`) and **L005**
+  (`this.definitions[keybinding]!`). The target defaults (`ctrl+shift+up`/`ctrl+up` prompt
+  navigation, `ctrl+home`/`ctrl+end` viewport ends, `shift+backspace`/`shift+delete`) replace the
+  0.84.2-era carried values.
+- **Evidence:** `packages/tui/test/unit/tui-engine-leaves.test.ts` ports the target fuzzy, keys,
+  slice-graphemes, tab-width, undo-stack, visible-width, wrap-ansi, keybindings and program-status
+  regressions; `tui-engine-local-deltas.test.ts`, `tui-keybindings.test.ts` and
+  `tui-provider-keys-editor.test.ts` stay green; the baseline verifier runs against a fresh mixed
+  root assembled with `git archive 48c8f322` plus `git show 5262a58d` for these six paths only.

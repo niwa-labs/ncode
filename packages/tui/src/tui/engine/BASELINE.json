@@ -19,7 +19,19 @@
     "method": "three-way merge per file against the imported 0.84.2 tree; ledger in LOCAL_CHANGES.md (W09 engine rebase log)",
     "digestAlgorithm": "sha256 over sorted \"<path>\\n<sha256>\\n\" blocks; upstreamTreeDigest hashes the per-file upstreamSha256, adaptedTreeDigest the per-file adaptedSha256 (W09 scheme; the upstreamTreeDigest is content-addressed since the round-2 ledger fix)",
     "previousUpstreamTreeDigest": "3e0601b9e99f2a2f09fc746d40be14b1ffd9bb3a118a20c0c1bc0ad17185e48a",
-    "previousAdaptedTreeDigest": "53d36cf6f27850da54cd0345869b19797c00d21855ba1c930fbb059ad04d4bfd"
+    "previousAdaptedTreeDigest": "53d36cf6f27850da54cd0345869b19797c00d21855ba1c930fbb059ad04d4bfd",
+    "partialRebase": {
+      "targetRevision": "5262a58d0eaabda452c14f86e2036bab48a68e90",
+      "paths": [
+        "utils.ts",
+        "fuzzy.ts",
+        "keys.ts",
+        "keybindings.ts",
+        "undo-stack.ts",
+        "program-status.ts"
+      ],
+      "note": "W3–W11 partial Pi port: these paths pin upstreamSha256/upstreamRevision to targetRevision; all other files stay at upstream.head until W7. upstreamTreeDigest covers this mixed tree."
+    }
   },
   "adaptation": {
     "id": "relative-typescript-imports-to-nodenext-javascript-specifiers",
@@ -27,8 +39,8 @@
     "description": "Relative .ts module specifiers are rewritten to .js for the MCode NodeNext build."
   },
   "sourceFileCount": 46,
-  "upstreamTreeDigest": "dd90269799a60f39f0b70d0f3a5f082a1888c5cdfe0c938102d60dda52449583",
-  "adaptedTreeDigest": "580a02265574b743532f06dc3dd0e519abb3b8637d646a85ff39ad334724de7c",
+  "upstreamTreeDigest": "6c9046ce4fbecfb991f73e683cf6340cbd14a5ef92608495490dd7ae9a33cbf0",
+  "adaptedTreeDigest": "5441f15dc1c33dd7b8f095ee0ab3213b60921680a8054ddc584f40bccd4162f4",
   "localSourceFiles": [
     {
       "path": "public.ts",
@@ -152,8 +164,9 @@
     },
     {
       "path": "fuzzy.ts",
-      "upstreamSha256": "0ae2bedc6a4f043d875ec415202a6e3d9e45405741359d7d2dc2855240dff633",
-      "adaptedSha256": "0ae2bedc6a4f043d875ec415202a6e3d9e45405741359d7d2dc2855240dff633"
+      "upstreamSha256": "fec3c1bcfaba21ee4f5eff2a6ab699b1fbb249b49413af0b2567209c72bd1e9b",
+      "adaptedSha256": "fec3c1bcfaba21ee4f5eff2a6ab699b1fbb249b49413af0b2567209c72bd1e9b",
+      "upstreamRevision": "5262a58d0eaabda452c14f86e2036bab48a68e90"
     },
     {
       "path": "index.ts",
@@ -162,13 +175,15 @@
     },
     {
       "path": "keybindings.ts",
-      "upstreamSha256": "475760dd4e3d02eca46bb5ee8704cd387c397b40d7a1f8967bdac3c481f5f702",
-      "adaptedSha256": "19d60011a07509eaa1fe808a5856d7c29eb62c65f2001d7460b7ee79b202b976"
+      "upstreamSha256": "24eb2c0541a1ccd99009805db788ff12fa82723b393db2e9e2d6d035a3c0f2c1",
+      "adaptedSha256": "11c53624d0d50fb83e36af24f3a48db43447813f994e831677e02d1c354fa2b3",
+      "upstreamRevision": "5262a58d0eaabda452c14f86e2036bab48a68e90"
     },
     {
       "path": "keys.ts",
-      "upstreamSha256": "40cd0229bbc36cdcac24f3bdd2fce53f060ff4fe6f8522e239135212033d37f2",
-      "adaptedSha256": "77f291399218bdc0fd849fb95c9c5dfc31ff9232516283e7f25781bef60a132f"
+      "upstreamSha256": "98e4e0d9145d57988cc269a4ca3bf81c0c13ad05666d4aa69b3b022fa938a3bd",
+      "adaptedSha256": "682aca9b4d53c1a92f9d6a8590427e1b2f361ff0fdf7b5557b56d85707789586",
+      "upstreamRevision": "5262a58d0eaabda452c14f86e2036bab48a68e90"
     },
     {
       "path": "kill-ring.ts",
@@ -212,8 +227,9 @@
     },
     {
       "path": "program-status.ts",
-      "upstreamSha256": "4b05e7cc38b902559738b13b08ffb367fb188426823be90f341cc626d5d013f0",
-      "adaptedSha256": "4b05e7cc38b902559738b13b08ffb367fb188426823be90f341cc626d5d013f0"
+      "upstreamSha256": "35c6b058e5275aa43f900b4adcdee34a69eff9a5a277cdc2fabbd3b3963e19ee",
+      "adaptedSha256": "9219e887454d040b393d9abfede3d1c24f8f64ad050a0e8d3b6b860bd777241c",
+      "upstreamRevision": "5262a58d0eaabda452c14f86e2036bab48a68e90"
     },
     {
       "path": "stdin-buffer.ts",
@@ -252,13 +268,15 @@
     },
     {
       "path": "undo-stack.ts",
-      "upstreamSha256": "1373c1e0a1e2c58ac90c93d32a9e5c1226d7f53314c77dd3d0f8ec349d2b3627",
-      "adaptedSha256": "1373c1e0a1e2c58ac90c93d32a9e5c1226d7f53314c77dd3d0f8ec349d2b3627"
+      "upstreamSha256": "0e2e3b859f03be6647359d8697b38afc1ce91f9841130facd8601e59f00a1331",
+      "adaptedSha256": "0e2e3b859f03be6647359d8697b38afc1ce91f9841130facd8601e59f00a1331",
+      "upstreamRevision": "5262a58d0eaabda452c14f86e2036bab48a68e90"
     },
     {
       "path": "utils.ts",
-      "upstreamSha256": "6e22ed5385c08965a46f01d6ec9686cb0eada95e34b9dc0f9a5e85d28f8f512a",
-      "adaptedSha256": "d23bcf53fa5ab40ef7c972484b5a8e1c3be8545986dacecb89ea04fea2f5793f"
+      "upstreamSha256": "cba190aac0a88ea5a5c3a68cf6a4070ec7b75ec79a518678695c91ac31039d8c",
+      "adaptedSha256": "cba190aac0a88ea5a5c3a68cf6a4070ec7b75ec79a518678695c91ac31039d8c",
+      "upstreamRevision": "5262a58d0eaabda452c14f86e2036bab48a68e90"
     },
     {
       "path": "wheel-scroll.ts",
