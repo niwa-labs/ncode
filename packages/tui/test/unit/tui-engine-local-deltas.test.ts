@@ -140,6 +140,14 @@ describe('MCode Pi Engine local deltas', () => {
     const capabilities = getCapabilities();
     const terminal = new RecordingVirtualTerminal(20, 6);
     const tui = new Tui(terminal);
+    const renderFrame = async () => {
+      if (_mode === 'fullscreen') {
+        tui.renderNow();
+        await terminal.flush();
+      } else {
+        await terminal.waitForRender();
+      }
+    };
     try {
       setCapabilities({ ...capabilities, images: 'kitty' });
       const image = renderImage('AAAA', { widthPx: 40, heightPx: 100 }, { imageId: 11584 });
@@ -149,19 +157,19 @@ describe('MCode Pi Engine local deltas', () => {
         invalidate() {},
       });
       tui.start();
-      await terminal.waitForRender();
+      await renderFrame();
       expect(terminal.takeWrites()).toContain('\x1b_Ga=T');
 
       const overlay = tui.showOverlay(
         { render: () => ['PANEL'], invalidate() {} },
         { row: 2, col: 0, width: 8 },
       );
-      await terminal.waitForRender();
+      await renderFrame();
       expect(terminal.takeWrites()).not.toMatch(/\x1b_Ga=[Tp]/);
       expect(terminal.getViewport()[2]?.trimEnd()).toBe('PANEL');
 
       overlay.hide();
-      await terminal.waitForRender();
+      await renderFrame();
       expect(terminal.takeWrites()).toMatch(/\x1b_Ga=[Tp]/);
     } finally {
       tui.stop();
