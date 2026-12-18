@@ -26,7 +26,7 @@ describe('modes-config', () => {
       prompt: 'core',
       model: 'minimax/DeepSeek-Flash',
       effort: 'xhigh',
-      contextLimit: 1_000_000,
+      contextLimit: 400_000,
       advisor: 'minimax/MiniMax-M4',
       advisorEffort: 'max',
       ptc: false,
@@ -34,10 +34,12 @@ describe('modes-config', () => {
     expect(modes.find((m) => m.id === 'deep')).toMatchObject({
       label: 'Deep',
       prompt: 'core',
-      model: 'minimax/MiniMax-M4',
+      model: 'minimax/DeepSeek-Flash',
       effort: 'max',
       contextLimit: 1_000_000,
-      advisor: 'off',
+      advisor: 'minimax/MiniMax-M4',
+      advisorEffort: 'max',
+      advisorMode: 'verify',
       ptc: false,
     });
     expect(modes.find((m) => m.id === 'explore')).toMatchObject({
@@ -45,7 +47,7 @@ describe('modes-config', () => {
       prompt: 'mini',
       model: 'minimax/DeepSeek-Flash',
       effort: 'high',
-      contextLimit: 1_000_000,
+      contextLimit: 400_000,
       advisor: 'off',
       ptc: false,
     });
@@ -93,7 +95,13 @@ describe('modes-config', () => {
       smartPtcDefault: false,
       cacheBreakConfirm: false,
       fast: { enabled: false },
-      default: { effort: 'medium', contextLimit: '400k', advisorEffort: 'medium', ptc: false },
+      default: {
+        effort: 'medium',
+        contextLimit: '400k',
+        advisorEffort: 'medium',
+        advisorMode: 'verify',
+        ptc: false,
+      },
     });
     expect(parsed.smartPtcDefault).toBe(false);
     expect(parsed.cacheBreakConfirm).toBe(false);
@@ -104,6 +112,7 @@ describe('modes-config', () => {
       effort: 'medium',
       contextLimit: 400_000,
       advisorEffort: 'medium',
+      advisorMode: 'verify',
     });
   });
 

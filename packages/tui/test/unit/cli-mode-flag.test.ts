@@ -58,24 +58,26 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
           mode: 'build',
           model: 'minimax/DeepSeek-Flash',
           effort: 'xhigh',
-          contextLimit: 1_000_000,
+          contextLimit: 400_000,
           advisor: 'minimax/MiniMax-M4',
           ptc: false,
           contextMode: 'core',
           advisorEffort: 'max',
+          advisorMode: 'tool',
         },
       },
       {
         id: 'deep',
         expected: {
           mode: 'deep',
-          model: 'minimax/MiniMax-M4',
+          model: 'minimax/DeepSeek-Flash',
           effort: 'max',
           contextLimit: 1_000_000,
-          advisor: 'off',
+          advisor: 'minimax/MiniMax-M4',
           ptc: false,
           contextMode: 'core',
-          advisorEffort: undefined,
+          advisorEffort: 'max',
+          advisorMode: 'verify',
         },
       },
       {
@@ -84,11 +86,12 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
           mode: 'explore',
           model: 'minimax/DeepSeek-Flash',
           effort: 'high',
-          contextLimit: 1_000_000,
+          contextLimit: 400_000,
           advisor: 'off',
           ptc: false,
           contextMode: 'mini',
           advisorEffort: undefined,
+          advisorMode: 'off',
         },
       },
       {
@@ -120,6 +123,9 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
       expect(req?.ptc).toBe(testCase.expected.ptc);
       expect(req?.contextMode).toBe(testCase.expected.contextMode);
       expect(req?.contextStrategyPayload?.advisorEffort).toBe(testCase.expected.advisorEffort);
+      if ('advisorMode' in testCase.expected) {
+        expect(req?.contextStrategyPayload?.advisorMode).toBe(testCase.expected.advisorMode);
+      }
     }
   });
 
@@ -181,7 +187,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
     expect(resolved.contextMode).toBe('core');
     expect(resolved.model).toBe('minimax/DeepSeek-Flash');
     expect(resolved.effort).toBe('xhigh');
-    expect(resolved.contextLimit).toBe(1_000_000);
+    expect(resolved.contextLimit).toBe(400_000);
     expect(resolved.advisor).toEqual({
       enabled: true,
       providerId: 'minimax',
@@ -248,7 +254,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
       prompt: 'core',
       defaultModel: 'minimax/DeepSeek-Flash',
       defaultEffort: 'xhigh',
-      defaultContextLimit: 1_000_000,
+      defaultContextLimit: 400_000,
     });
 
     acpCall = undefined;
@@ -274,7 +280,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
       prompt: 'mini',
       defaultModel: 'minimax/DeepSeek-Flash',
       defaultEffort: 'xhigh',
-      defaultContextLimit: 1_000_000,
+      defaultContextLimit: 400_000,
     });
   });
 
@@ -451,7 +457,7 @@ describe('TUI /mode slash command & TuiModeFlow', () => {
       expect.objectContaining({
         providerId: 'minimax',
         modelId: 'DeepSeek-Flash',
-        contextLimit: 1_000_000,
+        contextLimit: 400_000,
         thinking: { effort: 'xhigh' },
       }),
       'sess-active',

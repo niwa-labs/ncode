@@ -386,9 +386,11 @@ export async function runAgent(
     await runContextOverflowRecovery(agent, turn);
     await agent.waitForIdle();
     await repeatRecoveredRequest(agent, turn, convergeAtIdle);
+    await runContextOverflowRecovery(agent, turn);
     await convergeAtIdle?.();
     await agent.waitForIdle();
     await repeatRecoveredRequest(agent, turn, convergeAtIdle);
+    await runContextOverflowRecovery(agent, turn);
     if (turn.input.signal?.aborted) {
       return { kind: 'aborted' };
     }
@@ -438,30 +440,67 @@ export async function runAgent(
  * compacted window in wire mode. Absent recovery or a non-overflow failure
  * changes nothing.
  */
+const MAX_OVERFLOW_RECOVERY_PASSES = 8;
+
 async function runContextOverflowRecovery(agent: Agent, turn: turnState): Promise<void> {
   const recovery = turn.input.llmRetry?.contextOverflowRecovery;
-  const failure = agent.state.errorMessage;
-  if (recovery === undefined || failure === undefined || turn.input.signal?.aborted) return;
-  if (!recovery.isOverflowError(failure)) return;
-  turn.logger.info(
-    {
-      session_id: turn.input.sessionId,
-      turn_id: turn.input.turnId,
-      error: failure,
-    },
-    '[pi-turn-runner] context overflow failed the request; running progressive compaction recovery',
-  );
-  rejectFailedAssistantResponse(agent, turn);
-  await recovery.recover(async () => {
-    await agent.continue();
-    const retryFailure = agent.state.errorMessage;
-    if (retryFailure !== undefined) {
-      if (recovery.isOverflowError(retryFailure)) {
-        rejectFailedAssistantResponse(agent, turn);
-      }
-      throw new Error(retryFailure);
+  if (recovery === undefined || turn.input.signal?.aborted) return;
+
+  for (let pass = 0; pass < MAX_OVERFLOW_RECOVERY_PASSES; pass += 1) {
+    if (turn.input.signal?.aborted) return;
+
+    const pendingLength = turn.lengthCompactionRecovery.pending;
+    if (pendingLength !== undefined) {
+      delete turn.lengthCompactionRecovery.pending;
+      turn.logger.info(
+        {
+          session_id: turn.input.sessionId,
+          turn_id: turn.input.turnId,
+          reason: pendingLength.reason,
+          output_tokens: pendingLength.outputTokens,
+          desired_max_output: pendingLength.desiredMaxOutput,
+          prompt_tokens: pendingLength.promptTokens,
+          context_window: pendingLength.contextWindow,
+        },
+        '[pi-turn-runner] response truncated below output budget; running compaction recovery',
+      );
+      turn.metrics.forgetLLMFailureObservation();
+      await recovery.recover(async () => {
+        await agent.continue();
+        const retryFailure = agent.state.errorMessage;
+        if (retryFailure !== undefined) {
+          if (recovery.isOverflowError(retryFailure)) {
+            rejectFailedAssistantResponse(agent, turn);
+          }
+          throw new Error(retryFailure);
+        }
+      }, { error: 'context_length_exceeded: truncated response below desired output limit' });
+      continue;
     }
-  }, { error: failure });
+
+    const failure = agent.state.errorMessage;
+    if (failure === undefined || !recovery.isOverflowError(failure)) return;
+    turn.logger.info(
+      {
+        session_id: turn.input.sessionId,
+        turn_id: turn.input.turnId,
+        error: failure,
+      },
+      '[pi-turn-runner] context overflow failed the request; running progressive compaction recovery',
+    );
+    rejectFailedAssistantResponse(agent, turn);
+    await recovery.recover(async () => {
+      await agent.continue();
+      const retryFailure = agent.state.errorMessage;
+      if (retryFailure !== undefined) {
+        if (recovery.isOverflowError(retryFailure)) {
+          rejectFailedAssistantResponse(agent, turn);
+        }
+        throw new Error(retryFailure);
+      }
+    }, { error: failure });
+    if (turn.lengthCompactionRecovery.pending === undefined) return;
+  }
 }
 
 /**

@@ -1023,6 +1023,33 @@ export class TuiChatController {
     this.updateState({ contextSnapshot });
   }
 
+  applyCompactionBuffer(
+    sessionId: string,
+    buffer: TuiChatSnapshot['compactionBuffer'],
+  ): void {
+    if (this.state.session?.sessionId !== sessionId) return;
+    const normalized = buffer && buffer.status !== 'idle' ? buffer : undefined;
+    this.updateState({ compactionBuffer: normalized });
+  }
+
+  applyContextStrategy(
+    sessionId: string,
+    strategy: NonNullable<NonNullable<TuiChatSnapshot['contextSnapshot']>['strategy']>,
+  ): void {
+    if (this.state.session?.sessionId !== sessionId) return;
+    const prev = this.state.contextSnapshot;
+    const nextSnapshot: NonNullable<TuiChatSnapshot['contextSnapshot']> = prev
+      ? {
+          ...prev,
+          strategy: { ...strategy },
+        }
+      : {
+          status: 'empty',
+          strategy: { ...strategy },
+        };
+    this.updateState({ contextSnapshot: nextSnapshot });
+  }
+
   refreshSessionUsageNow(sessionId: string): void {
     if (this.state.session?.sessionId !== sessionId) return;
     void this.statusMetrics.refreshSessionUsage(sessionId);
@@ -1364,6 +1391,13 @@ export class TuiChatController {
             : {}
         : { contextStructurerActivity: undefined }),
       ...(!sameSession && !('sessionUsage' in patch) ? { sessionUsage: undefined } : {}),
+      ...(!sameSession && !('compactionBuffer' in patch)
+        ? { compactionBuffer: mergedContextSnapshot?.compactionBuffer }
+        : !('compactionBuffer' in patch) &&
+            'contextSnapshot' in patch &&
+            mergedContextSnapshot?.compactionBuffer !== undefined
+          ? { compactionBuffer: mergedContextSnapshot.compactionBuffer }
+          : {}),
     };
     this.notify();
   }

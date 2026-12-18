@@ -83,6 +83,36 @@ export function resolveMaxModelContextWindow(
   return fallback;
 }
 
+/**
+ * Resolves the advisor's context window tied 1:1 (or larger) to the active session's
+ * context window: picks the smallest supported `contextWindowOptions` entry that is
+ * `>= sessionContextWindow` (falling back to the largest option if the session window
+ * exceeds every option, or to {@link resolveMaxModelContextWindow} when no session
+ * window is known). Keeps 400K sessions (e.g. `build`) on 400K for M4 while stepping
+ * up to 1M automatically on 512K/1M sessions without ever shrinking below the worker.
+ */
+export function resolveAdvisorContextWindowForSession(
+  modelConfig: ModelContextWindowLike | undefined,
+  sessionContextWindow: number | undefined,
+  fallback?: number,
+): number | undefined {
+  const validOptions = (modelConfig?.contextWindowOptions ?? [])
+    .filter((value): value is number => Number.isSafeInteger(value) && value > 0)
+    .sort((a, b) => a - b);
+  if (validOptions.length > 0) {
+    if (
+      typeof sessionContextWindow === 'number' &&
+      Number.isFinite(sessionContextWindow) &&
+      sessionContextWindow > 0
+    ) {
+      const fitting = validOptions.find((option) => option >= sessionContextWindow);
+      return fitting ?? validOptions[validOptions.length - 1];
+    }
+    return validOptions[validOptions.length - 1];
+  }
+  return resolveMaxModelContextWindow(modelConfig, fallback);
+}
+
 export interface AuxModelResolutionDeps<
   TAgent extends AgentExecutionSnapshot = AgentExecutionSnapshot,
 > {

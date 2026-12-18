@@ -12,6 +12,7 @@ import type {
   TuiSession,
   TuiSessionInputSummary,
   TuiSessionModelSelection,
+  TuiSessionStats,
   TuiWorkspaceRoot,
 } from '../port.js';
 
@@ -78,7 +79,36 @@ export function normalizeSessionInfoView(session: SessionInfoView): TuiSession {
     errorProviderId: session.status?.errorProviderId,
     interactionMode: session.interactionMode === 1 ? ('plan' as const) : undefined,
     model: normalizeSessionModelSelection(session.model),
+    stats: normalizeSessionStats(session.stats),
   });
+}
+
+function normalizeSessionStats(
+  stats: SessionInfoView['stats'],
+): TuiSessionStats | undefined {
+  if (!stats || typeof stats.turns !== 'number' || !Number.isFinite(stats.turns)) {
+    return undefined;
+  }
+  const nonNegInt = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+  const nonNegFloat = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+  const turns = Math.max(0, Math.floor(stats.turns));
+  const userTurns = nonNegInt(stats.userTurns);
+  const contextTokens = nonNegInt(stats.contextTokens);
+  const totalTokens = nonNegInt(stats.totalTokens);
+  const cacheReadTokens = nonNegInt(stats.cacheReadTokens);
+  const sizeBytes = nonNegInt(stats.sizeBytes);
+  const costUsd = nonNegFloat(stats.costUsd);
+  return {
+    turns,
+    ...(userTurns !== undefined && userTurns > 0 ? { userTurns } : {}),
+    ...(contextTokens !== undefined && contextTokens > 0 ? { contextTokens } : {}),
+    ...(totalTokens !== undefined && totalTokens > 0 ? { totalTokens } : {}),
+    ...(cacheReadTokens !== undefined && cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+    ...(sizeBytes !== undefined && sizeBytes > 0 ? { sizeBytes } : {}),
+    ...(costUsd !== undefined ? { costUsd } : {}),
+  };
 }
 
 /**

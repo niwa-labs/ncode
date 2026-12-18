@@ -143,6 +143,7 @@ export type ThinkerCompactionStrategy = (typeof THINKER_COMPACTION_STRATEGIES)[n
 export const ADVISOR_SESSION_MODES = [
   'off',
   'tool',
+  'verify',
   'proactive',
   'guarded',
   'adaptive',
@@ -173,6 +174,16 @@ export interface SessionContextStrategyPayload {
   readonly workerCompaction?: ContextCompressionStrategyId;
   readonly thinkerCompaction?: ContextCompressionStrategyId;
   readonly proactiveCompaction?: boolean;
+  /** Per-session background compaction threshold override in integer percent (40..94). Pass `null` to clear. */
+  readonly compactionBackgroundPercent?: number | null;
+  /** Per-session blocking/auto-swap compaction threshold override in integer percent (50..96). Pass `null` to clear. */
+  readonly compactionBlockingPercent?: number | null;
+  /** Per-session recent-tail token budget kept verbatim after compaction (4_000..80_000). Pass `null` to clear. */
+  readonly compactionKeepRecentTokens?: number | null;
+  /** Per-session verbatim user-message retention toggle across compactions. Pass `null` to clear. */
+  readonly compactionRetainUserMessages?: boolean | null;
+  /** Per-session summary prompt request shape (`shared_prefix` or `isolated`). Pass `null` to clear. */
+  readonly compactionRequestShape?: 'shared_prefix' | 'isolated' | null;
   readonly thinkerModel?: string;
   readonly thinkerEffort?: string;
   readonly thinkerAdvisorModel?: string;
@@ -942,6 +953,16 @@ export interface SessionCollaborationView {
   canBrowseCloudWorkspace?: boolean;
 }
 
+export interface SessionStatsView {
+  readonly turns: number;
+  readonly userTurns?: number;
+  readonly contextTokens?: number;
+  readonly totalTokens?: number;
+  readonly cacheReadTokens?: number;
+  readonly sizeBytes?: number;
+  readonly costUsd?: number;
+}
+
 export interface SessionInfoView {
   sessionId?: string;
   agentName?: string;
@@ -971,6 +992,7 @@ export interface SessionInfoView {
   projectId?: number;
   advisor?: SessionAdvisorView;
   features?: SessionFeatures;
+  stats?: SessionStatsView;
 }
 
 export interface SessionTreeChildView {
@@ -984,6 +1006,7 @@ export interface SessionTreeChildView {
   compressed?: boolean;
   status?: SessionStatusInfoView;
   sessionKind?: SessionKind;
+  stats?: SessionStatsView;
 }
 
 export interface QueuedMessageItemView {

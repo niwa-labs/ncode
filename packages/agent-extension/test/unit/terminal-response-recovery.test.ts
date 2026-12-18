@@ -193,6 +193,20 @@ describe('terminalResponseRecoveryExtension (revision 11 F1, composed in product
     });
   });
 
+  it('never appends a follow-up retry on stopReason length (handled by compaction recovery)', async () => {
+    const h = capture();
+    h.onStepEnd(stepEnd([{ isError: false }]), ctx);
+    const truncated: AssistantMessage = {
+      ...EMPTY,
+      content: [{ type: 'thinking', thinking: 'We' }],
+      stopReason: 'length',
+      usage: { ...usage(), input: 364_000, output: 1, totalTokens: 364_001 },
+    };
+    expect(await h.afterLlmCall({ message: truncated, messages: [truncated] }, ctx)).toEqual({
+      type: 'continue',
+    });
+  });
+
   it('cleans per-turn state at turn_end', async () => {
     const h = capture();
     h.onStepEnd(stepEnd([{ isError: false }]), ctx);

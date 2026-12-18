@@ -631,4 +631,58 @@ describe('TuiSessionManager', () => {
     expect(requestRender).toHaveBeenCalledTimes(rendersBeforeDispose);
     expect(renderPlain(manager)).not.toContain('Loaded after disposal');
   });
+
+  it('shows turn counts and positive costs in the table and size, context, turns, and cost in details', () => {
+    const richSessions: TuiSession[] = [
+      {
+        sessionId: 'session-paid',
+        title: 'Build feature with BYOK',
+        workspaceDir: '/workspace',
+        updatedAt: NOW - 5 * 60_000,
+        createdAt: NOW - 2 * 3600_000,
+        model: { providerId: 'anthropic', modelId: 'claude-sonnet-4', contextLimit: 200_000 },
+        stats: {
+          turns: 42,
+          userTurns: 5,
+          contextTokens: 120_000,
+          totalTokens: 250_000,
+          sizeBytes: 2_202_009,
+          costUsd: 1.45,
+        },
+      },
+      {
+        sessionId: 'session-sub',
+        title: 'Plan-backed session',
+        workspaceDir: '/workspace',
+        updatedAt: NOW - 30 * 60_000,
+        stats: {
+          turns: 11,
+          userTurns: 2,
+          sizeBytes: 512_000,
+          costUsd: 0,
+        },
+      },
+    ];
+    const { manager } = createManager({
+      sessions: richSessions,
+      activeSessionId: 'session-paid',
+    });
+
+    const rendered = renderPlain(manager, 108);
+    // Table shows turns and positive cost column.
+    expect(rendered).toContain('42 turns │ $1.45 │');
+    expect(rendered).toContain('11 turns │     — │');
+    // Details show size, context occupancy, turns/prompts, and cost for the selected session.
+    expect(rendered).toContain('Size 2.1 MB · Ctx 120k/200k (60%) · 42 turns (5 prompts) · Cost $1.45');
+
+    // When no visible session has positive cost, omit the cost column from the table cleanly.
+    const freeOnly = createManager({
+      sessions: [richSessions[1]!],
+      activeSessionId: 'session-sub',
+    }).manager;
+    const freeRendered = renderPlain(freeOnly, 108);
+    expect(freeRendered).toContain('11 turns │');
+    expect(freeRendered).not.toContain('$1.45');
+    expect(freeRendered).toContain('Size 500 KB · 11 turns (2 prompts) · Cost $0.00');
+  });
 });

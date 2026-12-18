@@ -239,18 +239,17 @@ describe('createRuntimeContextCompressorRegistry', () => {
     expect(barrier!.evaluate()).toBeDefined();
   });
 
-  it('defaults proactive background compaction ON only for interactive TUI and OFF for ACP/exec/non-interactive unless explicitly overridden', () => {
-    // Interactive human TUI: ON by default.
+  it('defaults proactive background compaction ON across TUI, ACP, and headless while honoring session, config, and env overrides', () => {
+    // Interactive TUI, ACP, headless exec, SDK, subagents: ON by default (adaptive thresholds 77%/84%).
     expect(
       isProactiveBackgroundCompactionEnabled({ interactiveSurface: true, env: {} }),
     ).toBe(true);
-    // ACP, headless exec, SDK, subagents, non-TTY: OFF by default.
     expect(
       isProactiveBackgroundCompactionEnabled({ interactiveSurface: false, env: {} }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isProactiveBackgroundCompactionEnabled({ interactiveSurface: undefined, env: {} }),
-    ).toBe(false);
+    ).toBe(true);
 
     // Explicit per-session override beats everything (interactive surface, config, env).
     expect(
@@ -270,7 +269,7 @@ describe('createRuntimeContextCompressorRegistry', () => {
       }),
     ).toBe(false);
 
-    // Explicit config.yaml `compaction.proactive` beats env and surface default.
+    // Explicit config.yaml `compaction.proactive` beats env and default.
     expect(
       isProactiveBackgroundCompactionEnabled({
         configProactive: true,
@@ -286,7 +285,7 @@ describe('createRuntimeContextCompressorRegistry', () => {
       }),
     ).toBe(false);
 
-    // Explicit env knobs override the surface default.
+    // Explicit env knobs (`NCODE_COMPACTION_PROACTIVE` and `NCODE_COMPACTION_MODE`) override default.
     expect(
       isProactiveBackgroundCompactionEnabled({
         env: { NCODE_COMPACTION_PROACTIVE: 'true' },
@@ -299,6 +298,24 @@ describe('createRuntimeContextCompressorRegistry', () => {
         interactiveSurface: true,
       }),
     ).toBe(false);
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        env: { NCODE_COMPACTION_MODE: 'swap-only' },
+        interactiveSurface: false,
+      }),
+    ).toBe(false);
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        env: { NCODE_COMPACTION_MODE: 'off' },
+        interactiveSurface: true,
+      }),
+    ).toBe(false);
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        env: { NCODE_COMPACTION_MODE: 'adaptive' },
+        interactiveSurface: false,
+      }),
+    ).toBe(true);
     expect(
       isProactiveBackgroundCompactionEnabled({
         env: { NCODE_COMPACTION_BG_THRESHOLD: '65' },

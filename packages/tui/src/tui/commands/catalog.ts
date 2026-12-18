@@ -32,6 +32,10 @@ export interface TuiCommandContext {
   readonly advisorAvailable?: boolean;
   /** True only when Thinker / structured-context mode is explicitly enabled. */
   readonly thinkerAvailable?: boolean;
+  /** True when the Thinker context tab is active for the current session. */
+  readonly contextThinkerActive?: boolean;
+  /** True when the Advisor context tab is active for the current session. */
+  readonly contextAdvisorActive?: boolean;
   /**
    * True when Bunny is the default Agent: its one main conversation restarts in place with
    * `/new-bunny`, so `/new` is not offered (typing it still gets a hint).
@@ -101,6 +105,13 @@ export interface TuiCommand {
   submitOnEnter?: boolean;
   /** Pi-compatible argument candidates, resolved when the Composer queries this command. */
   getArgumentCompletions?: SlashCommand['getArgumentCompletions'];
+  /** Optional context-sensitive argument hint override for live command surfaces. */
+  resolveArgumentHint?: (context: TuiCommandContext) => string | undefined;
+  /** Optional context-sensitive argument completions bound to live command context. */
+  resolveArgumentCompletions?: (
+    prefix: string,
+    context: TuiCommandContext,
+  ) => ReturnType<NonNullable<SlashCommand['getArgumentCompletions']>>;
   shortcut?: string;
   usage: string;
   composerTemplate: string;
@@ -319,15 +330,9 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
   {
     ...TUI_COMMAND_DESCRIPTORS.advisor,
     category: 'Runtime',
-    argumentHint: '[model | on | off]',
-    submitOnEnter: true,
+    argumentHint: '[on | off | verify]',
     visibleWhen: (context) => context.advisorAvailable !== false,
     unavailableReason: 'The advisor is turned off (beta.advisor: false in config.yaml).',
-    getArgumentCompletions: argumentCompleter([
-      ['model', 'Choose an advisor model'],
-      ['on', 'Turn the advisor on for all sessions'],
-      ['off', 'Turn the advisor off for all sessions; their choices are kept'],
-    ]),
   },
   {
     ...TUI_COMMAND_DESCRIPTORS.mode,
@@ -424,6 +429,17 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     category: 'Runtime',
     discoverability: 'contextual',
     argumentHint: '[overview|thinker|compaction|advisor]',
+    resolveArgumentHint: (ctx) => {
+      const thinkerActive = ctx.contextThinkerActive ?? ctx.thinkerAvailable === true;
+      const advisorActive = ctx.contextAdvisorActive === true;
+      const tabs = [
+        'overview',
+        ...(thinkerActive ? ['thinker'] : []),
+        'compaction',
+        ...(advisorActive ? ['advisor'] : []),
+      ];
+      return `[${tabs.join('|')}]`;
+    },
     submitOnEnter: true,
     acceptsArgs: (args) => {
       const normalized = args.trim().toLowerCase();
@@ -439,12 +455,31 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
         normalized === '4'
       );
     },
-    getArgumentCompletions: argumentCompleter([
-      ['overview', 'Worker context map, message mix, and 3-layer stack'],
-      ['thinker', 'Companion Thinker strategy, stages, and context'],
-      ['compaction', 'Per-role compression policy and adaptive thresholds'],
-      ['advisor', 'Advisor layer mode, model, source, and cadence'],
-    ]),
+    resolveArgumentCompletions: (prefix, ctx) => {
+      const thinkerActive = ctx.contextThinkerActive ?? ctx.thinkerAvailable === true;
+      const advisorActive = ctx.contextAdvisorActive === true;
+      const choices: (readonly [string, string])[] = [
+        [
+          'overview',
+          thinkerActive
+            ? 'Worker context map, message mix, and 3-layer stack'
+            : 'Context map, message mix, and active contexts',
+        ],
+        ...(thinkerActive
+          ? [['thinker', 'Companion Thinker strategy, stages, and context'] as const]
+          : []),
+        [
+          'compaction',
+          thinkerActive
+            ? 'Per-role compression policy and adaptive thresholds'
+            : 'Compression policy and adaptive thresholds',
+        ],
+        ...(advisorActive
+          ? [['advisor', 'Advisor layer mode, model, source, and cadence'] as const]
+          : []),
+      ];
+      return argumentCompleter(choices)(prefix);
+    },
     visibleWhen: (context) => context.hasSession,
     unavailableReason: 'Start or resume a Session before viewing context.',
   },
@@ -494,6 +529,16 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
       ['on', 'Suggest a next message after each turn'],
       ['off', 'Stop suggesting next messages'],
     ]),
+  },
+  {
+    name: 'autocompact',
+    aliases: ['auto-compact'],
+    description: 'Configure auto-compaction mode, thresholds, and retention',
+    category: 'Runtime',
+    readiness: 'immediate',
+    argumentHint: '[adaptive | swap-only | off]',
+    visibleWhen: (context) => !context.hasPendingInteraction,
+    unavailableReason: 'Finish the pending interaction before configuring auto-compaction.',
   },
   {
     name: 'statusline',
@@ -718,10 +763,10 @@ export function createTuiCommandCatalog(
   const names = new Set<string>();
   const commands = registeredContributions
     .filter((contribution) => (contribution.kind ?? 'command') === 'command')
-    .map((contribution) => materializeCommand(contribution.source, names));
+    .map((contribution) => materializeCommand(contribution.source, names, context));
   const activeRunCommands = registeredContributions
     .filter((contribution) => contribution.kind === 'active-run')
-    .map((contribution) => materializeCommand(contribution.source, names));
+    .map((contribution) => materializeCommand(contribution.source, names, context));
   const inputCommandNames = new Set(
     registeredContributions
       .filter(
@@ -858,7 +903,11 @@ export function matchTuiCommandInput<TCommand extends TuiCommandInputDescriptor>
   return { source, raw, token, args };
 }
 
-function materializeCommand(source: TuiCommandSource, names: Set<string>): TuiCommand {
+function materializeCommand(
+  source: TuiCommandSource,
+  names: Set<string>,
+  context?: () => TuiCommandContext,
+): TuiCommand {
   const normalizedNames = [source.name, ...(source.aliases ?? [])].map((name) =>
     name.toLocaleLowerCase(),
   );
@@ -867,8 +916,13 @@ function materializeCommand(source: TuiCommandSource, names: Set<string>): TuiCo
     names.add(name);
   }
   const usage = `/${source.name}${source.argumentHint ? ` ${source.argumentHint}` : ''}`;
+  const getArgumentCompletions = source.resolveArgumentCompletions
+    ? (prefix: string) =>
+        source.resolveArgumentCompletions!(prefix, context ? context() : EMPTY_COMMAND_CONTEXT)
+    : source.getArgumentCompletions;
   return {
     ...source,
+    ...(getArgumentCompletions ? { getArgumentCompletions } : {}),
     usage,
     composerTemplate: `/${source.name}${source.argumentHint ? ' ' : ''}`,
   };
@@ -883,11 +937,21 @@ export function resolveTuiCommandVisibility(
   context: TuiCommandContext,
   mode: 'default' | 'search',
 ): TuiCommand[] {
-  return commands.filter((command) => {
-    if (!isTuiCommandDiscoverable(command)) return false;
-    if (!isTuiCommandAvailable(command, context)) return false;
-    return mode === 'search' || command.discoverability !== 'search-only';
-  });
+  return commands
+    .filter((command) => {
+      if (!isTuiCommandDiscoverable(command)) return false;
+      if (!isTuiCommandAvailable(command, context)) return false;
+      return mode === 'search' || command.discoverability !== 'search-only';
+    })
+    .map((command) => {
+      const resolvedHint = command.resolveArgumentHint?.(context);
+      if (resolvedHint === undefined || resolvedHint === command.argumentHint) return command;
+      return {
+        ...command,
+        argumentHint: resolvedHint,
+        usage: `/${command.name}${resolvedHint ? ` ${resolvedHint}` : ''}`,
+      };
+    });
 }
 
 /** Side mode restricts the surface to the side-mode whitelist at every layer. */

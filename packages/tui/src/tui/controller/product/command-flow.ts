@@ -146,6 +146,7 @@ export interface TuiCommandFlowOptions {
   readonly surface: TuiInteractionSurface;
   readonly surfaceHost: TuiSurfaceHost;
   readonly showTasks?: () => void | Promise<void>;
+  readonly showAutoCompact?: (args: string) => void | Promise<void>;
   readonly showStatusLine?: () => void;
   readonly showTheme?: () => void;
   readonly persistTuiMode?: (mode: TuiMode) => void;
@@ -1711,6 +1712,7 @@ export class TuiCommandFlow {
       feedback: async ({ args }) => this.options.feedbackFlow.show(args),
       checkin: async () => this.runDailyCheckinCommand(),
       settings: () => this.showSettingsPicker(),
+      autocompact: async ({ args }) => this.options.showAutoCompact?.(args),
       statusline: () => this.options.showStatusLine?.(),
       theme: () => this.options.showTheme?.(),
       hotkeys: () => this.showHotkeysPicker(),
@@ -1855,6 +1857,22 @@ export class TuiCommandFlow {
   private commandContext() {
     const snapshot = this.options.controller.snapshot();
     const session = snapshot.session;
+    const contextSnapshot = snapshot.contextSnapshot;
+    const strategy = contextSnapshot?.strategy;
+    const contextThinkerActive =
+      this.options.thinkerAvailable === true ||
+      contextSnapshot?.structurer !== undefined ||
+      (strategy?.contextMode !== undefined && strategy.contextMode !== 'raw') ||
+      (strategy?.stages !== undefined && strategy.stages !== 'off') ||
+      (strategy?.workerCompaction !== undefined &&
+        strategy.workerCompaction !== 'wire_verbatim' &&
+        strategy.workerCompaction !== 'off');
+    const selectedAdvisor = this.options.featureFlow.selectedAdvisor();
+    const contextAdvisorActive =
+      selectedAdvisor?.enabled === true ||
+      (strategy?.advisorMode !== undefined && strategy.advisorMode !== 'off') ||
+      contextSnapshot?.advisor?.enabled === true ||
+      (contextSnapshot?.advisor?.reviewCount ?? 0) > 0;
     return {
       hasSession: Boolean(session),
       hasParentSession: tuiParentSessionId(session) !== undefined,
@@ -1867,6 +1885,8 @@ export class TuiCommandFlow {
       sideMode: this.options.sessionFlow.isSideModeActive?.() === true,
       advisorAvailable: this.options.advisorAvailable !== false,
       thinkerAvailable: this.options.thinkerAvailable === true,
+      contextThinkerActive,
+      contextAdvisorActive,
       bunnyContextReset: this.options.bunnyContextReset !== undefined,
     };
   }

@@ -19,7 +19,7 @@ const WORKER_COMPACTION_STRATEGIES = [
 ] as const;
 const THINKER_COMPACTION_STRATEGIES = ['wire_verbatim', 'hybrid_rollover', 'off'] as const;
 const STRATEGY_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-const ADVISOR_MODES = ['off', 'tool', 'proactive', 'guarded', 'adaptive'] as const;
+const ADVISOR_MODES = ['off', 'tool', 'verify', 'proactive', 'guarded', 'adaptive'] as const;
 const ADVISOR_SOURCES = ['auto', 'worker', 'thinker_raw', 'evidence'] as const;
 const ADVISOR_PLAN_STYLES = ['standard', 'conditional'] as const;
 const TOOL_OUTPUT_MODES = ['raw', 'stub', 'filter'] as const;

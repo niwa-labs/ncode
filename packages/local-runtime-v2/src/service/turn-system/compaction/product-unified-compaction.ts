@@ -176,10 +176,11 @@ export interface ProductUnifiedCompactionOptions<
       readonly replacementSourceIndexes: readonly number[];
     }) => Promise<unknown>;
   };
-  /** Composition guarantees the main runner captures prepared request anchors. */
-  readonly requestFork?: boolean;
+  /** Composition guarantees the main runner captures prepared request anchors. May vary per session. */
+  readonly requestFork?: boolean | ((sessionId: string) => boolean);
   readonly operations?: ContextOperationStore;
   readonly onProgress?: (sessionId: string, stage: import('@mavis/context-compaction').CompactionProgressStage) => void;
+  readonly onBufferChanged?: (sessionId: string, state: import('@mavis/context-compaction').CompactionBufferState) => void;
   /**
    * The thinking the model catalog says a model accepts (its
    * `thinking_config`), read for the seed model when the session's summarizer
@@ -197,6 +198,20 @@ export interface ProductUnifiedCompactionOptions<
   readonly proactiveDisabled?: (sessionId: string) => boolean;
   /** Disables proactive background pre-compaction while keeping blocking threshold compaction active. */
   readonly backgroundDisabled?: (sessionId: string) => boolean;
+  /** Optional dynamic per-session threshold override resolver (`0..1` ratios). */
+  readonly resolveThresholds?: (sessionId: string) =>
+    | {
+        readonly backgroundThresholdRatio?: number;
+        readonly blockingThresholdRatio?: number;
+      }
+    | undefined;
+  /** Optional dynamic per-session compaction policy resolver (`keepRecentTokens`, `retainUserMessages`). */
+  readonly resolveCompactionPolicy?: (sessionId: string) =>
+    | {
+        readonly keepRecentTokens?: number;
+        readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
+      }
+    | undefined;
   /** Captures compaction summary LLM usage into the per-session auxiliary usage ledger. */
   readonly onCompactionUsage?: (event: {
     readonly sessionId: string;
@@ -338,6 +353,12 @@ export function createProductUnifiedCompaction<
     ...(options.backgroundDisabled
       ? { backgroundDisabled: options.backgroundDisabled }
       : {}),
+    ...(options.resolveThresholds
+      ? { resolveThresholds: options.resolveThresholds }
+      : {}),
+    ...(options.resolveCompactionPolicy
+      ? { resolveCompactionPolicy: options.resolveCompactionPolicy }
+      : {}),
     resolveSessionModel: (sessionId) => {
       const sessionLog = requireSessionLog(sessionLogs, sessionId);
       const seed = sessionLog.model;
@@ -381,6 +402,10 @@ export function createProductUnifiedCompaction<
         readyStore: options.operations?.readyStore(sessionId),
         onProgress: (stage) => {
           if (stage !== 'installed') notifyCompactionProgress(options, sessionId, stage);
+        },
+        onBufferChanged: (state) => {
+          try { options.onBufferChanged?.(sessionId, state); }
+          catch { log.warn('compaction buffer delivery failed', { session_id: sessionId, status: state.status }); }
         },
         append: (drafts, attempt) =>
           appendCompactionDrafts(options, sessionLogs, sessionId, drafts, attempt, nowMs),
@@ -1123,12 +1148,16 @@ function createPreparationSummaryTransport(
     // В1: the CURRENT turn's summary signal (self-clearing) reads here —
     // resolved at request time, never baked into the transport closure.
     const sessionLog = requireSessionLog(sessionLogs, sessionId);
-    if (options.requestFork && !sessionLog.requestFork && request.fork?.anchorWaitSignal && !request.fork.anchorWaitSignal.aborted) {
+    const forkEnabled =
+      typeof options.requestFork === 'function'
+        ? options.requestFork(sessionId)
+        : Boolean(options.requestFork);
+    if (forkEnabled && !sessionLog.requestFork && request.fork?.anchorWaitSignal && !request.fork.anchorWaitSignal.aborted) {
       log.info('background compaction waits for the main request anchor', { session_id: sessionId });
       await waitForRequestAnchor(sessionLog, request.fork.anchorWaitSignal, request.signal ?? sessionLog.summarySignal);
     }
     const summaryStartedAtMs = nowMs();
-    const candidate = sessionLog.requestFork;
+    const candidate = forkEnabled ? sessionLog.requestFork : undefined;
     if (request.fork && candidate && candidate.generation === sessionLog.generation &&
         candidate.modelKey === summarizerIdentityOf(sessionLog.model)) {
       const covered = new Set(request.fork.coveredEntryIds);
@@ -1173,7 +1202,10 @@ function createPreparationSummaryTransport(
         }
       }
     }
-    log.info('compaction cold request fallback', { session_id: sessionId, reason: 'no-compatible-image-free-prefix' });
+    log.info('compaction cold request fallback', {
+      session_id: sessionId,
+      reason: forkEnabled ? 'no-compatible-image-free-prefix' : 'isolated-request-shape',
+    });
     const session = await options.sessions.get(sessionId);
     if (!session) throw new Error(`Unified compaction transport: session ${sessionId} not found`);
     const agent = await readSessionAgentExecutionSnapshot(options.agents, session);

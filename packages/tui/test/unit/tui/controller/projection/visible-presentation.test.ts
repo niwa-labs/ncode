@@ -980,4 +980,34 @@ describe("visible presentation selector", () => {
       }).composer.promptSuggestion,
     ).toBeUndefined();
   });
+
+  it("projects advisor effort and mode when enabled and clears all advisor chrome when turned off", () => {
+    const active = resolve({
+      selectedAdvisor: {
+        enabled: true,
+        providerId: "minimax",
+        modelId: "MiniMax-M4",
+        thinking: { effort: "max" },
+      },
+      pendingAdvisorMode: "verify",
+    }).shell;
+    expect(active).toMatchObject({
+      advisor: "minimax/MiniMax-M4",
+      advisorEffort: "max",
+      advisorMode: "verify",
+    });
+
+    const disabled = resolve({
+      selectedAdvisor: {
+        enabled: false,
+        providerId: "minimax",
+        modelId: "MiniMax-M4",
+        thinking: { effort: "max" },
+      },
+      pendingAdvisorMode: "verify",
+    }).shell;
+    expect(disabled).not.toHaveProperty("advisor");
+    expect(disabled).not.toHaveProperty("advisorEffort");
+    expect(disabled).not.toHaveProperty("advisorMode");
+  });
 });

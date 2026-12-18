@@ -3,8 +3,9 @@ import { applyBackgroundToLine, getKeybindings } from '../../engine/public.js';
 import type { Component } from '../../rendering/component.js';
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from '../../rendering/text.js';
 import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
-import { tuiChalk as chalk, tuiColors as colors } from '../../theme/runtime.js';
+import { getTuiThemeSnapshot, tuiChalk as chalk, tuiColors as colors } from '../../theme/runtime.js';
 import { formatContextWindow } from '../model/context-window.js';
+import { renderTuiEffortText } from '../model/effort.js';
 import {
   questionnaireFrameContentWidth,
   renderQuestionnaireFrame,
@@ -237,9 +238,11 @@ export function formatModeSpec(mode: TaskModeDefinition): string {
   const eff = mode.effort ? ` ${mode.effort}` : '';
   const ctx =
     mode.contextLimit !== undefined ? ` (${formatContextWindow(mode.contextLimit)})` : '';
+  const advVerify =
+    mode.advisorMode && mode.advisorMode !== 'tool' ? ` + ${mode.advisorMode}` : '';
   const adv =
     mode.advisor && mode.advisor !== 'off'
-      ? ` + adv ${shortModelRef(mode.advisor)}${mode.advisorEffort ? ` ${mode.advisorEffort}` : ''}`
+      ? ` + adv ${shortModelRef(mode.advisor)}${mode.advisorEffort ? ` ${mode.advisorEffort}` : ''}${advVerify}`
       : ' solo';
   const ptc = mode.ptc ? 'PTC on' : 'PTC off';
   return `${mode.prompt} · ${shortModel}${eff}${ctx}${adv} · ${ptc}`;
@@ -268,8 +271,14 @@ function formatCtxCell(mode: TaskModeDefinition): string {
 
 function formatAdvisorCompact(mode: TaskModeDefinition): string | undefined {
   if (!mode.advisor || mode.advisor === 'off') return undefined;
+  const modeTag =
+    mode.advisorMode === 'verify'
+      ? ' ◈verify'
+      : mode.advisorMode && mode.advisorMode !== 'tool'
+        ? ` (${mode.advisorMode})`
+        : '';
   return sanitizeTerminalText(
-    `+ adv ${compactAdvisorRef(mode.advisor)}${mode.advisorEffort ? ` ${mode.advisorEffort}` : ''}`,
+    `+ adv ${compactAdvisorRef(mode.advisor)}${mode.advisorEffort ? ` ${mode.advisorEffort}` : ''}${modeTag}`,
   );
 }
 
@@ -281,12 +290,52 @@ function formatExtrasPlain(mode: TaskModeDefinition): string {
   return '—';
 }
 
-function renderExtrasStyled(mode: TaskModeDefinition): string {
-  const advisor = formatAdvisorCompact(mode);
-  if (advisor && mode.ptc) {
-    return `${chalk.hex(colors.warning)(advisor)}${chalk.hex(colors.dim)(' · ')}${chalk.hex(colors.success)('PTC')}`;
+function renderPromptStyled(prompt: TaskModeDefinition['prompt'], width: number): string {
+  const text = truncateToWidth(prompt, width, '…');
+  if (prompt === 'full') return chalk.hex(colors.orbit)(text);
+  if (prompt === 'core') {
+    const isLight = getTuiThemeSnapshot().appearance === 'light';
+    return chalk.hex(isLight ? '#2563eb' : '#60a5fa')(text);
   }
-  if (advisor) return chalk.hex(colors.warning)(advisor);
+  return chalk.hex(colors.muted)(text);
+}
+
+function renderModelCellStyled(mode: TaskModeDefinition): string {
+  const name = sanitizeTerminalText(shortModelRef(mode.model));
+  if (!mode.effort) return chalk.hex(colors.text)(name);
+  const effort = sanitizeTerminalText(mode.effort);
+  return `${chalk.hex(colors.text)(name)} ${renderTuiEffortText(effort, effort)}`;
+}
+
+function renderCtxCellStyled(mode: TaskModeDefinition, text: string): string {
+  if (mode.contextLimit !== undefined && mode.contextLimit >= 1_000_000) {
+    return chalk.hex(colors.warning)(text);
+  }
+  return chalk.hex(colors.muted)(text);
+}
+
+function renderAdvisorCompactStyled(mode: TaskModeDefinition): string | undefined {
+  if (!mode.advisor || mode.advisor === 'off') return undefined;
+  const isLight = getTuiThemeSnapshot().appearance === 'light';
+  const advName = sanitizeTerminalText(compactAdvisorRef(mode.advisor));
+  const effortPart = mode.advisorEffort
+    ? ` ${renderTuiEffortText(sanitizeTerminalText(mode.advisorEffort), mode.advisorEffort)}`
+    : '';
+  const modeTag =
+    mode.advisorMode === 'verify'
+      ? ` ${chalk.bold.hex(isLight ? '#059669' : '#34d399')('◈verify')}`
+      : mode.advisorMode && mode.advisorMode !== 'tool'
+        ? ` ${chalk.hex(isLight ? '#0e7490' : '#22d3ee')(`(${sanitizeTerminalText(mode.advisorMode)})`)}`
+        : '';
+  return `${chalk.hex(colors.dim)('+ adv ')}${chalk.hex(colors.text)(advName)}${effortPart}${modeTag}`;
+}
+
+function renderExtrasStyled(mode: TaskModeDefinition): string {
+  const advisor = renderAdvisorCompactStyled(mode);
+  if (advisor && mode.ptc) {
+    return `${advisor}${chalk.hex(colors.dim)(' · ')}${chalk.hex(colors.success)('PTC')}`;
+  }
+  if (advisor) return advisor;
   if (mode.ptc) return chalk.hex(colors.success)('PTC');
   return chalk.dim.hex(colors.muted)('—');
 }
@@ -376,18 +425,17 @@ function renderTableRow(
 
   const promptText = truncateToWidth(mode.prompt, layout.promptCol, '…');
   const promptPad = ' '.repeat(Math.max(0, layout.promptCol - visibleWidth(promptText)));
-  const styledPrompt = chalk.hex(colors.orbit)(promptText);
+  const styledPrompt = renderPromptStyled(mode.prompt, layout.promptCol);
 
   const rawModel = formatModelCell(mode);
   const modelTruncated = visibleWidth(rawModel) > layout.modelCol;
-  const modelText = truncateToWidth(rawModel, layout.modelCol, '…');
-  const modelPad = ' '.repeat(Math.max(0, layout.modelCol - visibleWidth(modelText)));
-  const styledModel = chalk.hex(colors.text)(modelText);
+  const styledModel = truncateToWidth(renderModelCellStyled(mode), layout.modelCol, '…');
+  const modelPad = ' '.repeat(Math.max(0, layout.modelCol - visibleWidth(styledModel)));
 
   const rawCtx = formatCtxCell(mode);
   const ctxText = truncateToWidth(rawCtx, layout.ctxCol, '…');
   const ctxPad = ' '.repeat(Math.max(0, layout.ctxCol - visibleWidth(ctxText)));
-  const styledCtx = chalk.hex(colors.muted)(ctxText);
+  const styledCtx = renderCtxCellStyled(mode, ctxText);
 
   const rawExtras = formatExtrasPlain(mode);
   const extrasTruncated = visibleWidth(rawExtras) > layout.extrasCol;
@@ -432,10 +480,10 @@ function renderNarrowRow(
 
   const sep = chalk.hex(colors.dim)(' · ');
   const parts = [
-    chalk.hex(colors.orbit)(mode.prompt),
-    chalk.hex(colors.text)(formatModelCell(mode)),
+    renderPromptStyled(mode.prompt, options.width),
+    renderModelCellStyled(mode),
     ...(mode.contextLimit !== undefined
-      ? [chalk.hex(colors.muted)(formatContextWindow(mode.contextLimit))]
+      ? [renderCtxCellStyled(mode, formatContextWindow(mode.contextLimit))]
       : []),
     ...(formatAdvisorCompact(mode) || mode.ptc ? [renderExtrasStyled(mode)] : []),
   ];

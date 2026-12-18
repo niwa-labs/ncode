@@ -9,6 +9,7 @@ import {
   type SessionInfoView,
   type SessionKind as DesktopSessionKindValue,
   type SessionMemoryPolicyView,
+  type SessionStatsView,
   type SessionStatusInfoView,
   type SessionTreeChildView,
 } from "./view-contract.js";
@@ -35,7 +36,10 @@ const SESSION_KIND_TO_DESKTOP: Readonly<
   cron: DesktopSessionKind.Cron,
 };
 
-export function toSessionInfoView(session: SessionRecord): SessionInfoView {
+export function toSessionInfoView(
+  session: SessionRecord,
+  stats?: SessionStatsView,
+): SessionInfoView {
   const model = toSessionModelInfoView(session);
   return {
     sessionId: session.sessionId,
@@ -72,6 +76,7 @@ export function toSessionInfoView(session: SessionRecord): SessionInfoView {
     interactionMode: toSessionInteractionModeView(session.interactionMode),
     memoryPolicy: toSessionMemoryPolicyView(session),
     ...(session.advisor ? { advisor: advisorSelectionToView(session.advisor) } : {}),
+    ...(stats ? { stats } : {}),
   };
 }
 
@@ -198,6 +203,7 @@ function conversationCapabilities(
 
 export function toSessionTreeChildView(
   session: SessionRecord,
+  stats?: SessionStatsView,
 ): SessionTreeChildView {
   return {
     sessionId: session.sessionId,
@@ -210,6 +216,7 @@ export function toSessionTreeChildView(
     compressed: session.archived,
     status: toSessionStatusInfoView(session),
     sessionKind: SESSION_KIND_TO_DESKTOP[session.sessionKind],
+    ...(stats ? { stats } : {}),
   };
 }
 

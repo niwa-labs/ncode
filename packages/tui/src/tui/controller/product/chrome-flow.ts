@@ -1,4 +1,5 @@
 import type { McodeContextMode } from '@mavis/protocol/local';
+import type { TuiAutoCompactSettings } from '../../features/settings/autocompact-panel.js';
 import type { TuiAdvisor, TuiModel } from '../../../runtime/port.js';
 import type { TuiLlmRetryEvent } from '../../../types/runtime-events.js';
 import type { TuiChatSnapshot } from '../chat-controller.js';
@@ -82,6 +83,12 @@ export class TuiChromeFlow {
       readonly selectedAdvisor?: () => TuiAdvisor | undefined;
       readonly pendingContextMode?: () => McodeContextMode | undefined;
       readonly activeMode?: () => string | undefined;
+      readonly ptcEnabled?: () => boolean | undefined;
+      readonly pendingAdvisorMode?: () =>
+        | import('@mavis/protocol/local').AdvisorSessionMode
+        | undefined;
+      readonly pendingAdvisorEverySteps?: () => number | undefined;
+      readonly autoCompactSettings?: () => TuiAutoCompactSettings | undefined;
       readonly thinkerEnabled?: boolean;
       readonly selectedThinker?: () => { readonly model?: string; readonly effort?: string } | undefined;
       readonly permissionMode: () => TuiPermissionModeSnapshot | undefined;
@@ -230,6 +237,22 @@ export class TuiChromeFlow {
         ? { pendingContextMode: this.options.pendingContextMode() }
         : {}),
       ...(this.options.activeMode?.() ? { activeMode: this.options.activeMode() } : {}),
+      ...(() => {
+        const ptcEnabled = this.options.ptcEnabled?.();
+        return ptcEnabled !== undefined ? { ptcEnabled } : {};
+      })(),
+      ...(() => {
+        const pendingAdvisorMode = this.options.pendingAdvisorMode?.();
+        return pendingAdvisorMode !== undefined ? { pendingAdvisorMode } : {};
+      })(),
+      ...(() => {
+        const pendingAdvisorEverySteps = this.options.pendingAdvisorEverySteps?.();
+        return pendingAdvisorEverySteps !== undefined ? { pendingAdvisorEverySteps } : {};
+      })(),
+      ...(() => {
+        const autoCompactSettings = this.options.autoCompactSettings?.();
+        return autoCompactSettings !== undefined ? { autoCompactSettings } : {};
+      })(),
       ...(this.options.thinkerEnabled === true
         ? {
             thinkerEnabled: true,

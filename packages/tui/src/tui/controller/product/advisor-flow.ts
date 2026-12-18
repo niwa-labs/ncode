@@ -1,3 +1,4 @@
+import type { AdvisorSessionMode } from '@mavis/protocol/local';
 import type {
   TuiAdvisor,
   TuiAdvisorSelection,
@@ -6,7 +7,7 @@ import type {
 } from '../../../runtime/port.js';
 import type { Component } from '../../rendering/component.js';
 import type { TuiInteractionSurface } from '../../shell/interaction-surface.js';
-import { TuiModelPicker } from '../../features/model/picker.js';
+import { TuiModelPicker, type TuiAdvisorPickerMode } from '../../features/model/picker.js';
 import { normalizeTuiEffortOptions } from '../../features/model/effort.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
 
@@ -25,6 +26,13 @@ export interface TuiAdvisorFlowOptions {
   readonly runtime: AdvisorRuntime;
   readonly surface: Pick<TuiInteractionSurface, 'show' | 'close'>;
   readonly currentSessionId: () => string | undefined;
+  readonly getAdvisorMode?: () => AdvisorSessionMode | undefined;
+  readonly getAdvisorReviewEverySteps?: () => number | undefined;
+  readonly setAdvisorMode?: (
+    mode: AdvisorSessionMode | undefined,
+    sessionId?: string,
+    reviewEverySteps?: number,
+  ) => void | Promise<void>;
   readonly append: (content: string, kind?: 'warning' | 'error') => void;
   readonly onChanged: () => void;
   readonly isStopped: () => boolean;
@@ -148,12 +156,56 @@ export class TuiAdvisorFlow {
     const raw = args.trim();
     const action = raw.toLocaleLowerCase();
     const isModelSubcommand = action === 'model' || action.startsWith('model ');
-    if (action && action !== 'on' && action !== 'off' && !isModelSubcommand) {
-      this.options.append('Usage: /advisor [model [filter] | on | off]', 'warning');
+    const isVerifySubcommand =
+      action === 'verify' || action === 'verify on' || action === 'verify off';
+    const regularMatch = /^(?:regular|proactive)(?:\s+(\d+))?$/u.exec(action);
+    if (
+      action &&
+      action !== 'on' &&
+      action !== 'off' &&
+      !isModelSubcommand &&
+      !isVerifySubcommand &&
+      !regularMatch
+    ) {
+      this.options.append(
+        'Usage: /advisor [on | off | verify [on|off] | regular [steps] | model [filter]]',
+        'warning',
+      );
       return;
     }
     const sessionId = this.options.currentSessionId();
     const generation = this.generation;
+    if (isVerifySubcommand) {
+      const nextVerify =
+        action === 'verify off'
+          ? false
+          : action === 'verify on'
+            ? true
+            : this.options.getAdvisorMode?.() !== 'verify';
+      await this.options.setAdvisorMode?.(nextVerify ? 'verify' : 'tool', sessionId);
+      if (this.isCurrentSession(sessionId, generation)) {
+        this.options.append(
+          nextVerify
+            ? 'Advisor pre-finish verify turned on (checks work before ending turns).'
+            : 'Advisor pre-finish verify turned off (standard on-demand tool mode).',
+        );
+      }
+      return;
+    }
+    if (regularMatch) {
+      const parsedSteps = regularMatch[1] ? Number.parseInt(regularMatch[1], 10) : undefined;
+      const steps =
+        parsedSteps !== undefined && Number.isFinite(parsedSteps)
+          ? Math.max(2, Math.min(30, parsedSteps))
+          : (this.options.getAdvisorReviewEverySteps?.() ?? 10);
+      await this.options.setAdvisorMode?.('proactive', sessionId, steps);
+      if (this.isCurrentSession(sessionId, generation)) {
+        this.options.append(
+          `Advisor set to Regular reviews every ${steps} steps (and before final reply).`,
+        );
+      }
+      return;
+    }
     if (action === 'off') {
       if (!(await this.writeSwitch(false, sessionId, generation))) return;
       await this.refresh(sessionId);
@@ -212,12 +264,21 @@ export class TuiAdvisorFlow {
     this.current = advisor;
     this.options.onChanged();
 
+    const currentMode = this.options.getAdvisorMode?.();
+    const initialPickerMode: TuiAdvisorPickerMode =
+      currentMode === 'verify' || currentMode === 'proactive' ? currentMode : 'tool';
+    const initialSteps = this.options.getAdvisorReviewEverySteps?.() ?? 10;
     const isCurrentPicker = () =>
       this.picker === picker && this.isCurrentSession(sessionId, generation);
     const picker: TuiModelPicker = new TuiModelPicker(
       projectAdvisorRoster(models, advisor),
       (model, effort) => {
         if (!isCurrentPicker()) return;
+        const modeChoice = picker.advisorModeChoice();
+        const modeChanged =
+          modeChoice !== undefined &&
+          (modeChoice.mode !== initialPickerMode ||
+            (modeChoice.mode === 'proactive' && modeChoice.reviewEverySteps !== initialSteps));
         this.closePicker();
         void this.pick(
           {
@@ -233,6 +294,7 @@ export class TuiAdvisorFlow {
             generation,
             switchOff: switchOn === false,
             announceSwitchOn,
+            ...(modeChanged && modeChoice ? { nextAdvisorMode: modeChoice } : {}),
           },
         );
       },
@@ -247,6 +309,15 @@ export class TuiAdvisorFlow {
       {
         title: 'Advisor',
         hideProviderActions: true,
+        hideContextControl: true,
+        ...(this.options.setAdvisorMode
+          ? {
+              advisorModeControl: {
+                mode: initialPickerMode,
+                reviewEverySteps: initialSteps,
+              },
+            }
+          : {}),
         leadingOption: {
           label: 'Off',
           description: 'The agent works without an advisor',
@@ -282,6 +353,10 @@ export class TuiAdvisorFlow {
       readonly generation: number;
       readonly switchOff: boolean;
       readonly announceSwitchOn?: boolean;
+      readonly nextAdvisorMode?: {
+        readonly mode: TuiAdvisorPickerMode;
+        readonly reviewEverySteps: number;
+      };
     },
   ): Promise<void> {
     const { sessionId, generation } = scope;
@@ -294,7 +369,16 @@ export class TuiAdvisorFlow {
     ) {
       this.options.append('Advisor turned on for all sessions.');
     }
-    await this.write(selection, sessionId, generation);
+    if (scope.nextAdvisorMode) {
+      await this.options.setAdvisorMode?.(
+        scope.nextAdvisorMode.mode,
+        sessionId,
+        scope.nextAdvisorMode.mode === 'proactive'
+          ? scope.nextAdvisorMode.reviewEverySteps
+          : undefined,
+      );
+    }
+    await this.write(selection, sessionId, generation, scope.nextAdvisorMode);
   }
 
   /** Writes the global switch; false when it could not, after saying why. */
@@ -333,6 +417,10 @@ export class TuiAdvisorFlow {
     selection: TuiAdvisorSelection,
     sessionId: string | undefined,
     generation: number,
+    appliedMode?: {
+      readonly mode: TuiAdvisorPickerMode;
+      readonly reviewEverySteps: number;
+    },
   ): Promise<void> {
     const selectAdvisor = this.options.runtime.selectAdvisor;
     if (!selectAdvisor) return;
@@ -366,7 +454,7 @@ export class TuiAdvisorFlow {
       this.current = advisor;
       this.options.onChanged();
     }
-    this.options.append(describeAdvisorChange(advisor, sessionId));
+    this.options.append(describeAdvisorChange(advisor, sessionId, appliedMode));
   }
 
   private isCurrentSession(sessionId: string | undefined, generation: number): boolean {
@@ -461,10 +549,23 @@ function describeSwitchChange(enabled: boolean, advisor: TuiAdvisor | undefined)
   return 'Advisor turned on for all sessions. Run /advisor to choose a model for this one.';
 }
 
-function describeAdvisorChange(advisor: TuiAdvisor, sessionId: string | undefined): string {
+function describeAdvisorChange(
+  advisor: TuiAdvisor,
+  sessionId: string | undefined,
+  appliedMode?: {
+    readonly mode: TuiAdvisorPickerMode;
+    readonly reviewEverySteps: number;
+  },
+): string {
   const scope = sessionId ? ' for this session and saved as the default' : ' as the default';
   if (!advisor.enabled || !advisor.providerId || !advisor.modelId) return `Advisor off${scope}.`;
   const effort = advisor.thinking?.effort ? ` · Effort ${advisor.thinking.effort}` : '';
+  const modeNote =
+    appliedMode?.mode === 'verify'
+      ? ' · Pre-finish verify'
+      : appliedMode?.mode === 'proactive'
+        ? ` · Regular every ${appliedMode.reviewEverySteps} steps`
+        : '';
   // Said on every enable: the advisor receives what the main model sees, not a summary.
-  return `Advisor on: ${advisor.providerId}/${advisor.modelId}${effort}${scope}.${ADVISOR_SENDS_CONVERSATION}`;
+  return `Advisor on: ${advisor.providerId}/${advisor.modelId}${effort}${modeNote}${scope}.${ADVISOR_SENDS_CONVERSATION}`;
 }

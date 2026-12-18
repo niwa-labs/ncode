@@ -202,6 +202,19 @@ export function normalizeTuiRuntimeEvent(event: RawTuiRuntimeEvent): TuiRuntimeE
       return { ...base, type: event.type, progressId, stage };
     }
   }
+  if (event.type === 'session.compaction.buffer') {
+    const status = readString(payload, ['status']);
+    if (sessionId && (status === 'idle' || status === 'preparing' || status === 'ready')) {
+      return compact({
+        ...base,
+        type: event.type,
+        status,
+        steps: readNumber(payload, ['steps']),
+        tokensBefore: readNumber(payload, ['tokensBefore', 'tokens_before']),
+        estimatedTokensAfter: readNumber(payload, ['estimatedTokensAfter', 'estimated_tokens_after']),
+      });
+    }
+  }
   if (
     event.type === 'session.compaction.started' ||
     event.type === 'session.compaction.completed' ||

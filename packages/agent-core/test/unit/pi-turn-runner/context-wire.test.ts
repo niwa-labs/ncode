@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Model, Api } from '@earendil-works/pi-ai';
+import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options';
 
 import {
   contextWireMessages,
@@ -582,5 +583,95 @@ describe('contextWire reasoning/thinking preservation audit', () => {
       { type: 'thinking', thinking: 'Checking file first', thinkingSignature: 'sig-shift-1' },
       { type: 'toolCall', id: 'tc_shift_1', name: 'read', arguments: { path: 'a.txt' } },
     ]);
+  });
+
+  it('preserves canonical provider usage, stopReason, and timestamps so clampMaxTokensToContext keeps real headroom instead of clamping to 1', () => {
+    const model400k = {
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      id: 'DeepSeek-Flash',
+      reasoning: true,
+      contextWindow: 400_000,
+      maxTokens: 32_768,
+    } as unknown as Model<Api>;
+
+    // Real-world 400K session shape: dense ~1.39M chars (~397K under chars/3.5),
+    // but the provider's real tokenizer counted 364,881 tokens (35,119 tokens free).
+    const densePayload = 'x'.repeat(1_390_000);
+    const canonicalTranscript: AgentMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: densePayload }], timestamp: 100 },
+      {
+        role: 'assistant',
+        api: 'anthropic-messages',
+        provider: 'minimax',
+        model: 'DeepSeek-Flash',
+        content: [{ type: 'toolCall', id: 'tc_anchor_1', name: 'bash', arguments: { command: 'ls' } }],
+        usage: {
+          input: 12_000,
+          output: 250,
+          cacheRead: 352_000,
+          cacheWrite: 631,
+          totalTokens: 365_131,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'toolUse',
+        timestamp: 200,
+      } as unknown as AgentMessage,
+      {
+        role: 'toolResult',
+        toolCallId: 'tc_anchor_1',
+        toolName: 'bash',
+        isError: false,
+        content: [{ type: 'text', text: 'ok' }],
+        timestamp: 250,
+      } as unknown as AgentMessage,
+    ];
+
+    // Shifted sourceIndexes (simulating an inserted prefix) — toolCallId fallback still recovers usage!
+    const wireRequest: ContextWireRequest = {
+      totalBytes: densePayload.length + 128,
+      records: [
+        { role: 'user', text: densePayload, sourceIndexes: [0], timestamp: 100 },
+        {
+          role: 'assistant',
+          text: '',
+          toolCalls: [{ id: 'tc_anchor_1', name: 'bash', arguments: '{"command":"ls"}' }],
+          sourceIndexes: [99], // shifted away from canonical index 1
+        },
+        {
+          role: 'toolResult',
+          text: 'ok',
+          toolCallId: 'tc_anchor_1',
+          toolName: 'bash',
+          isError: false,
+          sourceIndexes: [2],
+          timestamp: 250,
+        },
+      ],
+    };
+
+    const hydrated = contextWireRequestMessages(canonicalTranscript, wireRequest, model400k);
+    const assistant = hydrated[1]!;
+    expect(assistant).toMatchObject({
+      role: 'assistant',
+      stopReason: 'toolUse',
+      timestamp: 200,
+      usage: {
+        input: 12_000,
+        output: 250,
+        cacheRead: 352_000,
+        cacheWrite: 631,
+        totalTokens: 365_131,
+      },
+    });
+
+    // Without the preserved usage anchor, clampMaxTokensToContext would fall back to
+    // chars/3.5 (~397K) and clamp max_tokens to 1. With the anchor, it keeps full headroom!
+    const clamped = clampMaxTokensToContext(
+      model400k,
+      { messages: hydrated as unknown as import('@earendil-works/pi-ai').TranscriptMessage[] },
+      32_768,
+    );
+    expect(clamped).toBeGreaterThan(25_000);
   });
 });

@@ -874,3 +874,35 @@ it('normalizes compaction progress without treating preparation as installed his
   expect(normalizeTuiRuntimeEvent({ type: 'session.compaction.progress', source: 'runtime', timestamp: 1,
     payload: { sessionId: 's', progressId: 'bad', stage: 'invented' } })?.type).not.toBe('session.compaction.progress');
 });
+
+it('normalizes compaction buffer lifecycle events with step counts and rejects unknown statuses', () => {
+  expect(
+    normalizeTuiRuntimeEvent({
+      type: 'session.compaction.buffer',
+      source: 'runtime',
+      timestamp: 10,
+      payload: {
+        sessionId: 's',
+        status: 'ready',
+        steps: 14,
+        tokensBefore: 340_000,
+        estimatedTokensAfter: 48_000,
+      },
+    }),
+  ).toMatchObject({
+    type: 'session.compaction.buffer',
+    sessionId: 's',
+    status: 'ready',
+    steps: 14,
+    tokensBefore: 340_000,
+    estimatedTokensAfter: 48_000,
+  });
+  expect(
+    normalizeTuiRuntimeEvent({
+      type: 'session.compaction.buffer',
+      source: 'runtime',
+      timestamp: 11,
+      payload: { sessionId: 's', status: 'bogus' },
+    })?.type,
+  ).not.toBe('session.compaction.buffer');
+});

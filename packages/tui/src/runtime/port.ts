@@ -211,6 +211,24 @@ export interface TuiSession {
    * available options, never the chosen one.
    */
   model?: TuiSessionModelSelection;
+  stats?: TuiSessionStats;
+}
+
+export interface TuiSessionStats {
+  /** Number of model turns/requests in the session. */
+  readonly turns: number;
+  /** Number of user prompts/messages in the session. */
+  readonly userTurns?: number;
+  /** Latest provider-anchored context window occupancy in tokens. */
+  readonly contextTokens?: number;
+  /** Cumulative non-cache tokens across the session. */
+  readonly totalTokens?: number;
+  /** Cumulative cache-read tokens across the session. */
+  readonly cacheReadTokens?: number;
+  /** Serialized transcript size in bytes. */
+  readonly sizeBytes?: number;
+  /** Cumulative recorded cost in USD. */
+  readonly costUsd?: number;
 }
 
 export interface TuiSessionModelSelection {
@@ -658,6 +676,13 @@ export interface TuiContextAdvisorSnapshot {
   readonly lastReviewAtMs?: number;
 }
 
+export interface TuiCompactionBufferState {
+  readonly status: 'idle' | 'preparing' | 'ready';
+  readonly steps?: number;
+  readonly tokensBefore?: number;
+  readonly estimatedTokensAfter?: number;
+}
+
 export interface TuiContextSnapshotResponse {
   readonly status: 'loading' | 'empty' | 'live' | 'stale';
   readonly model?: {
@@ -670,6 +695,7 @@ export interface TuiContextSnapshotResponse {
     readonly state: 'never' | 'running' | 'completed' | 'failed';
     readonly lastCompactedAtMs?: number;
   };
+  readonly compactionBuffer?: TuiCompactionBufferState;
   readonly structurer?: TuiContextStructurerSnapshot;
   readonly strategy?: SessionContextStrategyPayload;
   readonly advisor?: TuiContextAdvisorSnapshot;

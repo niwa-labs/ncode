@@ -55,6 +55,7 @@ export interface WireCompactionLogBinding {
   readonly entries: () => readonly LogEntry[];
   readonly readyStore?: import('@mavis/context-compaction').ReadyCompactionStore;
   readonly onProgress?: (stage: import('@mavis/context-compaction').CompactionProgressStage) => void;
+  readonly onBufferChanged?: (state: import('@mavis/context-compaction').CompactionBufferState) => void;
   /**
    * Durable append of checkpoint drafts (writer-gated). The second argument
    * carries the attempt identity the plan was built on (wave 3, canon 05
@@ -117,6 +118,20 @@ export interface UnifiedCompactionCompositionOptions {
   readonly proactiveDisabled?: (sessionId: string) => boolean;
   /** Disables proactive background pre-compaction while keeping blocking threshold compaction active. */
   readonly backgroundDisabled?: (sessionId: string) => boolean;
+  /** Optional dynamic per-session threshold override resolver (`0..1` ratios). */
+  readonly resolveThresholds?: (sessionId: string) =>
+    | {
+        readonly backgroundThresholdRatio?: number;
+        readonly blockingThresholdRatio?: number;
+      }
+    | undefined;
+  /** Optional dynamic per-session compaction policy resolver (`keepRecentTokens`, `retainUserMessages`). */
+  readonly resolveCompactionPolicy?: (sessionId: string) =>
+    | {
+        readonly keepRecentTokens?: number;
+        readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
+      }
+    | undefined;
 }
 
 export interface UnifiedCompactionResolution {
@@ -154,6 +169,11 @@ export function createUnifiedCompactionComposition(
         contextWindowTokens: model.contextWindowTokens,
         ...(model.byteBudget !== undefined ? { byteBudget: model.byteBudget } : {}),
       });
+      const reserveRatio =
+        model.contextWindowTokens > 0
+          ? (model.contextWindowTokens - Math.min(settings.reserveTokens, model.contextWindowTokens)) /
+            model.contextWindowTokens
+          : 0.99;
       resolutions.set(sessionId, { settings, budgets });
       const summarizer: Summarizer = createModelSummarizer(
         model.summaryModel ?? {
@@ -181,6 +201,7 @@ export function createUnifiedCompactionComposition(
         entries: binding.entries,
         readyStore: binding.readyStore,
         onProgress: binding.onProgress,
+        onBufferChanged: binding.onBufferChanged,
         append: binding.append,
         budgets: { ...budgets },
         ...(keepRecent !== undefined ? { keepRecentTokens: keepRecent } : {}),
@@ -192,6 +213,34 @@ export function createUnifiedCompactionComposition(
           : {}),
         ...(options.backgroundDisabled
           ? { backgroundDisabled: () => options.backgroundDisabled!(sessionId) }
+          : {}),
+        ...(options.resolveThresholds
+          ? {
+              resolveThresholds: () => {
+                const dynamic = options.resolveThresholds?.(sessionId);
+                if (!dynamic) return undefined;
+                const blockingThresholdRatio =
+                  dynamic.blockingThresholdRatio !== undefined
+                    ? Math.min(dynamic.blockingThresholdRatio, reserveRatio)
+                    : undefined;
+                const backgroundThresholdRatio =
+                  dynamic.backgroundThresholdRatio !== undefined
+                    ? Math.min(
+                        dynamic.backgroundThresholdRatio,
+                        blockingThresholdRatio ?? reserveRatio,
+                      )
+                    : undefined;
+                return {
+                  ...(backgroundThresholdRatio !== undefined ? { backgroundThresholdRatio } : {}),
+                  ...(blockingThresholdRatio !== undefined ? { blockingThresholdRatio } : {}),
+                };
+              },
+            }
+          : {}),
+        ...(options.resolveCompactionPolicy
+          ? {
+              resolveCompactionPolicy: () => options.resolveCompactionPolicy?.(sessionId),
+            }
           : {}),
         // Wave 3 (item 3.1): the canonical attempt snapshot and (item 3.2)
         // the deterministic fallback producer forward from the binding.

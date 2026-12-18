@@ -1,6 +1,7 @@
 import type { McodeContextMode } from '@mavis/protocol/local';
 import type { TuiPermissionMode } from '../../application/permission-mode.js';
 import type {
+  TuiCompactionBufferState,
   TuiContextStructurerSnapshot,
   TuiContextUsageSnapshot,
   TuiTokenPlanQuota,
@@ -60,6 +61,8 @@ export interface TuiShellState {
   contextMode?: Exclude<McodeContextMode, 'full'>;
   /** Active task mode id when chosen via `--mode` or `/mode`. */
   activeMode?: string;
+  /** Effective Programmatic Tool Calling (`run_code`) state for the current session/process. */
+  ptcEnabled?: boolean;
   sessionRole?: 'root' | 'subagent';
   sessionAgentName?: string;
   parentSessionTitle?: string;
@@ -69,6 +72,12 @@ export interface TuiShellState {
   effort?: string;
   /** Advisor model as `provider/model` while the advisor is on; absent when it is off. */
   advisor?: string;
+  /** Think effort level of the active advisor (`low`, `high`, `xhigh`, `max`); absent when advisor is off or uses default. */
+  advisorEffort?: string;
+  /** Active advisor consultation mode when advisor is enabled (`tool`, `verify`, `proactive`, `guarded`, `adaptive`). */
+  advisorMode?: import('@mavis/protocol/local').AdvisorSessionMode;
+  /** Review cadence in steps when advisor runs in `proactive` (`Regular reviews`) mode. */
+  advisorReviewEverySteps?: number;
   accountStatus?: string;
   sessionCount?: number;
   /** Aggregate cache-read share of prompt tokens for the active Session. */
@@ -82,6 +91,16 @@ export interface TuiShellState {
   tokenPlanQuota?: TuiTokenPlanQuota;
   /** Latest known context usage for the active Session. */
   contextUsage?: TuiShellContextUsage;
+  /** Live background compaction buffer state (`preparing` / `ready` with step count). */
+  compactionBuffer?: TuiCompactionBufferState;
+  /** Whether automatic compaction is enabled (`false` disables both background and swap thresholds). */
+  autoCompactionEnabled?: boolean;
+  /** Session-level proactive background compaction toggle (`false` hides the bg threshold zone). */
+  proactiveCompaction?: boolean;
+  /** Custom background compaction threshold override in integer percent (40..94). */
+  compactionBackgroundPercent?: number;
+  /** Custom blocking/auto-swap compaction threshold override in integer percent (50..96). */
+  compactionBlockingPercent?: number;
   /** True only when Thinker / structured-context mode is explicitly enabled. */
   thinkerEnabled?: boolean;
   /** Latest known companion (2nd session) context structurer snapshot. */

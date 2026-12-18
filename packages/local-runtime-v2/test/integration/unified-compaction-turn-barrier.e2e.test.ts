@@ -686,7 +686,8 @@ describe('В1 ШАГ 0: the mid-turn blocking compaction barrier through the pro
     });
 
     // Cross only the configured background line, staying below blocking.
-    const backgroundBytes = MAX_BYTES * resolveCompactionBackgroundThresholdRatio();
+    const backgroundBytes =
+      MAX_BYTES * resolveCompactionBackgroundThresholdRatio(undefined, CONTEXT_WINDOW_TOKENS);
     const blockingBytes = MAX_BYTES * path.blockingBudgetRatio();
     const feeds = Math.floor(backgroundBytes / (PHASE1_CHARS + 64)) + 4; // a few past the line
     for (let turn = 1; turn <= feeds; turn += 1) {
@@ -941,29 +942,31 @@ const FIT_TURN_ID = 'turn-unified-barrier-fit';
 /** The default model's window; fixture main requests leave room below blocking without dynamic clamping. */
 const FIT_WINDOW_TOKENS = 512_000;
 const FIT_MAIN_MAX_TOKENS = 48_000;
-/** Adaptive 512K blocking line (~88.8%, ~454.8K); background sits 60K earlier (~77.1%, ~394.8K). */
+/** Adaptive 512K blocking line (80%, 409.6K); background sits 60K earlier (~68.28%, ~349.6K). */
 const FIT_BLOCKING_TOKENS = Math.floor(
   FIT_WINDOW_TOKENS * resolveDefaultCompactionThresholds(FIT_WINDOW_TOKENS).blockingThresholdRatio,
 );
-/** Turn C2's message (410K tokens, inside 395K..455K background band); turn C3's pushes past blocking. */
-const LONG_MESSAGE_CHARS = 1_640_000;
+/** Turn C2's message (370K tokens, inside 350K..409.6K background band); turn C3's pushes past blocking. */
+const LONG_MESSAGE_CHARS = 1_480_000;
 const NEW_MESSAGE_CHARS = 300_000;
-/** The provider's measurement of the answer to the 1.64 MB message. */
-const MEASURED_LONG_TURN = 410_009;
+/** The provider's measurement of the answer to the 1.48 MB message. */
+const MEASURED_LONG_TURN = 370_009;
 const FIT_SUMMARY_TEXT = 'SUMMARY OF THE EARLIER CONVERSATION';
 const FIT_SYSTEM_PROMPT = 'fixture system prompt';
 /** The M2.7 shape of round 3: a 200 000 window and two 500 KB turns. */
 const NARROW_WINDOW_TOKENS = 200_000;
 const NARROW_MAIN_MAX_TOKENS = 4096;
-const NARROW_BLOCKING_TOKENS = NARROW_WINDOW_TOKENS - 16_384;
-const HALF_MB_CHARS = 500_000;
-/** The in-flight shape: a large early exchange (340K) + recent (75K) = 415K (background), then steer (75K) -> blocking. */
-const EARLY_MESSAGE_CHARS = 1_360_000;
+const NARROW_BLOCKING_TOKENS = Math.floor(
+  NARROW_WINDOW_TOKENS * resolveDefaultCompactionThresholds(NARROW_WINDOW_TOKENS).blockingThresholdRatio,
+);
+const HALF_MB_CHARS = 440_000;
+/** The in-flight shape: a large early exchange (300K) + recent (75K) = 375K (background), then steer (75K) -> blocking. */
+const EARLY_MESSAGE_CHARS = 1_200_000;
 const RECENT_MESSAGE_CHARS = 300_000;
 const SMALL_MESSAGE_CHARS = 10_000;
 const STEER_MESSAGE_CHARS = 300_000;
 /** The provider's measurement of the answer to the recent message. */
-const MEASURED_RECENT_TURN = 415_008;
+const MEASURED_RECENT_TURN = 375_008;
 
 const FIT_MODEL: Model<Api> = {
   id: 'fixture-model',

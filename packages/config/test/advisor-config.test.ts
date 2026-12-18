@@ -166,7 +166,7 @@ describe('parseAdvisorRemotePolicy', () => {
     const warn = vi.fn();
     parseAdvisorRemotePolicy({ default_mode: 'Proactive', default_review_every_steps: '5' }, warn);
     expect(warn.mock.calls.map(([message]) => message)).toEqual([
-      'default_mode "Proactive" is not "tool", "proactive", "guarded", or "adaptive"; ignoring it',
+      'default_mode "Proactive" is not "tool", "verify", "proactive", "guarded", or "adaptive"; ignoring it',
       'default_review_every_steps "5" is not an integer from 1 to 1000; ignoring it',
     ]);
     warn.mockClear();

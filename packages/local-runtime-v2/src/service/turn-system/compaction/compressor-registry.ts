@@ -78,13 +78,14 @@ function isThinkerInput(input: RuntimeWireVerbatimInput): input is ThinkerSelfCo
  * Resolves whether proactive background compaction (ahead of the blocking threshold)
  * is enabled for a session:
  * 1. Explicit per-session override (`--proactive-compaction` / `--no-proactive-compaction`,
- *    ACP `_meta`, SDK, `/context`) always wins.
+ *    ACP `_meta`, SDK, `/autocompact`) always wins.
  * 2. Explicit `config.yaml` `compaction.proactive` wins over ambient defaults.
  * 3. Explicit environment override (`NCODE_COMPACTION_PROACTIVE` / `MCODE_COMPACTION_PROACTIVE`,
- *    or explicit `NCODE_COMPACTION_BG_THRESHOLD` / `MCODE_COMPACTION_BG_THRESHOLD`).
- * 4. Default: enabled only for interactive human TUI turns (`interactiveSurface === true`),
- *    disabled for ACP, headless `exec`, SDK, subagents, cron, and non-interactive console runs
- *    (which still compact automatically once the hard blocking threshold is reached).
+ *    `NCODE_COMPACTION_MODE` / `MCODE_COMPACTION_MODE`, or explicit
+ *    `NCODE_COMPACTION_BG_THRESHOLD` / `MCODE_COMPACTION_BG_THRESHOLD`).
+ * 4. Default: enabled (`true`) across both interactive TUI and ACP/headless/exec runs
+ *    so adaptive background preparation (77%→92% on 400K, 84%→90% on 1M) preserves
+ *    the ~60K live runway verbatim on swap with zero stall.
  */
 export function isProactiveBackgroundCompactionEnabled(input: {
   readonly sessionOverride?: boolean | undefined;
@@ -98,7 +99,7 @@ export function isProactiveBackgroundCompactionEnabled(input: {
   const envOverride = resolveCompactionProactiveOverride(env);
   if (envOverride !== undefined) return envOverride;
   if (hasExplicitCompactionBackgroundThresholdEnv(env)) return true;
-  return input.interactiveSurface === true;
+  return true;
 }
 
 /**

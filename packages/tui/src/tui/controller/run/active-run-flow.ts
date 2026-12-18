@@ -173,6 +173,7 @@ export class TuiActiveRunFlow {
         readonly kind: 'context';
         readonly panel: TuiContextPagePanel;
         lastSnapshot?: TuiContextSnapshotResponse;
+        lastCompactionBuffer?: TuiChatSnapshot['compactionBuffer'];
         lastTodoCount?: number;
       }
     | {
@@ -227,6 +228,7 @@ export class TuiActiveRunFlow {
       advisorAvailable?: boolean;
       selectedAdvisor?: () => TuiAdvisor | undefined;
       selectedThinker?: () => { readonly model?: string; readonly effort?: string } | undefined;
+      ptcEnabled?: () => boolean | undefined;
       onOpenThinkerPicker?: () => void | Promise<void>;
       onOpenAdvisorPicker?: () => void | Promise<void>;
       onTriggerCompact?: () => void | Promise<void>;
@@ -394,11 +396,15 @@ export class TuiActiveRunFlow {
     const session = this.options.requireSession();
     if (!session) return;
     const initialTab = parseTuiContextPageTab(rawTab) ?? 'overview';
-    const currentExtras = () => ({
-      todos: this.options.controller.currentTodos(),
-      selectedAdvisor: this.options.selectedAdvisor?.(),
-      selectedThinker: this.options.selectedThinker?.(),
-    });
+    const currentExtras = () => {
+      const ptcEnabled = this.options.ptcEnabled?.();
+      return {
+        todos: this.options.controller.currentTodos(),
+        selectedAdvisor: this.options.selectedAdvisor?.(),
+        selectedThinker: this.options.selectedThinker?.(),
+        ...(ptcEnabled !== undefined ? { ptcEnabled } : {}),
+      };
+    };
     const refreshContextPanel = async (
       panel: TuiContextPagePanel,
       sessionId: string,
@@ -431,11 +437,17 @@ export class TuiActiveRunFlow {
             this.options.controller.applyFetchedContextSnapshot?.(sessionId, cleanResponse);
             return cleanResponse;
           })();
+      const liveBuffer = this.options.controller.snapshot().compactionBuffer;
+      const mergedResolved =
+        resolved.compactionBuffer || !liveBuffer
+          ? resolved
+          : { ...resolved, compactionBuffer: liveBuffer };
       if (this.contextInspection?.panel === panel && this.contextInspection.kind === 'context') {
-        this.contextInspection.lastSnapshot = resolved;
+        this.contextInspection.lastSnapshot = mergedResolved;
+        this.contextInspection.lastCompactionBuffer = mergedResolved.compactionBuffer;
         this.contextInspection.lastTodoCount = this.options.controller.currentTodos().length;
       }
-      panel.setSnapshot(resolved, {
+      panel.setSnapshot(mergedResolved, {
         ...currentExtras(),
         ...(usage ? { usage } : {}),
       });
@@ -609,16 +621,22 @@ export class TuiActiveRunFlow {
       if (
         live &&
         (live !== this.contextInspection.lastSnapshot ||
+          chat.compactionBuffer !== this.contextInspection.lastCompactionBuffer ||
           todos.length !== this.contextInspection.lastTodoCount)
       ) {
         this.contextInspection.lastSnapshot = live;
+        this.contextInspection.lastCompactionBuffer = chat.compactionBuffer;
         this.contextInspection.lastTodoCount = todos.length;
-        const resolved =
+        const baseResolved =
           this.options.thinkerEnabled === true ||
           (live.strategy?.contextMode !== undefined && live.strategy.contextMode !== 'raw') ||
           (live.strategy?.stages !== undefined && live.strategy.stages !== 'off')
             ? live
             : stripContextStructurer(live);
+        const resolved =
+          chat.compactionBuffer !== undefined
+            ? { ...baseResolved, compactionBuffer: chat.compactionBuffer }
+            : { ...baseResolved, compactionBuffer: undefined };
         this.contextInspection.panel.setSnapshot(resolved, {
           todos,
           selectedAdvisor: this.options.selectedAdvisor?.(),

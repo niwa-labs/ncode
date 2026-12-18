@@ -155,6 +155,13 @@ export const initializeApplications: InitializeApplications = (options) => {
   });
   const query = new SessionQueryApplication({
     service: options.sessionSystem.session.query,
+    ...(options.sessionSystem.repositories.sessions.readStatsBatch
+      ? {
+          readStatsBatch: (ids) =>
+            options.sessionSystem.repositories.sessions.readStatsBatch!(ids),
+        }
+      : {}),
+    ...(options.auxiliaryUsage ? { auxiliaryUsage: options.auxiliaryUsage } : {}),
   });
   const content = new SessionContentApplication({
     messages: options.sessionSystem.messages.query,

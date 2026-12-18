@@ -286,6 +286,7 @@ export interface ContextWireCompaction {
   readonly summarizerKey?: () => string | undefined;
   readonly readyStore?: import('@mavis/context-compaction').ReadyCompactionStore;
   readonly onProgress?: (stage: import('@mavis/context-compaction').CompactionProgressStage) => void;
+  readonly onBufferChanged?: (state: import('@mavis/context-compaction').CompactionBufferState) => void;
   /** Live append-only session log, oldest first, growing only. */
   readonly entries: () => readonly LogEntry[];
   /**
@@ -377,6 +378,20 @@ export interface ContextWireCompaction {
    * while STILL running synchronous blocking compaction at the hard threshold.
    */
   readonly backgroundDisabled?: () => boolean;
+  /** Optional dynamic threshold resolver for mid-session `/autocompact` overrides. */
+  readonly resolveThresholds?: () =>
+    | {
+        readonly backgroundThresholdRatio?: number;
+        readonly blockingThresholdRatio?: number;
+      }
+    | undefined;
+  /** Optional dynamic compaction policy resolver for mid-session `/autocompact` overrides. */
+  readonly resolveCompactionPolicy?: () =>
+    | {
+        readonly keepRecentTokens?: number;
+        readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
+      }
+    | undefined;
 }
 
 /**
@@ -588,6 +603,13 @@ export class ContextWirePipeline {
             summarizer: compaction.summarizer,
             readyStore: compaction.readyStore,
             onProgress: compaction.onProgress,
+            onBufferChanged: compaction.onBufferChanged,
+            ...(compaction.resolveThresholds
+              ? { resolveThresholds: compaction.resolveThresholds }
+              : {}),
+            ...(compaction.resolveCompactionPolicy
+              ? { resolveCompactionPolicy: compaction.resolveCompactionPolicy }
+              : {}),
             keepRecentTokens: compaction.keepRecentTokens,
             ...(compaction.retainUserMessages !== undefined
               ? { retainUserMessages: compaction.retainUserMessages }

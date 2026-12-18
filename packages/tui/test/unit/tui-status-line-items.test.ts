@@ -75,7 +75,7 @@ describe('TuiStatusLine default items', () => {
     const standard = render(BASE_STATE);
     expect(stripAnsi(standard)).toMatchInlineSnapshot(`
       "
-      ⌂ ~/repo │ ◇ Ship status line │ ⎇ feat/status-line │ ◉ Auto │ ✦ m2 · ◑ Thinking On"
+      ⌂ ~/repo │ ◇ Ship status line │ ⎇ feat/status-line │ ◉ Auto │ ✦ m2 Thinking On"
     `);
     expect(render({ ...BASE_STATE, lightweightMode: false })).toBe(standard);
 
@@ -111,6 +111,7 @@ describe('TuiStatusLine default items', () => {
       effort: 'xhigh',
       thinking: undefined,
       advisor: 'minimax/MiniMax-M4',
+      advisorEffort: 'max',
       contextUsage: {
         usedTokens: 23_800,
         contextWindowTokens: 1_000_000,
@@ -152,8 +153,9 @@ describe('TuiStatusLine default items', () => {
     expect(wide[1]).toContain('◈ build · ≡ core prompt');
     expect(wide[1]).toContain('⌂ ~/repo');
     expect(wide[1]).toContain('⎇ feat/status-line');
-    expect(wide[2]).toContain('● xhigh');
-    expect(wide[2]).toContain('◎ adv MiniMax-M4');
+    expect(wide[2]).toContain('✦ DeepSeek-Flash-1214 xhigh');
+    expect(wide[2]).not.toContain('● xhigh');
+    expect(wide[2]).toContain('◎ adv MiniMax-M4 max');
     expect(wide[2]).toContain('⛁ Context ');
     expect(wide[2]).toContain('23.8k/1M (2%)');
     // Vertical `│` before Context aligns with a `│` divider on Row 1 when horizontal slack permits.
@@ -161,19 +163,63 @@ describe('TuiStatusLine default items', () => {
     expect(ctxSepCol).toBeGreaterThan(0);
     expect(wide[1]![ctxSepCol]).toBe('│');
 
-    // Distinct progressive icons per effort level.
-    for (const [effort, icon] of [
-      ['off', '○'],
-      ['minimal', '◌'],
-      ['low', '◔'],
-      ['medium', '◑'],
-      ['high', '◕'],
-      ['xhigh', '●'],
-      ['max', '◆'],
-    ] as const) {
+    // Every effort level renders tightly right beside the model without a chunky bullet.
+    for (const effort of ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const) {
       const rendered = new TuiStatusLine({ ...state, effort }).render(170).map(stripAnsi).join('\n');
-      expect(rendered).toContain(`${icon} ${effort}`);
+      expect(rendered).toContain(`DeepSeek-Flash-1214`);
+      expect(rendered).toContain(effort);
+      expect(rendered).not.toContain(`● ${effort}`);
     }
+
+    // Advanced advisor mode (`verify`) renders an unmistakable `🔎 verify` badge beside the advisor on Row 2 (not Row 1),
+    // and retains a compact `🔎verify` indicator even on narrower terminals.
+    const verifyRendered = new TuiStatusLine({
+      ...state,
+      activeMode: 'deep',
+      effort: 'max',
+      advisorMode: 'verify',
+    })
+      .render(170)
+      .map(stripAnsi);
+    expect(verifyRendered[1]).not.toContain('◈ Adv Verify');
+    expect(verifyRendered[2]).toContain('◈ adv MiniMax-M4 max 🔎 verify');
+
+    const verifyNarrow = new TuiStatusLine({
+      ...state,
+      activeMode: 'deep',
+      effort: 'max',
+      advisorMode: 'verify',
+    })
+      .render(105)
+      .map(stripAnsi);
+    expect(verifyNarrow[2]).toContain('🔎verify');
+
+    // Regular reviews (`proactive`) renders 🔄 + interval steps right beside the advisor on Row 2.
+    const regularRendered = new TuiStatusLine({
+      ...state,
+      advisorMode: 'proactive',
+      advisorReviewEverySteps: 10,
+    })
+      .render(170)
+      .map(stripAnsi);
+    expect(regularRendered[2]).toContain('◈ adv MiniMax-M4 max 🔄10');
+
+    // Plain `tool` mode and disabled advisor both omit the verify/regular icons.
+    expect(wide[2]).not.toContain('🔎');
+    expect(wide[2]).not.toContain('verify');
+    expect(wide[2]).not.toContain('🔄');
+    const offRendered = new TuiStatusLine({
+      ...state,
+      advisor: undefined,
+      advisorEffort: undefined,
+      advisorMode: 'verify',
+    })
+      .render(170)
+      .map(stripAnsi);
+    expect(offRendered[1]).not.toContain('◈ Adv');
+    expect(offRendered[2]).not.toContain('adv ');
+    expect(offRendered[2]).not.toContain('🔎');
+    expect(offRendered[2]).not.toContain('verify');
   });
 
   it('localizes the lightweight indicator for a Chinese runtime locale', () => {
@@ -189,7 +235,9 @@ describe('TuiStatusLine default items', () => {
 
   it('keeps build-mode and cache diagnostics out of the default order', () => {
     expect(TUI_STATUS_LINE_DEFAULT_ITEMS).not.toContain('build-mode');
-    expect(TUI_STATUS_LINE_DEFAULT_ITEMS).toContain('context-remaining');
+    expect(TUI_STATUS_LINE_DEFAULT_ITEMS).toContain('ptc');
+    expect(TUI_STATUS_LINE_DEFAULT_ITEMS).toContain('context-meter');
+    expect(TUI_STATUS_LINE_DEFAULT_ITEMS).not.toContain('context-remaining');
     expect(TUI_STATUS_LINE_DEFAULT_ITEMS).not.toContain('custom-command');
     expect(TUI_STATUS_LINE_DEFAULT_ITEMS).not.toContain('tips');
     expect(TUI_STATUS_LINE_DEFAULT_ITEMS).not.toContain('cache-read-ratio');
@@ -714,11 +762,11 @@ describe('context meter item', () => {
     expect(parseTuiStatusLineItem('context-gauge')).toBe('context-meter');
   });
 
-  it('stays out of the default status line', () => {
+  it('uses the segmented meter in the default status line without the single-row ASCII gauge', () => {
     expect(TUI_STATUS_LINE_DEFAULT_ITEMS).toEqual([
       'current-dir', 'session-title', 'git-branch', 'review-link', 'plan-mode',
-      'approval-mode', 'model-with-reasoning', 'context-window', 'subagent',
-      'token-quota', 'context-remaining',
+      'approval-mode', 'ptc', 'model-with-reasoning', 'context-window', 'subagent',
+      'token-quota', 'context-meter',
     ]);
     const state = {
       ...BASE_STATE,
@@ -893,5 +941,204 @@ describe('context meter boundaries', () => {
     }));
     expect(line).toContain('[V]');
     expect(line).not.toContain('Context');
+  });
+});
+
+describe('ptc status line item', () => {
+  it('resolves canonical id and aliases', () => {
+    expect(parseTuiStatusLineItem('ptc')).toBe('ptc');
+    expect(parseTuiStatusLineItem('ptc-mode')).toBe('ptc');
+    expect(parseTuiStatusLineItem('programmatic-tool-calling')).toBe('ptc');
+  });
+
+  it('shows green PTC badge when enabled and hides when disabled, unknown, or lightweight', () => {
+    expect(stripAnsi(render({ ...BASE_STATE, ptcEnabled: true }))).toContain('ƒ PTC');
+    expect(stripAnsi(render({ ...BASE_STATE, ptcEnabled: false }))).not.toContain('PTC');
+    expect(stripAnsi(render({ ...BASE_STATE, ptcEnabled: undefined }))).not.toContain('PTC');
+    expect(
+      stripAnsi(render({ ...BASE_STATE, ptcEnabled: true, lightweightMode: true })),
+    ).not.toContain('PTC');
+    expect(
+      stripAnsi(render({ ...BASE_STATE, ptcEnabled: true, statusLineItems: ['current-dir', 'model'] })),
+    ).not.toContain('PTC');
+  });
+});
+
+describe('2-row dashboard explicit item toggles', () => {
+  const richState: TuiShellState = {
+    ...BASE_STATE,
+    activeMode: 'build',
+    contextMode: 'core',
+    model: 'minimax/DeepSeek-Flash-1214',
+    effort: 'xhigh',
+    thinking: undefined,
+    advisor: 'minimax/MiniMax-M4',
+    ptcEnabled: true,
+    sessionCacheReadRatio: 0.74,
+    contextUsage: { usedTokens: 44_000, contextWindowTokens: 1_000_000 },
+    tokenPlanQuotaState: 'available',
+    tokenPlanQuota: {
+      fiveHour: { remainingPercent: 99, resetAtMs: Date.now() + 52 * 60_000, unlimited: false },
+      weekly: { remainingPercent: 99, resetAtMs: Date.now() + 3 * 86_400_000, unlimited: false },
+    },
+  };
+
+  it('deduplicates model when both model-with-reasoning and model are configured', () => {
+    const out = stripAnsi(
+      render(
+        {
+          ...richState,
+          statusLineItems: [
+            'current-dir',
+            'git-branch',
+            'approval-mode',
+            'model-with-reasoning',
+            'model',
+            'token-quota',
+            'context-meter',
+          ],
+        },
+        160,
+      ),
+    );
+    expect(out.match(/DeepSeek-Flash-1214/gu)).toHaveLength(1);
+    expect(out).toContain('xhigh');
+    expect(out).not.toContain('● xhigh');
+  });
+
+  it('honors every telemetry item toggle independently in 2-row mode', () => {
+    const base = ['current-dir', 'git-branch', 'approval-mode', 'ptc', 'model-with-reasoning'] as const;
+
+    const meterWithWindow = stripAnsi(
+      render({ ...richState, statusLineItems: [...base, 'context-window', 'context-meter', 'token-quota'] }, 160),
+    );
+    expect(meterWithWindow).toContain('44k/1M (4%)');
+    expect(meterWithWindow).not.toContain('84↻');
+    expect(meterWithWindow).not.toContain('90⇄');
+    expect(meterWithWindow).toContain('5h ');
+    expect(meterWithWindow).toContain('Wk ');
+    expect(meterWithWindow).toContain('ƒ PTC');
+
+    const meterNoWindow = stripAnsi(
+      render({ ...richState, statusLineItems: [...base, 'context-meter', 'token-quota'] }, 160),
+    );
+    expect(meterNoWindow).toContain('44k (4%)');
+    expect(meterNoWindow).not.toContain('44k/1M');
+
+    const remainingWithWindow = stripAnsi(
+      render({ ...richState, statusLineItems: [...base, 'context-window', 'context-remaining', 'token-quota'] }, 160),
+    );
+    expect(remainingWithWindow).toContain('⛁ Context 96% left · 1M');
+    expect(remainingWithWindow).not.toContain('44k');
+
+    const remainingNoWindow = stripAnsi(
+      render({ ...richState, statusLineItems: [...base, 'context-remaining', 'token-quota'] }, 160),
+    );
+    expect(remainingNoWindow).toContain('⛁ Context 96% left');
+    expect(remainingNoWindow).not.toContain('1M');
+
+    const windowOnly = stripAnsi(
+      render({ ...richState, statusLineItems: [...base, 'context-window', 'token-quota'] }, 160),
+    );
+    expect(windowOnly).toContain('⛁ Context 1M');
+    expect(windowOnly).not.toContain('96%');
+    expect(windowOnly).not.toContain('44k');
+
+    const noContext = stripAnsi(
+      render({ ...richState, statusLineItems: [...base, 'token-quota'] }, 160),
+    );
+    expect(noContext).not.toContain('Context');
+    expect(noContext).not.toContain('⛁');
+    expect(noContext).toContain('5h ');
+    expect(noContext).toContain('Wk ');
+
+    const noQuota = stripAnsi(
+      render({ ...richState, statusLineItems: [...base, 'context-window', 'context-meter'] }, 160),
+    );
+    expect(noQuota).toContain('44k/1M (4%)');
+    expect(noQuota).not.toContain('5h ');
+    expect(noQuota).not.toContain('Wk ');
+  });
+
+  it('keeps idle context bar clean without static threshold numbers and shows live buffer countdown when preparing/ready', () => {
+    const fast400k: TuiShellState = {
+      ...richState,
+      activeMode: 'fast',
+      contextMode: 'mini',
+      effort: 'low',
+      advisor: undefined,
+      contextUsage: { usedTokens: 120_000, contextWindowTokens: 400_000 },
+      contextWindowTokens: 400_000,
+    };
+    const idle400kRaw = render(fast400k, 160);
+    const idle400k = stripAnsi(idle400kRaw);
+    expect(idle400k).toContain('120k/400k (30%)');
+    expect(idle400k).not.toContain('77↻');
+    expect(idle400k).not.toContain('92⇄');
+    // Calm idle state must not paint red/amber alarm hues onto the empty context track.
+    expect(idle400kRaw).not.toContain('38;2;245;158;11');
+    expect(idle400kRaw).not.toContain('38;2;251;113;133');
+
+    const idle1M = stripAnsi(render(richState, 175));
+    expect(idle1M).toContain('44k/1M (4%)');
+    expect(idle1M).not.toContain('84↻');
+    expect(idle1M).not.toContain('90⇄');
+
+    const customThresholds = stripAnsi(
+      render(
+        { ...fast400k, compactionBackgroundPercent: 70, compactionBlockingPercent: 88 },
+        160,
+      ),
+    );
+    expect(customThresholds).toContain('120k/400k (30%)');
+    expect(customThresholds).not.toContain('70↻');
+    expect(customThresholds).not.toContain('88⇄');
+
+    const autoCompactOff = stripAnsi(
+      render({ ...fast400k, autoCompactionEnabled: false, proactiveCompaction: false }, 160),
+    );
+    expect(autoCompactOff).toContain('120k/400k (30%)');
+
+    const proactiveOff = stripAnsi(render({ ...fast400k, proactiveCompaction: false }, 160));
+    expect(proactiveOff).toContain('120k/400k (30%)');
+    expect(proactiveOff).not.toContain('77↻');
+    expect(proactiveOff).not.toContain('92⇄');
+
+    const preparing = stripAnsi(
+      render(
+        {
+          ...fast400k,
+          contextUsage: { usedTokens: 268_000, contextWindowTokens: 400_000 },
+          compactionBuffer: { status: 'preparing', steps: 14, tokensBefore: 268_000 },
+        },
+        160,
+      ),
+    );
+    expect(preparing).toContain('◌ bg 14st…');
+    expect(preparing).not.toContain('65%↻');
+
+    const readyMid = stripAnsi(
+      render(
+        {
+          ...fast400k,
+          contextUsage: { usedTokens: 290_000, contextWindowTokens: 400_000 },
+          compactionBuffer: { status: 'ready', steps: 14, tokensBefore: 268_000, estimatedTokensAfter: 52_000 },
+        },
+        160,
+      ),
+    );
+    expect(readyMid).toContain('⛝ 14st ●●○○ ⇄');
+
+    const readyImminent = stripAnsi(
+      render(
+        {
+          ...fast400k,
+          contextUsage: { usedTokens: 316_000, contextWindowTokens: 400_000 },
+          compactionBuffer: { status: 'ready', steps: 14, tokensBefore: 268_000, estimatedTokensAfter: 52_000 },
+        },
+        160,
+      ),
+    );
+    expect(readyImminent).toContain('⛝ 14st ●●●● ⇄');
   });
 });

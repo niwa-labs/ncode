@@ -253,9 +253,33 @@ export function createAutomaticContextCompactionHook(
         barrierEvaluation = undefined;
       }
     }
+    const headroomGuard =
+      wireBarrier !== undefined &&
+      barrierEvaluation?.level !== 'blocking' &&
+      undeliveredCheckpointOf(wireBarrier) === undefined
+        ? evaluatePreSendOutputHeadroom(input)
+        : undefined;
+    if (headroomGuard?.starved) {
+      options.logger?.info?.(
+        {
+          event: 'context_compaction_headroom_guard_triggered',
+          session_id: trustedContext.sessionId,
+          turn_id: trustedContext.turnId,
+          phase: input.phase,
+          context_window: headroomGuard.contextWindow,
+          estimated_input_tokens: headroomGuard.estimatedInputTokens,
+          projected_max_output: headroomGuard.projectedMaxOutput,
+          min_output_floor: headroomGuard.minOutputFloor,
+          used_usage_anchor: headroomGuard.usedUsageAnchor,
+        },
+        '[local-runtime-v2] pre-send output headroom guard triggered compaction',
+      );
+    }
     if (
       wireBarrier !== undefined &&
-      (barrierEvaluation?.level === 'blocking' || undeliveredCheckpointOf(wireBarrier) !== undefined)
+      (barrierEvaluation?.level === 'blocking' ||
+        undeliveredCheckpointOf(wireBarrier) !== undefined ||
+        headroomGuard?.starved === true)
     ) {
       const barrierDecision = await runWireCompactionBarrier(
         dependencies,
@@ -265,6 +289,7 @@ export function createAutomaticContextCompactionHook(
         attempts,
         options.logger,
         input,
+        headroomGuard?.starved === true,
       );
       if (barrierDecision !== undefined) return barrierDecision;
     }
@@ -1233,6 +1258,179 @@ export function isRecord(value: unknown): value is Readonly<Record<PropertyKey, 
 }
 
 const WIRE_BARRIER_MAX_PASSES = 3;
+const PRESEND_PI_SAFETY_TOKENS = 4_096;
+const PRESEND_PI_SAFETY_RATIO = 0.15;
+const PRESEND_PI_MIN_OUTPUT_WITH_RATIO = 32_768;
+const PRESEND_PI_CHARS_PER_TOKEN = 3.5;
+const PRESEND_PI_IMAGE_CHARS = 4_800;
+const PRESEND_MIN_USEFUL_OUTPUT_TOKENS = 8_192;
+const PRESEND_ABSOLUTE_MIN_OUTPUT_TOKENS = 1_024;
+
+interface PreSendHeadroomCheck {
+  readonly starved: boolean;
+  readonly contextWindow: number;
+  readonly estimatedInputTokens: number;
+  readonly projectedMaxOutput: number;
+  readonly minOutputFloor: number;
+  readonly usedUsageAnchor: boolean;
+}
+
+function estimatePiStyleMessageTokens(message: unknown): number {
+  if (!isRecord(message)) return 0;
+  const role = message.role;
+  let chars = 0;
+  if (role === 'system') {
+    const content = message.content;
+    if (typeof content === 'string') chars += content.length;
+    else if (Array.isArray(content)) {
+      for (const block of content) {
+        if (isRecord(block) && block.type === 'text' && typeof block.text === 'string') {
+          chars += block.text.length;
+        }
+      }
+    }
+    const toolsAdded = message.toolsAdded;
+    if (Array.isArray(toolsAdded) && toolsAdded.length > 0) {
+      try {
+        chars += JSON.stringify(toolsAdded).length;
+      } catch {
+        // ignore unserializable tool metadata
+      }
+    }
+    return Math.ceil(chars / PRESEND_PI_CHARS_PER_TOKEN);
+  }
+  const content = message.content;
+  if (typeof content === 'string') {
+    chars = content.length;
+  } else if (Array.isArray(content)) {
+    for (const block of content) {
+      if (!isRecord(block)) continue;
+      if (block.type === 'text' && typeof block.text === 'string') {
+        chars += block.text.length;
+      } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+        chars += block.thinking.length;
+      } else if (block.type === 'image') {
+        chars += PRESEND_PI_IMAGE_CHARS;
+      } else if (block.type === 'toolCall') {
+        chars += typeof block.name === 'string' ? block.name.length : 0;
+        try {
+          chars += (JSON.stringify(block.arguments) ?? '').length;
+        } catch {
+          chars += 16;
+        }
+      }
+    }
+  }
+  return Math.ceil(chars / PRESEND_PI_CHARS_PER_TOKEN);
+}
+
+function positiveUsageTokens(usage: unknown): number {
+  if (!isRecord(usage)) return 0;
+  const total = typeof usage.totalTokens === 'number' && Number.isFinite(usage.totalTokens) && usage.totalTokens > 0
+    ? usage.totalTokens
+    : 0;
+  if (total > 0) return total;
+  const part = (key: string): number => {
+    const value = usage[key];
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+  };
+  return part('input') + part('output') + part('cacheRead') + part('cacheWrite');
+}
+
+/**
+ * Mirrors pi-ai's `clampMaxTokensToContext` before a request leaves the host so
+ * an anchorless burst or high custom compaction threshold can never starve
+ * `max_tokens` down to a handful of tokens (or 1). When the projected output
+ * room drops below the useful minimum floor, the wire compaction barrier runs
+ * ahead of the request.
+ */
+function evaluatePreSendOutputHeadroom(
+  input: PiBeforeLlmCallHookInput,
+): PreSendHeadroomCheck | undefined {
+  const contextWindow = input.model?.contextWindow;
+  const desiredMaxOutput = input.maxTokens ?? input.model?.maxTokens;
+  if (
+    typeof contextWindow !== 'number' ||
+    !Number.isFinite(contextWindow) ||
+    contextWindow <= PRESEND_PI_SAFETY_TOKENS * 2 ||
+    typeof desiredMaxOutput !== 'number' ||
+    !Number.isFinite(desiredMaxOutput) ||
+    desiredMaxOutput <= 0 ||
+    input.messages.length === 0
+  ) {
+    return undefined;
+  }
+
+  let latestPrefixTs = Number.NEGATIVE_INFINITY;
+  let anchorIndex = -1;
+  let anchorTokens = 0;
+  for (let i = 0; i < input.messages.length; i += 1) {
+    const raw: unknown = input.messages[i];
+    if (!isRecord(raw)) continue;
+    const ts =
+      typeof raw.timestamp === 'number' && Number.isFinite(raw.timestamp)
+        ? raw.timestamp
+        : 0;
+    if (raw.role === 'assistant') {
+      const stopReason = raw.stopReason;
+      const usageTokens = positiveUsageTokens(raw.usage);
+      if (
+        ts >= latestPrefixTs &&
+        stopReason !== 'aborted' &&
+        stopReason !== 'error' &&
+        usageTokens > 0
+      ) {
+        anchorIndex = i;
+        anchorTokens = usageTokens;
+      }
+    }
+    latestPrefixTs = Math.max(latestPrefixTs, ts);
+  }
+
+  let estimatedInputTokens = 0;
+  const usedUsageAnchor = anchorIndex >= 0;
+  if (usedUsageAnchor) {
+    estimatedInputTokens = anchorTokens;
+    for (let i = anchorIndex + 1; i < input.messages.length; i += 1) {
+      estimatedInputTokens += estimatePiStyleMessageTokens(input.messages[i]);
+    }
+  } else {
+    if (typeof input.systemPrompt === 'string' && input.systemPrompt.length > 0) {
+      estimatedInputTokens += Math.ceil(input.systemPrompt.length / PRESEND_PI_CHARS_PER_TOKEN);
+    }
+    for (const message of input.messages) {
+      estimatedInputTokens += estimatePiStyleMessageTokens(message);
+    }
+  }
+
+  const margin = Math.max(
+    PRESEND_PI_SAFETY_TOKENS,
+    Math.ceil(estimatedInputTokens * PRESEND_PI_SAFETY_RATIO),
+  );
+  let room = contextWindow - estimatedInputTokens - margin;
+  if (room < PRESEND_PI_MIN_OUTPUT_WITH_RATIO) {
+    room = Math.min(
+      PRESEND_PI_MIN_OUTPUT_WITH_RATIO,
+      contextWindow - estimatedInputTokens - PRESEND_PI_SAFETY_TOKENS,
+    );
+  }
+  const projectedMaxOutput = Math.min(desiredMaxOutput, Math.max(1, room));
+  const minOutputFloor = Math.min(
+    desiredMaxOutput,
+    Math.max(
+      Math.min(desiredMaxOutput, PRESEND_ABSOLUTE_MIN_OUTPUT_TOKENS),
+      Math.min(PRESEND_MIN_USEFUL_OUTPUT_TOKENS, Math.floor(contextWindow * 0.25)),
+    ),
+  );
+  return {
+    starved: projectedMaxOutput < minOutputFloor,
+    contextWindow,
+    estimatedInputTokens,
+    projectedMaxOutput,
+    minOutputFloor,
+    usedUsageAnchor,
+  };
+}
 
 async function runWireCompactionBarrier(
   dependencies: AgentHostCompactionHookDependencies,
@@ -1242,6 +1440,7 @@ async function runWireCompactionBarrier(
   attempts: ContextCompactionAttemptFactory,
   logger: Pick<PiTurnRunnerLogger, 'info' | 'error'> | undefined,
   input: PiBeforeLlmCallHookInput,
+  forceBlocking = false,
 ): Promise<PiBeforeLlmCallHookDecision | undefined> {
   const attemptId = attempts.create(context, leaseId, input.phase);
   observeCompactionBestEffort(dependencies.observer, {
@@ -1261,7 +1460,9 @@ async function runWireCompactionBarrier(
   };
   try {
     const pending = undeliveredCheckpointOf(barrier) ?? null;
-    const first = pending ?? (await barrier.runBlocking(input.signal));
+    const first =
+      pending ??
+      (await barrier.runBlocking(input.signal, forceBlocking ? { force: true } : undefined));
     if (input.signal?.aborted) return abortedDecision();
     if (first === null) {
       logger?.info?.(

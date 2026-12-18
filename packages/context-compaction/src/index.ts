@@ -51,26 +51,31 @@ export type {
 } from './settings.js';
 export {
   ADAPTIVE_BACKGROUND_LEAD_TOKENS,
+  ADAPTIVE_HEADROOM_TOKENS,
   ADAPTIVE_LARGE_BLOCKING_RATIO,
   ADAPTIVE_LARGE_WINDOW_TOKENS,
   ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO,
+  ADAPTIVE_MAX_HEADROOM_RATIO,
   ADAPTIVE_SMALL_BLOCKING_RATIO,
   ADAPTIVE_SMALL_WINDOW_TOKENS,
   COMPACTION_BG_THRESHOLD_ENV,
   COMPACTION_BLOCKING_THRESHOLD_ENV,
+  COMPACTION_MODE_ENV,
   COMPACTION_PROACTIVE_ENV,
   DEFAULT_BACKGROUND_THRESHOLD_PERCENT,
   DEFAULT_BLOCKING_THRESHOLD_PERCENT,
   NCODE_COMPACTION_BG_THRESHOLD_ENV,
   NCODE_COMPACTION_BLOCKING_THRESHOLD_ENV,
+  NCODE_COMPACTION_MODE_ENV,
   NCODE_COMPACTION_PROACTIVE_ENV,
   hasExplicitCompactionBackgroundThresholdEnv,
   resolveCompactionBackgroundThresholdRatio,
   resolveCompactionBlockingThresholdRatio,
+  resolveCompactionModeEnv,
   resolveCompactionProactiveOverride,
   resolveDefaultCompactionThresholds,
 } from './thresholds.js';
-export type { CompactionThresholdRatios } from './thresholds.js';
+export type { CompactionModeEnv, CompactionThresholdRatios } from './thresholds.js';
 export { createDeterministicSummaryProducer } from './deterministic-summary.js';
 export type {
   DeterministicSummaryInput,
@@ -204,7 +209,12 @@ export {
   transientBackoffMs,
 } from './scheduler-failures.js';
 
-export type { ReadyCompaction, ReadyCompactionStore, CompactionProgressStage } from './scheduler.js';
+export type {
+  ReadyCompaction,
+  ReadyCompactionStore,
+  CompactionProgressStage,
+  CompactionBufferState,
+} from './scheduler.js';
 export {
   BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS,
   CONTEXT_COMPRESSION_ROLES,

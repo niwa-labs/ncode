@@ -1,26 +1,24 @@
 /**
  * Wave 3 (canon 05 §2.3/§2.7): the explicit threshold knobs of the double
- * trigger — the codex background scheme, updated with window-aware adaptive
- * defaults.
+ * trigger — the codex background scheme, updated with DeepSeek Harness
+ * window-aware adaptive defaults.
  *
  * - The BLOCKING threshold (swap/admission edge, never above `window − reserve`)
- *   scales smoothly with the model's context window:
- *   - `<= 400K`: **92%** (squeezes small/medium windows hard while preserving
- *     ~32K output+thinking room on 400K and respecting `reserveTokens` on
- *     smaller windows like 128K/200K);
- *   - `400K..1M`: linear taper from **92%** down to **90%** (~91.6% on 512K);
- *   - `>= 1M`: **90%** (900K on 1M — matches upstream MCode's 90% large-window
- *     trigger while leaving 100K output+thinking headroom).
+ *   follows DeepSeek Harness's `min(0.80 * W, W - 65_536)` headroom curve
+ *   (with headroom capped at 35% of `W` so small BYOK windows stay >= 65%):
+ *   - `128K`: **65%** (~83K — 45K headroom)
+ *   - `200K`: **67.23%** (~134.5K — exact 65_536 headroom)
+ *   - `400K`: **80%** (320K — 80K headroom)
+ *   - `512K`: **80%** (~410K — 102K headroom)
+ *   - `1M`: **80%** (800K — 200K headroom)
  * - The BACKGROUND (proactive) threshold starts non-blocking summarization ahead
  *   of the blocking edge by a fixed token lead (`60K`, capped at `15%` of the
- *   window on windows below 400K). By default, proactive background compaction
- *   is active only for interactive terminal sessions; ACP, headless `exec`,
- *   SDK, and non-interactive runs wait until the blocking threshold unless
- *   explicitly opted in:
- *   - `200K`: 77% (154K) -> 91.8% (183.6K with 16K reserve)
- *   - `400K`: 77% (308K) -> 92% (368K) — 60K lead, 32K headroom
- *   - `512K`: 79.9% (409K) -> 91.6% (469K) — 60K lead, 43K headroom
- *   - `1M`: 84% (840K) -> 90% (900K) — 60K lead, 100K headroom
+ *   window on windows below 400K):
+ *   - `128K`: 50% (64K) -> 65% (83.2K)
+ *   - `200K`: 52.23% (104.5K) -> 67.23% (134.5K)
+ *   - `400K`: 65% (260K) -> 80% (320K) — 60K lead, 80K headroom
+ *   - `512K`: 68.28% (349.6K) -> 80% (409.6K) — 60K lead, 102K headroom
+ *   - `1M`: 74% (740K) -> 80% (800K) — 60K lead, 200K headroom
  *
  * Explicit env knobs (`NCODE_COMPACTION_BG_THRESHOLD` /
  * `MCODE_COMPACTION_BG_THRESHOLD`, `NCODE_COMPACTION_BLOCKING_THRESHOLD` /
@@ -39,11 +37,17 @@ export const ADAPTIVE_SMALL_WINDOW_TOKENS = 400_000;
 /** Context window anchor at or above which the conservative large-window ratio applies. */
 export const ADAPTIVE_LARGE_WINDOW_TOKENS = 1_000_000;
 
-/** Default blocking ratio on small/medium windows (`<= 400K`, before `reserveTokens` clamp). */
-export const ADAPTIVE_SMALL_BLOCKING_RATIO = 0.92;
+/** Default blocking ceiling ratio (DeepSeek Harness 80% ceiling). */
+export const ADAPTIVE_SMALL_BLOCKING_RATIO = 0.8;
 
-/** Default blocking ratio on large windows (`>= 1M`), matching upstream MCode's 90% ceiling. */
-export const ADAPTIVE_LARGE_BLOCKING_RATIO = 0.9;
+/** Default blocking ratio on large windows (`>= 1M`, DeepSeek Harness 80% ceiling). */
+export const ADAPTIVE_LARGE_BLOCKING_RATIO = 0.8;
+
+/** Minimum free headroom reserved below the context window (DeepSeek Harness `65_536` tokens). */
+export const ADAPTIVE_HEADROOM_TOKENS = 65_536;
+
+/** Upper bound on headroom as a share of tiny BYOK windows so blocking stays `>= 65%`. */
+export const ADAPTIVE_MAX_HEADROOM_RATIO = 0.35;
 
 /** Fixed token lead for background preparation ahead of blocking admission (matches ~30-60s burst growth). */
 export const ADAPTIVE_BACKGROUND_LEAD_TOKENS = 60_000;
@@ -51,11 +55,11 @@ export const ADAPTIVE_BACKGROUND_LEAD_TOKENS = 60_000;
 /** Maximum background lead as a share of the window on windows below 400K. */
 export const ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO = 0.15;
 
-/** Window-agnostic fallback background percent (matches the `<= 400K` anchor: 92% - 15%). */
-export const DEFAULT_BACKGROUND_THRESHOLD_PERCENT = 77;
+/** Window-agnostic fallback background percent (matches the 400K anchor: 80% - 15%). */
+export const DEFAULT_BACKGROUND_THRESHOLD_PERCENT = 65;
 
-/** Window-agnostic fallback blocking percent (matches the `<= 400K` anchor). */
-export const DEFAULT_BLOCKING_THRESHOLD_PERCENT = 92;
+/** Window-agnostic fallback blocking percent (matches DeepSeek Harness 80% ceiling). */
+export const DEFAULT_BLOCKING_THRESHOLD_PERCENT = 80;
 
 /** Primary env knob: the background (non-blocking) trigger, percent of the window. */
 export const NCODE_COMPACTION_BG_THRESHOLD_ENV = 'NCODE_COMPACTION_BG_THRESHOLD';
@@ -75,6 +79,14 @@ export const NCODE_COMPACTION_PROACTIVE_ENV = 'NCODE_COMPACTION_PROACTIVE';
 /** Legacy env knob: explicitly enable or disable proactive background compaction. */
 export const COMPACTION_PROACTIVE_ENV = 'MCODE_COMPACTION_PROACTIVE';
 
+/** Primary env knob: select auto-compaction mode (`adaptive` | `swap-only` | `off`). */
+export const NCODE_COMPACTION_MODE_ENV = 'NCODE_COMPACTION_MODE';
+
+/** Legacy env knob: select auto-compaction mode (`adaptive` | `swap-only` | `off`). */
+export const COMPACTION_MODE_ENV = 'MCODE_COMPACTION_MODE';
+
+export type CompactionModeEnv = 'adaptive' | 'blocking' | 'off';
+
 export interface CompactionThresholdRatios {
   readonly backgroundThresholdRatio: number;
   readonly blockingThresholdRatio: number;
@@ -85,9 +97,10 @@ function roundRatio(ratio: number): number {
 }
 
 /**
- * Computes the window-aware default `(background, blocking)` threshold ratios:
- * 92% blocking at `<= 400K` tapering linearly to 90% at `>= 1M`, with a fixed
- * 60K-token background lead (capped at 15% of the window below 400K).
+ * Computes the window-aware default `(background, blocking)` threshold ratios
+ * following DeepSeek Harness's `min(0.80 * W, W - 65_536)` curve (headroom
+ * capped at 35% of `W` for tiny windows), with a fixed 60K-token background
+ * lead (capped at 15% of the window below 400K).
  */
 export function resolveDefaultCompactionThresholds(
   contextWindowTokens?: number,
@@ -102,17 +115,13 @@ export function resolveDefaultCompactionThresholds(
       blockingThresholdRatio: DEFAULT_BLOCKING_THRESHOLD_PERCENT / 100,
     };
   }
-  const t = Math.min(
-    1,
-    Math.max(
-      0,
-      (contextWindowTokens - ADAPTIVE_SMALL_WINDOW_TOKENS) /
-        (ADAPTIVE_LARGE_WINDOW_TOKENS - ADAPTIVE_SMALL_WINDOW_TOKENS),
-    ),
+  const effectiveHeadroom = Math.min(
+    ADAPTIVE_HEADROOM_TOKENS,
+    Math.floor(contextWindowTokens * ADAPTIVE_MAX_HEADROOM_RATIO),
   );
+  const headroomBlockingRatio = (contextWindowTokens - effectiveHeadroom) / contextWindowTokens;
   const blockingThresholdRatio = roundRatio(
-    ADAPTIVE_SMALL_BLOCKING_RATIO -
-      (ADAPTIVE_SMALL_BLOCKING_RATIO - ADAPTIVE_LARGE_BLOCKING_RATIO) * t,
+    Math.min(ADAPTIVE_LARGE_BLOCKING_RATIO, headroomBlockingRatio),
   );
   const leadRatio = Math.min(
     ADAPTIVE_BACKGROUND_LEAD_TOKENS / contextWindowTokens,
@@ -188,19 +197,62 @@ function parseExplicitBooleanEnv(
   );
 }
 
+function parseExplicitCompactionModeEnv(
+  envName: string,
+  env: Readonly<Record<string, string | undefined>>,
+): CompactionModeEnv | undefined {
+  const raw = env[envName]?.trim();
+  if (raw === undefined || raw === '') return undefined;
+  const normalized = raw.toLowerCase();
+  if (
+    normalized === 'adaptive' ||
+    normalized === 'background' ||
+    normalized === 'auto' ||
+    normalized === 'on'
+  ) {
+    return 'adaptive';
+  }
+  if (normalized === 'swap-only' || normalized === 'blocking' || normalized === 'swap') {
+    return 'blocking';
+  }
+  if (normalized === 'off' || normalized === 'none' || normalized === 'disabled') {
+    return 'off';
+  }
+  throw new Error(
+    `Unsupported ${envName} value '${raw}' (expected adaptive, swap-only, or off)`,
+  );
+}
+
+/**
+ * Resolves an explicit auto-compaction mode override from env
+ * (`NCODE_COMPACTION_MODE` or legacy `MCODE_COMPACTION_MODE`).
+ */
+export function resolveCompactionModeEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): CompactionModeEnv | undefined {
+  return (
+    parseExplicitCompactionModeEnv(NCODE_COMPACTION_MODE_ENV, env) ??
+    parseExplicitCompactionModeEnv(COMPACTION_MODE_ENV, env)
+  );
+}
+
 /**
  * Resolves an explicit proactive background compaction override from env
- * (`NCODE_COMPACTION_PROACTIVE` or legacy `MCODE_COMPACTION_PROACTIVE`).
- * Returns `undefined` when unset so the runtime applies its surface-aware
- * default (on for interactive TUI, off for ACP/exec/headless).
+ * (`NCODE_COMPACTION_PROACTIVE` / `MCODE_COMPACTION_PROACTIVE`, or
+ * `NCODE_COMPACTION_MODE` / `MCODE_COMPACTION_MODE`).
+ * Returns `undefined` when unset so the runtime applies its default (enabled).
  */
 export function resolveCompactionProactiveOverride(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean | undefined {
-  return (
+  const explicitBool =
     parseExplicitBooleanEnv(NCODE_COMPACTION_PROACTIVE_ENV, env) ??
-    parseExplicitBooleanEnv(COMPACTION_PROACTIVE_ENV, env)
-  );
+    parseExplicitBooleanEnv(COMPACTION_PROACTIVE_ENV, env);
+  if (explicitBool !== undefined) return explicitBool;
+  const mode = resolveCompactionModeEnv(env);
+  if (mode === 'adaptive') return true;
+  if (mode === 'blocking' || mode === 'off') return false;
+  return undefined;
 }
 
 /**

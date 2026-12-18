@@ -128,35 +128,35 @@ describe('shouldCompact (pi trigger rule: reserve only decides WHEN)', () => {
 
 describe('resolveCompactionBudgets (per-model budgets merged with our double trigger)', () => {
   it('blocking fires exactly at the reserve boundary of the resolved model', () => {
-    const window = 200_000;
-    // reserve = 15% of the window: the pi boundary (window - reserve)/window
-    // sits at 85% (below the 92% adaptive ceiling, above the 77% background line).
+    const window = 400_000;
+    // reserve = 25% of the window: the pi boundary (window - reserve)/window
+    // sits at 75% (below the 80% adaptive ceiling, above the 65% background line).
     const budgets = resolveCompactionBudgets(
-      { enabled: true, reserveTokens: 30_000, keepRecentTokens: 20_000 },
+      { enabled: true, reserveTokens: 100_000, keepRecentTokens: 20_000 },
       { contextWindowTokens: window },
     );
     expect(budgets.tokenBudget).toBe(window);
-    expect(budgets.blockingThresholdRatio).toBeCloseTo(0.85, 12);
-    expect(budgets.backgroundThresholdRatio).toBe(0.77);
+    expect(budgets.blockingThresholdRatio).toBeCloseTo(0.75, 12);
+    expect(budgets.backgroundThresholdRatio).toBe(0.65);
     // Just below the boundary: background only.
-    expect(evaluateTriggers({ tokens: window - 30_001 }, budgets).level).toBe('background');
+    expect(evaluateTriggers({ tokens: window - 100_001 }, budgets).level).toBe('background');
     // At the boundary — the pi rule `contextTokens >= contextWindow - reserve`
     // fires — the level is blocking.
-    expect(evaluateTriggers({ tokens: window - 30_000 }, budgets).level).toBe('blocking');
+    expect(evaluateTriggers({ tokens: window - 100_000 }, budgets).level).toBe('blocking');
   });
 
-  it('when the reserve boundary sits at 0.75, background clamps to it (no band below a huge reserve)', () => {
-    const window = 200_000;
+  it('when the reserve boundary sits below adaptive background, background clamps to it (no band below a huge reserve)', () => {
+    const window = 400_000;
     const budgets = resolveCompactionBudgets(
-      { enabled: true, reserveTokens: 50_000, keepRecentTokens: 20_000 },
+      { enabled: true, reserveTokens: 160_000, keepRecentTokens: 20_000 },
       { contextWindowTokens: window },
     );
-    expect(budgets.blockingThresholdRatio).toBeCloseTo(0.75, 12);
-    // The adaptive background default (0.77) sits above the 0.75 reserve
-    // boundary, so it clamps down to 0.75.
-    expect(budgets.backgroundThresholdRatio).toBeCloseTo(0.75, 12);
-    expect(evaluateTriggers({ tokens: window - 50_001 }, budgets).level).toBe('none');
-    expect(evaluateTriggers({ tokens: window - 50_000 }, budgets).level).toBe('blocking');
+    expect(budgets.blockingThresholdRatio).toBeCloseTo(0.6, 12);
+    // The adaptive background default (0.65) sits above the 0.60 reserve
+    // boundary, so it clamps down to 0.60.
+    expect(budgets.backgroundThresholdRatio).toBeCloseTo(0.6, 12);
+    expect(evaluateTriggers({ tokens: window - 160_001 }, budgets).level).toBe('none');
+    expect(evaluateTriggers({ tokens: window - 160_000 }, budgets).level).toBe('blocking');
   });
 
   it('a different model resolves a different budget (V-K01 per-model/virtual switch)', () => {
@@ -208,10 +208,10 @@ describe('resolveCompactionBudgets (per-model budgets merged with our double tri
       { contextWindowTokens: 100_000, byteBudget: 1000 },
     );
     expect(budgets.byteBudget).toBe(1000);
-    expect(budgets.backgroundThresholdRatio).toBe(0.77);
+    expect(budgets.backgroundThresholdRatio).toBe(0.5);
     // Byte-only overflow still fires (ours, not pi's).
-    expect(evaluateTriggers({ tokens: 1, bytes: 900 }, budgets).level).toBe('blocking');
-    expect(evaluateTriggers({ tokens: 1, bytes: 800 }, budgets).level).toBe('background');
+    expect(evaluateTriggers({ tokens: 1, bytes: 700 }, budgets).level).toBe('blocking');
+    expect(evaluateTriggers({ tokens: 1, bytes: 550 }, budgets).level).toBe('background');
   });
 
   it('rejects a non-positive window', () => {

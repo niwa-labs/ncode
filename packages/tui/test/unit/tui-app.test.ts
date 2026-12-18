@@ -7373,6 +7373,49 @@ describe("createTuiApp", () => {
     expect(output).not.toContain("compact-1");
   });
 
+  it("opens /autocompact with the selected model's 400k context limit even when stale contextUsage reports 1M", async () => {
+    const runtime = createRuntime();
+    vi.mocked(runtime.listModels).mockResolvedValue([
+      {
+        providerId: "minimax",
+        modelId: "DeepSeek-Flash",
+        displayName: "DeepSeek-Flash",
+        selected: true,
+        contextLimit: 400_000,
+        defaultContextLimit: 1_000_000,
+      },
+    ]);
+    vi.mocked(runtime.getContextSnapshot).mockResolvedValue({
+      status: "live",
+      model: { provider: "minimax", id: "DeepSeek-Flash", contextWindow: 1_000_000 },
+      contextUsage: {
+        contextWindowTokens: 1_000_000,
+        usedTokens: 120_000,
+        totalCountSource: "PROVIDER_USAGE_ANCHORED",
+        components: [],
+      },
+    });
+    const terminal = new VirtualTerminal(110, 32);
+    const app = createTuiApp({
+      runtime,
+      terminal,
+      version: "0.1.0",
+      workspaceDir: "/workspace",
+    });
+
+    await app.ready;
+    await app.submit("Create a session");
+    await app.submit("/autocompact");
+
+    const panel = app.interaction.current();
+    expect(panel).toBeDefined();
+    const rendered = stripAnsi(panel!.render(104).join("\n"));
+    expect(rendered).toContain("Auto-Compaction");
+    expect(rendered).toContain("260k/400k");
+    expect(rendered).toContain("320k/400k");
+    expect(rendered).not.toContain("/1M");
+  });
+
   it("shows compaction as live activity until the Runtime request settles", async () => {
     const runtime = createRuntime();
     let resolveCompaction:

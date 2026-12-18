@@ -47,9 +47,9 @@ describe('TuiModePicker', () => {
 
     for (const [label, prompt, modelPrefix, ctx, extras] of [
       ['Default', 'full', 'DeepSeek-Flash xhigh', '1M', '+ adv M4 max'],
-      ['Build', 'core', 'DeepSeek-Flash xhigh', '1M', '+ adv M4 max'],
-      ['Deep', 'core', 'MiniMax-M4 max', '1M', '—'],
-      ['Explore', 'mini', 'DeepSeek-Flash high', '1M', '—'],
+      ['Build', 'core', 'DeepSeek-Flash xhigh', '400K', '+ adv M4 max'],
+      ['Deep', 'core', 'DeepSeek-Flash max', '1M', '+ adv M4 max ◈verify'],
+      ['Explore', 'mini', 'DeepSeek-Flash high', '400K', '—'],
       ['Fast', 'mini', 'DeepSeek-Flash low', '400K', 'PTC'],
     ] as const) {
       const row = lines.find((line) => line.includes(label) && line.includes(modelPrefix))!;
@@ -194,7 +194,7 @@ describe('TuiModePicker', () => {
       'full · DeepSeek-Flash xhigh (1M) + adv MiniMax-M4 max · PTC off',
     );
     expect(formatModeSpec(MINIMAX_BUILTIN_TASK_MODES[2]!)).toBe(
-      'core · MiniMax-M4 max (1M) solo · PTC off',
+      'core · DeepSeek-Flash max (1M) + adv MiniMax-M4 max + verify · PTC off',
     );
     expect(formatModeSpec(MINIMAX_BUILTIN_TASK_MODES[4]!)).toBe(
       'mini · DeepSeek-Flash low (400K) solo · PTC on',

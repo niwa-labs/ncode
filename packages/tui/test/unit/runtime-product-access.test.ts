@@ -252,6 +252,25 @@ describe("TuiRuntimeAdapter product access", () => {
     expect(cliService.getActiveTurn).toHaveBeenCalledWith("session-1");
   });
 
+  it("inherits selected catalog contextLimit in getContextSnapshot when session.model omits it", async () => {
+    const cliService = cliServiceFixture();
+    vi.mocked(cliService.getSession).mockResolvedValueOnce({
+      session: {
+        sessionId: "session-1",
+        agentName: "mavis",
+        status: { statusType: 0 },
+        model: {
+          providerId: "minimax",
+          modelId: "MiniMax-M3",
+        },
+      },
+    });
+    const adapter = new TuiRuntimeAdapter(cliService);
+    await expect(adapter.getContextSnapshot("session-1")).resolves.toMatchObject({
+      model: { provider: "minimax", id: "MiniMax-M3", contextWindow: 400_000 },
+    });
+  });
+
   it("derives decision-blocked active state from generated interaction contracts", async () => {
     const cliService = cliServiceFixture();
     vi.mocked(cliService.listPendingPermissions).mockResolvedValueOnce({

@@ -2,9 +2,10 @@ import {
   findTaskMode,
   getConfig,
   resolveAvailableTaskModes,
+  type AdvisorMode,
   type TaskModeDefinition,
 } from '@mavis/config';
-import type { McodeContextMode } from '@mavis/protocol/local';
+import type { AdvisorSessionMode, McodeContextMode } from '@mavis/protocol/local';
 import type { TuiAdvisorSelection, TuiModel, TuiRuntime } from '../../../runtime/port.js';
 import type { Component } from '../../rendering/component.js';
 import type { TuiInteractionSurface } from '../../shell/interaction-surface.js';
@@ -27,6 +28,10 @@ export interface TuiModeFlowOptions {
   readonly currentSessionId: () => string | undefined;
   readonly setContextMode?: (mode: McodeContextMode, sessionId?: string) => void | Promise<void>;
   readonly setPtcMode?: (enabled: boolean, sessionId?: string) => boolean | Promise<boolean>;
+  readonly setAdvisorMode?: (
+    mode: AdvisorSessionMode | undefined,
+    sessionId?: string,
+  ) => void | Promise<void>;
   readonly selectModel: (
     model: TuiModel,
     sessionId: string | undefined,
@@ -265,6 +270,7 @@ export class TuiModeFlow {
       if (sessionId && runtime.selectSessionAdvisor) {
         await runtime.selectSessionAdvisor(offSelection, sessionId);
       }
+      await this.options.setAdvisorMode?.('off', sessionId);
       return;
     }
 
@@ -284,6 +290,8 @@ export class TuiModeFlow {
     if (sessionId && runtime.selectSessionAdvisor) {
       await runtime.selectSessionAdvisor(selection, sessionId);
     }
+    const effectiveAdvisorMode: AdvisorMode = mode.advisorMode ?? 'tool';
+    await this.options.setAdvisorMode?.(effectiveAdvisorMode, sessionId);
   }
 
   private sessionHasConversationTurns(sessionId: string | undefined): boolean {

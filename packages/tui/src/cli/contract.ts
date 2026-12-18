@@ -885,6 +885,11 @@ export function resolveInteractiveLaunchRequest(
     resolvedMode?.advisorEffort !== undefined
       ? { advisorEffort: resolvedMode.advisorEffort }
       : {}),
+    ...(commandOptions.advisorMode === undefined &&
+    commandOptions.advisor === undefined &&
+    resolvedMode?.advisorMode !== undefined
+      ? { advisorMode: resolvedMode.advisorMode }
+      : {}),
   };
   const contextStrategyPayload = buildContextStrategyPayloadFromCli(mergedStrategyOptions);
   const systemPromptOverrides = resolveSystemPromptOverrides(commandOptions);

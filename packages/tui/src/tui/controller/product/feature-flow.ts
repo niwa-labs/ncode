@@ -1,3 +1,4 @@
+import type { AdvisorSessionMode } from '@mavis/protocol/local';
 import {
   getConfig,
   readDefaultThinkerFromDisk,
@@ -172,6 +173,13 @@ export interface TuiFeatureFlowOptions {
   readonly isStopped?: () => boolean;
   readonly hasLiveRun?: () => boolean;
   readonly thinkerEnabled?: boolean;
+  readonly getAdvisorMode?: () => AdvisorSessionMode | undefined;
+  readonly getAdvisorReviewEverySteps?: () => number | undefined;
+  readonly setAdvisorMode?: (
+    mode: AdvisorSessionMode | undefined,
+    sessionId?: string,
+    reviewEverySteps?: number,
+  ) => void | Promise<void>;
 }
 
 export interface TuiSessionManagerOpenOptions {
@@ -230,6 +238,11 @@ export class TuiFeatureFlow {
       runtime: options.runtime,
       surface: options.surface,
       currentSessionId: () => options.controller.snapshot().session?.sessionId,
+      ...(options.getAdvisorMode ? { getAdvisorMode: options.getAdvisorMode } : {}),
+      ...(options.getAdvisorReviewEverySteps
+        ? { getAdvisorReviewEverySteps: options.getAdvisorReviewEverySteps }
+        : {}),
+      ...(options.setAdvisorMode ? { setAdvisorMode: options.setAdvisorMode } : {}),
       append: options.append,
       onChanged: options.onChanged,
       isStopped: () => this.isStopped(),

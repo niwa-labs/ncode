@@ -219,6 +219,10 @@ export interface CliServiceOptions {
   readonly sessionContextStrategies?: SessionContextStrategyRegistry;
   /** Per-session PTC override registry (`--ptc` / `/ptc`). */
   readonly sessionPtcModes?: SessionPtcModeRegistry;
+  /** Reads the live or persisted ready background-compaction buffer for a session. */
+  readonly getCompactionBuffer?: (
+    sessionId: string,
+  ) => Promise<import("@mavis/context-compaction").CompactionBufferState | undefined>;
   /** Manual storage retention & smart cleanup surface (process-local, no HTTP). */
   readonly storageSmartCleanup?: StorageSmartCleanupPort;
 }
@@ -1026,6 +1030,14 @@ export class CliService {
       throw new Error("Runtime does not expose the session context-strategy registry.");
     }
     return Promise.resolve(this.options.sessionContextStrategies.get(sessionId));
+  }
+
+  getCompactionBuffer(
+    sessionId: string,
+  ): Promise<import("@mavis/context-compaction").CompactionBufferState | undefined> {
+    return this.options.getCompactionBuffer
+      ? this.options.getCompactionBuffer(sessionId)
+      : Promise.resolve(undefined);
   }
 
   setPermissionMode(

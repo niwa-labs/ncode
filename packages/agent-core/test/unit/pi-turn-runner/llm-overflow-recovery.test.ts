@@ -336,4 +336,138 @@ describe('В1 llm-retry context-overflow recovery (runAgent level)', () => {
     expect(provider.requests).toHaveLength(3);
     expect(deliveredAssistantTexts(historyChanges)).toContain('recovered on pass 2');
   });
+
+  it('recovers a starved stopReason=length response via compaction without appending follow-up prompts or mutating thinkingLevel', async () => {
+    const reasoningModel = {
+      ...model,
+      reasoning: true,
+      contextWindow: 400_000,
+      maxTokens: 32_768,
+    } as unknown as Model<'openai-responses'>;
+    const seenReasoning: Array<string | undefined> = [];
+    const requests: AgentMessage[][] = [];
+    const responses: AssistantMessage[] = [
+      {
+        ...assistant([{ type: 'thinking', thinking: 'We' }], 'length'),
+        usage: {
+          input: 12_000,
+          output: 1,
+          cacheRead: 352_881,
+          cacheWrite: 0,
+          totalTokens: 364_882,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      },
+      assistant([{ type: 'text', text: 'clean answer after compaction' }], 'stop'),
+    ];
+    const streamFn: StreamFn = (_m, context, options) => {
+      requests.push([...context.messages]);
+      seenReasoning.push((options as { reasoning?: string } | undefined)?.reasoning);
+      const response = responses.shift()!;
+      const stream = createAssistantMessageEventStream();
+      queueMicrotask(() => {
+        stream.push({ type: 'done', reason: response.stopReason, message: response });
+      });
+      return stream;
+    };
+    const { recovery, recoverCalls } = countingRecovery('succeeds');
+    const historyChanges: { messages: AgentMessage[] }[] = [];
+    const events: RuntimeEvent[] = [];
+    const input = turnInput({
+      streamFn,
+      llm: { model: reasoningModel, streamFn, thinkingLevel: 'xhigh', maxTokens: 32_768 },
+      llmRetry: { contextOverflowRecovery: recovery },
+      eventWriter: collectWriter(events),
+      hooks: {
+        onHistoryChangedHook: [
+          async (change) => {
+            historyChanges.push({ messages: [...change.messages] });
+          },
+        ],
+      },
+    });
+
+    await new PiTurnRunner().runTurn(input);
+
+    expect(recoverCalls).toHaveLength(1);
+    expect(requests).toHaveLength(2);
+    // Retried request carries NO truncated assistant fragment and NO appended follow-up reminder.
+    const retryRequest = requests[1]!;
+    expect(retryRequest.filter((message) => message.role === 'assistant')).toHaveLength(0);
+    expect(retryRequest.filter((message) => message.role === 'user')).toHaveLength(1);
+    // Reasoning effort is never lowered on recovery retries.
+    expect(seenReasoning).toEqual(['xhigh', 'xhigh']);
+    expect(deliveredAssistantTexts(historyChanges)).toEqual(['clean answer after compaction']);
+  });
+
+  it('fails visibly with output_limit_exhausted instead of looping if starved length persists after compact-and-retry', async () => {
+    const starvedAttempt = (): AssistantMessage => ({
+      ...assistant([{ type: 'thinking', thinking: 'We' }], 'length'),
+      usage: {
+        input: 364_000,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 364_001,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    });
+    const provider = scriptedProvider([starvedAttempt(), starvedAttempt()]);
+    const { recovery, recoverCalls } = countingRecovery('succeeds');
+    const events: RuntimeEvent[] = [];
+    const input = turnInput({
+      streamFn: provider.streamFn,
+      llm: {
+        model: { ...model, contextWindow: 400_000, maxTokens: 32_768 } as unknown as Model<'openai-responses'>,
+        streamFn: provider.streamFn,
+        maxTokens: 32_768,
+      },
+      llmRetry: { contextOverflowRecovery: recovery },
+      eventWriter: collectWriter(events),
+    });
+
+    await new PiTurnRunner().runTurn(input);
+
+    expect(recoverCalls).toHaveLength(1);
+    expect(provider.requests).toHaveLength(2);
+    const terminal = events.filter(
+      (event) =>
+        event.type === RuntimeEventType.SESSION_STATUS &&
+        (event as { payload?: { status?: RuntimeEventStatus } }).payload?.status ===
+          RuntimeEventStatus.FAILED,
+    );
+    expect(terminal).toHaveLength(1);
+    expect(JSON.stringify(terminal[0])).toContain('output_limit_exhausted');
+  });
+
+  it('does not discard a length-truncated response that already contains visible text', async () => {
+    const provider = scriptedProvider([
+      {
+        ...assistant([{ type: 'text', text: 'partial visible answer' }], 'length'),
+        usage: {
+          input: 360_000,
+          output: 100,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 360_100,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      },
+    ]);
+    const { recovery, recoverCalls } = countingRecovery('succeeds');
+    const input = turnInput({
+      streamFn: provider.streamFn,
+      llm: {
+        model: { ...model, contextWindow: 400_000, maxTokens: 32_768 } as unknown as Model<'openai-responses'>,
+        streamFn: provider.streamFn,
+        maxTokens: 32_768,
+      },
+      llmRetry: { contextOverflowRecovery: recovery },
+    });
+
+    await new PiTurnRunner().runTurn(input);
+
+    expect(recoverCalls).toHaveLength(0);
+    expect(provider.requests).toHaveLength(1);
+  });
 });

@@ -50,7 +50,11 @@ export function terminalResponseRecoveryExtension(
 
   const afterLlmCall: AfterLlmCallHandler = async (event, ctx) => {
     const state = stateFor(states, ctx);
-    if (event.message.stopReason === 'error' || event.message.stopReason === 'aborted') {
+    if (
+      event.message.stopReason === 'error' ||
+      event.message.stopReason === 'aborted' ||
+      event.message.stopReason === 'length'
+    ) {
       return { type: 'continue' };
     }
 

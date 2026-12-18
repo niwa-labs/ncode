@@ -3206,3 +3206,113 @@ describe('isManualNothingToCompactError', () => {
     expect(isManualNothingToCompactError(null)).toBe(false);
   });
 });
+
+describe('pre-send output headroom guard (wire compaction barrier)', () => {
+  it('forces blocking wire compaction before sending when projected output headroom would be starved below the floor', async () => {
+    const compactedMessages = [
+      { role: 'user' as const, content: 'compacted summary', timestamp: 10 },
+    ];
+    const runBlocking = vi.fn(async () => ({
+      entryId: 'cmp_headroom_1',
+      replacement: compactedMessages,
+      tokensBefore: 396_000,
+      tokensAfter: 12_000,
+    }));
+    const lifecycle = {
+      completeCommittedHistory: vi.fn(async () => undefined),
+      failCommittedHistory: vi.fn(async () => undefined),
+    };
+    const hook = createAutomaticContextCompactionHook(
+      {
+        lifecycle,
+        wireCompactionBarrier: () => ({
+          evaluate: () => ({
+            level: 'background' as const,
+            reasons: [],
+          }),
+          runBlocking,
+        }),
+      },
+      context,
+      'lease-headroom-guard',
+    );
+
+    // 400K window with an anchorless 1.38M-char message (~394K tokens under chars/3.5):
+    // projected output headroom drops below 8,192 even though evaluate() only reports 'background'.
+    const bigMessage = {
+      role: 'user' as const,
+      content: 'x'.repeat(1_380_000),
+      timestamp: 1,
+    };
+    const decision = await hook(
+      hookInput({
+        messages: [bigMessage],
+        canonicalMessages: [bigMessage],
+        model: { ...model(), contextWindow: 400_000, maxTokens: 32_768 },
+        maxTokens: 32_768,
+      }),
+    );
+
+    expect(runBlocking).toHaveBeenCalledTimes(1);
+    expect(runBlocking).toHaveBeenCalledWith(undefined, { force: true });
+    expect(decision).toMatchObject({
+      type: 'replaceMessages',
+      messages: compactedMessages,
+    });
+  });
+
+  it('does not trigger forced compaction when a valid provider usage anchor confirms ample headroom', async () => {
+    const runBlocking = vi.fn(async () => null);
+    const lifecycle = {
+      completeCommittedHistory: vi.fn(async () => undefined),
+      failCommittedHistory: vi.fn(async () => undefined),
+    };
+    const hook = createAutomaticContextCompactionHook(
+      {
+        lifecycle,
+        wireCompactionBarrier: () => ({
+          evaluate: () => ({
+            level: 'none' as const,
+            reasons: [],
+          }),
+          runBlocking,
+        }),
+      },
+      context,
+      'lease-headroom-anchored',
+    );
+
+    const messages = [
+      { role: 'user' as const, content: 'x'.repeat(1_380_000), timestamp: 1 },
+      {
+        role: 'assistant' as const,
+        content: [{ type: 'text' as const, text: 'ok' }],
+        api: 'openai-completions',
+        provider: 'test',
+        model: 'model',
+        usage: {
+          input: 250_000,
+          output: 200,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 250_200,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'stop',
+        timestamp: 2,
+      },
+      { role: 'user' as const, content: 'next step', timestamp: 3 },
+    ];
+    const decision = await hook(
+      hookInput({
+        messages,
+        canonicalMessages: messages,
+        model: { ...model(), contextWindow: 400_000, maxTokens: 32_768 },
+        maxTokens: 32_768,
+      }),
+    );
+
+    expect(runBlocking).not.toHaveBeenCalled();
+    expect(decision).toEqual({ type: 'continue' });
+  });
+});

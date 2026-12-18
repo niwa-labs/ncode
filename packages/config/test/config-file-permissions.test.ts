@@ -11,6 +11,8 @@ import {
   setManagedPresetBaseUrlSyncEnabled,
 } from "../src/config.js";
 import { updateLocalByokConfig } from "../src/local-model-provider-write.js";
+import { parseCompactionConfig } from "../src/compaction-config.js";
+import { writeCompactionAutoSettings } from "../src/compaction-auto-write.js";
 import { writeTuiStatusLineSetting } from "../src/tui-status-line-write.js";
 import { setCuBackend } from "../src/cu-backend-io.js";
 import { writePrivateConfigFileSync } from "../src/private-config-file.js";
@@ -253,6 +255,71 @@ describe.skipIf(process.platform === "win32")(
       expect(fs.lstatSync(configPath).isSymbolicLink()).toBe(true);
       expect(fs.statSync(target).mode & 0o777).toBe(0o600);
       expect(fs.readFileSync(target, "utf8")).toContain(secret);
+    });
+
+    it("persists and clears compaction auto settings without disturbing compaction model or secrets", async () => {
+      fs.writeFileSync(
+        configPath,
+        `${document}compaction:\n  model: minimax/MiniMax-M4\n  modelMode: always\n`,
+        { mode: 0o600 },
+      );
+      await writeCompactionAutoSettings(dataDir, {
+        autoCompact: false,
+        proactive: false,
+        backgroundPercent: 70,
+        blockingPercent: 88,
+        keepRecentTokens: 32_000,
+        retainUserMessages: false,
+        requestShape: "isolated",
+      });
+      const written = fs.readFileSync(configPath, "utf8");
+      expect(written).toContain("model: minimax/MiniMax-M4");
+      expect(written).toContain("backgroundPercent: 70");
+      expect(written).toContain("blockingPercent: 88");
+      expect(written).toContain("keepRecentTokens: 32000");
+      expect(written).toContain("retainUserMessages: false");
+      expect(written).toContain("requestShape: isolated");
+      expect(written).toContain(secret);
+      expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
+
+      const parsed = parseCompactionConfig(
+        {
+          model: "minimax/MiniMax-M4",
+          autoCompact: false,
+          proactive: false,
+          backgroundPercent: 70,
+          blockingPercent: 88,
+          keepRecentTokens: 32_000,
+          retainUserMessages: false,
+          requestShape: "isolated",
+        },
+        { defaultModelMode: "off" },
+      );
+      expect(parsed.autoCompact).toBe(false);
+      expect(parsed.proactive).toBe(false);
+      expect(parsed.backgroundPercent).toBe(70);
+      expect(parsed.blockingPercent).toBe(88);
+      expect(parsed.keepRecentTokens).toBe(32_000);
+      expect(parsed.retainUserMessages).toBe(false);
+      expect(parsed.requestShape).toBe("isolated");
+
+      await writeCompactionAutoSettings(dataDir, {
+        autoCompact: undefined,
+        proactive: undefined,
+        backgroundPercent: undefined,
+        blockingPercent: undefined,
+        keepRecentTokens: undefined,
+        retainUserMessages: undefined,
+        requestShape: undefined,
+      });
+      const resetDoc = fs.readFileSync(configPath, "utf8");
+      expect(resetDoc).toContain("model: minimax/MiniMax-M4");
+      expect(resetDoc).not.toContain("backgroundPercent");
+      expect(resetDoc).not.toContain("blockingPercent");
+      expect(resetDoc).not.toContain("keepRecentTokens");
+      expect(resetDoc).not.toContain("retainUserMessages");
+      expect(resetDoc).not.toContain("requestShape");
+      expect(resetDoc).not.toContain("autoCompact");
     });
 
     it("restricts synchronous copies before writing their first credential byte", () => {

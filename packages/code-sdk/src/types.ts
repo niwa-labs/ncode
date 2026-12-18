@@ -200,7 +200,7 @@ export type WorkerCompactionStrategy =
   | 'off';
 export type ThinkerCompactionStrategy = 'wire_verbatim' | 'hybrid_rollover' | 'off';
 export type StrategyEffortLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-export type AdvisorSessionMode = 'off' | 'tool' | 'proactive' | 'guarded' | 'adaptive';
+export type AdvisorSessionMode = 'off' | 'tool' | 'verify' | 'proactive' | 'guarded' | 'adaptive';
 export type AdvisorStreamSource = 'auto' | 'worker' | 'thinker_raw' | 'evidence';
 export type AdvisorPlanStyle = 'standard' | 'conditional';
 

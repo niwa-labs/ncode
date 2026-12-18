@@ -24,6 +24,7 @@ export const GLOBAL_EVENT_TYPES = [
   "session.queue.updated",
   "session.compaction.started",
   "session.compaction.progress",
+  "session.compaction.buffer",
   "session.compaction.completed",
   "session.compaction.failed",
   "session.llm_retry",
@@ -348,6 +349,13 @@ export type GlobalEventPayloadMap = {
     sessionId: string;
     progressId: string;
     stage: 'preparing' | 'installed' | 'failed';
+  };
+  "session.compaction.buffer": {
+    sessionId: string;
+    status: 'idle' | 'preparing' | 'ready';
+    steps?: number;
+    tokensBefore?: number;
+    estimatedTokensAfter?: number;
   };
   "session.compaction.completed": {
     sessionId: string;

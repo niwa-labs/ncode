@@ -475,7 +475,7 @@ export class TuiProductAccess {
     sessionId: string,
   ): Promise<TuiContextSnapshotResponse> {
     const service = this.context.service("session.context-snapshot");
-    const [sessionResponse, messagesResponse, models, strategy, advisorConfig] = await Promise.all([
+    const [sessionResponse, messagesResponse, models, strategy, advisorConfig, compactionBuffer] = await Promise.all([
       service.getSession({ id: sessionId }),
       service.getMessages({ id: sessionId, limit: 80 }),
       service.listModels({ sessionId }) as Promise<readonly TuiModel[]>,
@@ -489,6 +489,13 @@ export class TuiProductAccess {
       typeof service.getAdvisor === "function"
         ? service.getAdvisor({ sessionId }).catch(() => undefined)
         : Promise.resolve(undefined),
+      typeof service.getCompactionBuffer === "function"
+        ? (
+            service.getCompactionBuffer(sessionId) as Promise<
+              TuiContextSnapshotResponse["compactionBuffer"]
+            >
+          ).catch(() => undefined)
+        : Promise.resolve(undefined),
     ]);
     const session = sessionResponse.session;
     if (!session)
@@ -499,13 +506,21 @@ export class TuiProductAccess {
       (selected.providerId !== session.model?.providerId ||
         selected.modelId !== session.model?.modelId)
         ? selected
-        : (session.model ?? selected);
+        : session.model
+          ? {
+              ...session.model,
+              ...(session.model.contextLimit === undefined && selected?.contextLimit !== undefined
+                ? { contextLimit: selected.contextLimit }
+                : {}),
+            }
+          : selected;
     return projectTuiContextSnapshot({
       messages: messagesResponse.messages ?? [],
       active: session.status?.statusType === 1,
       model,
       ...(strategy ? { strategy } : {}),
       ...(advisorConfig ? { advisorConfig } : {}),
+      ...(compactionBuffer ? { compactionBuffer } : {}),
     });
   }
 

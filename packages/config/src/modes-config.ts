@@ -1,3 +1,4 @@
+import { isAdvisorMode, type AdvisorMode } from './advisor-config.js';
 import { MANAGED_MINIMAX_PROVIDER_ID } from './model-availability.js';
 
 export type TaskModeEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -29,6 +30,8 @@ export interface TaskModeDefinition {
   /** `provider/model` or `'off'`. */
   readonly advisor: string;
   readonly advisorEffort?: TaskModeEffort;
+  /** Advisor consultation mode (`tool` default, or `verify` for tool + mandatory pre-finish review). */
+  readonly advisorMode?: AdvisorMode;
   readonly ptc: boolean;
   /** Built-in MiniMax modes only surface when a MiniMax subscription is active. */
   readonly requiresMinimaxSubscription?: boolean;
@@ -45,6 +48,7 @@ export interface TaskModeOverride {
   readonly contextLimit?: number;
   readonly advisor?: string;
   readonly advisorEffort?: TaskModeEffort;
+  readonly advisorMode?: AdvisorMode;
   readonly ptc?: boolean;
 }
 
@@ -78,6 +82,7 @@ export const MINIMAX_BUILTIN_TASK_MODES: readonly TaskModeDefinition[] = [
     contextLimit: 1_000_000,
     advisor: 'minimax/MiniMax-M4',
     advisorEffort: 'max',
+    advisorMode: 'tool',
     ptc: false,
     requiresMinimaxSubscription: true,
     source: 'builtin',
@@ -86,13 +91,14 @@ export const MINIMAX_BUILTIN_TASK_MODES: readonly TaskModeDefinition[] = [
     id: 'build',
     label: 'Build',
     description:
-      'Focused coding prompt with stronger test discipline · lower cost, no MCP/skills overhead',
+      'Focused coding prompt with 400K worker & advisor window · lower quota use, strong test discipline',
     prompt: 'core',
     model: 'minimax/DeepSeek-Flash',
     effort: 'xhigh',
-    contextLimit: 1_000_000,
+    contextLimit: 400_000,
     advisor: 'minimax/MiniMax-M4',
     advisorEffort: 'max',
+    advisorMode: 'tool',
     ptc: false,
     requiresMinimaxSubscription: true,
     source: 'builtin',
@@ -101,12 +107,14 @@ export const MINIMAX_BUILTIN_TASK_MODES: readonly TaskModeDefinition[] = [
     id: 'deep',
     label: 'Deep',
     description:
-      'Hard architecture, algorithms & tricky debugging · full M4 max reasoning solo',
+      'Hard architecture & tricky debugging · DeepSeek-Flash max + M4 max advisor with mandatory pre-finish review',
     prompt: 'core',
-    model: 'minimax/MiniMax-M4',
+    model: 'minimax/DeepSeek-Flash',
     effort: 'max',
     contextLimit: 1_000_000,
-    advisor: 'off',
+    advisor: 'minimax/MiniMax-M4',
+    advisorEffort: 'max',
+    advisorMode: 'verify',
     ptc: false,
     requiresMinimaxSubscription: true,
     source: 'builtin',
@@ -115,11 +123,11 @@ export const MINIMAX_BUILTIN_TASK_MODES: readonly TaskModeDefinition[] = [
     id: 'explore',
     label: 'Explore',
     description:
-      'Minimal prompt for fast codebase reading & audits · lowest cost, direct tools only',
+      'Minimal prompt for fast codebase reading & audits · 400K window, lowest cost, direct tools only',
     prompt: 'mini',
     model: 'minimax/DeepSeek-Flash',
     effort: 'high',
-    contextLimit: 1_000_000,
+    contextLimit: 400_000,
     advisor: 'off',
     ptc: false,
     requiresMinimaxSubscription: true,
@@ -204,6 +212,9 @@ function parseModeOverride(raw: unknown): TaskModeOverride | undefined {
   const contextLimit = parseContextLimit(raw.contextLimit ?? raw.contextWindow);
   const advisor = parseAdvisorRef(raw.advisor);
   const advisorEffort = parseEffort(raw.advisorEffort);
+  const rawAdvisorMode =
+    typeof raw.advisorMode === 'string' ? raw.advisorMode.trim().toLowerCase() : undefined;
+  const advisorMode = isAdvisorMode(rawAdvisorMode) ? rawAdvisorMode : undefined;
   const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : undefined;
   const description =
     typeof raw.description === 'string' && raw.description.trim()
@@ -221,6 +232,7 @@ function parseModeOverride(raw: unknown): TaskModeOverride | undefined {
     contextLimit === undefined &&
     advisor === undefined &&
     advisorEffort === undefined &&
+    advisorMode === undefined &&
     ptc === undefined
   ) {
     return undefined;
@@ -235,6 +247,7 @@ function parseModeOverride(raw: unknown): TaskModeOverride | undefined {
     ...(contextLimit !== undefined ? { contextLimit } : {}),
     ...(advisor !== undefined ? { advisor } : {}),
     ...(advisorEffort !== undefined ? { advisorEffort } : {}),
+    ...(advisorMode !== undefined ? { advisorMode } : {}),
     ...(ptc !== undefined ? { ptc } : {}),
   };
 }
@@ -332,6 +345,13 @@ export function resolveAvailableTaskModes(
           : builtin.advisorEffort !== undefined
             ? { advisorEffort: builtin.advisorEffort }
             : {}),
+      ...(mergedAdvisor === 'off'
+        ? {}
+        : override?.advisorMode !== undefined
+          ? { advisorMode: override.advisorMode }
+          : builtin.advisorMode !== undefined
+            ? { advisorMode: builtin.advisorMode }
+            : {}),
       ptc: override?.ptc ?? builtin.ptc,
       ...(stillUsesMinimax ? { requiresMinimaxSubscription: true } : {}),
       source: override ? 'user' : 'builtin',
@@ -357,6 +377,9 @@ export function resolveAvailableTaskModes(
       advisor,
       ...(advisor !== 'off' && override.advisorEffort
         ? { advisorEffort: override.advisorEffort }
+        : {}),
+      ...(advisor !== 'off' && override.advisorMode
+        ? { advisorMode: override.advisorMode }
         : {}),
       ptc: override.ptc ?? false,
       ...(usesMinimax ? { requiresMinimaxSubscription: true } : {}),

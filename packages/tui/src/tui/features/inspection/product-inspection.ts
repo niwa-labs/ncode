@@ -716,11 +716,21 @@ export function createTuiContextInspection(
   const stale = response.status === 'stale';
   const compactionOff = response.strategy?.workerCompaction === 'off';
   const proactiveCompactionOff = response.strategy?.proactiveCompaction === false;
+  const customBgRatio =
+    typeof response.strategy?.compactionBackgroundPercent === 'number'
+      ? response.strategy.compactionBackgroundPercent / 100
+      : undefined;
+  const customBlockingRatio =
+    typeof response.strategy?.compactionBlockingPercent === 'number'
+      ? response.strategy.compactionBlockingPercent / 100
+      : undefined;
   const adaptiveTrigger =
     !compactionOff && positiveFinite(contextWindow)
       ? evaluateAdaptiveCompressionTrigger({
           usedTokens: usage.usedTokens,
           contextWindowTokens: contextWindow,
+          ...(customBgRatio !== undefined ? { backgroundRatio: customBgRatio } : {}),
+          ...(customBlockingRatio !== undefined ? { blockingRatio: customBlockingRatio } : {}),
         })
       : undefined;
   const compactionThresholdTokens =

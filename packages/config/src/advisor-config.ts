@@ -32,6 +32,8 @@ export interface AdvisorConfig {
    * `guarded` offers no tool: the companion Thinker maintains a typed hypothesis ledger (`belief_prune` /
    * `belief_commit` escalations) and runs a synchronous pre-mutation `crystallize_plan` + evidence check
    * before the first repo edit, coordinated by a shared coverage guard.
+   * `verify` offers the `advisor` tool on demand AND runs a mandatory final review before the
+   * turn finishes whenever the agent performed tool steps since the last advisor consultation.
    * `adaptive` combines everything in `guarded` (hypothesis ledger + `belief_prune` + pre-mutation commit
    * gate) PLUS the Worker `advisor` tool backed directly by the deterministic `evidence` brief under the
    * same shared coverage guard.
@@ -52,7 +54,7 @@ export interface AdvisorConfig {
   source?: AdvisorSource;
 }
 
-export type AdvisorMode = 'tool' | 'proactive' | 'guarded' | 'adaptive';
+export type AdvisorMode = 'tool' | 'verify' | 'proactive' | 'guarded' | 'adaptive';
 export type AdvisorSource = 'auto' | 'worker' | 'thinker_raw' | 'evidence';
 
 // The interval rules live in `@mavis/shared/advisor-call`, which the settings page reads too.
@@ -103,6 +105,7 @@ function parseAdvisorConfig(raw: unknown): AdvisorConfig {
 export function isAdvisorMode(value: unknown): value is AdvisorMode {
   return (
     value === 'tool' ||
+    value === 'verify' ||
     value === 'proactive' ||
     value === 'guarded' ||
     value === 'adaptive'
@@ -152,7 +155,7 @@ export function parseAdvisorRemotePolicy(
     record.default_review_every_steps ?? record.defaultReviewEverySteps;
   if (defaultMode !== undefined && !isAdvisorMode(defaultMode)) {
     warn(
-      `default_mode ${JSON.stringify(defaultMode)} is not "tool", "proactive", "guarded", or "adaptive"; ignoring it`,
+      `default_mode ${JSON.stringify(defaultMode)} is not "tool", "verify", "proactive", "guarded", or "adaptive"; ignoring it`,
     );
   }
   if (

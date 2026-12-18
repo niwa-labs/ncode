@@ -1,3 +1,4 @@
+import type { AdvisorSessionMode } from '@mavis/protocol/local';
 import { formatConfigIssueNotice, readConversationStopConfig } from '@mavis/config';
 
 import { disposeComponents } from './rendering/component.js';
@@ -42,7 +43,6 @@ import { shouldAutoCheckin } from '../checkin/auto-daily.js';
 import { TuiPromptSuggestionStore } from './features/composer/prompt-suggestion.js';
 import { TuiSessionFlow } from './controller/session-flow.js';
 import { TuiCommandFlow } from './controller/product/command-flow.js';
-import { TuiAdvisorFlow } from './controller/product/advisor-flow.js';
 import { TuiModeFlow } from './controller/product/mode-flow.js';
 import { TuiInputFlow } from './controller/interaction/input-flow.js';
 import { TuiPermissionModeFlow } from './controller/interaction/permission-mode-flow.js';
@@ -58,6 +58,16 @@ import { createTuiGoalComposition } from './goal-composition.js';
 import type { TuiGoalFlow } from './controller/product/goal-flow.js';
 import { createTuiSessionLifecycleBridge } from './controller/session-lifecycle-bridge.js';
 import { parseTuiStatusLineItems as parseStatusItems } from './shell/status-line-items.js';
+import { showTuiAutoCompactSetup } from './controller/product/autocompact-setup.js';
+import {
+  formatAutoCompactSummary,
+  isDefaultAutoCompactSettings,
+  normalizeAutoCompactSettings,
+  resolveAutoCompactSettingsFromSources,
+  toAutoCompactStrategyPatch,
+  toCompactionConfigWriteInput,
+  type TuiAutoCompactSettings,
+} from './features/settings/autocompact-panel.js';
 import { showTuiStatusLineSetup } from './controller/product/status-line-setup.js';
 import { showTuiThemeSetup } from './controller/product/theme-setup.js';
 import { TuiCodexHandoffFlow } from './controller/product/codex-handoff-flow.js';
@@ -118,6 +128,14 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
   let goalFlow: TuiGoalFlow | undefined;
   let followChatBottom = (): void => undefined;
   let readSelectedAdvisor: (() => ReturnType<TuiFeatureFlow['selectedAdvisor']>) | undefined;
+  let currentAutoCompactSettings: TuiAutoCompactSettings | undefined = options.autoCompactSettings
+    ? normalizeAutoCompactSettings(options.autoCompactSettings)
+    : undefined;
+  let currentModeAdvisorMode: AdvisorSessionMode | undefined;
+  let currentModeAdvisorEverySteps: number | undefined;
+  let currentPtcEnabled: boolean | undefined;
+  let ptcRefreshSeq = 0;
+  let refreshPtcMode: ((sessionId?: string) => Promise<void>) | undefined;
   let started = false;
   let stopped = false;
   let suspended = false;
@@ -197,6 +215,28 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     // Runtime never copies the default advisor into a Session it creates.
     prepareCreatedSession: async (session): Promise<void> => {
       await featureFlow.applyDefaultAdvisor(session.sessionId);
+      const strategyPatch = {
+        ...(currentAutoCompactSettings && !isDefaultAutoCompactSettings(currentAutoCompactSettings)
+          ? toAutoCompactStrategyPatch(currentAutoCompactSettings)
+          : {}),
+        ...(currentModeAdvisorMode &&
+        currentModeAdvisorMode !== 'tool' &&
+        currentModeAdvisorMode !== 'off'
+          ? {
+              advisorMode: currentModeAdvisorMode,
+              ...(currentModeAdvisorMode === 'proactive' &&
+              currentModeAdvisorEverySteps !== undefined
+                ? { advisorEverySteps: currentModeAdvisorEverySteps }
+                : {}),
+            }
+          : {}),
+      };
+      if (Object.keys(strategyPatch).length > 0) {
+        const updated = await options.runtime
+          .setSessionContextStrategy?.(session.sessionId, strategyPatch)
+          .catch(() => undefined);
+        controller.applyContextStrategy(session.sessionId, updated ?? strategyPatch);
+      }
       void featureFlow.syncSkillCommandsScope();
     },
     onChange: (snapshot) => {
@@ -208,6 +248,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
         sessionMutationFlow?.reconcileSession();
         void goalFlow?.refresh(sessionId);
         void featureFlow.syncSkillCommandsScope();
+        void refreshPtcMode?.(sessionId);
       }
       updateChrome(snapshot);
       activeRunFlow?.schedule(snapshot);
@@ -221,6 +262,131 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
   const updateChromeAndRequestRender = (): void => {
     updateChrome(controller.snapshot());
     if (started && !stopped) tui.requestRender();
+  };
+  refreshPtcMode = async (sessionId?: string): Promise<void> => {
+    if (!options.getPtcMode || stopped) return;
+    const seq = ++ptcRefreshSeq;
+    try {
+      const state = await options.getPtcMode(sessionId);
+      if (stopped || seq !== ptcRefreshSeq) return;
+      const enabled = state?.enabled;
+      if (currentPtcEnabled !== enabled) {
+        currentPtcEnabled = enabled;
+        updateChromeAndRequestRender();
+      }
+    } catch {
+      // PTC indicator is advisory chrome; keep startup and session switches resilient.
+    }
+  };
+  const applyPtcMode = async (enabled: boolean, sessionId?: string): Promise<boolean> => {
+    const effective = (await options.setPtcMode?.(enabled, sessionId)) ?? enabled;
+    ptcRefreshSeq += 1;
+    currentPtcEnabled = effective;
+    updateChromeAndRequestRender();
+    return effective;
+  };
+  const currentAutoCompactWindow = (): number | undefined => {
+    const selected = featureFlow.selectedModel();
+    const selectedWindow = selected?.contextLimit ?? selected?.defaultContextLimit;
+    if (
+      typeof selectedWindow === 'number' &&
+      Number.isFinite(selectedWindow) &&
+      selectedWindow > 0
+    ) {
+      return selectedWindow;
+    }
+    const snap = controller.snapshot();
+    return (
+      snap.contextSnapshot?.model?.contextWindow ??
+      snap.contextSnapshot?.contextUsage?.contextWindowTokens
+    );
+  };
+  const resolveEffectiveAutoCompact = (): TuiAutoCompactSettings =>
+    resolveAutoCompactSettingsFromSources({
+      sessionStrategy: controller.snapshot().contextSnapshot?.strategy,
+      configDefaults: currentAutoCompactSettings,
+    });
+  const applyAutoCompactSettings = async (nextRaw: TuiAutoCompactSettings): Promise<void> => {
+    const next = normalizeAutoCompactSettings(nextRaw);
+    await options.persistAutoCompactSettings?.(toCompactionConfigWriteInput(next));
+    currentAutoCompactSettings = next;
+    const snap = controller.snapshot();
+    const sessionId = snap.session?.sessionId;
+    if (sessionId) {
+      const existing = snap.contextSnapshot?.strategy;
+      const patch = toAutoCompactStrategyPatch(next, existing?.workerCompaction);
+      const updated = await options.runtime.setSessionContextStrategy?.(sessionId, patch);
+      const merged = updated ?? {
+        ...(existing ?? {}),
+        ...patch,
+      };
+      const cleanedStrategy = { ...merged };
+      for (const nullableKey of [
+        'compactionBackgroundPercent',
+        'compactionBlockingPercent',
+        'compactionKeepRecentTokens',
+        'compactionRetainUserMessages',
+        'compactionRequestShape',
+      ] as const) {
+        if (cleanedStrategy[nullableKey] === null) {
+          delete (cleanedStrategy as Record<string, unknown>)[nullableKey];
+        }
+      }
+      controller.applyContextStrategy(sessionId, cleanedStrategy);
+    }
+    chromeFlow?.setHint(
+      formatAutoCompactSummary(next, currentAutoCompactWindow()),
+      next.mode === 'off' ? 'danger' : undefined,
+    );
+    updateChromeAndRequestRender();
+  };
+  const handleAutoCompactCommand = async (rawArgs: string): Promise<void> => {
+    const arg = rawArgs.trim().toLocaleLowerCase();
+    const current = resolveEffectiveAutoCompact();
+    if (!arg) {
+      showTuiAutoCompactSetup({
+        initial: current,
+        contextWindowTokens: currentAutoCompactWindow(),
+        surface: interactionSurface,
+        save: applyAutoCompactSettings,
+      });
+      return;
+    }
+    let next: TuiAutoCompactSettings | undefined;
+    if (arg === 'adaptive') {
+      next = {
+        ...current,
+        mode: 'background',
+        backgroundPercent: undefined,
+        blockingPercent: undefined,
+      };
+    } else if (arg === 'on' || arg === 'background' || arg === 'auto') {
+      next = { ...current, mode: 'background' };
+    } else if (arg === 'swap-only' || arg === 'blocking' || arg === 'swap') {
+      next = { ...current, mode: 'blocking' };
+    } else if (arg === 'off') {
+      next = { ...current, mode: 'off' };
+    } else if (arg === 'reset' || arg === 'default' || arg === 'defaults') {
+      next = { mode: 'background' };
+    }
+    if (!next) {
+      chromeFlow?.setHint(
+        'Usage: /autocompact [adaptive | swap-only | off] (or run /autocompact to open settings)',
+      );
+      updateChromeAndRequestRender();
+      return;
+    }
+    try {
+      await applyAutoCompactSettings(next);
+    } catch (error) {
+      chromeFlow?.setHint(
+        error instanceof Error && error.message.trim()
+          ? error.message
+          : 'Unable to update auto-compaction settings.',
+        'danger',
+      );
+      updateChromeAndRequestRender();
+    }
   };
   const runProjection = new TuiRunProjection();
   const { latestRuntimeTurnId, liveRunId } = createTuiRunIdentity(controller, runProjection);
@@ -359,6 +525,34 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     },
     keybindings: options.keybindings,
   });
+  const getEffectiveAdvisorMode = (): AdvisorSessionMode | undefined =>
+    controller.snapshot().contextSnapshot?.strategy?.advisorMode ??
+    controller.snapshot().contextSnapshot?.advisor?.mode ??
+    currentModeAdvisorMode;
+  const getEffectiveAdvisorReviewEverySteps = (): number | undefined =>
+    controller.snapshot().contextSnapshot?.strategy?.advisorEverySteps ??
+    controller.snapshot().contextSnapshot?.advisor?.reviewEverySteps ??
+    currentModeAdvisorEverySteps;
+  const applyAdvisorMode = async (
+    advisorMode: AdvisorSessionMode | undefined,
+    sid?: string,
+    reviewEverySteps?: number,
+  ): Promise<void> => {
+    currentModeAdvisorMode = advisorMode;
+    currentModeAdvisorEverySteps = advisorMode === 'proactive' ? reviewEverySteps : undefined;
+    if (sid && options.runtime.setSessionContextStrategy) {
+      const existing = controller.snapshot().contextSnapshot?.strategy;
+      const patch = {
+        advisorMode: advisorMode ?? ('tool' as const),
+        ...(advisorMode === 'proactive' && reviewEverySteps !== undefined
+          ? { advisorEverySteps: reviewEverySteps }
+          : {}),
+      };
+      const updated = await options.runtime.setSessionContextStrategy(sid, patch);
+      controller.applyContextStrategy(sid, updated ?? { ...(existing ?? {}), ...patch });
+    }
+    updateChromeAndRequestRender();
+  };
   const featureFlow = new TuiFeatureFlow({
     dataDir: options.dataDir,
     runtime: options.runtime,
@@ -394,6 +588,9 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     isStopped: () => stopped,
     hasLiveRun,
     thinkerEnabled: productFeatures.thinker,
+    getAdvisorMode: getEffectiveAdvisorMode,
+    getAdvisorReviewEverySteps: getEffectiveAdvisorReviewEverySteps,
+    setAdvisorMode: applyAdvisorMode,
   });
   readSelectedAdvisor = () => featureFlow.selectedAdvisor();
   const businessEventTracker = createTuiBusinessEventTracker({
@@ -456,6 +653,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     showInteraction: (panel) => interactionSurface.show(panel),
     closeInteraction: (panel) => interactionSurface.close(panel),
     onChanged: updateChromeAndRequestRender,
+    ptcEnabled: () => currentPtcEnabled,
     adoptRuntimeTurn: (sessionId, turnId, acceptedAtMs) =>
       runtimeEventFlow.adoptRuntimeTurn(sessionId, turnId, acceptedAtMs),
     // Input wave 2 (FIFO): steers deliver the queued items that were typed
@@ -750,18 +948,6 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     },
     isStopped: () => stopped,
   });
-  const advisorFlow = new TuiAdvisorFlow({
-    runtime: options.runtime,
-    surface: interactionSurface,
-    currentSessionId: () => controller.snapshot().session?.sessionId,
-    officialModelLoginHint: 'Sign in with /login to use MiniMax models.',
-    isStopped: () => stopped,
-    append: appendLocalCell,
-    onChanged: () => {
-      updateChrome(controller.snapshot());
-      tui.requestRender();
-    },
-  });
   const modeFlow = new TuiModeFlow({
     runtime: options.runtime,
     surface: interactionSurface,
@@ -770,17 +956,16 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     ...(options.setContextMode ? { setContextMode: options.setContextMode } : {}),
     ...(options.setPtcMode
       ? {
-          setPtcMode: async (enabled: boolean, sid?: string) =>
-            (await options.setPtcMode?.(enabled, sid)) ?? enabled,
+          setPtcMode: (enabled: boolean, sid?: string) => applyPtcMode(enabled, sid),
         }
       : {}),
+    setAdvisorMode: applyAdvisorMode,
     selectModel: (model, sid) => featureFlow.selectModelSelection(model, sid),
     setPendingWelcomeModel: (model, effort) => featureFlow.setPendingWelcomeModel(model, effort),
     refreshModelAndAdvisor: async (sid) => {
       await Promise.all([
         featureFlow.refreshSelectedModel(sid),
         featureFlow.refreshAdvisor(sid),
-        advisorFlow.refresh(sid),
         ...(sid ? [controller.refreshSessionMetadata(sid).catch(() => undefined)] : []),
       ]);
       controller.refreshStatusMetricsNow();
@@ -793,6 +978,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     isStopped: () => stopped,
     ...(options.initialModeId ? { initialModeId: options.initialModeId } : {}),
   });
+  currentModeAdvisorMode = modeFlow.activeMode()?.advisorMode;
   const readAdvisorEnabled = options.runtime.getAdvisorEnabled?.bind(options.runtime);
   const writeAdvisorEnabled = options.runtime.setAdvisorEnabled?.bind(options.runtime);
   const advisorSetting =
@@ -810,7 +996,22 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
   const writePtcSetting = options.runtime.setPtcEnabled?.bind(options.runtime);
   const ptcSetting =
     readPtcSetting && writePtcSetting
-      ? { read: () => readPtcSetting(), write: (enabled: boolean) => writePtcSetting(enabled) }
+      ? {
+          read: () => readPtcSetting(),
+          write: async (enabled: boolean) => {
+            const effective = await writePtcSetting(enabled);
+            if (effective !== undefined) {
+              if (options.getPtcMode) {
+                void refreshPtcMode?.(controller.snapshot().session?.sessionId);
+              } else {
+                ptcRefreshSeq += 1;
+                currentPtcEnabled = effective.enabled;
+                updateChromeAndRequestRender();
+              }
+            }
+            return effective;
+          },
+        }
       : undefined;
   commandFlow = new TuiCommandFlow({
     bashFlow,
@@ -824,7 +1025,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     controller,
     activeRunFlow,
     featureFlow,
-    advisorFlow,
+    advisorFlow: { show: (args) => featureFlow.showAdvisorPicker(args) },
     modeFlow,
     feedbackFlow,
     sessionMutationFlow,
@@ -867,6 +1068,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     surface: interactionSurface,
     surfaceHost,
     showTasks: () => delegationFlow.showTasks(),
+    showAutoCompact: (args) => handleAutoCompactCommand(args),
     persistTuiMode: options.persistTuiMode,
     showStatusLine: () =>
       showTuiStatusLineSetup({
@@ -885,7 +1087,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     saveTuiKeybindingOverrides: options.saveTuiKeybindingOverrides,
     reloadTui: options.reloadTui,
     getPtcMode: options.getPtcMode,
-    setPtcMode: options.setPtcMode,
+    ...(options.setPtcMode ? { setPtcMode: applyPtcMode } : {}),
     queueEnabled: productFeatures.queue,
     advisorAvailable: productFeatures.advisor,
     thinkerAvailable: productFeatures.thinker,
@@ -1116,6 +1318,10 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     selectedThinker: productFeatures.thinker ? () => featureFlow.selectedThinker() : undefined,
     selectedAdvisor: () => featureFlow.selectedAdvisor(),
     pendingContextMode: () => options.getContextMode?.(),
+    ptcEnabled: () => currentPtcEnabled,
+    pendingAdvisorMode: () => currentModeAdvisorMode,
+    pendingAdvisorEverySteps: () => currentModeAdvisorEverySteps,
+    autoCompactSettings: () => currentAutoCompactSettings,
     activeMode: () => modeFlow.activeModeId(),
     permissionMode: () => permissionModeFlow.snapshot(),
     planMode: () => planModeFlow.snapshot(),
@@ -1156,6 +1362,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       permissionModeFlow.refresh().catch(() => undefined),
       sandboxPolicyFlow.refresh().catch(() => undefined),
       planModeFlow.refreshCapabilities().catch(() => undefined),
+      refreshPtcMode?.(controller.snapshot().session?.sessionId).catch(() => undefined),
     ]);
     await goalFlow?.refresh();
     void featureFlow.announceMcpAuthRequiredOnce(controller.snapshot().session?.sessionId);
@@ -1203,7 +1410,6 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     themeController.dispose();
     unsubscribeDaemonConnection?.();
     options.daemonConnection?.dispose();
-    advisorFlow.stop();
     modeFlow.stop();
     activity.dispose();
     widgets.imagePreview.dispose();

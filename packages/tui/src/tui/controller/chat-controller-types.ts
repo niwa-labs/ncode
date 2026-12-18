@@ -4,6 +4,7 @@ import type {
   TuiAccountStatus,
   TuiAdvisor,
   TuiClientIntent,
+  TuiCompactionBufferState,
   TuiSession,
   TuiSessionUsageSummary,
   TuiContextSnapshotResponse,
@@ -30,6 +31,8 @@ export interface TuiChatSnapshot {
   account?: TuiAccountStatus;
   sessionUsage?: TuiSessionUsageSummary;
   contextSnapshot?: TuiContextSnapshotResponse;
+  /** Live background compaction buffer state (`preparing` / `ready` with step count). */
+  compactionBuffer?: TuiCompactionBufferState;
   contextStructurerActivity?: 'planning' | 'updating' | 'structuring' | 'idle';
   activeTurnId?: string;
   /**

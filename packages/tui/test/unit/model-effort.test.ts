@@ -25,6 +25,15 @@ describe('normalizeTuiEffortOptions', () => {
     ]);
   });
 
+  it('places default first on the left even when the catalog lists it after max', () => {
+    expect(
+      normalizeTuiEffortOptions(['low', 'medium', 'high', 'xhigh', 'max', 'default']),
+    ).toEqual(['default', 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(
+      normalizeTuiEffortOptions(['default', 'low', 'medium', 'high', 'xhigh', 'max']),
+    ).toEqual(['default', 'low', 'medium', 'high', 'xhigh', 'max']);
+  });
+
   it('returns an empty list for missing options', () => {
     expect(normalizeTuiEffortOptions(undefined)).toEqual([]);
     expect(normalizeTuiEffortOptions([])).toEqual([]);

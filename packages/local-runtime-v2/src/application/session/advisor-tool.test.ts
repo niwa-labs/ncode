@@ -501,9 +501,10 @@ describe('advisor tool review, accounting and call limit', () => {
     expect(systemPrompt.startsWith('You are an advisor')).toBe(true);
     expect(
       systemPrompt.endsWith(
-        'Keep the advice under 300 words unless the situation genuinely needs more.',
+        'Respond in under 100 words using enumerated steps, focusing on concrete next actions rather than long explanations.',
       ),
     ).toBe(true);
+    expect(systemPrompt).toContain('external source the user explicitly tells the agent to follow');
   });
 
   it('judges a result the user looks at by the latest images of it', async () => {
@@ -521,7 +522,7 @@ describe('advisor tool review, accounting and call limit', () => {
         : provider.requests[0]?.context.systemPrompt) ?? '';
     const rules = systemPrompt.slice(systemPrompt.indexOf('Rules:'));
     expect(rules).toContain(
-      'When the deliverable is something the user looks at, judge the requirements in step 1 against the images of it. When the transcript contains images of the result, study the most recent ones before you answer',
+      'When the deliverable is something the user looks at, judge the requirements against the images of it. When the transcript contains images of the result, study the most recent ones before you answer',
     );
     expect(rules).toContain("is the interface in the user's language");
     expect(rules).toContain(
@@ -532,7 +533,9 @@ describe('advisor tool review, accounting and call limit', () => {
     );
     expect(rules).not.toContain('Images do not reach you in this session');
     expect(
-      rules.endsWith('Keep the advice under 300 words unless the situation genuinely needs more.'),
+      rules.endsWith(
+        'Respond in under 100 words using enumerated steps, focusing on concrete next actions rather than long explanations.',
+      ),
     ).toBe(true);
   });
 
@@ -564,10 +567,140 @@ describe('advisor tool review, accounting and call limit', () => {
       expect(rules).not.toContain('ask the agent to capture exactly that');
       expect(
         rules.endsWith(
-          'Keep the advice under 300 words unless the situation genuinely needs more.',
+          'Respond in under 100 words using enumerated steps, focusing on concrete next actions rather than long explanations.',
         ),
       ).toBe(true);
     }
+  });
+
+  it('enforces the default 3-call per-turn budget and suppresses blank back-to-back calls', async () => {
+    const advisorTurnPair = (id: string, ts: number) => [
+      {
+        role: 'assistant' as const,
+        content: [{ type: 'toolCall' as const, id, name: 'advisor', arguments: {} }],
+        api: 'anthropic-messages' as const,
+        provider: 'minimax',
+        model: 'DeepSeek-Flash',
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'toolUse' as const,
+        timestamp: ts,
+      },
+      {
+        role: 'toolResult' as const,
+        toolCallId: id,
+        toolName: 'advisor',
+        content: [{ type: 'text' as const, text: 'Looks fine.' }],
+        isError: false,
+        timestamp: ts + 1,
+      },
+    ];
+    const readPair = (id: string, ts: number) => [
+      {
+        role: 'assistant' as const,
+        content: [{ type: 'toolCall' as const, id, name: 'read', arguments: { path: 'a.ts' } }],
+        api: 'anthropic-messages' as const,
+        provider: 'minimax',
+        model: 'DeepSeek-Flash',
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'toolUse' as const,
+        timestamp: ts,
+      },
+      {
+        role: 'toolResult' as const,
+        toolCallId: id,
+        toolName: 'read',
+        content: [{ type: 'text' as const, text: 'export const x = 1;' }],
+        isError: false,
+        timestamp: ts + 1,
+      },
+    ];
+    const userMsg = { role: 'user' as const, content: 'Fix bug', timestamp: 1 };
+    const blankAdvisorCall = {
+      role: 'assistant' as const,
+      content: [{ type: 'toolCall' as const, id: 'c_next', name: 'advisor', arguments: {} }],
+      api: 'anthropic-messages' as const,
+      provider: 'minimax',
+      model: 'DeepSeek-Flash',
+      usage: {
+        input: 1,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'toolUse' as const,
+      timestamp: 90,
+    };
+    const reconcileAdvisorCall = {
+      ...blankAdvisorCall,
+      content: [
+        { type: 'text' as const, text: 'I found X in a.ts while you suggested Y — which wins?' },
+        { type: 'toolCall' as const, id: 'c_reconcile', name: 'advisor', arguments: {} },
+      ],
+    };
+
+    // 1. Blank back-to-back call with zero tool work since previous advisor response -> suppressed.
+    const dup = setup({
+      material: {
+        ...MATERIAL,
+        messages: [userMsg, ...readPair('r1', 10), ...advisorTurnPair('a1', 20), blankAdvisorCall],
+      },
+    });
+    const dupRes = await dup.tool.impl.execute(dup.ctx, {});
+    expect(dupRes.details).toMatchObject({ outcome: 'suppressed', reason: 'coverage_duplicate' });
+    expect(dup.provider.requests).toHaveLength(0);
+
+    // 2. Explicit reconcile question in assistant text after prior advisor response -> allowed.
+    const rec = setup({
+      material: {
+        ...MATERIAL,
+        messages: [
+          userMsg,
+          ...readPair('r1', 10),
+          ...advisorTurnPair('a1', 20),
+          reconcileAdvisorCall,
+        ],
+      },
+    });
+    const recRes = await rec.tool.impl.execute(rec.ctx, {});
+    expect(recRes.details).toMatchObject({ outcome: 'advice' });
+    expect(rec.provider.requests).toHaveLength(1);
+
+    // 3. 4th call in the same turn exceeds default budget of 3 -> suppressed without provider call.
+    const capped = setup({
+      material: {
+        ...MATERIAL,
+        messages: [
+          userMsg,
+          ...readPair('r1', 10),
+          ...advisorTurnPair('a1', 20),
+          ...readPair('r2', 30),
+          ...advisorTurnPair('a2', 40),
+          ...readPair('r3', 50),
+          ...advisorTurnPair('a3', 60),
+          ...readPair('r4', 70),
+          blankAdvisorCall,
+        ],
+      },
+    });
+    const capRes = await capped.tool.impl.execute(capped.ctx, {});
+    expect(capRes.details).toMatchObject({ outcome: 'suppressed', reason: 'budget_exhausted' });
+    expect(capped.provider.requests).toHaveLength(0);
   });
 
   it('stops a request that outlives the call limit and lets the main model continue', async () => {

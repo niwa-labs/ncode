@@ -11,6 +11,7 @@ import { normalizeContext, streamSimple, type Api, type Model } from '@earendil-
 import { createSavePtcScriptTool } from '@mavis/agent-tools/desktop';
 import { createCasToolOutputSpill } from '@mavis/agent-tools/truncation/cas-spill';
 import { openCas, parseCasSpillRef, type CasStore } from '@mavis/cas';
+import { resolveCompactionModeEnv } from '@mavis/context-compaction';
 import { createLogger } from '@mavis/logging';
 import type { GlobalEventInput } from '@mavis/shared/global-events';
 import type { StorageWorker } from '@mavis/storage-worker';
@@ -448,7 +449,13 @@ export interface CreateLocalAgentHostOptions<
   readonly coordinatorExtension?: TurnSystemHostCapabilities['coordinatorExtension'];
   readonly turnControl: TurnSystemHostCapabilities['turnControl'];
   readonly turnFacts: RequiredAgentEventProjector;
-  readonly publishCompactionProgress?: (event: GlobalEventInput<'session.compaction.progress'>) => void;
+  readonly publishCompactionProgress?: (
+    event: GlobalEventInput<'session.compaction.progress' | 'session.compaction.buffer'>,
+  ) => void;
+  readonly onCompactionBufferChanged?: (
+    sessionId: string,
+    state: import('@mavis/context-compaction').CompactionBufferState,
+  ) => void;
   readonly pluginHookSessionOwnership: TurnSystemHostCapabilities['pluginHookSessionOwnership'];
   readonly toolPolicyGuard?: LocalTurnToolPolicyGuard;
   /**
@@ -997,17 +1004,69 @@ export async function createLocalAgentHost<
   });
   contextStructurerManager.setCompressorRegistry(compressorRegistry);
   const sessionInteractiveSurfaces = new Map<string, boolean>();
-  const isProactiveCompactionDisabled = (sessionId: string): boolean =>
-    resolveSessionCompressionPolicy(
-      options.sessionContextStrategies?.get(sessionId),
-      compressorRegistry,
-    ).worker === 'off';
+  const isProactiveCompactionDisabled = (sessionId: string): boolean => {
+    const strategy = options.sessionContextStrategies?.get(sessionId);
+    if (strategy?.workerCompaction !== undefined) {
+      return resolveSessionCompressionPolicy(strategy, compressorRegistry).worker === 'off';
+    }
+    if (options.product.preparation.configBuilder.config().compaction?.autoCompact === false) {
+      return true;
+    }
+    if (
+      options.product.preparation.configBuilder.config().compaction?.autoCompact === undefined &&
+      resolveCompactionModeEnv(process.env) === 'off'
+    ) {
+      return true;
+    }
+    return resolveSessionCompressionPolicy(strategy, compressorRegistry).worker === 'off';
+  };
   const isBackgroundCompactionDisabled = (sessionId: string): boolean =>
     !isProactiveBackgroundCompactionEnabled({
       sessionOverride: options.sessionContextStrategies?.get(sessionId)?.proactiveCompaction,
       configProactive: options.product.preparation.configBuilder.config().compaction?.proactive,
       interactiveSurface: sessionInteractiveSurfaces.get(sessionId),
     });
+  const resolveSessionCompactionThresholds = (sessionId: string) => {
+    const strategy = options.sessionContextStrategies?.get(sessionId);
+    const configCompaction = options.product.preparation.configBuilder.config().compaction;
+    const bgPercent =
+      typeof strategy?.compactionBackgroundPercent === 'number'
+        ? strategy.compactionBackgroundPercent
+        : configCompaction?.backgroundPercent;
+    const blockingPercent =
+      typeof strategy?.compactionBlockingPercent === 'number'
+        ? strategy.compactionBlockingPercent
+        : configCompaction?.blockingPercent;
+    if (bgPercent === undefined && blockingPercent === undefined) return undefined;
+    return {
+      ...(bgPercent !== undefined ? { backgroundThresholdRatio: bgPercent / 100 } : {}),
+      ...(blockingPercent !== undefined ? { blockingThresholdRatio: blockingPercent / 100 } : {}),
+    };
+  };
+  const resolveSessionCompactionPolicy = (sessionId: string) => {
+    const strategy = options.sessionContextStrategies?.get(sessionId);
+    const configCompaction = options.product.preparation.configBuilder.config().compaction;
+    const keepRecentTokens =
+      typeof strategy?.compactionKeepRecentTokens === 'number'
+        ? strategy.compactionKeepRecentTokens
+        : configCompaction?.keepRecentTokens;
+    const retainUserMessages =
+      typeof strategy?.compactionRetainUserMessages === 'boolean'
+        ? strategy.compactionRetainUserMessages
+        : configCompaction?.retainUserMessages;
+    if (keepRecentTokens === undefined && retainUserMessages === undefined) return undefined;
+    return {
+      ...(keepRecentTokens !== undefined ? { keepRecentTokens } : {}),
+      ...(retainUserMessages !== undefined ? { retainUserMessages } : {}),
+    };
+  };
+  const isSessionCompactionRequestForkEnabled = (sessionId: string): boolean => {
+    const strategy = options.sessionContextStrategies?.get(sessionId);
+    const shape =
+      strategy?.compactionRequestShape ??
+      options.product.preparation.configBuilder.config().compaction?.requestShape;
+    return shape !== 'isolated';
+  };
   bindCoordinatorMemoryPrompt(options);
   const checkpointStorageWorker =
     options.checkpointStorageWorker ?? options.product.checkpointStorageWorker;
@@ -1015,9 +1074,11 @@ export async function createLocalAgentHost<
   const contextWireEnabled = resolveContextWireEnabled();
   const unifiedCompaction = contextWireEnabled
     ? createProductUnifiedCompaction({
-        requestFork: true,
+        requestFork: isSessionCompactionRequestForkEnabled,
         proactiveDisabled: isProactiveCompactionDisabled,
         backgroundDisabled: isBackgroundCompactionDisabled,
+        resolveThresholds: resolveSessionCompactionThresholds,
+        resolveCompactionPolicy: resolveSessionCompactionPolicy,
         ...(options.sessionAuxiliaryUsage
           ? {
               onCompactionUsage: ({ sessionId, model, usage }) => {
@@ -1036,6 +1097,13 @@ export async function createLocalAgentHost<
             type: 'session.compaction.progress',
             payload: { sessionId, stage, progressId: compactionProgressId() },
           }),
+        onBufferChanged: (sessionId, state) => {
+          options.onCompactionBufferChanged?.(sessionId, state);
+          options.publishCompactionProgress?.({
+            type: 'session.compaction.buffer',
+            payload: { sessionId, ...state },
+          });
+        },
         operations: new ContextOperationStore(
           path.join(
             options.product.preparation.configBuilder.config().dataDir,
@@ -1084,6 +1152,7 @@ export async function createLocalAgentHost<
       piCompatibleHistorySnapshots: Boolean(checkpointStorageWorker),
       contextWire,
       unifiedCompaction,
+      proactiveCompactionDisabled: isProactiveCompactionDisabled,
     }),
     extensions: (runs) =>
       createHostNormalExtensions(
@@ -1227,11 +1296,17 @@ function createHostProductPolicy<TAgent extends AgentExecutionSnapshot>(
     readonly piCompatibleHistorySnapshots?: boolean;
     readonly contextWire?: TurnContextWire;
     readonly unifiedCompaction?: ProductUnifiedCompaction;
+    readonly proactiveCompactionDisabled?: (sessionId: string) => boolean;
   } = {},
 ): HarnessProductPolicy<TAgent> {
   const config = () => options.product.preparation.configBuilder.config();
-  const { checkpointBarrier, piCompatibleHistorySnapshots, contextWire, unifiedCompaction } =
-    durablePolicy;
+  const {
+    checkpointBarrier,
+    piCompatibleHistorySnapshots,
+    contextWire,
+    unifiedCompaction,
+    proactiveCompactionDisabled,
+  } = durablePolicy;
   return {
     cliProductPolicy: options.cliProductPolicy,
     tuiProductPolicy: options.tuiProductPolicy,
@@ -1262,15 +1337,17 @@ function createHostProductPolicy<TAgent extends AgentExecutionSnapshot>(
             readonly sessionId: string;
             readonly signal?: AbortSignal;
           }) =>
-            createLlmContextOverflowRecovery({
-              sessionId,
-              ...(signal ? { signal } : {}),
-              barrier: () => contextWire.compactionBarrier(sessionId),
-              reseed: (messages) => contextWire.reseed(sessionId, messages),
-              resolveFailedAttemptEntryIds: (id) =>
-                unifiedCompaction.resolveFailedAttemptEntryIds(id),
-              appendOmissionDraft: (id, draft) => unifiedCompaction.appendOmissionDraft(id, draft),
-            }),
+            proactiveCompactionDisabled?.(sessionId)
+              ? undefined
+              : createLlmContextOverflowRecovery({
+                  sessionId,
+                  ...(signal ? { signal } : {}),
+                  barrier: () => contextWire.compactionBarrier(sessionId),
+                  reseed: (messages) => contextWire.reseed(sessionId, messages),
+                  resolveFailedAttemptEntryIds: (id) =>
+                    unifiedCompaction.resolveFailedAttemptEntryIds(id),
+                  appendOmissionDraft: (id, draft) => unifiedCompaction.appendOmissionDraft(id, draft),
+                }),
         }
       : {}),
     ...(options.resolveOwnerInputGeneration

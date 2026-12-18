@@ -27,6 +27,20 @@ export interface CompactionConfig {
    * for interactive human TUI sessions, disabled for ACP/exec/headless runs.
    */
   readonly proactive?: boolean;
+  /**
+   * Optional explicit toggle to enable or disable automatic compaction (`false`
+   * disables both background and blocking auto-compaction, leaving manual `/compact`
+   * and emergency overflow recovery active). Omitted: enabled.
+   */
+  readonly autoCompact?: boolean;
+  /** Optional custom background compaction start threshold in integer percent (40..94). */
+  readonly backgroundPercent?: number;
+  /** Optional custom auto-swap / blocking compaction threshold in integer percent (50..96). */
+  readonly blockingPercent?: number;
+  /** Optional custom recent-tail token budget kept verbatim after compaction (4_000..80_000). */
+  readonly keepRecentTokens?: number;
+  /** Optional toggle for deterministic verbatim user-message retention across compactions. Omitted: enabled (`true`). */
+  readonly retainUserMessages?: boolean;
 }
 
 export const COMPACTION_CONFIG_DEFAULTS = {
@@ -34,8 +48,25 @@ export const COMPACTION_CONFIG_DEFAULTS = {
   requestShape: 'shared_prefix',
 } as const satisfies Omit<
   CompactionConfig,
-  'model' | 'modelVariant' | 'modelThinking' | 'modelMode' | 'proactive'
+  | 'model'
+  | 'modelVariant'
+  | 'modelThinking'
+  | 'modelMode'
+  | 'proactive'
+  | 'autoCompact'
+  | 'backgroundPercent'
+  | 'blockingPercent'
+  | 'keepRecentTokens'
+  | 'retainUserMessages'
 >;
+
+export const COMPACTION_BACKGROUND_PERCENT_MIN = 40;
+export const COMPACTION_BACKGROUND_PERCENT_MAX = 94;
+export const COMPACTION_BLOCKING_PERCENT_MIN = 50;
+export const COMPACTION_BLOCKING_PERCENT_MAX = 96;
+export const COMPACTION_KEEP_RECENT_TOKENS_MIN = 4_000;
+export const COMPACTION_KEEP_RECENT_TOKENS_MAX = 80_000;
+export const COMPACTION_KEEP_RECENT_TOKENS_DEFAULT = 20_000;
 
 const MODEL_MODES = new Set<string>(['off', 'cache_expired', 'always']);
 const REQUEST_SHAPES = new Set<string>(['shared_prefix', 'isolated']);
@@ -51,6 +82,25 @@ export function parseCompactionConfig(
 ): CompactionConfig {
   const value = isRecord(raw) ? raw : {};
   const model = nonEmptyString(value.model);
+  const rawBlockingPercent = boundedSafeInteger(
+    value.blockingPercent,
+    COMPACTION_BLOCKING_PERCENT_MIN,
+    COMPACTION_BLOCKING_PERCENT_MAX,
+  );
+  const rawBackgroundPercent = boundedSafeInteger(
+    value.backgroundPercent,
+    COMPACTION_BACKGROUND_PERCENT_MIN,
+    COMPACTION_BACKGROUND_PERCENT_MAX,
+  );
+  const backgroundPercent =
+    rawBackgroundPercent !== undefined && rawBlockingPercent !== undefined
+      ? Math.min(rawBackgroundPercent, Math.max(COMPACTION_BACKGROUND_PERCENT_MIN, rawBlockingPercent - 1))
+      : rawBackgroundPercent;
+  const keepRecentTokens = boundedSafeInteger(
+    value.keepRecentTokens,
+    COMPACTION_KEEP_RECENT_TOKENS_MIN,
+    COMPACTION_KEEP_RECENT_TOKENS_MAX,
+  );
   return {
     ...(model === undefined ? {} : { model, ...compactionModelLevel(value) }),
     modelMode: MODEL_MODES.has(value.modelMode as string)
@@ -63,6 +113,13 @@ export function parseCompactionConfig(
       ? (value.requestShape as CompactionRequestShape)
       : COMPACTION_CONFIG_DEFAULTS.requestShape,
     ...(typeof value.proactive === 'boolean' ? { proactive: value.proactive } : {}),
+    ...(typeof value.autoCompact === 'boolean' ? { autoCompact: value.autoCompact } : {}),
+    ...(backgroundPercent !== undefined ? { backgroundPercent } : {}),
+    ...(rawBlockingPercent !== undefined ? { blockingPercent: rawBlockingPercent } : {}),
+    ...(keepRecentTokens !== undefined ? { keepRecentTokens } : {}),
+    ...(typeof value.retainUserMessages === 'boolean'
+      ? { retainUserMessages: value.retainUserMessages }
+      : {}),
   };
 }
 
@@ -85,6 +142,12 @@ function nonEmptyString(value: unknown): string | undefined {
 
 function positiveSafeInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function boundedSafeInteger(value: unknown, min: number, max: number): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
+    ? value
+    : undefined;
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

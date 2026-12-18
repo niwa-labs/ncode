@@ -547,14 +547,7 @@ describe('context-structurer TUI surface', () => {
       runtimeStatus: 'ready',
       model: 'minimax/MiniMax-M4',
       effort: 'max',
-      permissionMode: 'full',
-      statusLineItems: [
-        'current-dir',
-        'git-branch',
-        'approval-mode',
-        'model-with-reasoning',
-        'context-meter',
-      ],
+      permissionMode: 'bypassPermissions',
       contextUsage: { usedTokens: 29_900, contextWindowTokens: 1_000_000 },
       tokenPlanQuotaState: 'available',
       tokenPlanQuota: {
@@ -976,6 +969,9 @@ describe('context-structurer TUI surface', () => {
     expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'tool' });
     panel.handleInput('a');
     await Promise.resolve();
+    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'verify' });
+    panel.handleInput('a');
+    await Promise.resolve();
     expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'proactive' });
     panel.handleInput('a');
     await Promise.resolve();
@@ -1265,16 +1261,25 @@ describe('context-structurer TUI surface', () => {
       requestRender: vi.fn(),
       onCancel: vi.fn(),
     });
-    fastPanel.setSnapshot({
-      status: 'live',
-      model: { provider: 'minimax', id: 'DeepSeek-Flash', contextWindow: 400_000 },
-      contextUsage: {
-        contextWindowTokens: 400_000,
-        usedTokens: 12_000,
-        totalCountSource: 'PROVIDER_USAGE_ANCHORED',
-        components: [{ kind: 'SYSTEM_PROMPT', tokens: 1_000 }],
+    fastPanel.setSnapshot(
+      {
+        status: 'live',
+        model: { provider: 'minimax', id: 'DeepSeek-Flash', contextWindow: 400_000 },
+        contextUsage: {
+          contextWindowTokens: 400_000,
+          usedTokens: 340_000,
+          totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+          components: [{ kind: 'SYSTEM_PROMPT', tokens: 1_000 }],
+        },
+        compactionBuffer: {
+          status: 'ready',
+          steps: 14,
+          tokensBefore: 316_000,
+          estimatedTokensAfter: 48_000,
+        },
       },
-    });
+      { ptcEnabled: true },
+    );
     const fastOverview = fastPanel.render(100).map(stripAnsi).join('\n');
     expect(fastOverview).toContain('1 Overview');
     expect(fastOverview).toContain('2 Compaction');
@@ -1282,10 +1287,71 @@ describe('context-structurer TUI surface', () => {
     expect(fastOverview).not.toContain('Advisor');
     expect(fastOverview).toContain('Active Contexts');
     expect(fastOverview).toContain('● Session');
+    expect(fastOverview).toContain('PTC:on');
     expect(fastOverview).toContain('Tab/←→/1-2 tabs');
     fastPanel.handleInput('\t');
     expect(fastPanel.currentTab()).toBe('compaction');
+    const fastCompaction = fastPanel.render(100).map(stripAnsi).join('\n');
+    expect(fastCompaction).toContain('Compaction buffer');
+    expect(fastCompaction).toContain('ready · 14 steps buffered');
     fastPanel.handleInput('\t');
     expect(fastPanel.currentTab()).toBe('overview');
+  });
+
+  it('filters /context argument completions and hint to active contexts only', () => {
+    const baseCtx = {
+      hasSession: true,
+      hasParentSession: false,
+      managedTokenPresent: false,
+      queueEnabled: true,
+      hasLiveRun: false,
+      queuedCount: 0,
+      canRetry: false,
+    };
+
+    // Solo session (mini/fast): neither Thinker nor Advisor active.
+    const soloCatalog = createTuiCommandCatalog([], {}, () => ({
+      ...baseCtx,
+      thinkerAvailable: false,
+      contextThinkerActive: false,
+      contextAdvisorActive: false,
+    }));
+    const soloCmd = soloCatalog.slashCommands.find((c) => c.name === 'context');
+    expect(soloCmd?.argumentHint).toBe('[overview|compaction]');
+    const soloCompletions = soloCmd?.getArgumentCompletions?.('') ?? [];
+    expect(soloCompletions.map((item) => item.value)).toEqual(['overview', 'compaction']);
+    expect(soloCompletions.find((i) => i.value === 'overview')?.description).not.toContain('3-layer');
+    expect(soloCompletions.find((i) => i.value === 'compaction')?.description).not.toContain('Per-role');
+
+    // Build/default session: Advisor active, Thinker off.
+    const advisorCatalog = createTuiCommandCatalog([], {}, () => ({
+      ...baseCtx,
+      thinkerAvailable: false,
+      contextThinkerActive: false,
+      contextAdvisorActive: true,
+    }));
+    const advisorCmd = advisorCatalog.slashCommands.find((c) => c.name === 'context');
+    expect(advisorCmd?.argumentHint).toBe('[overview|compaction|advisor]');
+    expect((advisorCmd?.getArgumentCompletions?.('') ?? []).map((item) => item.value)).toEqual([
+      'overview',
+      'compaction',
+      'advisor',
+    ]);
+
+    // Full 3-layer session: both Thinker and Advisor active.
+    const fullCatalog = createTuiCommandCatalog([], {}, () => ({
+      ...baseCtx,
+      thinkerAvailable: true,
+      contextThinkerActive: true,
+      contextAdvisorActive: true,
+    }));
+    const fullCmd = fullCatalog.slashCommands.find((c) => c.name === 'context');
+    expect(fullCmd?.argumentHint).toBe('[overview|thinker|compaction|advisor]');
+    expect((fullCmd?.getArgumentCompletions?.('') ?? []).map((item) => item.value)).toEqual([
+      'overview',
+      'thinker',
+      'compaction',
+      'advisor',
+    ]);
   });
 });

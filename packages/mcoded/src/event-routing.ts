@@ -54,6 +54,7 @@ export const GLOBAL_EVENT_ROUTES = {
 	'session.queue.updated': 'session',
 	'session.compaction.started': 'session',
 	'session.compaction.progress': 'session',
+	'session.compaction.buffer': 'session',
 	'session.compaction.completed': 'session',
 	'session.compaction.failed': 'session',
 	'session.llm_retry': 'session',

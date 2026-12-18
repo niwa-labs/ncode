@@ -23,7 +23,6 @@ import {
 } from '@mavis/context-manager';
 
 const MIN_OUTPUT_TOKENS = 1_024;
-const EMERGENCY_OUTPUT_TOKENS = 1;
 const PI_DEFAULT_THINKING_BUDGETS: Readonly<Record<string, number>> = {
   minimal: 1_024,
   low: 2_048,
@@ -183,7 +182,10 @@ function resolveCallBudget(input: {
       disableReasoning: false,
     };
   } catch {
-    return { maxTokens: EMERGENCY_OUTPUT_TOKENS, disableReasoning: true };
+    return {
+      maxTokens: Math.min(input.configured, MIN_OUTPUT_TOKENS),
+      disableReasoning: false,
+    };
   }
 }
 

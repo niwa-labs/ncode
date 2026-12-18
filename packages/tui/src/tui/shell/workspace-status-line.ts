@@ -119,6 +119,20 @@ export class TuiWorkspaceStatusLine extends TuiStatusLine {
     };
   }
 
+  /** Preview the current status line with a partial shell-state override (e.g. `/autocompact`). */
+  previewState(
+    override: Partial<TuiShellState> | ((state: TuiShellState) => Partial<TuiShellState>),
+    width: number,
+    height: number,
+  ): string[] {
+    const state = this.presentationState();
+    const patch = typeof override === 'function' ? override(state) : override;
+    return new TuiStatusLine(
+      { ...state, ...patch },
+      this.customStatus.customStatusLine,
+    ).renderViewport(width, height);
+  }
+
   private syncSources(): void {
     const items = this.statusLineItems ?? TUI_STATUS_LINE_DEFAULT_ITEMS;
     const needsGit =

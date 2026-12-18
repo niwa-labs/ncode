@@ -489,6 +489,23 @@ export const SESSION_REPOSITORY_CAPABILITIES = [
   'listProjectRootPreviews',
 ] as const;
 
+export interface SessionStatsSummary {
+  /** Number of model turns/requests recorded (falls back to assistant messages when usage rows are absent). */
+  readonly turns: number;
+  /** Number of user prompts/messages recorded in the session. */
+  readonly userTurns?: number;
+  /** Latest provider-anchored context occupancy in tokens (`input + cacheRead + cacheWrite + output`). */
+  readonly contextTokens?: number;
+  /** Cumulative non-cache tokens (`input + output + reasoning`). */
+  readonly totalTokens?: number;
+  /** Cumulative cache-read tokens. */
+  readonly cacheReadTokens?: number;
+  /** Serialized transcript size in bytes (`SUM(length(data_json))` across stored message rows). */
+  readonly sizeBytes?: number;
+  /** Cumulative recorded cost in USD. */
+  readonly costUsd?: number;
+}
+
 export interface SessionRepository {
   get(sessionId: string): Promise<SessionRecord | undefined>;
   getMany(sessionIds: readonly string[]): Promise<Array<SessionRecord | undefined>>;
@@ -561,6 +578,9 @@ export interface SessionRepository {
     projectIds: readonly number[],
     options?: SessionProjectPreviewOptions,
   ): Promise<ReadonlyMap<number, SessionPage>>;
+  readStatsBatch?(
+    sessionIds: readonly string[],
+  ): Promise<ReadonlyMap<string, SessionStatsSummary>>;
 }
 
 export interface SessionRepositoryOptions {

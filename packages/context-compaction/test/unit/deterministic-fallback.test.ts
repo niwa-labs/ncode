@@ -259,11 +259,11 @@ describe('the scheduler routes the open breaker through the fallback (canon §2.
   });
 
   it('a background-level notify with the breaker open stays suppressed (named skip)', async () => {
-    // The fixture window measures a fixed 95k tokens; a 120k budget puts it
-    // at ~79% — the background band (77%..92%), below the 92% blocking edge.
+    // The fixture window measures a fixed 95k tokens; a 160k budget puts it
+    // at ~59.4% — the background band (50%..65%), below the 65% blocking edge.
     const fixture = createFallbackFixture(richWindow(), {
       failFirstAppendWith: () => new TypeError('bad plan shape'),
-      tokenBudget: 120_000,
+      tokenBudget: 160_000,
     });
     const first = fixture.scheduler.notify();
     await expect(first.job).rejects.toThrow(TypeError);

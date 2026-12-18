@@ -27,6 +27,8 @@ import {
   sessions,
 } from '../../../../infra/db/schema/sessions.js';
 import { turnIngress } from '../../../../infra/db/schema/turn.js';
+import { messageRows } from '../../../../infra/db/schema/messages.js';
+import { tokenUsage } from '../../../../infra/db/schema/usage.js';
 import { normalizeTurnFailureReason } from '../../../../infra/turn-failure-reason.js';
 import {
   assertSessionModelSnapshot,
@@ -74,6 +76,7 @@ import type {
   SessionWorkspaceRebind,
   StaleSessionCandidate,
   SessionRecord,
+  SessionStatsSummary,
   SessionWriteRecord,
 } from './contract.js';
 import {
@@ -1064,6 +1067,126 @@ class DrizzleSessionRepository implements SessionRepository {
         (record): record is SessionRecord => record !== undefined,
       );
       result.set(projectId, sessionPageFromRows(records, limit));
+    }
+    return result;
+  }
+
+  async readStatsBatch(
+    sessionIds: readonly string[],
+  ): Promise<ReadonlyMap<string, SessionStatsSummary>> {
+    const requested = [...new Set(sessionIds.map((id) => id.trim()).filter(Boolean))];
+    const result = new Map<string, SessionStatsSummary>();
+    if (requested.length === 0) return result;
+    const usageBySession = new Map<
+      string,
+      {
+        turns: number;
+        totalTokens: number;
+        cacheReadTokens: number;
+        costUsd: number;
+        lastUsageId: number;
+      }
+    >();
+    const lastCtxBySession = new Map<string, number>();
+    const msgBySession = new Map<
+      string,
+      { sizeBytes: number; userTurns: number; assistantMessages: number }
+    >();
+    try {
+      const usageRows = this.options.db
+        .select({
+          sessionId: tokenUsage.sessionId,
+          turns: sql<number>`count(*)`.mapWith(Number),
+          totalTokens: sql<number>`coalesce(sum(${tokenUsage.inputTokens} + ${tokenUsage.outputTokens} + ${tokenUsage.reasoningTokens}), 0)`.mapWith(
+            Number,
+          ),
+          cacheReadTokens: sql<number>`coalesce(sum(${tokenUsage.cacheReadTokens}), 0)`.mapWith(
+            Number,
+          ),
+          costUsd: sql<number>`coalesce(sum(${tokenUsage.costUsd}), 0)`.mapWith(Number),
+          lastUsageId: sql<number>`max(${tokenUsage.id})`.mapWith(Number),
+        })
+        .from(tokenUsage)
+        .where(inArray(tokenUsage.sessionId, requested))
+        .groupBy(tokenUsage.sessionId)
+        .all();
+      const lastIds: number[] = [];
+      for (const row of usageRows) {
+        usageBySession.set(row.sessionId, {
+          turns: nonNegativeInteger(row.turns),
+          totalTokens: nonNegativeInteger(row.totalTokens),
+          cacheReadTokens: nonNegativeInteger(row.cacheReadTokens),
+          costUsd: Number.isFinite(row.costUsd) && row.costUsd > 0 ? row.costUsd : 0,
+          lastUsageId: row.lastUsageId,
+        });
+        if (Number.isSafeInteger(row.lastUsageId) && row.lastUsageId > 0) {
+          lastIds.push(row.lastUsageId);
+        }
+      }
+      if (lastIds.length > 0) {
+        const latestRows = this.options.db
+          .select({
+            sessionId: tokenUsage.sessionId,
+            contextTokens: sql<number>`coalesce(${tokenUsage.inputTokens}, 0) + coalesce(${tokenUsage.cacheReadTokens}, 0) + coalesce(${tokenUsage.cacheWriteTokens}, 0) + coalesce(${tokenUsage.outputTokens}, 0)`.mapWith(
+              Number,
+            ),
+          })
+          .from(tokenUsage)
+          .where(inArray(tokenUsage.id, lastIds))
+          .all();
+        for (const row of latestRows) {
+          const tokens = nonNegativeInteger(row.contextTokens);
+          if (tokens > 0) lastCtxBySession.set(row.sessionId, tokens);
+        }
+      }
+    } catch {
+      // Usage table may be omitted in minimal test databases; continue with message stats.
+    }
+    try {
+      const messageSummaryRows = this.options.db
+        .select({
+          sessionId: messageRows.sessionId,
+          sizeBytes: sql<number>`coalesce(sum(length(${messageRows.dataJson})), 0)`.mapWith(Number),
+          userTurns: sql<number>`coalesce(sum(case when ${messageRows.role} = 'user' then 1 else 0 end), 0)`.mapWith(
+            Number,
+          ),
+          assistantMessages: sql<number>`coalesce(sum(case when ${messageRows.role} = 'assistant' then 1 else 0 end), 0)`.mapWith(
+            Number,
+          ),
+        })
+        .from(messageRows)
+        .where(inArray(messageRows.sessionId, requested))
+        .groupBy(messageRows.sessionId)
+        .all();
+      for (const row of messageSummaryRows) {
+        msgBySession.set(row.sessionId, {
+          sizeBytes: nonNegativeInteger(row.sizeBytes),
+          userTurns: nonNegativeInteger(row.userTurns),
+          assistantMessages: nonNegativeInteger(row.assistantMessages),
+        });
+      }
+    } catch {
+      // Message rows table may be omitted in minimal test databases.
+    }
+    for (const sessionId of requested) {
+      const usage = usageBySession.get(sessionId);
+      const msg = msgBySession.get(sessionId);
+      const turns = usage && usage.turns > 0 ? usage.turns : (msg?.assistantMessages ?? 0);
+      const userTurns = msg?.userTurns ?? 0;
+      const contextTokens = lastCtxBySession.get(sessionId);
+      const totalTokens = usage?.totalTokens ?? 0;
+      const cacheReadTokens = usage?.cacheReadTokens ?? 0;
+      const sizeBytes = msg?.sizeBytes ?? 0;
+      const costUsd = usage?.costUsd ?? 0;
+      result.set(sessionId, {
+        turns,
+        ...(userTurns > 0 ? { userTurns } : {}),
+        ...(contextTokens !== undefined && contextTokens > 0 ? { contextTokens } : {}),
+        ...(totalTokens > 0 ? { totalTokens } : {}),
+        ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+        ...(sizeBytes > 0 ? { sizeBytes } : {}),
+        ...(turns > 0 || costUsd > 0 ? { costUsd } : {}),
+      });
     }
     return result;
   }

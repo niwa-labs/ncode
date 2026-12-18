@@ -11,7 +11,7 @@ import {
   ADVISOR_TOOL_NAME,
   buildLocalRequestPayloadTransform,
   readSessionAgentExecutionSnapshot,
-  resolveMaxModelContextWindow,
+  resolveAdvisorContextWindowForSession,
   type ProductionAgentPreparation,
   type ProductionAgentProductCapabilities,
   type ThinkerAdvisorBridge,
@@ -250,6 +250,7 @@ async function resolveAdvisorRequestModel(
     readonly sessionId: string;
     readonly turnId: string;
     readonly binding: ResolvedAdvisorModel;
+    readonly workerContextWindow?: number;
   },
 ): Promise<AdvisorRequestModel | undefined> {
   const unavailable = (code: string, reason: string): undefined => {
@@ -276,7 +277,13 @@ async function resolveAdvisorRequestModel(
     const modelConfig = runtimeConfig
       ? modelConfigForRef(runtimeConfig, binding.providerId, binding.modelId)
       : undefined;
-    const contextLimit = resolveMaxModelContextWindow(modelConfig, binding.contextWindow);
+    const sessionWindow =
+      input.workerContextWindow ?? session.effectiveModelContextWindow ?? undefined;
+    const contextLimit = resolveAdvisorContextWindowForSession(
+      modelConfig,
+      sessionWindow,
+      binding.contextWindow,
+    );
     const agentConfig = await preparation.buildAgentConfig({
       session,
       agent,

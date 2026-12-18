@@ -31,6 +31,7 @@ export function projectTuiContextSnapshot(input: {
   readonly model?: ContextModelView;
   readonly strategy?: SessionContextStrategyPayload;
   readonly advisorConfig?: TuiAdvisor;
+  readonly compactionBuffer?: TuiContextSnapshotResponse['compactionBuffer'];
 }): TuiContextSnapshotResponse {
   let latestUsage: NonNullable<TuiContextSnapshotResponse['contextUsage']> | undefined;
   let compaction: TuiContextSnapshotResponse['compaction'];
@@ -48,11 +49,16 @@ export function projectTuiContextSnapshot(input: {
   const strategy =
     input.strategy && Object.keys(input.strategy).length > 0 ? input.strategy : undefined;
   const advisor = projectAdvisorSnapshot(input.messages, strategy, input.advisorConfig);
+  const compactionBuffer =
+    input.compactionBuffer && input.compactionBuffer.status !== 'idle'
+      ? input.compactionBuffer
+      : undefined;
   if (!latestUsage) {
     return {
       status: input.active ? 'loading' : 'empty',
       ...(model ? { model } : {}),
       ...(compaction ? { compaction } : {}),
+      ...(compactionBuffer ? { compactionBuffer } : {}),
       ...(structurer ? { structurer } : {}),
       ...(strategy ? { strategy } : {}),
       ...(advisor ? { advisor } : {}),
@@ -63,6 +69,7 @@ export function projectTuiContextSnapshot(input: {
     ...(model ? { model } : {}),
     contextUsage: latestUsage,
     compaction: compaction ?? { state: 'never' },
+    ...(compactionBuffer ? { compactionBuffer } : {}),
     ...(structurer ? { structurer } : {}),
     ...(strategy ? { strategy } : {}),
     ...(advisor ? { advisor } : {}),
@@ -464,6 +471,9 @@ export function reconcileContextSnapshots(
     ...(fetched.model ?? live.model ? { model: fetched.model ?? live.model } : {}),
     ...(fetched.compaction ?? live.compaction
       ? { compaction: fetched.compaction ?? live.compaction }
+      : {}),
+    ...(fetched.compactionBuffer ?? live.compactionBuffer
+      ? { compactionBuffer: fetched.compactionBuffer ?? live.compactionBuffer }
       : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...(structurer ? { structurer } : {}),

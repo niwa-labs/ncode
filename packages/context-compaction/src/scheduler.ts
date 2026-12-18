@@ -98,6 +98,17 @@ export interface ReadyCompaction {
 }
 export type CompactionProgressStage = 'preparing' | 'installed' | 'failed';
 
+/** Live observability snapshot of the background compaction buffer. */
+export interface CompactionBufferState {
+  readonly status: 'idle' | 'preparing' | 'ready';
+  /** Model steps (assistant messages) covered by the in-flight or ready summary. */
+  readonly steps?: number;
+  /** Pre-compaction token estimate of the summarized window. */
+  readonly tokensBefore?: number;
+  /** Estimated tokens remaining after the ready summary is installed. */
+  readonly estimatedTokensAfter?: number;
+}
+
 export interface ReadyCompactionStore {
   load(): Promise<ReadyCompaction | undefined>;
   /** Close uncommitted receipts from an earlier failed preparation. */
@@ -173,6 +184,29 @@ export interface BackgroundCompactionSchedulerOptions {
   readonly readyStore?: ReadyCompactionStore;
   /** Best-effort user-facing progress; never gates durable work. */
   readonly onProgress?: (stage: CompactionProgressStage) => void;
+  /** Best-effort observer of the background compaction buffer (preparing / ready / idle). */
+  readonly onBufferChanged?: (state: CompactionBufferState) => void;
+  /**
+   * Optional dynamic threshold resolver evaluated on each trigger/measure call
+   * so mid-session per-session threshold changes take effect immediately.
+   */
+  readonly resolveThresholds?: () =>
+    | {
+        readonly backgroundThresholdRatio?: number;
+        readonly blockingThresholdRatio?: number;
+      }
+    | undefined;
+  /**
+   * Optional dynamic compaction policy resolver evaluated on each compaction pass
+   * so mid-session changes to `keepRecentTokens` or `retainUserMessages` apply
+   * without recreating the scheduler.
+   */
+  readonly resolveCompactionPolicy?: () =>
+    | {
+        readonly keepRecentTokens?: number;
+        readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
+      }
+    | undefined;
 }
 
 export interface SchedulerNotification {
@@ -323,12 +357,53 @@ export function createBackgroundCompactionScheduler(
   // Wave 3 (item 3.1): the resolved threshold knobs — explicit env knobs or
   // window-aware adaptive defaults, applied only when the budgets carry no
   // explicit ratio of their own (tests pin exact ratios through budgets).
-  const backgroundRatio =
+  const defaultBackgroundRatio =
     budgets.backgroundThresholdRatio ??
     resolveCompactionBackgroundThresholdRatio(env, budgets.tokenBudget);
-  const blockingRatio =
+  const defaultBlockingRatio =
     budgets.blockingThresholdRatio ??
     resolveCompactionBlockingThresholdRatio(env, budgets.tokenBudget);
+
+  function currentThresholds(): { readonly backgroundRatio: number; readonly blockingRatio: number } {
+    const dynamic = options.resolveThresholds?.();
+    const blockingRatio =
+      dynamic?.blockingThresholdRatio !== undefined &&
+      Number.isFinite(dynamic.blockingThresholdRatio) &&
+      dynamic.blockingThresholdRatio > 0 &&
+      dynamic.blockingThresholdRatio < 1
+        ? Math.min(dynamic.blockingThresholdRatio, 0.99)
+        : defaultBlockingRatio;
+    const rawBackground =
+      dynamic?.backgroundThresholdRatio !== undefined &&
+      Number.isFinite(dynamic.backgroundThresholdRatio) &&
+      dynamic.backgroundThresholdRatio > 0 &&
+      dynamic.backgroundThresholdRatio < 1
+        ? dynamic.backgroundThresholdRatio
+        : defaultBackgroundRatio;
+    return {
+      backgroundRatio: Math.min(rawBackground, blockingRatio),
+      blockingRatio,
+    };
+  }
+
+  function currentCompactionPolicy(): {
+    readonly keepRecentTokens?: number;
+    readonly retainUserMessages?: boolean | RetainedUserMessagesOptions;
+  } {
+    const dynamic = options.resolveCompactionPolicy?.();
+    return {
+      keepRecentTokens:
+        typeof dynamic?.keepRecentTokens === 'number' &&
+        Number.isFinite(dynamic.keepRecentTokens) &&
+        dynamic.keepRecentTokens >= 0
+          ? dynamic.keepRecentTokens
+          : options.keepRecentTokens,
+      retainUserMessages:
+        dynamic?.retainUserMessages !== undefined
+          ? dynamic.retainUserMessages
+          : options.retainUserMessages,
+    };
+  }
 
   function usage(): { tokens: number; bytes: number } {
     usageTracker.ingest(session.entries);
@@ -449,6 +524,21 @@ export function createBackgroundCompactionScheduler(
     try { options.onProgress?.(stage); } catch { /* Observation cannot change compaction. */ }
   }
 
+  function bufferChanged(state: CompactionBufferState): void {
+    try { options.onBufferChanged?.(state); } catch { /* Observation cannot change compaction. */ }
+  }
+
+  function readyBufferState(candidate: ReadyCompaction): CompactionBufferState {
+    return {
+      status: 'ready',
+      ...(candidate.outcome.summarizedSteps !== undefined
+        ? { steps: candidate.outcome.summarizedSteps }
+        : {}),
+      tokensBefore: candidate.outcome.tokensBefore,
+      estimatedTokensAfter: candidate.outcome.estimatedTokensAfter,
+    };
+  }
+
   async function runCompaction(runOptions?: {
     readonly deterministic?: boolean;
     readonly force?: boolean;
@@ -487,6 +577,10 @@ export function createBackgroundCompactionScheduler(
       });
       await options.readyStore?.clear();
       ready = undefined;
+      bufferChanged({ status: 'idle' });
+    }
+    if (ready) {
+      bufferChanged(readyBufferState(ready));
     }
     const attempt = currentAppendAttempt();
     let outcome: CompactionOutcome | null = null;
@@ -510,6 +604,7 @@ export function createBackgroundCompactionScheduler(
         }
         logDeclinedCut(held.outcome, appendedTokens);
         ready = undefined;
+        bufferChanged({ status: 'idle' });
         try {
           await options.readyStore?.clear();
         } catch {
@@ -521,8 +616,20 @@ export function createBackgroundCompactionScheduler(
       const entries = [...session.entries];
       const source = options.readyStore ? entries.map((entry) => ({ id: entry.id, digest: sourceDigest(entry) })) : [];
       let preparationNotified = false;
+      let preparedSteps: number | undefined;
+      let preparedTokensBefore: number | undefined;
       const preparing = () => {
-        if (!preparationNotified) { preparationNotified = true; progress('preparing'); }
+        if (!preparationNotified) {
+          preparationNotified = true;
+          progress('preparing');
+          if (runOptions?.background) {
+            bufferChanged({
+              status: 'preparing',
+              ...(preparedSteps !== undefined ? { steps: preparedSteps } : {}),
+              ...(preparedTokensBefore !== undefined ? { tokensBefore: preparedTokensBefore } : {}),
+            });
+          }
+        }
       };
       const tokenRetainedBudget = resolveRetainedUserMessageBudget(budgets.tokenBudget);
       const byteRetainedBudget =
@@ -531,16 +638,17 @@ export function createBackgroundCompactionScheduler(
         budgets.byteBudget > 0
           ? Math.floor((budgets.byteBudget * RETAINED_USER_MESSAGE_WINDOW_FRACTION) / CHARS_PER_TOKEN)
           : undefined;
+      const policy = currentCompactionPolicy();
       const retainUserMessages =
-        runOptions?.retainUserMessages === false || options.retainUserMessages === false
+        runOptions?.retainUserMessages === false || policy.retainUserMessages === false
           ? false
-          : typeof options.retainUserMessages === 'object'
-            ? options.retainUserMessages
+          : typeof policy.retainUserMessages === 'object'
+            ? policy.retainUserMessages
             : byteRetainedBudget !== undefined && byteRetainedBudget < tokenRetainedBudget
               ? { maxTokens: byteRetainedBudget }
               : true;
       const keepRecentTokens =
-        runOptions?.keepRecentTokens ?? options.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;
+        runOptions?.keepRecentTokens ?? policy.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;
       const runCompactPass = (useDeterministic: boolean) =>
         compact({
           entries,
@@ -564,6 +672,10 @@ export function createBackgroundCompactionScheduler(
           retainUserMessages,
           tokenBudget: budgets.tokenBudget,
           now,
+          onPrepared: (info) => {
+            preparedSteps = info.summarizedSteps;
+            preparedTokensBefore = info.tokensBefore;
+          },
         });
       const useDeterministic =
         runOptions?.deterministic === true && options.deterministicSummary !== undefined;
@@ -584,10 +696,14 @@ export function createBackgroundCompactionScheduler(
           throw err;
         }
       }
-      if (outcome === null) return null;
+      if (outcome === null) {
+        if (runOptions?.background && !ready) bufferChanged({ status: 'idle' });
+        return null;
+      }
       if (options.readyStore && runOptions?.background && holdsForAdmission(runOptions)) {
         const candidate: ReadyCompaction = { version: 1, outcome, source, identity };
         ready = (await options.readyStore.save(candidate)) ?? candidate;
+        bufferChanged(readyBufferState(ready));
         log.info('compaction ready; installation deferred until admission', { entryId: outcome.entryId });
         recordCompactionFlight({
           phase: 'prepare',
@@ -622,6 +738,7 @@ export function createBackgroundCompactionScheduler(
       return session.append(drafts, ready?.requestIds ? { ...(attempt ?? { generation: 0, identity }), requestIds: ready.requestIds } : attempt);
     });
     progress('installed');
+    bufferChanged({ status: 'idle' });
     recordCompactionFlight({
       phase: 'install',
       ratio: currentTokenRatio(),
@@ -718,6 +835,7 @@ export function createBackgroundCompactionScheduler(
         inFlight = null;
         installSignal = undefined;
         progress('failed');
+        bufferChanged(ready ? readyBufferState(ready) : { status: 'idle' });
         recordFailure(classifyCompactionFailure(error), attemptKey);
         // Wave 3 (item 3.1, canon §2.3): a STALE plan (the snapshot moved —
         // generation or summarizer identity) re-plans EXACTLY once, right
@@ -752,7 +870,7 @@ export function createBackgroundCompactionScheduler(
    */
   function blockingTargetTokens(outcome: CompactionOutcome): number | undefined {
     if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return undefined;
-    const blockingTarget = blockingRatio * budgets.tokenBudget;
+    const blockingTarget = currentThresholds().blockingRatio * budgets.tokenBudget;
     return outcome.tokensBefore >= blockingTarget && outcome.estimatedTokensAfter >= blockingTarget
       ? blockingTarget
       : undefined;
@@ -805,9 +923,9 @@ export function createBackgroundCompactionScheduler(
 
   function tooShallowForAdmission(outcome: CompactionOutcome, appendedTokens: number): boolean {
     if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return false;
-    const keepRecent = options.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;
+    const keepRecent = currentCompactionPolicy().keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;
     if (appendedTokens < keepRecent) return false;
-    const blockingTarget = blockingRatio * budgets.tokenBudget;
+    const blockingTarget = currentThresholds().blockingRatio * budgets.tokenBudget;
     return (
       outcome.estimatedTokensAfter + appendedTokens >= blockingTarget ||
       appendedTokens > blockingTarget * MAX_READY_TAIL_SHARE
@@ -820,7 +938,7 @@ export function createBackgroundCompactionScheduler(
       entryId: outcome.entryId,
       estimated_tokens_after: outcome.estimatedTokensAfter,
       appended_tokens: appendedTokens,
-      blocking_target: blockingRatio * budgets.tokenBudget,
+      blocking_target: currentThresholds().blockingRatio * budgets.tokenBudget,
     });
     recordCompactionFlight({
       phase: 'decline',
@@ -831,16 +949,18 @@ export function createBackgroundCompactionScheduler(
   }
 
   function evaluate(): TriggerEvaluation {
+    const thresholds = currentThresholds();
     return evaluateTriggers(usage(), {
       ...budgets,
-      backgroundThresholdRatio: backgroundRatio,
-      blockingThresholdRatio: blockingRatio,
+      backgroundThresholdRatio: thresholds.backgroundRatio,
+      blockingThresholdRatio: thresholds.blockingRatio,
     });
   }
 
   function measure(): CompactionMeasure {
     const current = usage();
     const anchor = usageTracker.anchorState();
+    const thresholds = currentThresholds();
     return {
       tokens: current.tokens,
       bytes: current.bytes,
@@ -848,8 +968,8 @@ export function createBackgroundCompactionScheduler(
       ...(anchor.valid ? { usageAnchorTokens: anchor.tokens } : {}),
       tokenBudget: budgets.tokenBudget,
       ...(budgets.byteBudget !== undefined ? { byteBudget: budgets.byteBudget } : {}),
-      backgroundThresholdRatio: backgroundRatio,
-      blockingThresholdRatio: blockingRatio,
+      backgroundThresholdRatio: thresholds.backgroundRatio,
+      blockingThresholdRatio: thresholds.blockingRatio,
     };
   }
 

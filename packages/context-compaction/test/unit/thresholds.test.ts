@@ -15,52 +15,61 @@ import { describe, expect, it } from 'vitest';
 import {
   COMPACTION_BG_THRESHOLD_ENV,
   COMPACTION_BLOCKING_THRESHOLD_ENV,
+  COMPACTION_MODE_ENV,
   COMPACTION_PROACTIVE_ENV,
   DEFAULT_BACKGROUND_THRESHOLD_PERCENT,
   DEFAULT_BLOCKING_THRESHOLD_PERCENT,
   NCODE_COMPACTION_BG_THRESHOLD_ENV,
+  NCODE_COMPACTION_MODE_ENV,
   NCODE_COMPACTION_PROACTIVE_ENV,
   evaluateTriggers,
   hasExplicitCompactionBackgroundThresholdEnv,
   resolveCompactionBackgroundThresholdRatio,
   resolveCompactionBlockingThresholdRatio,
   resolveCompactionBudgets,
+  resolveCompactionModeEnv,
   resolveCompactionProactiveOverride,
   resolveDefaultCompactionThresholds,
 } from '../../src/index.js';
 
 describe('threshold knobs (window-aware adaptive defaults + env overrides)', () => {
-  it('defaults use the <=400K window-agnostic fallback (77% background, 92% blocking)', () => {
-    expect(DEFAULT_BACKGROUND_THRESHOLD_PERCENT).toBe(77);
-    expect(DEFAULT_BLOCKING_THRESHOLD_PERCENT).toBe(92);
-    expect(resolveCompactionBackgroundThresholdRatio({})).toBe(0.77);
-    expect(resolveCompactionBlockingThresholdRatio({})).toBe(0.92);
+  it('defaults use the 400K window-agnostic fallback (65% background, 80% blocking)', () => {
+    expect(DEFAULT_BACKGROUND_THRESHOLD_PERCENT).toBe(65);
+    expect(DEFAULT_BLOCKING_THRESHOLD_PERCENT).toBe(80);
+    expect(resolveCompactionBackgroundThresholdRatio({})).toBe(0.65);
+    expect(resolveCompactionBlockingThresholdRatio({})).toBe(0.8);
   });
 
-  it('scales smoothly across context windows (92% <=400K tapering to 90% >=1M, 60K/15% lead)', () => {
-    // <= 400K: 92% blocking, 15% (up to 60K) lead -> 77% background.
+  it('follows DeepSeek Harness min(0.80 * W, W - 65_536) across context windows with 60K/15% bg lead', () => {
+    // 128K: headroom capped at 35% -> 65% blocking, 15% lead -> 50% background.
+    expect(resolveDefaultCompactionThresholds(128_000)).toEqual({
+      backgroundThresholdRatio: 0.5,
+      blockingThresholdRatio: 0.65,
+    });
+    // 200K: exact W - 65_536 = 134_464 (67.23% blocking), 15% lead -> 52.23% background.
     expect(resolveDefaultCompactionThresholds(200_000)).toEqual({
-      backgroundThresholdRatio: 0.77,
-      blockingThresholdRatio: 0.92,
+      backgroundThresholdRatio: 0.5223,
+      blockingThresholdRatio: 0.6723,
     });
+    // 400K: 80% blocking (320K), 60K/15% lead -> 65% background (260K).
     expect(resolveDefaultCompactionThresholds(400_000)).toEqual({
-      backgroundThresholdRatio: 0.77,
-      blockingThresholdRatio: 0.92,
+      backgroundThresholdRatio: 0.65,
+      blockingThresholdRatio: 0.8,
     });
-    // 512K: smoothly interpolated (~79.9% -> ~91.6%, 60K lead).
+    // 512K: 80% blocking (409.6K), 60K lead -> ~68.28% background (~349.6K).
     const mid = resolveDefaultCompactionThresholds(512_000);
-    expect(mid.blockingThresholdRatio).toBeCloseTo(0.9163, 4);
-    expect(mid.backgroundThresholdRatio).toBeCloseTo(0.7991, 4);
+    expect(mid.blockingThresholdRatio).toBe(0.8);
+    expect(mid.backgroundThresholdRatio).toBeCloseTo(0.6828, 4);
     expect((mid.blockingThresholdRatio - mid.backgroundThresholdRatio) * 512_000).toBeCloseTo(60_000, -2);
-    // 1M: 84% (840K) background -> 90% (900K) blocking, 60K lead (matches MCode 90%).
+    // 1M: 74% (740K) background -> 80% (800K) blocking, 60K lead.
     expect(resolveDefaultCompactionThresholds(1_000_000)).toEqual({
-      backgroundThresholdRatio: 0.84,
-      blockingThresholdRatio: 0.9,
+      backgroundThresholdRatio: 0.74,
+      blockingThresholdRatio: 0.8,
     });
-    // 2M: clamped at 90% blocking with 60K lead (87% -> 90%).
+    // 2M: 77% (1.54M) background -> 80% (1.6M) blocking, 60K lead.
     expect(resolveDefaultCompactionThresholds(2_000_000)).toEqual({
-      backgroundThresholdRatio: 0.87,
-      blockingThresholdRatio: 0.9,
+      backgroundThresholdRatio: 0.77,
+      blockingThresholdRatio: 0.8,
     });
   });
 
@@ -70,8 +79,8 @@ describe('threshold knobs (window-aware adaptive defaults + env overrides)', () 
   });
 
   it('ignores blank values and fails closed on garbage', () => {
-    expect(resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '  ' })).toBe(0.77);
-    expect(resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '  ' }, 1_000_000)).toBe(0.84);
+    expect(resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '  ' })).toBe(0.65);
+    expect(resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '  ' }, 1_000_000)).toBe(0.74);
     expect(() => resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: 'abc' })).toThrow(/MCODE_COMPACTION_BG_THRESHOLD/);
     expect(() => resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '0' })).toThrow(/1\.\.99/);
     expect(() => resolveCompactionBackgroundThresholdRatio({ [COMPACTION_BG_THRESHOLD_ENV]: '100' })).toThrow(/1\.\.99/);
@@ -96,6 +105,22 @@ describe('threshold knobs (window-aware adaptive defaults + env overrides)', () 
     expect(hasExplicitCompactionBackgroundThresholdEnv({})).toBe(false);
     expect(hasExplicitCompactionBackgroundThresholdEnv({ [NCODE_COMPACTION_BG_THRESHOLD_ENV]: '70' })).toBe(true);
     expect(hasExplicitCompactionBackgroundThresholdEnv({ [COMPACTION_BG_THRESHOLD_ENV]: '70' })).toBe(true);
+
+    expect(resolveCompactionModeEnv({})).toBeUndefined();
+    expect(resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'adaptive' })).toBe('adaptive');
+    expect(resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'swap-only' })).toBe('blocking');
+    expect(resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'off' })).toBe('off');
+    expect(
+      resolveCompactionModeEnv({
+        [NCODE_COMPACTION_MODE_ENV]: 'swap-only',
+        [COMPACTION_MODE_ENV]: 'off',
+      }),
+    ).toBe('blocking');
+    expect(resolveCompactionProactiveOverride({ [NCODE_COMPACTION_MODE_ENV]: 'swap-only' })).toBe(false);
+    expect(resolveCompactionProactiveOverride({ [NCODE_COMPACTION_MODE_ENV]: 'adaptive' })).toBe(true);
+    expect(() => resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'invalid' })).toThrow(
+      /NCODE_COMPACTION_MODE/,
+    );
   });
 });
 
@@ -103,16 +128,16 @@ describe('budget composition clamps (blocking never above window − reserve)', 
   it('applies adaptive window defaults automatically when no explicit ratios are passed', () => {
     const base = { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 };
     const w200 = resolveCompactionBudgets(base, { contextWindowTokens: 200_000 });
-    expect(w200.backgroundThresholdRatio).toBe(0.77);
-    expect(w200.blockingThresholdRatio).toBeCloseTo((200_000 - 16_384) / 200_000, 12);
+    expect(w200.backgroundThresholdRatio).toBe(0.5223);
+    expect(w200.blockingThresholdRatio).toBe(0.6723);
 
     const w400 = resolveCompactionBudgets(base, { contextWindowTokens: 400_000 });
-    expect(w400.backgroundThresholdRatio).toBe(0.77);
-    expect(w400.blockingThresholdRatio).toBe(0.92);
+    expect(w400.backgroundThresholdRatio).toBe(0.65);
+    expect(w400.blockingThresholdRatio).toBe(0.8);
 
     const w1m = resolveCompactionBudgets(base, { contextWindowTokens: 1_000_000 });
-    expect(w1m.backgroundThresholdRatio).toBe(0.84);
-    expect(w1m.blockingThresholdRatio).toBe(0.9);
+    expect(w1m.backgroundThresholdRatio).toBe(0.74);
+    expect(w1m.blockingThresholdRatio).toBe(0.8);
   });
   it('the knobs apply verbatim when the reserve boundary is far above them', () => {
     const budgets = resolveCompactionBudgets(

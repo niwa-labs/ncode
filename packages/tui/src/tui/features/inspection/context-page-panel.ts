@@ -65,6 +65,7 @@ const THINKER_COMPACTION_CYCLE: readonly ContextCompressionStrategyId[] = [
 const ADVISOR_MODE_CYCLE: readonly AdvisorSessionMode[] = [
   'off',
   'tool',
+  'verify',
   'proactive',
   'guarded',
   'adaptive',
@@ -107,6 +108,7 @@ export interface TuiContextPageExtras {
   readonly usage?: TuiSessionUsage;
   readonly selectedAdvisor?: TuiAdvisor;
   readonly selectedThinker?: { readonly model?: string; readonly effort?: string };
+  readonly ptcEnabled?: boolean;
 }
 
 export interface TuiContextPagePanelOptions {
@@ -634,6 +636,9 @@ export class TuiContextPagePanel implements Component, Focusable {
 
     const strategy = this.effectiveStrategy();
     const runtimeBits: string[] = [];
+    if (this.extras.ptcEnabled === true) {
+      runtimeBits.push('PTC:on');
+    }
     if (strategy.toolOutputMode && strategy.toolOutputMode !== 'raw') {
       runtimeBits.push(`tool-output:${strategy.toolOutputMode}`);
     }
@@ -800,11 +805,21 @@ export class TuiContextPagePanel implements Component, Focusable {
     const workerWindow =
       snapshot.contextUsage?.contextWindowTokens ?? snapshot.model?.contextWindow ?? 0;
     const workerUsed = snapshot.contextUsage?.usedTokens ?? 0;
+    const customBgRatio =
+      typeof snapshot.strategy?.compactionBackgroundPercent === 'number'
+        ? snapshot.strategy.compactionBackgroundPercent / 100
+        : undefined;
+    const customBlockingRatio =
+      typeof snapshot.strategy?.compactionBlockingPercent === 'number'
+        ? snapshot.strategy.compactionBlockingPercent / 100
+        : undefined;
     const workerTrigger =
       workerWindow > 0
         ? evaluateAdaptiveCompressionTrigger({
             usedTokens: workerUsed,
             contextWindowTokens: workerWindow,
+            ...(customBgRatio !== undefined ? { backgroundRatio: customBgRatio } : {}),
+            ...(customBlockingRatio !== undefined ? { blockingRatio: customBlockingRatio } : {}),
           })
         : undefined;
 
@@ -834,6 +849,29 @@ export class TuiContextPagePanel implements Component, Focusable {
             ? colors.success
             : colors.muted,
       ),
+      ...(snapshot.compactionBuffer && snapshot.compactionBuffer.status !== 'idle'
+        ? [
+            keyValueRow(
+              'Compaction buffer',
+              snapshot.compactionBuffer.status === 'preparing'
+                ? `preparing${
+                    snapshot.compactionBuffer.steps && snapshot.compactionBuffer.steps > 0
+                      ? ` (${Math.round(snapshot.compactionBuffer.steps)} steps…)`
+                      : '…'
+                  }`
+                : `ready${
+                    snapshot.compactionBuffer.steps && snapshot.compactionBuffer.steps > 0
+                      ? ` · ${Math.round(snapshot.compactionBuffer.steps)} steps buffered`
+                      : ''
+                  }${
+                    workerTrigger && workerWindow > 0
+                      ? ` · auto-swap at ${formatCompact(workerTrigger.blockingThresholdTokens)} (${Math.round(workerTrigger.blockingRatio * 100)}%)`
+                      : ''
+                  }`,
+              snapshot.compactionBuffer.status === 'ready' ? COLOR_THINKER : colors.warning,
+            ),
+          ]
+        : []),
     ];
 
     lines.push('', chalk.bold.hex(colors.text)('Adaptive Window Thresholds'));
@@ -859,9 +897,14 @@ export class TuiContextPagePanel implements Component, Focusable {
         keyValueRow(
           'Blocking swap',
           workerStrat === 'off'
-            ? 'emergency overflow safety net only'
+            ? 'disabled (stops at context limit; manual /compact)'
             : `${formatCompact(workerTrigger.blockingThresholdTokens)} (${blockPct}%) · level: ${proactiveOff && workerTrigger.level === 'background' ? 'none' : workerTrigger.level}`,
-          workerTrigger.level === 'blocking' ? colors.error : colors.text,
+          workerStrat === 'off' || workerTrigger.level === 'blocking' ? colors.error : colors.text,
+        ),
+        keyValueRow(
+          'Retention & prompt',
+          `tail ${formatCompact(snapshot.strategy?.compactionKeepRecentTokens ?? 20_000)} · user msgs ${snapshot.strategy?.compactionRetainUserMessages === false ? 'off' : 'on'} · ${snapshot.strategy?.compactionRequestShape === 'isolated' ? 'isolated' : 'shared KV cache'}`,
+          colors.muted,
         ),
       );
     } else {
@@ -945,13 +988,15 @@ export class TuiContextPagePanel implements Component, Focusable {
       keyValueRow('Model', `${safeInline(modelLabel)} (${safeInline(effortLabel)})`),
       keyValueRow(
         'Proactive cadence',
-        mode === 'proactive'
-          ? `every ${cadenceSteps} step${cadenceSteps === 1 ? '' : 's'}`
-          : mode === 'guarded'
-            ? 'guarded (hypothesis ledger + pre-mutation commit gate)'
-            : mode === 'adaptive'
-              ? 'adaptive (hypothesis ledger + commit gate + advisor tool)'
-              : `on-demand (${cadenceSteps} steps when proactive)`,
+        mode === 'verify'
+          ? 'tool on-demand + mandatory pre-finish final review'
+          : mode === 'proactive'
+            ? `every ${cadenceSteps} step${cadenceSteps === 1 ? '' : 's'}`
+            : mode === 'guarded'
+              ? 'guarded (hypothesis ledger + pre-mutation commit gate)'
+              : mode === 'adaptive'
+                ? 'adaptive (hypothesis ledger + commit gate + advisor tool)'
+                : `on-demand (${cadenceSteps} steps when proactive)`,
       ),
       keyValueRow(
         'Stream source',

@@ -9,7 +9,10 @@ import {
   ContextStructurerSessionManager,
   createSessionContextStrategyRegistry,
 } from '../../service/turn-system/context-structurer/index.js';
-import { readAdvisorToolBinding } from '../../service/turn-system/index.js';
+import {
+  readAdvisorToolBinding,
+  resolveAdvisorContextWindowForSession,
+} from '../../service/turn-system/index.js';
 import { LocalAgentPreparationService } from '../../service/turn-system/agent-host/preparation/local-agent-preparation-service.js';
 import {
   ADVISOR_SYSTEM_PROMPT_GUIDANCE,
@@ -26,6 +29,7 @@ import {
   createAdvisorTool,
   parseAdvisorVerdict,
   runAdvisorConsultation,
+  toolSystemPrompt,
 } from './advisor-tool.js';
 import { createAgentRuntime } from '@mavis/agent-runtime';
 
@@ -1633,5 +1637,200 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
       if (prevLab === undefined) delete process.env.NCODE_ADVISOR_LAB_LOG;
       else process.env.NCODE_ADVISOR_LAB_LOG = prevLab;
     }
+  });
+
+  it('matches advisor context window 1:1 (or next supported option >=) to the session window', () => {
+    const m4Config = {
+      limit: { context: 400_000, output: 128_000 },
+      contextWindowOptions: [400_000, 1_000_000],
+    };
+    expect(resolveAdvisorContextWindowForSession(m4Config, 400_000, 1_000_000)).toBe(400_000);
+    expect(resolveAdvisorContextWindowForSession(m4Config, 512_000, 400_000)).toBe(1_000_000);
+    expect(resolveAdvisorContextWindowForSession(m4Config, 1_000_000, 400_000)).toBe(1_000_000);
+    expect(resolveAdvisorContextWindowForSession(m4Config, 200_000, 1_000_000)).toBe(400_000);
+    expect(resolveAdvisorContextWindowForSession(undefined, 400_000, 1_000_000)).toBe(1_000_000);
+  });
+
+  it('verify advisor mode exposes advisor tool, skips mid-turn interruptions, and runs one mandatory pre-finish check when unreviewed tool steps occurred', async () => {
+    const verifyBinding: ResolvedAdvisorModel = {
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      effort: 'max',
+      contextWindow: 1_000_000,
+      maxOutputTokens: 16_384,
+      mode: 'verify',
+    };
+    expect(readAdvisorToolBinding(verifyBinding)).toEqual(verifyBinding);
+
+    const replies = ['Check edge case in foo.ts before finishing.', 'NO_CONCERNS'];
+    let advisorCalls = 0;
+    const seenSystemPrompts: string[] = [];
+    const hooks = createAdvisorReviewHooks({
+      resolveModel: async () => ({
+        agentConfig: { name: 'main', prompt: 'sys' },
+        llm: {
+          model: fakeModel('MiniMax-M4', 'minimax'),
+          streamFn: ((
+            _model: unknown,
+            context: {
+              systemPrompt?: string;
+              messages?: Array<{ role?: string; content?: unknown }>;
+            },
+          ) => {
+            const sysMsg = context.messages?.find((m) => m.role === 'system');
+            const sp =
+              typeof sysMsg?.content === 'string' ? sysMsg.content : context.systemPrompt;
+            if (typeof sp === 'string') {
+              seenSystemPrompts.push(sp);
+            }
+            const reply = replies[advisorCalls++] ?? 'NO_CONCERNS';
+            return {
+              async *[Symbol.asyncIterator]() {},
+              result: async () => ({
+                role: 'assistant',
+                content: [{ type: 'text', text: reply }],
+                api: 'anthropic-messages',
+                provider: 'minimax',
+                model: 'MiniMax-M4',
+                stopReason: 'stop',
+                usage: {
+                  input: 100,
+                  output: 20,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  totalTokens: 120,
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                },
+                timestamp: Date.now(),
+              }),
+            };
+          }) as never,
+        } as never,
+      }),
+      buildPayloadTransform: () => undefined,
+    });
+
+    const turnHooks = hooks({
+      sessionId: 'sess-verify-mode',
+      turnId: 'turn-1',
+      advisor: verifyBinding,
+      canAppend: () => true,
+    } as never);
+
+    const u1 = { id: 'u1', role: 'user', content: 'Fix bug', timestamp: 1 } as unknown as AgentMessage;
+    const toolCall = (id: string, name: string, ts: number): [AgentMessage, AgentMessage] => [
+      {
+        id: `a_${id}`,
+        role: 'assistant',
+        api: 'anthropic-messages',
+        provider: 'minimax',
+        model: 'DeepSeek-Flash',
+        stopReason: 'toolUse',
+        usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        content: [{ type: 'toolCall', id, name, arguments: {} }],
+        timestamp: ts,
+      } as unknown as AgentMessage,
+      {
+        id: `t_${id}`,
+        role: 'toolResult',
+        toolCallId: id,
+        toolName: name,
+        content: [{ type: 'text', text: 'ok' }],
+        isError: false,
+        timestamp: ts + 1,
+      } as unknown as AgentMessage,
+    ];
+    const finalMsg = (text: string, ts: number): AgentMessage =>
+      ({
+        id: `final_${ts}`,
+        role: 'assistant',
+        api: 'anthropic-messages',
+        provider: 'minimax',
+        model: 'DeepSeek-Flash',
+        stopReason: 'stop',
+        usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        content: [{ type: 'text', text }],
+        timestamp: ts,
+      }) as unknown as AgentMessage;
+
+    // 1. Casual 0-tool chat -> afterLlmCall does NOT call advisor.
+    const helloReply = finalMsg('Hello!', 10);
+    const noToolRes = await turnHooks.afterLlmCall?.[0]?.({
+      sessionId: 'sess-verify-mode',
+      turnId: 'turn-1',
+      message: helloReply,
+      messages: [u1, helloReply],
+    } as never);
+    expect(noToolRes).toBeUndefined();
+    expect(advisorCalls).toBe(0);
+
+    // 2. Multiple tool steps -> beforeLlmCall tracks steps WITHOUT mid-turn advisor calls!
+    const workMsgs = [u1, ...toolCall('tc1', 'Read', 20), ...toolCall('tc2', 'Edit', 30)];
+    const midRes = await turnHooks.beforeLlmCall?.[0]?.({
+      sessionId: 'sess-verify-mode',
+      turnId: 'turn-1',
+      phase: 'iteration',
+      model: fakeModel('DeepSeek-Flash'),
+      systemPrompt: 'sys',
+      tools: [],
+      messages: workMsgs,
+      canonicalMessages: workMsgs,
+    } as unknown as PiBeforeLlmCallHookInput);
+    expect(midRes).toBeUndefined();
+    expect(advisorCalls).toBe(0);
+
+    // 3. Model attempts to finish -> mandatory pre-finish final verify fires and injects follow-up!
+    const reply1 = finalMsg('All done!', 40);
+    const done1 = [...workMsgs, reply1];
+    const verifyRes = await turnHooks.afterLlmCall?.[0]?.({
+      sessionId: 'sess-verify-mode',
+      turnId: 'turn-1',
+      message: reply1,
+      messages: done1,
+    } as never);
+    expect(advisorCalls).toBe(1);
+    expect(seenSystemPrompts[0]).toBe(toolSystemPrompt(false));
+    expect(verifyRes?.type).toBe('followUp');
+    expect(verifyRes?.prompt).toContain('Check edge case in foo.ts');
+
+    // 4. Only runs once per turn (does not loop infinitely after the pre-finish check).
+    const reply2 = finalMsg('Edge case fixed!', 60);
+    const done2 = [...done1, ...toolCall('tc3', 'Edit', 50), reply2];
+    const secondFinal = await turnHooks.afterLlmCall?.[0]?.({
+      sessionId: 'sess-verify-mode',
+      turnId: 'turn-1',
+      message: reply2,
+      messages: done2,
+    } as never);
+    expect(secondFinal).toBeUndefined();
+    expect(advisorCalls).toBe(1);
+
+    // 5. Fresh turn where worker already called `advisor` right before finishing -> skips duplicate final review.
+    const turnHooks2 = hooks({
+      sessionId: 'sess-verify-mode',
+      turnId: 'turn-2',
+      advisor: verifyBinding,
+      canAppend: () => true,
+    } as never);
+    const withAdvisorCall = [u1, ...toolCall('tc1', 'Edit', 100), ...toolCall('tc2', 'advisor', 110)];
+    await turnHooks2.beforeLlmCall?.[0]?.({
+      sessionId: 'sess-verify-mode',
+      turnId: 'turn-2',
+      phase: 'iteration',
+      model: fakeModel('DeepSeek-Flash'),
+      systemPrompt: 'sys',
+      tools: [],
+      messages: withAdvisorCall,
+      canonicalMessages: withAdvisorCall,
+    } as unknown as PiBeforeLlmCallHookInput);
+    const reply3 = finalMsg('Done after advisor review', 120);
+    const skippedFinal = await turnHooks2.afterLlmCall?.[0]?.({
+      sessionId: 'sess-verify-mode',
+      turnId: 'turn-2',
+      message: reply3,
+      messages: [...withAdvisorCall, reply3],
+    } as never);
+    expect(skippedFinal).toBeUndefined();
+    expect(advisorCalls).toBe(1);
   });
 });

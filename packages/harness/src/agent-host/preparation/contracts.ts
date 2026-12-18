@@ -400,8 +400,8 @@ export interface ResolvedAdvisorModel {
   readonly effort?: string;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
-  /** Advisor consultation mode (`tool` and `adaptive` expose the `advisor` tool; `guarded` and `adaptive` run the pre-mutation commit gate; `proactive`, `guarded`, and `adaptive` use runtime review hooks). */
-  readonly mode?: 'tool' | 'proactive' | 'guarded' | 'adaptive';
+  /** Advisor consultation mode (`tool`, `verify`, and `adaptive` expose the `advisor` tool; `verify` adds a mandatory pre-finish review; `guarded` and `adaptive` run the pre-mutation commit gate; `verify`, `proactive`, `guarded`, and `adaptive` use runtime review hooks). */
+  readonly mode?: 'tool' | 'verify' | 'proactive' | 'guarded' | 'adaptive';
   /**
    * Proactive mode: assistant steps between two reviews the runtime asks the advisor for. The
    * main model is then not offered the `advisor` tool. Absent is tool mode (unless `mode` is set).

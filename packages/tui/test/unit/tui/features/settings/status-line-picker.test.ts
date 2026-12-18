@@ -161,4 +161,104 @@ describe('context meter settings', () => {
     await vi.waitFor(() => expect(options.onClose).toHaveBeenCalledOnce());
     expect(options.save).toHaveBeenCalledWith(['model', 'current-dir', 'context-meter']);
   });
+
+  it('enforces mutual exclusion for model items and updates live 2-row preview on every toggle', async () => {
+    const richState = {
+      version: '0.5.9',
+      workspace: '/home/dev/isekai',
+      homeDir: '/home/dev',
+      runtimeStatus: 'ready' as const,
+      activeMode: 'build',
+      contextMode: 'core' as const,
+      sessionTitle: 'Investigate project',
+      model: 'minimax/DeepSeek-Flash-1214',
+      effort: 'xhigh',
+      advisor: 'minimax/MiniMax-M4',
+      permissionMode: 'bypassPermissions' as const,
+      ptcEnabled: true,
+      sessionCacheReadRatio: 0.74,
+      contextUsage: { usedTokens: 44_000, contextWindowTokens: 1_000_000 },
+      tokenPlanQuotaState: 'available' as const,
+      tokenPlanQuota: {
+        fiveHour: { remainingPercent: 99, resetAtMs: Date.now() + 50 * 60_000, unlimited: false },
+        weekly: { remainingPercent: 99, resetAtMs: Date.now() + 3 * 86_400_000, unlimited: false },
+      },
+      workspaceGit: {
+        isGitRepo: true,
+        branch: 'astra-kernel-dsh',
+        detached: false,
+        isWorktree: false,
+      },
+    };
+    const { picker, options } = fixture({
+      items: undefined,
+      preview: (items, width, height) => ({
+        lines: new TuiStatusLine({ ...richState, statusLineItems: items }).renderViewport(
+          width,
+          height,
+        ),
+        unavailable: [],
+      }),
+    });
+
+    const initial = picker.renderViewport(140, 24);
+    expect(initial.every((line) => visibleWidth(line) <= 140)).toBe(true);
+    expect(initial.join('\n')).toContain('ƒ PTC');
+    expect(initial.join('\n')).toContain('44k/1M (4%)');
+    expect(initial.join('\n')).toContain('5h ');
+    expect(initial.join('\n')).toContain('xhigh');
+
+    // Toggling bare `model` ON must uncheck `model-with-reasoning` so the model never duplicates.
+    picker.handleInput('model name');
+    picker.handleInput(' ');
+    const afterModel = picker.renderViewport(120, 24).join('\n');
+    expect(afterModel.match(/DeepSeek-Flash-1214/gu)).toHaveLength(1);
+    expect(afterModel).not.toContain('xhigh');
+
+    // Clear search and toggle `context-remaining` ON -> auto-unchecks `context-meter` and switches to `% left`.
+    for (let i = 0; i < 12; i += 1) picker.handleInput('\x7f');
+    picker.handleInput('context-remaining');
+    picker.handleInput(' ');
+    const afterRemaining = picker.renderViewport(120, 24).join('\n');
+    expect(afterRemaining).toContain('96% left');
+    expect(afterRemaining).not.toContain('44k/1M');
+
+    // Toggling `context-remaining` OFF removes context headroom; `context-window` still shows `1M`.
+    picker.handleInput(' ');
+    const afterRemainingOff = picker.renderViewport(120, 24).join('\n');
+    expect(afterRemainingOff).not.toContain('96% left');
+    expect(afterRemainingOff).toContain('1M');
+
+    // Toggling `token-quota` OFF removes 5h/Wk bars immediately.
+    for (let i = 0; i < 20; i += 1) picker.handleInput('\x7f');
+    picker.handleInput('token-quota');
+    picker.handleInput(' ');
+    const afterQuotaOff = picker.renderViewport(120, 24).join('\n');
+    expect(afterQuotaOff).not.toContain('5h ');
+    expect(afterQuotaOff).not.toContain('Wk ');
+
+    // Toggling `ptc` OFF removes the PTC badge immediately.
+    for (let i = 0; i < 14; i += 1) picker.handleInput('\x7f');
+    picker.handleInput('ptc');
+    picker.handleInput(' ');
+    const afterPtcOff = picker.renderViewport(140, 24).join('\n');
+    expect(afterPtcOff).not.toContain('ƒ PTC');
+    expect(afterPtcOff).not.toContain('│ PTC');
+
+    // Fit check across common terminal widths.
+    for (const w of [60, 80, 100, 140]) {
+      const frame = picker.renderViewport(w, 22);
+      expect(frame.every((line) => visibleWidth(line) <= w)).toBe(true);
+    }
+
+    picker.handleInput('\r');
+    await vi.waitFor(() => expect(options.onClose).toHaveBeenCalledOnce());
+    const saved = vi.mocked(options.save).mock.calls[0]?.[0];
+    expect(saved).toContain('model');
+    expect(saved).not.toContain('model-with-reasoning');
+    expect(saved).not.toContain('context-meter');
+    expect(saved).not.toContain('context-remaining');
+    expect(saved).not.toContain('token-quota');
+    expect(saved).not.toContain('ptc');
+  });
 });

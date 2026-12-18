@@ -227,6 +227,13 @@ export type TuiRuntimeEvent =
   | TuiSessionCatalogEvent
   | TuiCompactionEvent
   | (TuiRuntimeEventBase & { type: 'session.compaction.progress'; progressId: string; stage: import('@mavis/shared/global-events').GlobalEventPayloadMap['session.compaction.progress']['stage'] })
+  | (TuiRuntimeEventBase & {
+      type: 'session.compaction.buffer';
+      status: 'idle' | 'preparing' | 'ready';
+      steps?: number;
+      tokensBefore?: number;
+      estimatedTokensAfter?: number;
+    })
   | TuiContentLifecycleEvent
   | TuiRotationEvent
   | TuiLlmRetryEvent

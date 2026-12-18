@@ -384,6 +384,7 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
   if (!isPositiveNumber(contextWindow) || !isPositiveNumber(maxOutputTokens)) return undefined;
   const validMode =
     mode === 'tool' ||
+    mode === 'verify' ||
     mode === 'proactive' ||
     mode === 'guarded' ||
     mode === 'adaptive'
@@ -423,7 +424,7 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
 }
 
 /**
- * The binding of a Turn that offers the `advisor` tool: an advisor in `tool` or `adaptive` mode.
+ * The binding of a Turn that offers the `advisor` tool: an advisor in `tool`, `verify`, or `adaptive` mode.
  * In `proactive` or `guarded` mode the runtime consults the advisor itself and the main model
  * gets no tool and no guidance on calling it.
  */
@@ -431,7 +432,9 @@ export function readAdvisorToolBinding(value: unknown): ResolvedAdvisorModel | u
   const binding = readAdvisorBinding(value);
   if (!binding) return undefined;
   if (binding.mode !== undefined) {
-    return binding.mode === 'tool' || binding.mode === 'adaptive' ? binding : undefined;
+    return binding.mode === 'tool' || binding.mode === 'verify' || binding.mode === 'adaptive'
+      ? binding
+      : undefined;
   }
   return binding.reviewEverySteps === undefined ? binding : undefined;
 }

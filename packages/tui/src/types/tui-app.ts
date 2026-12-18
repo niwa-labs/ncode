@@ -65,6 +65,24 @@ export interface CreateTuiAppOptions extends TuiUpdateOptions {
    */
   statusLineItems?: readonly string[];
   persistStatusLineItems?: (items: readonly string[] | undefined) => Promise<void>;
+  /** Initial auto-compaction defaults read from `config.yaml` (`compaction`). */
+  autoCompactSettings?: {
+    readonly mode: 'background' | 'blocking' | 'off';
+    readonly backgroundPercent?: number;
+    readonly blockingPercent?: number;
+    readonly keepRecentTokens?: number;
+    readonly retainUserMessages?: boolean;
+    readonly requestShape?: 'shared_prefix' | 'isolated';
+  };
+  persistAutoCompactSettings?: (settings: {
+    readonly autoCompact?: boolean;
+    readonly proactive?: boolean;
+    readonly backgroundPercent?: number;
+    readonly blockingPercent?: number;
+    readonly keepRecentTokens?: number;
+    readonly retainUserMessages?: boolean;
+    readonly requestShape?: 'shared_prefix' | 'isolated';
+  }) => Promise<void>;
   /**
    * Custom status command settings from `tui.customStatusLine`. Only used when
    * `statusLineItems` names `custom-command` without `build-mode`.

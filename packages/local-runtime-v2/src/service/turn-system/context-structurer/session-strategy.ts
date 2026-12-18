@@ -2,6 +2,12 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 
 import {
+  COMPACTION_BACKGROUND_PERCENT_MAX,
+  COMPACTION_BACKGROUND_PERCENT_MIN,
+  COMPACTION_BLOCKING_PERCENT_MAX,
+  COMPACTION_BLOCKING_PERCENT_MIN,
+  COMPACTION_KEEP_RECENT_TOKENS_MAX,
+  COMPACTION_KEEP_RECENT_TOKENS_MIN,
   isAdvisorCooldownSteps,
   isAdvisorReviewEverySteps,
   isAdvisorSource,
@@ -58,6 +64,10 @@ function isPositiveBoundedInt(value: unknown, max: number): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= max;
 }
 
+function isBoundedInt(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
 function isStageTrackingMode(value: unknown): value is StageTrackingMode {
   return value === 'off' || value === 'track' || value === 'steer';
 }
@@ -66,6 +76,7 @@ function isAdvisorSessionMode(value: unknown): value is AdvisorSessionMode {
   return (
     value === 'off' ||
     value === 'tool' ||
+    value === 'verify' ||
     value === 'proactive' ||
     value === 'guarded' ||
     value === 'adaptive'
@@ -87,6 +98,35 @@ function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrat
   const advisorEffort = nonEmptyTrimmed(entry.advisorEffort);
   const toolOutputFilterModel = nonEmptyTrimmed(entry.toolOutputFilterModel);
   const toolOutputFilterEffort = nonEmptyTrimmed(entry.toolOutputFilterEffort);
+  const rawBlockingPercent = isBoundedInt(
+    entry.compactionBlockingPercent,
+    COMPACTION_BLOCKING_PERCENT_MIN,
+    COMPACTION_BLOCKING_PERCENT_MAX,
+  )
+    ? entry.compactionBlockingPercent
+    : undefined;
+  const rawBackgroundPercent = isBoundedInt(
+    entry.compactionBackgroundPercent,
+    COMPACTION_BACKGROUND_PERCENT_MIN,
+    COMPACTION_BACKGROUND_PERCENT_MAX,
+  )
+    ? entry.compactionBackgroundPercent
+    : undefined;
+  const compactionBackgroundPercent =
+    rawBackgroundPercent !== undefined && rawBlockingPercent !== undefined
+      ? Math.min(rawBackgroundPercent, Math.max(COMPACTION_BACKGROUND_PERCENT_MIN, rawBlockingPercent - 1))
+      : rawBackgroundPercent;
+  const compactionKeepRecentTokens = isBoundedInt(
+    entry.compactionKeepRecentTokens,
+    COMPACTION_KEEP_RECENT_TOKENS_MIN,
+    COMPACTION_KEEP_RECENT_TOKENS_MAX,
+  )
+    ? entry.compactionKeepRecentTokens
+    : undefined;
+  const compactionRequestShape =
+    entry.compactionRequestShape === 'shared_prefix' || entry.compactionRequestShape === 'isolated'
+      ? entry.compactionRequestShape
+      : undefined;
   return {
     ...(isContextStrategyPreset(entry.contextMode) ? { contextMode: entry.contextMode } : {}),
     ...(isStageTrackingMode(entry.stages) ? { stages: entry.stages } : {}),
@@ -99,6 +139,13 @@ function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrat
     ...(typeof entry.proactiveCompaction === 'boolean'
       ? { proactiveCompaction: entry.proactiveCompaction }
       : {}),
+    ...(compactionBackgroundPercent !== undefined ? { compactionBackgroundPercent } : {}),
+    ...(rawBlockingPercent !== undefined ? { compactionBlockingPercent: rawBlockingPercent } : {}),
+    ...(compactionKeepRecentTokens !== undefined ? { compactionKeepRecentTokens } : {}),
+    ...(typeof entry.compactionRetainUserMessages === 'boolean'
+      ? { compactionRetainUserMessages: entry.compactionRetainUserMessages }
+      : {}),
+    ...(compactionRequestShape !== undefined ? { compactionRequestShape } : {}),
     ...(thinkerModel !== undefined ? { thinkerModel } : {}),
     ...(thinkerEffort !== undefined ? { thinkerEffort } : {}),
     ...(thinkerAdvisorModel !== undefined ? { thinkerAdvisorModel } : {}),
@@ -171,8 +218,24 @@ export function createSessionContextStrategyRegistry(
     set: (sessionId, entry, setOptions) => {
       const normalized = normalizeEntry(entry);
       const current = setOptions?.replace ? undefined : readEntry(sessionId);
+      const base: Record<string, unknown> = { ...(current ?? {}) };
+      if (entry.compactionBackgroundPercent === null) {
+        delete base.compactionBackgroundPercent;
+      }
+      if (entry.compactionBlockingPercent === null) {
+        delete base.compactionBlockingPercent;
+      }
+      if (entry.compactionKeepRecentTokens === null) {
+        delete base.compactionKeepRecentTokens;
+      }
+      if (entry.compactionRetainUserMessages === null) {
+        delete base.compactionRetainUserMessages;
+      }
+      if (entry.compactionRequestShape === null) {
+        delete base.compactionRequestShape;
+      }
       const merged: SessionContextStrategyEntry = normalizeEntry({
-        ...(current ?? {}),
+        ...(base as SessionContextStrategyEntry),
         ...normalized,
       });
       if (isEmptyEntry(merged)) {

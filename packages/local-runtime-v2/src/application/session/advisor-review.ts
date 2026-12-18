@@ -48,6 +48,7 @@ import {
   resolveEffectiveAdvisorSource,
   resolveEvidenceAdvisorSystemPrompt,
   runAdvisorConsultation,
+  toolSystemPrompt,
   writeAdvisorLabStderr,
   type AdvisorConsultationDependencies,
   type AdvisorOutcome,
@@ -101,6 +102,12 @@ const REVIEW_NOTES = {
   proactive: `This is a check partway through the task: the transcript ends in the middle of the work, after the agent's latest tool results. The work is unfinished at this point, and that is expected: steps the agent has not reached and requirements it has not verified yet are normal progress, not problems.`,
   final: `This is the review before the final delivery: the transcript ends with what the agent means as its final reply for this turn. Nothing is left for later at this point: a part of the request the agent has not done, or a claim in its reply the transcript does not support, means it treats the work as settled while a requirement is unverified (condition 3 in your instructions).`,
 } as const;
+
+/**
+ * Closing note for `verify` mode's mandatory pre-delivery check so it reuses `toolSystemPrompt`
+ * byte-for-byte from earlier on-demand `advisor()` calls (preserving M4's KV prompt cache).
+ */
+const VERIFY_FINAL_NOTE = `This is the final check before delivery: if every requirement is met with verified evidence, reply with exactly ${NO_CONCERNS}; otherwise list only the concrete gaps or checks needed now, under 100 words.`;
 
 /** For an advisor that sees images of the result; the capture wording is the benchmarked one. */
 const IMAGE_RULES = `- ${RULES.imagesOverDescription}
@@ -174,10 +181,13 @@ interface AdvisorReviewDependencies extends AdvisorConsultationDependencies {
   readonly coordinationGuard?: AdvisorCoordinationGuard;
 }
 
-type RuntimeAdvisorReviewMode = 'proactive' | 'guarded' | 'adaptive';
+type RuntimeAdvisorReviewMode = 'verify' | 'proactive' | 'guarded' | 'adaptive';
 
 /**
- * Runtime-triggered advisor review hooks for `proactive`, `guarded`, and `adaptive` modes:
+ * Runtime-triggered advisor review hooks for `verify`, `proactive`, `guarded`, and `adaptive` modes:
+ * - `verify`: keeps the on-demand `advisor` tool available mid-turn without periodic interruptions,
+ *   and runs one mandatory pre-delivery final review before the turn ends whenever tool work happened
+ *   since the last advisor consultation.
  * - `proactive`: checks every `reviewEverySteps` assistant steps using a rewrite-proof per-turn
  *   step counter (immune to Thinker `replaceMessages` dropping older messages) plus at most one
  *   pre-delivery final review per turn.
@@ -245,9 +255,19 @@ function createAdvisorReviewHook(
     state.input = input;
     state.messages = input.messages;
     if (input.signal?.aborted || input.recovery) return undefined;
-    if (lastVisible(input.canonicalMessages)?.role !== 'toolResult') return undefined;
+    const latestVisible = lastVisible(input.canonicalMessages);
+    if (latestVisible?.role !== 'toolResult') return undefined;
 
     state.totalTurnSteps += 1;
+    if (mode === 'verify') {
+      if (isSuccessfulAdvisorToolResult(latestVisible)) {
+        state.stepsSinceLastReview = 0;
+      } else {
+        state.stepsSinceLastReview += 1;
+      }
+      dependencies.coordinationGuard?.recordWorkerStep(turn.sessionId);
+      return undefined;
+    }
     state.stepsSinceLastReview += 1;
     dependencies.coordinationGuard?.recordWorkerStep(turn.sessionId);
 
@@ -463,6 +483,8 @@ function createAdvisorReviewHook(
 
 /**
  * The review before the final delivery: capped at most once per turn (`finalReviews < 1`).
+ * - In `verify` mode: runs once before finishing whenever tool steps occurred since the last
+ *   advisor consultation (tool call or review).
  * - In `proactive` mode: runs when there is unreviewed work in this turn.
  * - In `guarded` / `adaptive` mode: runs ONLY when Thinker queued a hypothesis-ledger escalation.
  */
@@ -484,18 +506,22 @@ function createFinalReviewHook(
     if (await workClosed(turn)) return undefined;
 
     // `messages` ends with the reply under review; the stretch is counted before it.
-    const history = stepsSinceReview(input.messages.slice(0, -1));
+    const history = stepsSinceReview(input.messages.slice(0, -1), {
+      resetOnAdvisorTool: mode === 'verify',
+    });
     if (history.goalCompleted) return undefined;
 
     let steps: number;
     let thinkerRequest: ThinkerAdvisorRequest | undefined;
     const hasPeeker = typeof dependencies.peekPendingAdvisorRequest === 'function';
 
-    if (mode === 'proactive') {
+    if (mode === 'proactive' || mode === 'verify') {
       const unreviewedSteps =
         state.reviewsInTurn > 0
           ? state.stepsSinceLastReview
-          : Math.max(history.steps, state.stepsSinceLastReview);
+          : mode === 'verify' && state.totalTurnSteps > 0
+            ? state.stepsSinceLastReview
+            : Math.max(history.steps, state.stepsSinceLastReview);
       if (unreviewedSteps < 1 && !history.compacted) return undefined;
       steps = unreviewedSteps + 1;
     } else {
@@ -511,9 +537,9 @@ function createFinalReviewHook(
     dependencies.observeRawWorkerMessages?.(turn.sessionId, messages);
     const currentEvidenceOrdinal = dependencies.getMaxEvidenceOrdinal?.(turn.sessionId);
     const guardSource: AdvisorConsultationSource =
-      mode === 'proactive' ? 'proactive_review' : 'belief_ledger';
+      mode === 'proactive' || mode === 'verify' ? 'proactive_review' : 'belief_ledger';
     const cooldownSteps =
-      mode === 'proactive'
+      mode === 'proactive' || mode === 'verify'
         ? 0
         : binding.cooldownSteps ??
           (currentEvidenceOrdinal === undefined ? DEFAULT_ADVISOR_COOLDOWN_STEPS : 0);
@@ -552,7 +578,7 @@ function createFinalReviewHook(
       }
     }
 
-    if (mode !== 'proactive' && hasPeeker) {
+    if (mode !== 'proactive' && mode !== 'verify' && hasPeeker) {
       thinkerRequest = dependencies.consumePendingAdvisorRequest?.(turn.sessionId) ?? thinkerRequest;
     }
 
@@ -581,6 +607,7 @@ function createFinalReviewHook(
         material,
         review: { kind: 'final', steps },
         useEvidencePrompt,
+        useToolPromptForCacheParity: mode === 'verify' && !useEvidencePrompt,
         ...(thinkerRequest ? { thinkerRequest } : {}),
         onPrepared: (payload) => {
           void row.update(payload);
@@ -899,6 +926,7 @@ async function consult(
     readonly material: AdvisorCallMaterial;
     readonly review: { readonly kind: keyof typeof REVIEW_NOTES; readonly steps: number };
     readonly useEvidencePrompt?: boolean;
+    readonly useToolPromptForCacheParity?: boolean;
     readonly thinkerRequest?: ThinkerAdvisorRequest;
     readonly onPrepared?: (payload: AdvisorPayloadMetrics) => void;
   },
@@ -914,8 +942,13 @@ async function consult(
       signal,
       systemPrompt: request.useEvidencePrompt
         ? resolveEvidenceAdvisorSystemPrompt(request.material.binding)
-        : reviewSystemPrompt,
-      closingNote: buildReviewClosingNote(request.review.kind, request.thinkerRequest),
+        : request.useToolPromptForCacheParity
+          ? toolSystemPrompt
+          : reviewSystemPrompt,
+      closingNote:
+        request.useToolPromptForCacheParity && !request.thinkerRequest
+          ? VERIFY_FINAL_NOTE
+          : buildReviewClosingNote(request.review.kind, request.thinkerRequest),
       review: request.review,
       ...(request.onPrepared ? { onPrepared: request.onPrepared } : {}),
     });
@@ -935,7 +968,10 @@ async function consult(
  * says a compaction summary falls inside the stretch, so steps before it are not counted;
  * `goalCompleted` says the stretch holds an accepted Goal completion.
  */
-export function stepsSinceReview(messages: readonly AgentMessage[]): {
+export function stepsSinceReview(
+  messages: readonly AgentMessage[],
+  options?: { readonly resetOnAdvisorTool?: boolean },
+): {
   readonly steps: number;
   readonly compacted: boolean;
   readonly goalCompleted: boolean;
@@ -944,7 +980,12 @@ export function stepsSinceReview(messages: readonly AgentMessage[]): {
   let goalCompleted = false;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (!message || isAdvisorReview(message) || isFinalReply(message)) {
+    if (
+      !message ||
+      isAdvisorReview(message) ||
+      isFinalReply(message) ||
+      (options?.resetOnAdvisorTool === true && isSuccessfulAdvisorToolResult(message))
+    ) {
       return { steps, compacted: false, goalCompleted };
     }
     if (isCompactionSummary(message)) return { steps, compacted: true, goalCompleted };
@@ -955,6 +996,17 @@ export function stepsSinceReview(messages: readonly AgentMessage[]): {
     else goalCompleted ||= isGoalCompletion(message);
   }
   return { steps, compacted: false, goalCompleted };
+}
+
+function isSuccessfulAdvisorToolResult(message: AgentMessage): boolean {
+  if (message.role !== 'toolResult' || message.toolName !== 'advisor' || message.isError === true) {
+    return false;
+  }
+  const outcome =
+    message.details !== null && typeof message.details === 'object'
+      ? Reflect.get(message.details, 'outcome')
+      : undefined;
+  return outcome === undefined || isAdvisorAnsweredOutcome(outcome as AdvisorOutcome);
 }
 
 /**

@@ -57,6 +57,15 @@ export type SessionStatusInfoView = {
     "errorCode" | "errorSource" | "errorDetail" | "errorProviderId"
   >
 >;
+export interface SessionStatsView {
+  readonly turns: number;
+  readonly userTurns?: number;
+  readonly contextTokens?: number;
+  readonly totalTokens?: number;
+  readonly cacheReadTokens?: number;
+  readonly sizeBytes?: number;
+  readonly costUsd?: number;
+}
 export type SessionInfoView = PresentFields<
   Pick<
     SessionRecord,
@@ -85,6 +94,7 @@ export type SessionInfoView = PresentFields<
   model?: ModelInfoView;
   advisor?: import("./model-provider-contracts.js").AdvisorSelectionView;
   runLocation?: RunLocationView;
+  stats?: SessionStatsView;
 };
 export type SessionTreeChildView = Pick<
   SessionInfoView,
@@ -97,4 +107,5 @@ export type SessionTreeChildView = Pick<
   | "archived"
   | "status"
   | "sessionKind"
+  | "stats"
 > & { compressed: boolean };

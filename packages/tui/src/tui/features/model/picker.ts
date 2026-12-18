@@ -19,6 +19,7 @@ import {
 import {
   cycleTuiEffort,
   normalizeTuiEffortOptions,
+  renderTuiEffortSlider,
   resolveTuiEffortChoice,
   supportsTuiEffort,
 } from './effort.js';
@@ -31,6 +32,13 @@ const modelPickerTheme = {
   noMatch: () => chalk.hex(colors.dim)('  No matching models'),
 };
 const MODEL_CONTROL_ROWS = 3;
+
+export type TuiAdvisorPickerMode = 'tool' | 'verify' | 'proactive';
+
+const ADVISOR_REVIEW_STEPS_MIN = 2;
+const ADVISOR_REVIEW_STEPS_MAX = 30;
+const ADVISOR_REVIEW_STEPS_DEFAULT = 10;
+const ADVISOR_REVIEW_STEP_PRESETS = [3, 5, 8, 10, 15, 20] as const;
 
 type ModelKey = string;
 const CONNECT_CODEX_ITEM_VALUE = '\u0000connect-codex';
@@ -71,6 +79,9 @@ export class TuiModelPicker implements Component, Focusable {
   };
   private favoriteKeys: ModelKey[];
   private favoriteStatus: string | undefined;
+  private advisorBaseModeDraft: 'ask' | 'proactive' | undefined;
+  private advisorFinalVerifyDraft = false;
+  private advisorReviewStepsDraft: number = ADVISOR_REVIEW_STEPS_DEFAULT;
   private _focused = false;
 
   constructor(
@@ -82,6 +93,14 @@ export class TuiModelPicker implements Component, Focusable {
       title?: string;
       /** Drops the add-provider and Codex rows when the picker only chooses among configured models. */
       hideProviderActions?: boolean;
+      /** Hides the context-window toggle (e.g. advisor matches the session window automatically). */
+      hideContextControl?: boolean;
+      /** Optional advisor consultation mode selector shown in `/advisor` (Tab cycles mode; [/] adjusts regular interval). */
+      advisorModeControl?: {
+        readonly mode: TuiAdvisorPickerMode;
+        readonly reviewEverySteps?: number;
+        readonly onChange?: (mode: TuiAdvisorPickerMode, reviewEverySteps: number) => void;
+      };
       /** A row above the models, such as the advisor's `Off`; hidden while searching. */
       leadingOption?: {
         readonly label: string;
@@ -133,6 +152,14 @@ export class TuiModelPicker implements Component, Focusable {
         ? modelKey(selectedModel)
         : undefined;
     this.focusBeforeSearchKey = this.selectedModelKey;
+    const initialAdvisorMode = availability.advisorModeControl?.mode;
+    if (initialAdvisorMode) {
+      this.advisorBaseModeDraft = initialAdvisorMode === 'proactive' ? 'proactive' : 'ask';
+      this.advisorFinalVerifyDraft = initialAdvisorMode === 'verify';
+    }
+    this.advisorReviewStepsDraft = clampAdvisorReviewSteps(
+      availability.advisorModeControl?.reviewEverySteps ?? ADVISOR_REVIEW_STEPS_DEFAULT,
+    );
     this.searchInput.setValue(initialQuery.trim());
     this.searchInput.moveCursorToEnd();
     this.list = this.createList();
@@ -145,6 +172,23 @@ export class TuiModelPicker implements Component, Focusable {
   set focused(value: boolean) {
     this._focused = value;
     this.searchInput.focused = value;
+  }
+
+  /** Effective advisor consultation mode & regular interval when `advisorModeControl` is enabled. */
+  advisorModeChoice():
+    | { readonly mode: TuiAdvisorPickerMode; readonly reviewEverySteps: number }
+    | undefined {
+    if (!this.advisorBaseModeDraft) return undefined;
+    const mode: TuiAdvisorPickerMode =
+      this.advisorBaseModeDraft === 'proactive'
+        ? 'proactive'
+        : this.advisorFinalVerifyDraft
+          ? 'verify'
+          : 'tool';
+    return {
+      mode,
+      reviewEverySteps: this.advisorReviewStepsDraft,
+    };
   }
 
   handleInput(data: string): void {
@@ -204,8 +248,78 @@ export class TuiModelPicker implements Component, Focusable {
       this.toggleFavorite(model);
       return;
     }
+    if (model && this.availability.advisorModeControl && matchesKey(data, 'tab')) {
+      this.advisorBaseModeDraft =
+        this.advisorBaseModeDraft === 'proactive' ? 'ask' : 'proactive';
+      const choice = this.advisorModeChoice();
+      if (choice) {
+        this.availability.advisorModeControl.onChange?.(choice.mode, choice.reviewEverySteps);
+      }
+      this.availability.requestRender?.();
+      return;
+    }
     if (
       model &&
+      this.availability.advisorModeControl &&
+      this.advisorBaseModeDraft === 'ask' &&
+      (matchesKey(data, Key.shift('tab')) ||
+        (data === ' ' && this.searchInput.getValue().trim().length === 0))
+    ) {
+      this.advisorFinalVerifyDraft = !this.advisorFinalVerifyDraft;
+      const choice = this.advisorModeChoice();
+      if (choice) {
+        this.availability.advisorModeControl.onChange?.(choice.mode, choice.reviewEverySteps);
+      }
+      this.availability.requestRender?.();
+      return;
+    }
+    if (
+      model &&
+      this.availability.advisorModeControl &&
+      this.advisorBaseModeDraft === 'proactive' &&
+      matchesKey(data, Key.shift('tab'))
+    ) {
+      const nextPreset =
+        ADVISOR_REVIEW_STEP_PRESETS.find((preset) => preset > this.advisorReviewStepsDraft) ??
+        ADVISOR_REVIEW_STEP_PRESETS[0];
+      this.advisorReviewStepsDraft = nextPreset;
+      const choice = this.advisorModeChoice();
+      if (choice) {
+        this.availability.advisorModeControl.onChange?.(choice.mode, choice.reviewEverySteps);
+      }
+      this.availability.requestRender?.();
+      return;
+    }
+    if (
+      model &&
+      this.availability.advisorModeControl &&
+      this.advisorBaseModeDraft === 'proactive' &&
+      (matchesKey(data, Key.shift('left')) ||
+        matchesKey(data, Key.shift('right')) ||
+        data === '[' ||
+        data === ']' ||
+        data === '{' ||
+        data === '}')
+    ) {
+      const delta =
+        matchesKey(data, Key.shift('right')) || data === ']'
+          ? 1
+          : matchesKey(data, Key.shift('left')) || data === '['
+            ? -1
+            : data === '}'
+              ? 5
+              : -5;
+      this.advisorReviewStepsDraft = clampAdvisorReviewSteps(this.advisorReviewStepsDraft + delta);
+      const choice = this.advisorModeChoice();
+      if (choice) {
+        this.availability.advisorModeControl.onChange?.(choice.mode, choice.reviewEverySteps);
+      }
+      this.availability.requestRender?.();
+      return;
+    }
+    if (
+      model &&
+      !this.availability.hideContextControl &&
       contextWindowOptions(model).length > 1 &&
       (matchesKey(data, 'tab') || matchesKey(data, Key.shift('tab')))
     ) {
@@ -297,7 +411,7 @@ export class TuiModelPicker implements Component, Focusable {
         ? [chalk.hex(colors.muted)('No matching models')]
         : []),
     ];
-    const controls = this.renderModelControl().slice(
+    const controls = this.renderModelControl(layout.contentWidth, layout.bodyHeight).slice(
       0,
       Math.max(0, layout.bodyHeight - header.length - 1),
     );
@@ -393,6 +507,7 @@ export class TuiModelPicker implements Component, Focusable {
   }
 
   private renderContextControl(): string[] {
+    if (this.availability.hideContextControl) return [];
     const model = this.focusedModel();
     if (!model) return [];
     const options = contextWindowOptions(model);
@@ -408,6 +523,55 @@ export class TuiModelPicker implements Component, Focusable {
       `${chalk.hex(colors.muted)('Context')} ${labels.join('  ')} ${chalk.hex(colors.dim)('(Tab to switch)')}`,
       ...(higherUsage ? [chalk.hex(colors.warning)('Higher usage with this context window.')] : []),
     ];
+  }
+
+  private renderAdvisorModeControl(contentWidth: number): string[] {
+    if (!this.availability.advisorModeControl || !this.focusedModel()) return [];
+    const baseMode = this.advisorBaseModeDraft ?? 'ask';
+    const compact = contentWidth < 66;
+    const askLabel = compact ? 'On demand' : 'When model asks';
+    const regLabel = compact ? 'Regular' : 'Regular reviews';
+    const askPill =
+      baseMode === 'ask'
+        ? chalk.bold.hex(colors.signal)(`[ ${askLabel} ]`)
+        : chalk.hex(colors.dim)(askLabel);
+    const regPill =
+      baseMode === 'proactive'
+        ? chalk.bold.hex(colors.warning)(`[ ${regLabel} ]`)
+        : chalk.hex(colors.dim)(regLabel);
+    const lines: string[] = [
+      `${chalk.hex(colors.muted)('Advisor joins')} ${askPill}  ${regPill} ${chalk.hex(colors.dim)('(Tab to switch)')}`,
+    ];
+    if (baseMode === 'ask') {
+      const checked = this.advisorFinalVerifyDraft;
+      const box = checked ? chalk.bold.hex(colors.success)('[x]') : chalk.hex(colors.dim)('[ ]');
+      const label = checked
+        ? chalk.hex(colors.text)('Pre-finish verify')
+        : chalk.hex(colors.muted)('Pre-finish verify');
+      const hint = compact
+        ? chalk.hex(colors.dim)('(Shift+Tab)')
+        : chalk.hex(colors.dim)('(Shift+Tab / Space · mandatory check before finish)');
+      lines.push(`${box} ${label} ${hint}`);
+      if (checked) {
+        lines.push(
+          chalk.hex(colors.warning)(
+            'Higher usage — runs a mandatory advisor check before finishing each turn.',
+          ),
+        );
+      }
+    } else {
+      const steps = this.advisorReviewStepsDraft;
+      const intervalHint = compact
+        ? chalk.hex(colors.dim)('(Shift+Tab)')
+        : chalk.hex(colors.dim)('(Shift+Tab / Shift+←→)');
+      lines.push(
+        `${chalk.hex(colors.warning)('Review interval')} ${chalk.bold.hex(colors.warning)(`‹ ${steps} steps ›`)} ${intervalHint}`,
+        chalk.hex(colors.warning)(
+          `Higher usage — reviews every ${steps} steps and before final reply (pauses 10–20s).`,
+        ),
+      );
+    }
+    return lines;
   }
 
   private moveEffort(model: TuiModel, direction: -1 | 1): void {
@@ -597,7 +761,14 @@ export class TuiModelPicker implements Component, Focusable {
     }
     const model = this.focusedModel();
     const switchable = model?.thinkingConfig?.mode === 'switchable';
-    const contextHint = model && contextWindowOptions(model).length > 1 ? ' · tab context' : '';
+    const tabHint =
+      model && this.availability.advisorModeControl
+        ? this.advisorBaseModeDraft === 'proactive'
+          ? ' · tab mode · shift+tab steps'
+          : ' · tab mode · shift+tab verify'
+        : model && !this.availability.hideContextControl && contextWindowOptions(model).length > 1
+          ? ' · tab context'
+          : '';
     const favoriteHint =
       model && this.availability.onToggleFavorite
         ? this.isFavorite(model)
@@ -605,15 +776,15 @@ export class TuiModelPicker implements Component, Focusable {
           : ' · ctrl+s favorite'
         : '';
     if (supportsTuiEffort(model)) {
-      return `↑↓ select · type to search · ←/→ effort · enter apply${contextHint}${favoriteHint} · esc cancel`;
+      return `↑↓ select · type to search · ←/→ effort · enter apply${tabHint}${favoriteHint} · esc cancel`;
     }
     return switchable
-      ? `↑↓ select · type to search · ←/→ thinking · enter apply${contextHint}${favoriteHint} · esc cancel`
-      : `↑↓ select · type to search · enter apply${contextHint}${favoriteHint} · esc cancel`;
+      ? `↑↓ select · type to search · ←/→ thinking · enter apply${tabHint}${favoriteHint} · esc cancel`
+      : `↑↓ select · type to search · enter apply${tabHint}${favoriteHint} · esc cancel`;
   }
 
 
-  private renderEffortControl(): string[] {
+  private renderEffortControl(contentWidth: number, bodyHeight: number): string[] {
     const model = this.focusedModel();
     if (!model) return [];
     const options = normalizeTuiEffortOptions(model.effortOptions);
@@ -621,31 +792,25 @@ export class TuiModelPicker implements Component, Focusable {
     if (options.length === 0) {
       return choice ? ['', chalk.hex(colors.muted)(`Effort ${choice} (fixed)`)] : [];
     }
-    return [
-      '',
-      `${chalk.hex(colors.muted)('Think effort')} ${chalk.hex(colors.dim)('(←/→ to switch)')}`,
-      options
-        .map((option) =>
-          option === choice
-            ? chalk.bold.hex(colors.signal)(`[ ${option} ]`)
-            : chalk.hex(colors.text)(option),
-        )
-        .join('  '),
-    ];
+    const includeBar = bodyHeight >= 11 && contentWidth >= 18;
+    return ['', ...renderTuiEffortSlider(options, choice, contentWidth, includeBar)];
   }
 
-  private renderModelControl(): string[] {
-    const hasModelControls = this.models.some(
-      (model) =>
-        contextWindowOptions(model).length > 1 ||
-        supportsTuiEffort(model) ||
-        resolveTuiEffortChoice(model) !== undefined ||
-        resolveTuiThinkingChoice(model) !== undefined,
-    );
+  private renderModelControl(contentWidth: number, bodyHeight: number): string[] {
+    const hasModelControls =
+      Boolean(this.availability.advisorModeControl) ||
+      this.models.some(
+        (model) =>
+          (!this.availability.hideContextControl && contextWindowOptions(model).length > 1) ||
+          supportsTuiEffort(model) ||
+          resolveTuiEffortChoice(model) !== undefined ||
+          resolveTuiThinkingChoice(model) !== undefined,
+      );
     if (!hasModelControls) return [];
     const control = [
       ...this.renderContextControl(),
-      ...this.renderEffortControl(),
+      ...this.renderAdvisorModeControl(contentWidth),
+      ...this.renderEffortControl(contentWidth, bodyHeight),
       ...this.renderThinkingControl(),
     ];
     return [
@@ -733,6 +898,11 @@ function groupModels(models: readonly TuiModel[]): ModelGroup[] {
     else groups.set(label, [model]);
   }
   return Array.from(groups, ([label, group]) => ({ label, models: group }));
+}
+
+function clampAdvisorReviewSteps(value: number): number {
+  if (!Number.isFinite(value)) return ADVISOR_REVIEW_STEPS_DEFAULT;
+  return Math.max(ADVISOR_REVIEW_STEPS_MIN, Math.min(ADVISOR_REVIEW_STEPS_MAX, Math.round(value)));
 }
 
 function formatModelDescription(model: TuiModel, unavailable: boolean): string {

@@ -54,6 +54,8 @@ import {
   resolveBetaFeature,
 } from "@mavis/config";
 import type { RuntimeConversation } from "@mavis/conversation-contract";
+import type { CompactionBufferState } from "@mavis/context-compaction";
+import { ContextOperationStore } from "./service/turn-system/compaction/context-operation-store.js";
 import type {
   GlobalEvent,
   GlobalEventInput,
@@ -393,6 +395,8 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
    * CliService get/set, child/fork inheritance, and session deletion.
    */
   readonly sessionPtcModes: SessionPtcModeRegistry;
+  /** Reads the live or persisted ready background-compaction buffer for a session. */
+  readonly getCompactionBuffer: (sessionId: string) => Promise<CompactionBufferState | undefined>;
   /** In-flight parent turn prefix registry for warm-cache `task(fork: true)` children. */
   readonly activeTurnPrefixes: ActiveTurnPrefixRegistry;
   readonly canvas: CanvasService;
@@ -700,6 +704,30 @@ export async function createRuntimeServices(
   const sessionPtcModes = createSessionPtcModeRegistry({
     store: createSessionPtcModeFileStore(options.dataDir),
   });
+  const compactionBuffers = new Map<string, CompactionBufferState>();
+  const compactionOperations = new ContextOperationStore(
+    path.join(options.dataDir, "context-operations"),
+  );
+  const getCompactionBuffer = async (
+    sessionId: string,
+  ): Promise<CompactionBufferState | undefined> => {
+    const live = compactionBuffers.get(sessionId);
+    if (live !== undefined) return live;
+    try {
+      const ready = await compactionOperations.readyStore(sessionId).load();
+      if (!ready) return undefined;
+      return {
+        status: "ready",
+        ...(ready.outcome.summarizedSteps !== undefined
+          ? { steps: ready.outcome.summarizedSteps }
+          : {}),
+        tokensBefore: ready.outcome.tokensBefore,
+        estimatedTokensAfter: ready.outcome.estimatedTokensAfter,
+      };
+    } catch {
+      return undefined;
+    }
+  };
   const activeTurnPrefixes = new ActiveTurnPrefixRegistry();
   // W10: the durable orchestration composition (the ONE pi scheduler over the
   // gated SYSTEM storage + the goal/background/cron/roster bridges), with the
@@ -878,6 +906,7 @@ export async function createRuntimeServices(
       advisorCoordinationGuard.recordStructuralStall(event.sessionId, event);
     },
     sessionPtcModes,
+    compactionBuffers,
     sessionPermissionTurnProbe,
     turnCapabilities,
     agentSessionPorts,
@@ -1076,6 +1105,7 @@ export async function createRuntimeServices(
       advisorCoordinationGuard.recordStructuralStall(event.sessionId, event);
     },
     sessionPtcModes,
+    getCompactionBuffer,
     activeTurnPrefixes,
     canvas,
     cron: owners.cron?.service,
@@ -1469,6 +1499,7 @@ interface RuntimeServiceOwnerInitializationInput
    * CliService get/set, child/fork inheritance, and session deletion.
    */
   readonly sessionPtcModes: SessionPtcModeRegistry;
+  readonly compactionBuffers: Map<string, CompactionBufferState>;
   /** In-flight parent turn prefix registry for warm-cache `task(fork: true)` children. */
   readonly activeTurnPrefixes: ActiveTurnPrefixRegistry;
   /** Late-bound Turn probe feeding the registry's `turn_active` refusal. */
@@ -1780,6 +1811,10 @@ async function initializeRuntimeTurnSystem(
         safety: input.safety,
         ...capabilities,
         publishCompactionProgress: input.writeGlobalEvent,
+        onCompactionBufferChanged: (sessionId, state) => {
+          if (state.status === "idle") input.compactionBuffers.delete(sessionId);
+          else input.compactionBuffers.set(sessionId, state);
+        },
         promptSuggestion: promptSuggestionPort,
         ...(await ptcScriptHostOptions(input, ptcScriptsEnabled)),
         turnCapabilities: input.turnCapabilities,
@@ -1980,6 +2015,7 @@ async function initializeRuntimeTurnSystem(
         input.sessionContextStrategies.release(sessionId);
         input.sessionAuxiliaryUsage.release(sessionId);
         input.sessionPtcModes.release(sessionId);
+        input.compactionBuffers.delete(sessionId);
         input.activeTurnPrefixes.releaseChild(sessionId);
         input.advisorCoordinationGuard.clearSession(sessionId);
         input.contextStubStore.clearSession(sessionId);

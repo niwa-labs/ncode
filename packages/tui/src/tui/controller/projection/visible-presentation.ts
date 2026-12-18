@@ -18,7 +18,15 @@ import {
   formatSideConversationLabel,
   type TuiSideConversationPresentation,
 } from '../../commands/side-session.js';
-import { contextModeFromSessionPurpose, type McodeContextMode } from '@mavis/protocol/local';
+import {
+  contextModeFromSessionPurpose,
+  type AdvisorSessionMode,
+  type McodeContextMode,
+} from '@mavis/protocol/local';
+import {
+  resolveAutoCompactSettingsFromSources,
+  type TuiAutoCompactSettings,
+} from '../../features/settings/autocompact-panel.js';
 import { ADVISOR_CALL_TIMEOUT_MS, ADVISOR_LIMIT_HINT_MS } from '@mavis/shared/advisor-call';
 import {
   TUI_ADVISOR_REVIEW_TOOL_NAME,
@@ -58,6 +66,14 @@ export interface ResolveTuiVisiblePresentationInput {
   readonly pendingContextMode?: McodeContextMode;
   /** Active task mode id when chosen via --mode or /mode. */
   readonly activeMode?: string;
+  /** Effective Programmatic Tool Calling (`run_code`) state for the active session/process. */
+  readonly ptcEnabled?: boolean;
+  /** Pending advisor consultation mode before a Session exists (e.g. from `--mode deep` or `/mode deep`). */
+  readonly pendingAdvisorMode?: AdvisorSessionMode;
+  /** Pending regular review cadence (steps) before a Session exists. */
+  readonly pendingAdvisorEverySteps?: number;
+  /** Profile/local default auto-compaction settings used when the session has no override yet. */
+  readonly autoCompactSettings?: TuiAutoCompactSettings;
   /** True only when Thinker / structured-context mode is explicitly enabled. */
   readonly thinkerEnabled?: boolean;
   /** Selected Thinker (2nd context) model and effort override, when known. */
@@ -423,16 +439,51 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
     ...(sessionContextMode === 'lightweight' ? { lightweightMode: true } : {}),
     ...(sessionContextMode !== 'full' ? { contextMode: sessionContextMode } : {}),
     ...(input.activeMode ? { activeMode: input.activeMode } : {}),
+    ...(sessionContextMode !== 'lightweight' && input.ptcEnabled !== undefined
+      ? { ptcEnabled: input.ptcEnabled }
+      : {}),
     sessionRole: delegatedSession ? 'subagent' : 'root',
     sessionAgentName: delegatedSession?.agentName,
     parentSessionTitle: delegatedSession
       ? (parentSession?.title ?? delegatedSession.parentSessionId)
       : undefined,
     ...resolveAccountShellState(input.snapshot.account, input.selectedModel, input.selectedEffort),
-    ...resolveAdvisorShellState(input.selectedAdvisor),
+    ...resolveAdvisorShellState(
+      input.selectedAdvisor,
+      input.snapshot.contextSnapshot?.strategy?.advisorEffort ??
+        input.snapshot.contextSnapshot?.advisor?.effort,
+      input.snapshot.contextSnapshot?.strategy?.advisorMode ??
+        input.snapshot.contextSnapshot?.advisor?.mode ??
+        input.pendingAdvisorMode,
+      input.snapshot.contextSnapshot?.strategy?.advisorEverySteps ??
+        input.snapshot.contextSnapshot?.advisor?.reviewEverySteps ??
+        input.pendingAdvisorEverySteps,
+    ),
     sessionCount: input.snapshot.sessions.length,
     sessionCacheReadRatio: sessionCacheMetrics?.cacheReadRatio,
     contextUsage: input.snapshot.contextSnapshot?.contextUsage,
+    ...(input.snapshot.compactionBuffer ?? input.snapshot.contextSnapshot?.compactionBuffer
+      ? {
+          compactionBuffer:
+            input.snapshot.compactionBuffer ?? input.snapshot.contextSnapshot?.compactionBuffer,
+        }
+      : {}),
+    ...(() => {
+      const effectiveAutoCompact = resolveAutoCompactSettingsFromSources({
+        sessionStrategy: input.snapshot.contextSnapshot?.strategy,
+        configDefaults: input.autoCompactSettings,
+      });
+      return {
+        autoCompactionEnabled: effectiveAutoCompact.mode !== 'off',
+        proactiveCompaction: effectiveAutoCompact.mode === 'background',
+        ...(effectiveAutoCompact.backgroundPercent !== undefined
+          ? { compactionBackgroundPercent: effectiveAutoCompact.backgroundPercent }
+          : {}),
+        ...(effectiveAutoCompact.blockingPercent !== undefined
+          ? { compactionBlockingPercent: effectiveAutoCompact.blockingPercent }
+          : {}),
+      };
+    })(),
     ...(input.thinkerEnabled === true
       ? {
           thinkerEnabled: true,
@@ -484,9 +535,25 @@ function resolveAccountShellState(
   };
 }
 
-function resolveAdvisorShellState(advisor: TuiAdvisor | undefined): Partial<TuiShellState> {
+function resolveAdvisorShellState(
+  advisor: TuiAdvisor | undefined,
+  fallbackEffort?: string,
+  advisorMode?: AdvisorSessionMode,
+  reviewEverySteps?: number,
+): Partial<TuiShellState> {
   if (!advisor?.enabled || !advisor.providerId || !advisor.modelId) return {};
-  return { advisor: `${advisor.providerId}/${advisor.modelId}` };
+  const effort = advisor.thinking?.effort?.trim() || fallbackEffort?.trim() || undefined;
+  return {
+    advisor: `${advisor.providerId}/${advisor.modelId}`,
+    ...(effort ? { advisorEffort: effort } : {}),
+    ...(advisorMode && advisorMode !== 'off' ? { advisorMode } : {}),
+    ...(advisorMode === 'proactive' &&
+    typeof reviewEverySteps === 'number' &&
+    Number.isFinite(reviewEverySteps) &&
+    reviewEverySteps > 0
+      ? { advisorReviewEverySteps: Math.round(reviewEverySteps) }
+      : {}),
+  };
 }
 
 function resolveWelcomeAccountStatus(account: TuiAccountStatus | undefined): string {

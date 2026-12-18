@@ -414,7 +414,11 @@ export class TuiSessionManager implements Component, Focusable {
           lines.push(frameRow(chalk.hex(colors.muted)(identity), width));
         }
       }
-      if (detailRowBudget >= 6) {
+      const metricsLine = formatSessionMetricsDetail(selected, Math.max(1, width - 4));
+      if (metricsLine && detailRowBudget >= 5) {
+        lines.push(frameRow(metricsLine, width));
+      }
+      if (detailRowBudget >= (metricsLine ? 7 : 6)) {
         const updated = formatSessionTime(selected.updatedAt, this.now());
         const created = formatSessionTime(selected.createdAt, this.now());
         const timestamps = [
@@ -474,11 +478,17 @@ export class TuiSessionManager implements Component, Focusable {
 
   private detailRowBudget(width: number, maxRows?: number): number {
     if (width < 30 || (maxRows !== undefined && maxRows <= 18)) return 0;
-    if (width < 60) return 4;
-    return 6;
+    if (width < 60) return 5;
+    if (maxRows !== undefined && maxRows < 21) return 6;
+    return 7;
   }
 
-  private renderSessionLine(session: TuiSession, selected: boolean, width: number): string {
+  private renderSessionLine(
+    session: TuiSession,
+    selected: boolean,
+    width: number,
+    columns?: SessionTableColumnLayout,
+  ): string {
     const isCurrent = session.sessionId === this.activeSessionId;
     const prefix = selected ? chalk.bold.hex(colors.signal)('› ') : chalk.hex(colors.dim)('  ');
     const currentMark = isCurrent ? chalk.hex(colors.success)('● ') : '';
@@ -488,18 +498,53 @@ export class TuiSessionManager implements Component, Focusable {
       ? `↳ Sub-agent${session.agentName ? ` · ${sanitizeTerminalText(session.agentName)}` : ''} · ${title}`
       : title;
     const status = formatSessionStatus(session.status);
-    const suffix = [
+    const timeAndStatus = [
       formatSessionTime(session.updatedAt, this.now()),
       isCurrent ? 'current' : undefined,
       status,
     ]
       .filter((value): value is string => Boolean(value))
       .join(' · ');
-    const titleBudget = Math.max(1, width - visibleWidth(prefix) - visibleWidth(currentMark) - 4);
+
+    const sep = width >= 60 ? chalk.hex(colors.dim)(' │ ') : chalk.hex(colors.dim)(' · ');
+    const rightParts: string[] = [];
+    if (columns && columns.turnsWidth > 0) {
+      const turnsRaw = formatSessionTableTurns(session.stats, columns.verboseTurns);
+      const turnsPadded = turnsRaw.padStart(columns.turnsWidth, ' ');
+      const turnsTone =
+        session.stats && session.stats.turns > 0
+          ? selected
+            ? chalk.hex(colors.text)(turnsPadded)
+            : chalk.hex(colors.muted)(turnsPadded)
+          : chalk.hex(colors.dim)(turnsPadded);
+      rightParts.push(turnsTone);
+    }
+    if (columns && columns.costWidth > 0) {
+      const hasCost = typeof session.stats?.costUsd === 'number' && session.stats.costUsd > 0;
+      const costRaw = hasCost ? formatSessionCost(session.stats!.costUsd!) : '—';
+      const costPadded = costRaw.padStart(columns.costWidth, ' ');
+      rightParts.push(
+        hasCost ? chalk.hex(colors.warning)(costPadded) : chalk.hex(colors.dim)(costPadded),
+      );
+    }
+    if (timeAndStatus) {
+      const timePadded =
+        columns && columns.timeWidth > 0
+          ? timeAndStatus.padStart(columns.timeWidth, ' ')
+          : timeAndStatus;
+      rightParts.push(chalk.hex(colors.muted)(timePadded));
+    }
+    const rightRendered = rightParts.join(sep);
+    const rightBudget = visibleWidth(rightRendered);
+    const reserveRight = width >= 52 && rightBudget > 0 && width - visibleWidth(prefix) - visibleWidth(currentMark) - rightBudget - 2 >= 18;
+    const titleBudget = Math.max(
+      1,
+      width - visibleWidth(prefix) - visibleWidth(currentMark) - (reserveRight ? rightBudget + 2 : 4),
+    );
     const line = `${prefix}${currentMark}${truncateToWidth(identity, titleBudget, '…')}`;
     return composeLine(
       selected ? chalk.bold.hex(colors.signal)(line) : line,
-      chalk.hex(colors.muted)(suffix),
+      rightRendered,
       width,
     );
   }
@@ -545,6 +590,13 @@ export class TuiSessionManager implements Component, Focusable {
     rowBudget: number,
     showSections: boolean,
   ): string[] {
+    const contentWidth = Math.max(1, width - 4);
+    const columns = computeSessionTableColumnLayout(
+      sessions,
+      this.activeSessionId,
+      this.now(),
+      contentWidth,
+    );
     const rows: string[] = [];
     let section: SessionRecencySection | undefined;
     for (const session of sessions) {
@@ -556,7 +608,12 @@ export class TuiSessionManager implements Component, Focusable {
       if (rows.length >= rowBudget) break;
       rows.push(
         frameRow(
-          this.renderSessionLine(session, session.sessionId === this.selectedSessionId, width - 4),
+          this.renderSessionLine(
+            session,
+            session.sessionId === this.selectedSessionId,
+            contentWidth,
+            columns,
+          ),
           width,
         ),
       );
@@ -1043,6 +1100,129 @@ function sessionSectionLabel(section: SessionRecencySection): string {
   if (section === 'yesterday') return 'Yesterday';
   if (section === 'previous-7-days') return 'Previous 7 days';
   return 'Older';
+}
+
+interface SessionTableColumnLayout {
+  readonly verboseTurns: boolean;
+  readonly turnsWidth: number;
+  readonly costWidth: number;
+  readonly timeWidth: number;
+}
+
+function computeSessionTableColumnLayout(
+  sessions: readonly TuiSession[],
+  activeSessionId: string | undefined,
+  now: number,
+  contentWidth: number,
+): SessionTableColumnLayout {
+  const hasAnyStats = contentWidth >= 44 && sessions.some((session) => session.stats !== undefined);
+  const verboseTurns = contentWidth >= 82;
+  const hasAnyCost =
+    contentWidth >= 58 &&
+    sessions.some((session) => typeof session.stats?.costUsd === 'number' && session.stats.costUsd > 0);
+  let turnsWidth = 0;
+  let costWidth = 0;
+  let timeWidth = 0;
+  for (const session of sessions) {
+    if (hasAnyStats) {
+      turnsWidth = Math.max(
+        turnsWidth,
+        visibleWidth(formatSessionTableTurns(session.stats, verboseTurns)),
+      );
+    }
+    if (hasAnyCost) {
+      const costText =
+        typeof session.stats?.costUsd === 'number' && session.stats.costUsd > 0
+          ? formatSessionCost(session.stats.costUsd)
+          : '—';
+      costWidth = Math.max(costWidth, visibleWidth(costText));
+    }
+    const timeAndStatus = [
+      formatSessionTime(session.updatedAt, now),
+      session.sessionId === activeSessionId ? 'current' : undefined,
+      formatSessionStatus(session.status),
+    ]
+      .filter((value): value is string => Boolean(value))
+      .join(' · ');
+    if (hasAnyStats || hasAnyCost) {
+      timeWidth = Math.max(timeWidth, visibleWidth(timeAndStatus));
+    }
+  }
+  return { verboseTurns, turnsWidth, costWidth, timeWidth };
+}
+
+function formatSessionTableTurns(
+  stats: TuiSession['stats'],
+  verbose: boolean,
+): string {
+  if (!stats) return '—';
+  const count = Math.max(0, Math.round(stats.turns));
+  if (!verbose) return `${count}t`;
+  return `${count} ${count === 1 ? 'turn' : 'turns'}`;
+}
+
+function formatSessionCost(costUsd: number): string {
+  if (!Number.isFinite(costUsd) || costUsd <= 0) return '$0.00';
+  if (costUsd >= 1) return `$${costUsd.toFixed(2)}`;
+  if (costUsd >= 0.01) return `$${costUsd.toFixed(2)}`;
+  return `$${costUsd.toFixed(4)}`;
+}
+
+function formatSessionBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+function formatCompactSessionTokens(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return '0';
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${m >= 10 ? Math.round(m) : m.toFixed(1).replace(/\.0$/u, '')}M`;
+  }
+  if (tokens >= 1_000) {
+    const k = tokens / 1_000;
+    return `${k >= 10 ? Math.round(k) : k.toFixed(1).replace(/\.0$/u, '')}k`;
+  }
+  return String(Math.round(tokens));
+}
+
+function formatSessionMetricsDetail(session: TuiSession, contentWidth: number): string | undefined {
+  const stats = session.stats;
+  if (!stats) return undefined;
+  const parts: string[] = [];
+  if (stats.sizeBytes !== undefined && stats.sizeBytes > 0) {
+    parts.push(`${chalk.hex(colors.muted)('Size')} ${chalk.hex(colors.text)(formatSessionBytes(stats.sizeBytes))}`);
+  }
+  if (stats.contextTokens !== undefined && stats.contextTokens > 0) {
+    const limit = session.model?.contextLimit;
+    const ctxText =
+      limit && limit > 0
+        ? `${formatCompactSessionTokens(stats.contextTokens)}/${formatCompactSessionTokens(limit)} (${Math.min(100, Math.round((stats.contextTokens / limit) * 100))}%)`
+        : formatCompactSessionTokens(stats.contextTokens);
+    parts.push(`${chalk.hex(colors.muted)('Ctx')} ${chalk.hex(colors.accent)(ctxText)}`);
+  }
+  const turnsLabel = `${stats.turns} ${stats.turns === 1 ? 'turn' : 'turns'}`;
+  const promptsNote =
+    contentWidth >= 72 &&
+    stats.userTurns !== undefined &&
+    stats.userTurns > 0 &&
+    stats.userTurns !== stats.turns
+      ? ` (${stats.userTurns} ${stats.userTurns === 1 ? 'prompt' : 'prompts'})`
+      : '';
+  parts.push(chalk.hex(colors.text)(`${turnsLabel}${promptsNote}`));
+  if (stats.costUsd !== undefined && (stats.costUsd > 0 || stats.turns > 0)) {
+    const costValue = formatSessionCost(stats.costUsd);
+    parts.push(
+      `${chalk.hex(colors.muted)('Cost')} ${
+        stats.costUsd > 0 ? chalk.hex(colors.warning)(costValue) : chalk.hex(colors.dim)(costValue)
+      }`,
+    );
+  }
+  if (parts.length === 0) return undefined;
+  return parts.join(chalk.hex(colors.dim)(' · '));
 }
 
 function formatSessionKind(session: TuiSession): string | undefined {

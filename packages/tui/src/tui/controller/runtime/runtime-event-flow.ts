@@ -765,8 +765,30 @@ export class TuiRuntimeEventFlow {
       this.options.onChanged();
       return true;
     }
+    if (matchesCurrentSession && event.type === 'session.compaction.buffer') {
+      if (event.sessionId) {
+        this.options.controller.applyCompactionBuffer?.(
+          event.sessionId,
+          event.status === 'idle'
+            ? undefined
+            : {
+                status: event.status,
+                ...(event.steps !== undefined ? { steps: event.steps } : {}),
+                ...(event.tokensBefore !== undefined ? { tokensBefore: event.tokensBefore } : {}),
+                ...(event.estimatedTokensAfter !== undefined
+                  ? { estimatedTokensAfter: event.estimatedTokensAfter }
+                  : {}),
+              },
+        );
+      }
+      this.options.onChanged();
+      return true;
+    }
     if (matchesCurrentSession && isCompactionEvent(event)) {
       const visible = event.display !== false;
+      if (event.type === 'session.compaction.completed' && event.sessionId) {
+        this.options.controller.applyCompactionBuffer?.(event.sessionId, undefined);
+      }
       if (visible) {
         this.setCompactingKey(`compaction:${event.compactionId}`, event.type === 'session.compaction.started');
         if (event.type !== 'session.compaction.started') {

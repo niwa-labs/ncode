@@ -278,6 +278,7 @@ export {
   emitLabTelemetry,
   parseModelSpec,
   recordAssistantUsageToAuxLedger,
+  resolveAdvisorContextWindowForSession,
   resolveAuxModel,
   resolveMaxModelContextWindow,
   runIsolatedAuxTextCall,

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { TuiNotificationSettings } from '../platform/terminal-notifications.js';
-
 import type { TuiCustomStatusLineConfig } from '../../host/custom-status-command.js';
+import type { TuiAutoCompactSettings } from '../features/settings/autocompact-panel.js';
 
 export interface TuiPresentationConfig {
   readonly terminalTitle?: readonly string[] | null;
@@ -10,6 +10,7 @@ export interface TuiPresentationConfig {
   readonly notifications?: TuiNotificationSettings;
   readonly programStatus?: boolean;
   readonly customStatusLine?: TuiCustomStatusLineConfig;
+  readonly autoCompactSettings?: TuiAutoCompactSettings;
 }
 
 /**
@@ -28,6 +29,40 @@ export async function readTuiPresentationConfig(dataDir: string): Promise<TuiPre
     const { loadConfigFromFile } = await import('@mavis/config');
     const config = loadConfigFromFile(path.join(dataDir, 'config.yaml'), { dataDir });
     const tui = config.tui;
+    const compaction = config.compaction;
+    const hasCompactionAuto =
+      compaction?.autoCompact !== undefined ||
+      compaction?.proactive !== undefined ||
+      compaction?.backgroundPercent !== undefined ||
+      compaction?.blockingPercent !== undefined ||
+      compaction?.keepRecentTokens !== undefined ||
+      compaction?.retainUserMessages === false ||
+      compaction?.requestShape === 'isolated';
+    const autoCompactSettings: TuiAutoCompactSettings | undefined = hasCompactionAuto
+      ? {
+          mode:
+            compaction?.autoCompact === false
+              ? 'off'
+              : compaction?.proactive === false
+                ? 'blocking'
+                : 'background',
+          ...(compaction?.backgroundPercent !== undefined
+            ? { backgroundPercent: compaction.backgroundPercent }
+            : {}),
+          ...(compaction?.blockingPercent !== undefined
+            ? { blockingPercent: compaction.blockingPercent }
+            : {}),
+          ...(compaction?.keepRecentTokens !== undefined
+            ? { keepRecentTokens: compaction.keepRecentTokens }
+            : {}),
+          ...(compaction?.retainUserMessages === false
+            ? { retainUserMessages: false }
+            : {}),
+          ...(compaction?.requestShape === 'isolated'
+            ? { requestShape: 'isolated' as const }
+            : {}),
+        }
+      : undefined;
     return {
       ...(tui?.terminalTitle !== undefined ? { terminalTitle: tui.terminalTitle } : {}),
       ...(typeof tui?.showTips === 'boolean' ? { showTips: tui.showTips } : {}),
@@ -36,6 +71,7 @@ export async function readTuiPresentationConfig(dataDir: string): Promise<TuiPre
       ...(typeof tui?.programStatus === 'boolean' ? { programStatus: tui.programStatus } : {}),
       // Config already validated the shape; a block without a command was dropped there.
       ...(tui?.customStatusLine?.command ? { customStatusLine: tui.customStatusLine } : {}),
+      ...(autoCompactSettings ? { autoCompactSettings } : {}),
     };
   } catch {
     return {};

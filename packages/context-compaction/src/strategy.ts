@@ -219,20 +219,21 @@ export function evaluateAdaptiveCompressionTrigger(
   const windowTokens = Math.max(0, Math.floor(input.contextWindowTokens));
   const usedTokens = Math.max(0, Math.floor(input.usedTokens));
   const defaults = resolveDefaultCompactionThresholds(windowTokens);
-  const backgroundRatio =
+  const blockingRatio =
+    input.blockingRatio !== undefined &&
+    Number.isFinite(input.blockingRatio) &&
+    input.blockingRatio > 0 &&
+    input.blockingRatio <= 0.99
+      ? input.blockingRatio
+      : defaults.blockingThresholdRatio;
+  const rawBackgroundRatio =
     input.backgroundRatio !== undefined &&
     Number.isFinite(input.backgroundRatio) &&
     input.backgroundRatio > 0 &&
     input.backgroundRatio < 1
       ? input.backgroundRatio
       : defaults.backgroundThresholdRatio;
-  const blockingRatio =
-    input.blockingRatio !== undefined &&
-    Number.isFinite(input.blockingRatio) &&
-    input.blockingRatio > backgroundRatio &&
-    input.blockingRatio <= 0.99
-      ? input.blockingRatio
-      : defaults.blockingThresholdRatio;
+  const backgroundRatio = Math.min(rawBackgroundRatio, blockingRatio);
 
   const backgroundThresholdTokens = Math.floor(windowTokens * backgroundRatio);
   const blockingThresholdTokens = Math.floor(windowTokens * blockingRatio);

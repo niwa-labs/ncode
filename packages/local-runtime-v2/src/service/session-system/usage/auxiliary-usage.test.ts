@@ -9,6 +9,7 @@ import {
   createSessionAuxiliaryUsageRegistry,
 } from './auxiliary-usage.js';
 import { SessionContentApplication } from '../../../application/session/content-application.js';
+import { SessionQueryApplication } from '../../../application/session/query-application.js';
 import { STRUCTURER_SESSION_PURPOSE } from '../../turn-system/context-structurer/index.js';
 
 const tmpDirs: string[] = [];
@@ -300,5 +301,77 @@ describe('SessionAuxiliaryUsageRegistry & SessionContentApplication.getSessionUs
       turns: 6,
     });
     expect(result.totalWithBuiltins?.costUsd).toBeCloseTo(0.02 + 0.002 + 0.01 + 0.0015 + 0.006, 6);
+  });
+
+  it('enriches SessionQueryApplication listSessions with batch stats and auxiliary cost', async () => {
+    const auxUsage = createSessionAuxiliaryUsageRegistry();
+    auxUsage.record({
+      sessionId: 'sess-main',
+      source: 'advisor',
+      label: 'advisor',
+      model: 'minimax/MiniMax-M4',
+      inputTokens: 4_000,
+      outputTokens: 500,
+      reasoningTokens: 0,
+      cacheReadTokens: 1_000,
+      cacheWriteTokens: 0,
+      totalTokens: 4_500,
+      costUsd: 0.015,
+      timestampMs: 100,
+    });
+
+    const queryApp = new SessionQueryApplication({
+      service: {
+        list: vi.fn(async () => ({
+          sessions: [
+            {
+              sessionId: 'sess-main',
+              agentName: 'main',
+              sessionType: 'root',
+              title: 'Main session',
+              archived: false,
+              status: 'idle',
+              createdAtMs: 1,
+              updatedAtMs: 2,
+              workspaceDir: '/repo',
+              runtime: 'pi-agent',
+              sessionKind: 'conversation',
+            },
+          ],
+          hasMore: false,
+        })),
+        search: vi.fn(),
+        tree: vi.fn(),
+        get: vi.fn(),
+      } as never,
+      readStatsBatch: vi.fn(async () =>
+        new Map([
+          [
+            'sess-main',
+            {
+              turns: 25,
+              userTurns: 4,
+              contextTokens: 180_000,
+              totalTokens: 200_000,
+              cacheReadTokens: 50_000,
+              sizeBytes: 1_500_000,
+              costUsd: 0.25,
+            },
+          ],
+        ]),
+      ),
+      auxiliaryUsage: auxUsage,
+    });
+
+    const page = await queryApp.listSessions({} as never, { name: 'main' });
+    expect(page.sessions[0]?.stats).toMatchObject({
+      turns: 25,
+      userTurns: 4,
+      contextTokens: 180_000,
+      totalTokens: 204_500,
+      cacheReadTokens: 51_000,
+      sizeBytes: 1_500_000,
+    });
+    expect(page.sessions[0]?.stats?.costUsd).toBeCloseTo(0.265, 6);
   });
 });

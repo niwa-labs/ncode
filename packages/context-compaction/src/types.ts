@@ -566,6 +566,11 @@ export interface CompactOptions {
   readonly entryId?: string;
   /** Clock for the payload timestamp. Default `Date.now`. */
   readonly now?: () => number;
+  /** Optional hook fired once the cut is planned and before the summarizer runs. */
+  readonly onPrepared?: (info: {
+    readonly summarizedSteps: number;
+    readonly tokensBefore: number;
+  }) => void;
 }
 
 export interface CompactionOutcome {
@@ -578,6 +583,8 @@ export interface CompactionOutcome {
   readonly firstKeptEntryId: string;
   readonly isSplitTurn: boolean;
   readonly tokensBefore: number;
+  /** Model steps (assistant messages) covered by the summarized span. */
+  readonly summarizedSteps?: number;
   /**
    * Pure chars/4 estimate of the pre-cut projected window on the same scale as
    * `estimatedTokensAfter`, so `shrankNothing` compares like with like rather

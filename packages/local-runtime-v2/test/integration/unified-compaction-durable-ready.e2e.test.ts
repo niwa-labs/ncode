@@ -44,7 +44,7 @@ import type { SessionRecord } from "../../src/service/session-system/index.js";
 
 const SESSION = "session-unified-durable-ready";
 const WINDOW = 200_000;
-/** Adaptive 200K defaults: background at 77% (154 000, ~23% left), blocking at 91.8% (183 616, ~8% left). */
+/** Adaptive 200K defaults: background at 52.23% (104 460, ~48% left), blocking at 67.23% (134 460, ~33% left). */
 const MODEL_MAX_TOKENS = 4096;
 const SYSTEM_PROMPT = "fixture system prompt";
 /** One owner message of a round: 10 000 tokens to the provider, 7 500 to the estimate. */
@@ -288,7 +288,7 @@ describe("the anchored trigger through the durable ready store", () => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
-  it("prepares a summary at the adaptive background line (~23% left) and installs it at the blocking edge without another request", async () => {
+  it("prepares a summary at the adaptive background line (~48% left) and installs it at the blocking edge without another request", async () => {
     const path = composeTurnPath();
     roots.push(path.root);
     /** The meter at the first crossing of each line. */
@@ -343,11 +343,11 @@ describe("the anchored trigger through the durable ready store", () => {
       expect(hasSummary(path)).toBe(false);
     }
 
-    expect(path.calls.main).toBe(17);
+    expect(path.calls.main).toBe(12);
     expect(prepared, "a summary is prepared at the background line").toBe(true);
-    expect(backgroundCrossingLeft).toBe(21);
+    expect(backgroundCrossingLeft).toBe(46);
     expect(summaryRequestsAtTheEdge, "one summary request from the background line to the blocking edge").toBe(1);
-    expect(blockingCrossingLeft).toBe(6);
+    expect(blockingCrossingLeft).toBe(31);
 
     // The blocking edge: the commit that crossed the line installed the
     // prepared summary. The store is empty and the provider was not asked again.
@@ -380,7 +380,7 @@ describe("the anchored trigger through the durable ready store", () => {
     // installing at ~92% leaves ~50%+ free for a single summary request.
     const after = await mainRequest(path, "turn-after");
     expect(percentLeft(after.usage.totalTokens)).toBeGreaterThanOrEqual(45);
-    expect(path.calls).toEqual({ main: 18, summary: 1 });
+    expect(path.calls).toEqual({ main: 13, summary: 1 });
   });
 
   it("background-prepare -> readyStore reload -> post-bg turns -> blocking deferred install preserves retainedUserMessages, 3-tier precedence preamble, and every post-bg turn verbatim", async () => {

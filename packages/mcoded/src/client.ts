@@ -1602,6 +1602,11 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['getSessionContextStrategy']>>> {
 		return this.invoke('getSessionContextStrategy', ...params);
 	}
+	getCompactionBuffer(
+		...params: RemoteCallParams<'getCompactionBuffer'>
+	): Promise<Awaited<ReturnType<CliService['getCompactionBuffer']>>> {
+		return this.invoke('getCompactionBuffer', ...params);
+	}
 	getDangerousCommandGateEnabled(
 		...params: RemoteCallParams<'getDangerousCommandGateEnabled'>
 	): Promise<Awaited<ReturnType<CliService['getDangerousCommandGateEnabled']>>> {

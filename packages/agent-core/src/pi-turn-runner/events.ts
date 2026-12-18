@@ -1,5 +1,5 @@
 import type { Agent, AgentEvent, AgentMessage } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage } from '@earendil-works/pi-ai';
+import { isRecoverableLength, type AssistantMessage } from '@earendil-works/pi-ai';
 import {
   buildRunningSessionStatusEvent,
   extractAssistantText,
@@ -30,6 +30,20 @@ import { failureReason, toNonPlatformTurnFailureKind } from './terminal.js';
 
 /** Bounds a turn-failure hook that keeps asking to recover. */
 const MAX_TURN_FAILURE_RECOVERIES = 4;
+
+/**
+ * Output token ceiling below which an empty `stopReason === 'length'` response
+ * is treated as output-budget starvation (even if provider prompt usage is
+ * absent), matching Pi's `isRecoverableLength` recovery seam.
+ */
+const STARVED_LENGTH_OUTPUT_CEILING = 4_096;
+
+/**
+ * Context-window utilization floor above which a length-truncated assistant
+ * response with no visible text and `output < desiredMaxOutput` triggers one
+ * bounded compaction-and-retry pass.
+ */
+const STARVED_LENGTH_CONTEXT_RATIO = 0.7;
 
 export interface eventSub {
   unsubscribe(): void;
@@ -122,7 +136,11 @@ export function subscribeEvents(
   // the product hook decides (true → end, false/undefined → normal scheduling).
   const productFinishTurn = agent.finishTurn;
   agent.finishTurn = async (turnContext, signal) => {
-    if (forcedTermination !== undefined || turn.recovery.pending !== undefined) {
+    if (
+      forcedTermination !== undefined ||
+      turn.recovery.pending !== undefined ||
+      turn.lengthCompactionRecovery.pending !== undefined
+    ) {
       return { action: 'end' as const };
     }
     const decision = await productFinishTurn?.(turnContext, signal);
@@ -202,13 +220,67 @@ export function subscribeEvents(
   const applyAfterLlmControl = async (
     event: Extract<AgentEvent, { type: 'message_end' }>,
   ): Promise<{ action: 'emit' } | { action: 'discard'; reason: string }> => {
-    if (
-      event.message.role !== 'assistant' ||
-      (turn.hooks.afterLLM.length === 0 && turn.hooks.turnFailure.length === 0)
-    ) {
+    if (event.message.role !== 'assistant') {
       return { action: 'emit' };
     }
     if (event.message.stopReason !== 'error') turn.recovery.used = false;
+    if (event.message.stopReason !== 'error' && event.message.stopReason !== 'length') {
+      turn.lengthCompactionRecovery.attempted = false;
+    }
+    if (
+      turn.input.llmRetry?.contextOverflowRecovery !== undefined &&
+      turn.input.signal?.aborted !== true
+    ) {
+      const starved = evaluateRecoverableStarvedLength(
+        event.message,
+        turn.llm.model,
+        turn.llm.maxTokens,
+      );
+      if (starved !== undefined) {
+        event.message.content = event.message.content.filter((block) => block.type !== 'toolCall');
+        if (!turn.lengthCompactionRecovery.attempted) {
+          turn.lengthCompactionRecovery.attempted = true;
+          turn.lengthCompactionRecovery.pending = {
+            reason: 'recoverable_length_compaction',
+            ...starved,
+          };
+          turn.logger.info(
+            {
+              session_id: turn.input.sessionId,
+              turn_id: turn.input.turnId,
+              output_tokens: starved.outputTokens,
+              desired_max_output: starved.desiredMaxOutput,
+              prompt_tokens: starved.promptTokens,
+              context_window: starved.contextWindow,
+            },
+            '[pi-turn-runner] starved length response detected; scheduling compaction recovery',
+          );
+          return { action: 'discard', reason: 'recoverable_length_compaction' };
+        }
+        turn.logger.warn(
+          {
+            session_id: turn.input.sessionId,
+            turn_id: turn.input.turnId,
+            output_tokens: starved.outputTokens,
+            desired_max_output: starved.desiredMaxOutput,
+            prompt_tokens: starved.promptTokens,
+            context_window: starved.contextWindow,
+          },
+          '[pi-turn-runner] starved length response persisted after compact-and-retry; failing turn',
+        );
+        forcedTermination = {
+          kind: 'failed',
+          message:
+            'output_limit_exhausted: truncated response recovery failed after compact-and-retry attempt',
+        };
+        return isEmptyAssistantResponse(event.message)
+          ? { action: 'discard', reason: 'output_limit_exhausted' }
+          : { action: 'emit' };
+      }
+    }
+    if (turn.hooks.afterLLM.length === 0 && turn.hooks.turnFailure.length === 0) {
+      return { action: 'emit' };
+    }
     // A follow-up is sent only once every hook has kept this response: a later
     // retry or failure discards it, and the follow-up would ask about a reply
     // the model never sees again. Every hook that asked for one has already
@@ -567,6 +639,7 @@ export function subscribeEvents(
   const cannotContinueAtIdle = (): boolean =>
     forcedTermination !== undefined ||
     turn.recovery.pending !== undefined ||
+    turn.lengthCompactionRecovery.pending !== undefined ||
     turn.input.signal?.aborted === true ||
     agent.state.errorMessage !== undefined;
 
@@ -912,7 +985,8 @@ export function subscribeEvents(
     if (
       event.type === 'turn_end' &&
       turn.hooks.onStepEnd.length > 0 &&
-      turn.preemption.resumePending !== true
+      turn.preemption.resumePending !== true &&
+      turn.lengthCompactionRecovery.pending === undefined
     ) {
       const blockedToolCalls = turn.blockedToolCalls;
       turn.blockedToolCalls = [];
@@ -1014,6 +1088,61 @@ function isEmptyAssistantResponse(message: AssistantMessage): boolean {
   );
   const hasToolCall = message.content.some((block) => block.type === 'toolCall');
   return !hasVisibleText && !hasToolCall;
+}
+
+function evaluateRecoverableStarvedLength(
+  message: AssistantMessage,
+  model: turnState['llm']['model'],
+  configuredMaxTokens: number | undefined,
+):
+  | {
+      readonly outputTokens: number;
+      readonly desiredMaxOutput: number;
+      readonly promptTokens: number;
+      readonly contextWindow: number;
+    }
+  | undefined {
+  if (message.stopReason !== 'length') return undefined;
+  const hasVisibleText = message.content.some(
+    (block) => block.type === 'text' && block.text.trim().length > 0,
+  );
+  if (hasVisibleText) return undefined;
+  const desiredMaxOutput =
+    typeof configuredMaxTokens === 'number' &&
+    Number.isFinite(configuredMaxTokens) &&
+    configuredMaxTokens > 0
+      ? configuredMaxTokens
+      : typeof model.maxTokens === 'number' &&
+          Number.isFinite(model.maxTokens) &&
+          model.maxTokens > 0
+        ? model.maxTokens
+        : 0;
+  if (!isRecoverableLength(message, desiredMaxOutput)) return undefined;
+  const outputTokens =
+    typeof message.usage?.output === 'number' && Number.isFinite(message.usage.output)
+      ? message.usage.output
+      : 0;
+  const promptTokens =
+    (typeof message.usage?.input === 'number' && Number.isFinite(message.usage.input)
+      ? message.usage.input
+      : 0) +
+    (typeof message.usage?.cacheRead === 'number' && Number.isFinite(message.usage.cacheRead)
+      ? message.usage.cacheRead
+      : 0) +
+    (typeof message.usage?.cacheWrite === 'number' && Number.isFinite(message.usage.cacheWrite)
+      ? message.usage.cacheWrite
+      : 0);
+  const contextWindow =
+    typeof model.contextWindow === 'number' &&
+    Number.isFinite(model.contextWindow) &&
+    model.contextWindow > 0
+      ? model.contextWindow
+      : 0;
+  const starvedOutput = outputTokens < Math.min(desiredMaxOutput, STARVED_LENGTH_OUTPUT_CEILING);
+  const highContextPressure =
+    contextWindow > 0 && promptTokens >= contextWindow * STARVED_LENGTH_CONTEXT_RATIO;
+  if (!starvedOutput && !highContextPressure) return undefined;
+  return { outputTokens, desiredMaxOutput, promptTokens, contextWindow };
 }
 
 export async function flushEvents(

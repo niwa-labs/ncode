@@ -546,12 +546,26 @@ export type {
   BunnyResolutionContext,
 } from './bunny-config.js';
 export type { BunnyConfig } from './bunny-local-config.js';
-export { COMPACTION_CONFIG_DEFAULTS, parseCompactionConfig } from './compaction-config.js';
+export {
+  COMPACTION_BACKGROUND_PERCENT_MAX,
+  COMPACTION_BACKGROUND_PERCENT_MIN,
+  COMPACTION_BLOCKING_PERCENT_MAX,
+  COMPACTION_BLOCKING_PERCENT_MIN,
+  COMPACTION_CONFIG_DEFAULTS,
+  COMPACTION_KEEP_RECENT_TOKENS_DEFAULT,
+  COMPACTION_KEEP_RECENT_TOKENS_MAX,
+  COMPACTION_KEEP_RECENT_TOKENS_MIN,
+  parseCompactionConfig,
+} from './compaction-config.js';
 export type {
   CompactionConfig,
   CompactionModelMode,
   CompactionRequestShape,
 } from './compaction-config.js';
+export {
+  writeCompactionAutoSettings,
+  type CompactionAutoSettingsWriteInput,
+} from './compaction-auto-write.js';
 export { SUBAGENT_CONFIG_DEFAULTS, parseSubagentConfig, type SubagentConfig } from './subagent-config.js';
 
 export {

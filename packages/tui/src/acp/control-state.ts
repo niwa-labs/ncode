@@ -506,11 +506,12 @@ function advisorModeOption(
     id: ACP_CONFIG_ADVISOR_MODE,
     name: 'Advisor mode',
     description:
-      'Advisor consultation mode for this session: off, tool, proactive, guarded, or adaptive',
+      'Advisor consultation mode for this session: off, tool, verify, proactive, guarded, or adaptive',
     currentValue: current,
     options: [
       { value: 'off', name: 'Off' },
       { value: 'tool', name: 'Tool (on-demand)' },
+      { value: 'verify', name: 'Verify (tool + mandatory pre-finish review)' },
       { value: 'proactive', name: 'Proactive' },
       { value: 'guarded', name: 'Guarded (hypothesis ledger + commit gate)' },
       { value: 'adaptive', name: 'Adaptive (ledger + commit gate + advisor tool)' },

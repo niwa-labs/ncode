@@ -191,6 +191,24 @@ export interface turnState<TCtx extends ToolExecutionContext = ToolExecutionCont
     restoredFailure?: ReplacedTurnFailure;
   };
   /**
+   * Bounded compaction recovery for responses truncated by output starvation
+   * (`stopReason === 'length'` below the intended output limit with no visible
+   * text). `attempted` clears on the next assistant response whose `stopReason`
+   * is neither `'error'` nor `'length'`; `pending` hands the discarded attempt
+   * off to `runContextOverflowRecovery` so history is compacted and continued
+   * without appending prompt-growing reminders or mutating reasoning effort.
+   */
+  lengthCompactionRecovery: {
+    attempted: boolean;
+    pending?: {
+      readonly reason: string;
+      readonly outputTokens: number;
+      readonly desiredMaxOutput: number;
+      readonly promptTokens: number;
+      readonly contextWindow: number;
+    };
+  };
+  /**
    * 网关 content_error 的单轮状态：本次调用已重发次数、等待重发 / 交给下一次请求的重发参数、
    * 以及本轮的结束结果。
    */
@@ -488,6 +506,7 @@ export function newTurn<TCtx extends ToolExecutionContext>(
     preemption,
     requestStoppedBeforeSend: false,
     recovery,
+    lengthCompactionRecovery: { attempted: false },
     contentReview,
     nextEventId,
     nextRuntimeSeq,

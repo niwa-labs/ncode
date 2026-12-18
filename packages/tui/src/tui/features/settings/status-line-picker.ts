@@ -14,6 +14,11 @@ import { statusLineItemDescription, statusLineText } from './status-line-copy.js
 
 type SelectableItem = Exclude<TuiStatusLineItem, 'build-mode'>;
 
+const MUTUALLY_EXCLUSIVE_GROUPS: readonly (readonly SelectableItem[])[] = [
+  ['model-with-reasoning', 'model'],
+  ['context-meter', 'context-remaining'],
+];
+
 export interface TuiStatusLinePickerOptions {
   readonly items?: readonly TuiStatusLineItem[];
   readonly preview: (
@@ -81,8 +86,16 @@ export class TuiStatusLinePicker implements Component, Focusable {
     } else if (matchesKey(data, 'space')) {
       const item = visible[this.selected];
       if (item) {
-        if (this.enabled.has(item)) this.enabled.delete(item);
-        else this.enabled.add(item);
+        if (this.enabled.has(item)) {
+          this.enabled.delete(item);
+        } else {
+          for (const group of MUTUALLY_EXCLUSIVE_GROUPS) {
+            if (group.includes(item)) {
+              for (const peer of group) this.enabled.delete(peer);
+            }
+          }
+          this.enabled.add(item);
+        }
         this.useDefaults = false;
       }
     } else if (matchesKey(data, 'left') || matchesKey(data, 'right')) {
@@ -195,7 +208,14 @@ export class TuiStatusLinePicker implements Component, Focusable {
     this.items = [...new Set([...selected, ...TUI_STATUS_LINE_ITEMS])].filter(
       (item): item is SelectableItem => item !== 'build-mode',
     );
-    this.enabled = new Set(selected.filter((item) => item !== 'build-mode'));
+    const enabled = new Set(selected.filter((item) => item !== 'build-mode'));
+    for (const group of MUTUALLY_EXCLUSIVE_GROUPS) {
+      const active = group.filter((member) => enabled.has(member));
+      if (active.length > 1) {
+        for (const redundant of active.slice(1)) enabled.delete(redundant);
+      }
+    }
+    this.enabled = enabled;
     this.selected = 0;
   }
 

@@ -319,6 +319,11 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
           resolvedMode?.advisorEffort !== undefined
             ? { advisorEffort: resolvedMode.advisorEffort }
             : {}),
+          ...(mergedStrategyBase.advisorMode === undefined &&
+          mergedStrategyBase.advisor === undefined &&
+          resolvedMode?.advisorMode !== undefined
+            ? { advisorMode: resolvedMode.advisorMode }
+            : {}),
         };
         const contextStrategyPayload = buildContextStrategyPayloadFromCli(mergedStrategyOptions);
         const contextStrategy = contextStrategyPayload?.contextMode;

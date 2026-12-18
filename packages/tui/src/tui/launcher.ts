@@ -92,6 +92,7 @@ import {
   readTelemetryConsent,
   resetConfig,
   shouldSuppressDefaultPtcForModel,
+  writeCompactionAutoSettings,
   writeTuiStatusLineSetting,
   type MavisRegion,
 } from '@mavis/config';
@@ -170,7 +171,7 @@ type LaunchApp = Pick<TuiApp, 'ready' | 'firstFrame' | 'start' | 'stop' | 'stopp
   readonly runStartupCheckin?: TuiApp['runStartupCheckin'];
   readonly showConfigNotice?: TuiApp['showConfigNotice'];
   readonly controller?: Pick<TuiApp['controller'], 'snapshot'> &
-    Partial<Pick<TuiApp['controller'], 'ensureSession'>>;
+    Partial<Pick<TuiApp['controller'], 'ensureSession' | 'applyContextStrategy'>>;
   readonly openSession?: TuiApp['openSession'];
   readonly continueLatestSession?: TuiApp['continueLatestSession'];
   readonly suspend?: TuiApp['suspend'];
@@ -591,6 +592,9 @@ export async function launchTui(
         ...(presentationConfig.statusLineItems
           ? { statusLineItems: presentationConfig.statusLineItems }
           : {}),
+        ...(presentationConfig.autoCompactSettings
+          ? { autoCompactSettings: presentationConfig.autoCompactSettings }
+          : {}),
         ...(presentationConfig.customStatusLine
           ? { customStatusLine: presentationConfig.customStatusLine }
           : {}),
@@ -619,6 +623,7 @@ export async function launchTui(
         persistTheme: (value) =>
           (dependencies.writeTuiTheme ?? writeTuiThemeSetting)(dataDir, value),
         persistStatusLineItems: (items) => writeTuiStatusLineSetting(dataDir, items),
+        persistAutoCompactSettings: (settings) => writeCompactionAutoSettings(dataDir, settings),
         readConfigIssues: () => {
           const configPath = path.join(dataDir, 'config.yaml');
           const issues = inspectConfigIssues(configPath, dataDir);
@@ -1494,7 +1499,10 @@ async function prepareInitialTuiState(
     if (strategyOverride && (sessionId || options.continueLatestSession) && runtime.setSessionContextStrategy) {
       const activeId = app.controller?.snapshot().session?.sessionId ?? sessionId;
       if (activeId) {
-        await runtime.setSessionContextStrategy(activeId, strategyOverride).catch(() => undefined);
+        const updated = await runtime
+          .setSessionContextStrategy(activeId, strategyOverride)
+          .catch(() => undefined);
+        app.controller?.applyContextStrategy?.(activeId, updated ?? strategyOverride);
       }
     }
   }

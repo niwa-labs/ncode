@@ -58,11 +58,26 @@ function createHarness(
     readonly sessionId?: string | null;
     /** The global switch; Runtime reports every advisor as off while it is off. */
     readonly switchOn?: boolean;
+    readonly advisorMode?: 'tool' | 'verify' | 'proactive';
+    readonly reviewEverySteps?: number;
   } = {},
 ) {
   const sessionId = options.sessionId === null ? undefined : (options.sessionId ?? 'session-a');
   const shown: Picker[] = [];
   const append = vi.fn();
+  let advisorMode: 'tool' | 'verify' | 'proactive' | undefined = options.advisorMode;
+  let reviewEverySteps: number | undefined = options.reviewEverySteps;
+  const setAdvisorMode = vi.fn(
+    async (
+      mode: 'tool' | 'verify' | 'proactive' | string | undefined,
+      _sid?: string,
+      steps?: number,
+    ) => {
+      advisorMode =
+        mode === 'verify' ? 'verify' : mode === 'proactive' ? 'proactive' : 'tool';
+      reviewEverySteps = steps;
+    },
+  );
   const view = (selection: TuiAdvisorSelection): TuiAdvisor => ({
     enabled: selection.enabled,
     ...(selection.providerId ? { providerId: selection.providerId } : {}),
@@ -95,12 +110,15 @@ function createHarness(
     runtime,
     surface: { show: (panel) => shown.push(panel as unknown as Picker), close: () => true },
     currentSessionId: () => sessionId,
+    getAdvisorMode: () => advisorMode,
+    getAdvisorReviewEverySteps: () => reviewEverySteps,
+    setAdvisorMode,
     append,
     onChanged: vi.fn(),
     isStopped: () => false,
     officialModelLoginHint: 'Sign in with /login to use official MiniMax models.',
   });
-  return { append, flow, runtime, shown };
+  return { append, flow, runtime, shown, setAdvisorMode };
 }
 
 function render(picker: Picker | undefined): string {
@@ -252,7 +270,7 @@ describe('TuiAdvisorFlow', () => {
       await unknown.flow.show(invalid);
       expect(unknown.shown).toHaveLength(0);
       expect(unknown.append).toHaveBeenCalledWith(
-        'Usage: /advisor [model [filter] | on | off]',
+        'Usage: /advisor [on | off | verify [on|off] | regular [steps] | model [filter]]',
         'warning',
       );
     }
@@ -539,19 +557,76 @@ const BASE_COMMAND_CONTEXT: TuiCommandContext = {
 };
 
 describe('TUI /advisor catalog gating, invalid usage, transcript labels & activity line', () => {
-  it('registers /advisor in catalog with visibility gating and on/off completions', () => {
+  it('registers /advisor in catalog without argument completions so Tab+Enter opens picker in one press', () => {
     const catalog = createTuiCommandCatalog();
     const cmd = catalog.commands.find((item) => item.name === 'advisor');
     expect(cmd).toBeDefined();
     expect(cmd?.category).toBe('Runtime');
-    expect(cmd?.argumentHint).toBe('[model | on | off]');
+    expect(cmd?.argumentHint).toBe('[on | off | verify]');
+    expect(cmd?.submitOnEnter).toBeUndefined();
+    expect(cmd?.getArgumentCompletions).toBeUndefined();
     expect(cmd?.visibleWhen?.({ ...BASE_COMMAND_CONTEXT, advisorAvailable: true })).toBe(true);
     expect(cmd?.visibleWhen?.({ ...BASE_COMMAND_CONTEXT, advisorAvailable: false })).toBe(false);
     expect(cmd?.unavailableReason).toBe(
       'The advisor is turned off (beta.advisor: false in config.yaml).',
     );
-    const completions = cmd?.getArgumentCompletions?.('') ?? [];
-    expect(completions.map((item) => item.value)).toEqual(['model', 'on', 'off']);
+  });
+
+  it('offers When model asks (+ Pre-finish verify checkbox) and Regular reviews (+ step interval) with higher-usage warnings', async () => {
+    const harness = createHarness({
+      advisor: {
+        enabled: true,
+        providerId: critic.providerId,
+        modelId: critic.modelId,
+        thinking: { effort: 'high' },
+      },
+      advisorMode: 'tool',
+    });
+
+    await harness.flow.show('');
+    const picker = harness.shown[0]!;
+    expect(render(picker)).toContain('Advisor joins');
+    expect(render(picker)).toContain('[ When model asks ]');
+    expect(render(picker)).toContain('[ ] Pre-finish verify');
+    expect(render(picker)).not.toContain('Higher usage');
+
+    // Space toggles the Pre-finish verify checkbox under When model asks and shows the Higher usage warning
+    picker.handleInput(' ');
+    const verifyView = render(picker);
+    expect(verifyView).toContain('[ When model asks ]');
+    expect(verifyView).toContain('[x] Pre-finish verify');
+    expect(verifyView).toContain('Higher usage');
+
+    // Tab switches to Regular reviews with Review interval and Higher usage warning, then adjust interval with ]
+    picker.handleInput('\t');
+    const regularView = render(picker);
+    expect(regularView).toContain('[ Regular reviews ]');
+    expect(regularView).toContain('‹ 10 steps ›');
+    expect(regularView).toContain('Higher usage');
+
+    // Shift+Tab cycles step presets (10 -> 15) and Shift+Left / [ fine-tunes cleanly on any keyboard layout.
+    picker.handleInput('\x1b[Z');
+    expect(render(picker)).toContain('‹ 15 steps ›');
+    picker.handleInput('[');
+    picker.handleInput('[');
+    picker.handleInput('[');
+    expect(render(picker)).toContain('‹ 12 steps ›');
+
+    // Switching back with Tab preserves the checked Pre-finish verify state
+    picker.handleInput('\t');
+    expect(render(picker)).toContain('[x] Pre-finish verify');
+    // Switch back to Regular reviews and apply
+    picker.handleInput('\t');
+    picker.handleInput('\r');
+    await vi.waitFor(() =>
+      expect(harness.setAdvisorMode).toHaveBeenCalledWith('proactive', 'session-a', 12),
+    );
+
+    // Direct `/advisor verify on` and `/advisor regular 6` also work.
+    await harness.flow.show('verify on');
+    expect(harness.setAdvisorMode).toHaveBeenCalledWith('verify', 'session-a');
+    await harness.flow.show('regular 6');
+    expect(harness.setAdvisorMode).toHaveBeenCalledWith('proactive', 'session-a', 6);
   });
 
   it('warns on invalid /advisor usage arguments', async () => {
@@ -560,7 +635,7 @@ describe('TUI /advisor catalog gating, invalid usage, transcript labels & activi
     await harness.flow.show('bogus');
 
     expect(harness.append).toHaveBeenCalledWith(
-      'Usage: /advisor [model [filter] | on | off]',
+      'Usage: /advisor [on | off | verify [on|off] | regular [steps] | model [filter]]',
       'warning',
     );
   });

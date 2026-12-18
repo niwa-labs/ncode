@@ -77,6 +77,10 @@ export interface ContextWireRecord {
   readonly thinkingBlocks?: readonly ContextWireRecordThinking[];
   /** Assistant tool-call deltas (assistant records only). */
   readonly toolCalls?: readonly ContextWireRecordToolCall[];
+  /** Provider token usage of the source canonical assistant message (when positive). */
+  readonly usage?: AssistantMessage['usage'];
+  /** Stop reason of the source canonical assistant message (when known). */
+  readonly stopReason?: AssistantMessage['stopReason'];
   /** Tool-result correlation (`toolResult` records only). */
   readonly toolCallId?: string;
   readonly toolName?: string;
@@ -210,7 +214,10 @@ export function contextWireRequestMessages(
   const effectiveRequest: ContextWireRequest = {
     ...request,
     records: request.records.map((record) =>
-      reconcileRecordThinkingBlocks(record, canonical, model, preserveThinking),
+      reconcileRecordCanonicalMetadata(
+        reconcileRecordThinkingBlocks(record, canonical, model, preserveThinking),
+        canonical,
+      ),
     ),
   };
   const patches = canonical.flatMap((message, index) =>
@@ -380,6 +387,158 @@ function attachCanonicalThinkingBlocks(
   return thinkingBlocks.length > 0 ? { ...record, thinkingBlocks } : record;
 }
 
+const VALID_ASSISTANT_STOP_REASONS = new Set<AssistantMessage['stopReason']>([
+  'stop',
+  'length',
+  'toolUse',
+  'error',
+  'aborted',
+]);
+
+function positiveUsageTotal(usage: unknown): number {
+  if (!usage || typeof usage !== 'object') return 0;
+  const record = usage as Record<string, unknown>;
+  const input = typeof record.input === 'number' && Number.isFinite(record.input) && record.input > 0 ? record.input : 0;
+  const output = typeof record.output === 'number' && Number.isFinite(record.output) && record.output > 0 ? record.output : 0;
+  const cacheRead =
+    typeof record.cacheRead === 'number' && Number.isFinite(record.cacheRead) && record.cacheRead > 0
+      ? record.cacheRead
+      : 0;
+  const cacheWrite =
+    typeof record.cacheWrite === 'number' && Number.isFinite(record.cacheWrite) && record.cacheWrite > 0
+      ? record.cacheWrite
+      : 0;
+  const sum = input + output + cacheRead + cacheWrite;
+  if (sum > 0) return sum;
+  const total =
+    typeof record.totalTokens === 'number' && Number.isFinite(record.totalTokens) && record.totalTokens > 0
+      ? record.totalTokens
+      : 0;
+  return total;
+}
+
+function normalizePositiveUsage(usage: unknown): AssistantMessage['usage'] | undefined {
+  const total = positiveUsageTotal(usage);
+  if (total <= 0 || !usage || typeof usage !== 'object') return undefined;
+  const raw = usage as Partial<AssistantMessage['usage']>;
+  const nonNeg = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+  const input = nonNeg(raw.input);
+  const output = nonNeg(raw.output);
+  const cacheRead = nonNeg(raw.cacheRead);
+  const cacheWrite = nonNeg(raw.cacheWrite);
+  const rawCost = raw.cost && typeof raw.cost === 'object' ? raw.cost : undefined;
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    totalTokens: nonNeg(raw.totalTokens) > 0 ? nonNeg(raw.totalTokens) : input + output + cacheRead + cacheWrite,
+    cost: {
+      input: nonNeg(rawCost?.input),
+      output: nonNeg(rawCost?.output),
+      cacheRead: nonNeg(rawCost?.cacheRead),
+      cacheWrite: nonNeg(rawCost?.cacheWrite),
+      total: nonNeg(rawCost?.total),
+    },
+  };
+}
+
+function positiveTimestampOf(message: AgentMessage | undefined): number | undefined {
+  if (!message || typeof message !== 'object') return undefined;
+  const ts = Reflect.get(message, 'timestamp');
+  return typeof ts === 'number' && Number.isFinite(ts) && ts > 0 ? ts : undefined;
+}
+
+function findMatchingCanonicalAssistant(
+  record: ContextWireRecord,
+  canonical: readonly AgentMessage[],
+): AgentMessage | undefined {
+  if (record.sourceIndexes?.length) {
+    for (let i = record.sourceIndexes.length - 1; i >= 0; i -= 1) {
+      const source = canonical[record.sourceIndexes[i]!];
+      if (source && source.role === 'assistant') return source;
+    }
+  }
+  if (record.toolCalls?.length) {
+    const wantedIds = new Set(record.toolCalls.map((call) => call.id).filter(Boolean));
+    if (wantedIds.size > 0) {
+      for (let i = canonical.length - 1; i >= 0; i -= 1) {
+        const source = canonical[i];
+        if (!source || source.role !== 'assistant' || !Array.isArray(source.content)) continue;
+        const matched = source.content.some(
+          (block) =>
+            block &&
+            typeof block === 'object' &&
+            Reflect.get(block, 'type') === 'toolCall' &&
+            typeof Reflect.get(block, 'id') === 'string' &&
+            wantedIds.has(String(Reflect.get(block, 'id'))),
+        );
+        if (matched) return source;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Preserves real provider usage, stopReason, and canonical timestamps on
+ * wire-projected records so downstream pi-ai context-window estimators
+ * (`clampMaxTokensToContext` -> `estimateContextTokens`) keep the real
+ * provider usage anchor instead of falling back to an unanchored `chars/3.5`
+ * heuristic that can starve `max_tokens` down to 1 token.
+ */
+function reconcileRecordCanonicalMetadata(
+  record: ContextWireRecord,
+  canonical: readonly AgentMessage[],
+): ContextWireRecord {
+  const existingTimestamp =
+    typeof record.timestamp === 'number' && Number.isFinite(record.timestamp) && record.timestamp > 0
+      ? record.timestamp
+      : undefined;
+
+  if (record.role !== 'assistant') {
+    if (existingTimestamp !== undefined || !record.sourceIndexes?.length) return record;
+    let latestTimestamp: number | undefined;
+    for (const idx of record.sourceIndexes) {
+      const ts = positiveTimestampOf(canonical[idx]);
+      if (ts !== undefined && (latestTimestamp === undefined || ts > latestTimestamp)) {
+        latestTimestamp = ts;
+      }
+    }
+    return latestTimestamp !== undefined ? { ...record, timestamp: latestTimestamp } : record;
+  }
+
+  const source = findMatchingCanonicalAssistant(record, canonical);
+  if (!source) return record;
+
+  const usage =
+    normalizePositiveUsage(record.usage) ??
+    normalizePositiveUsage(Reflect.get(source, 'usage'));
+  const rawStopReason = Reflect.get(source, 'stopReason');
+  const stopReason =
+    record.stopReason ??
+    (typeof rawStopReason === 'string' &&
+    VALID_ASSISTANT_STOP_REASONS.has(rawStopReason as AssistantMessage['stopReason'])
+      ? (rawStopReason as AssistantMessage['stopReason'])
+      : undefined);
+  const timestamp = existingTimestamp ?? positiveTimestampOf(source);
+
+  if (
+    usage === record.usage &&
+    stopReason === record.stopReason &&
+    timestamp === record.timestamp
+  ) {
+    return record;
+  }
+  return {
+    ...record,
+    ...(usage !== undefined ? { usage } : {}),
+    ...(stopReason !== undefined ? { stopReason } : {}),
+    ...(timestamp !== undefined ? { timestamp } : {}),
+  };
+}
+
 function userRecordMessage(record: ContextWireRecord): UserMessage {
   return {
     role: 'user',
@@ -404,21 +563,22 @@ function assistantRecordMessage(record: ContextWireRecord, model: Model<Api>): A
   for (const call of record.toolCalls ?? []) {
     content.push({ type: 'toolCall', id: call.id, name: call.name, arguments: decodeArguments(call.arguments) });
   }
+  const usage = normalizePositiveUsage(record.usage) ?? {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
   return {
     role: 'assistant',
     content,
     api: model.api,
     provider: model.provider,
     model: model.id,
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
-    stopReason: record.toolCalls?.length ? 'toolUse' : 'stop',
+    usage,
+    stopReason: record.stopReason ?? (record.toolCalls?.length ? 'toolUse' : 'stop'),
     timestamp: record.timestamp ?? 0,
   };
 }

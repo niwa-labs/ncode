@@ -7,9 +7,16 @@ import type { TuiModel } from '../runtime/port.js';
  */
 export function normalizeTuiEffortOptions(options: readonly string[] | undefined): string[] {
   if (!options?.length) return [];
-  return Array.from(
+  const unique = Array.from(
     new Set(options.map((option) => option.trim()).filter((option) => option.length > 0)),
   );
+  // Keep `default` on the far left (never after `max`) so slider progression always runs low -> max.
+  const defaultIndex = unique.findIndex((option) => option.toLowerCase() === 'default');
+  if (defaultIndex > 0) {
+    const [defaultOption] = unique.splice(defaultIndex, 1);
+    if (defaultOption) unique.unshift(defaultOption);
+  }
+  return unique;
 }
 
 export function supportsTuiEffort(model: TuiModel | undefined): boolean {

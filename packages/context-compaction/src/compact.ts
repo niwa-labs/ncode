@@ -225,6 +225,21 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
   }
 
   const isSplitTurn = cut.isSplitTurn && turnPrefixMessages.length > 0;
+  const summarizedSpanMessages = isSplitTurn
+    ? [...historyMessages, ...turnPrefixMessages]
+    : historyMessages;
+  const summarizedSteps = summarizedSpanMessages.filter(
+    (message) => message.role === 'assistant',
+  ).length;
+  // Before-side accounting mirrors the after-side: anchor path (usage
+  // totalTokens) already includes the system prompt, the pure path adds it
+  // explicitly — same convention as pi's `estimateProjectedContextTokens`.
+  const tokensBefore = estimateProjectedContextTokens(entries).tokens;
+  try {
+    options.onPrepared?.({ summarizedSteps, tokensBefore });
+  } catch {
+    // Observation cannot change compaction.
+  }
 
   // Compute deterministic host-preserved artifacts (file operations, kept tail,
   // and retained verbatim user messages) BEFORE calling the summarizer so the
@@ -395,10 +410,6 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
     });
   }
 
-  // Before-side accounting mirrors the after-side: anchor path (usage
-  // totalTokens) already includes the system prompt, the pure path adds it
-  // explicitly — same convention as pi's `estimateProjectedContextTokens`.
-  const tokensBefore = estimateProjectedContextTokens(entries).tokens;
   const entryId = options.entryId ?? generateEntryId();
   const details = { readFiles: [...readFiles], modifiedFiles: [...modifiedFiles] };
 
@@ -443,6 +454,7 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
     summaryBytes: Buffer.byteLength(summary, 'utf8'),
     isSplitTurn,
     tokensBefore,
+    summarizedSteps,
     estimatedTokensBefore,
     estimatedTokensAfter,
     entryId,
@@ -457,6 +469,7 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
     firstKeptEntryId: firstKeptEntry.id,
     isSplitTurn,
     tokensBefore,
+    summarizedSteps,
     estimatedTokensBefore,
     estimatedTokensAfter,
     systemMessage,

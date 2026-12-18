@@ -226,6 +226,11 @@ export async function resolveTuiExecInvocation(
     ...options,
     ...(effectiveAdvisorRaw !== undefined ? { advisor: effectiveAdvisorRaw } : {}),
     ...(effectiveAdvisorEffort !== undefined ? { advisorEffort: effectiveAdvisorEffort } : {}),
+    ...(options.advisorMode === undefined &&
+    options.advisor === undefined &&
+    resolvedMode?.advisorMode !== undefined
+      ? { advisorMode: resolvedMode.advisorMode }
+      : {}),
   };
   const baseContextStrategyPayload = readContextStrategyPayload(effectiveStrategyOptions);
   const effectivePtc = typeof options.ptc === 'boolean' ? options.ptc : resolvedMode?.ptc;
