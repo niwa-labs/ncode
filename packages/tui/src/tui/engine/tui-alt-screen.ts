@@ -5,7 +5,7 @@ import {
 	getAltScreenSearchMatchKey,
 } from "./alt-screen-search.js";
 import { AltScreenFlashContainer } from "./components/alt-screen-flash.js";
-import { ScrollView } from "./components/scroll-view.js";
+import { ScrollView, type ScrollViewResizeRemap } from "./components/scroll-view.js";
 import { getKeybindings } from "./keybindings.js";
 import { isKeyRelease } from "./keys.js";
 import {
@@ -943,6 +943,67 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.selectionDragged = false;
 	}
 
+	/**
+	 * Remap selection and search positions from the pre-rewrap frame into the frame laid out
+	 * after a width change (L061). ScrollView keeps the detached pre-rewrap snapshot for this
+	 * pass; the remap only reads it and never schedules another render.
+	 */
+	private remapAfterResize(): void {
+		const selectionScrollView = this.selectionAnchor?.scrollView ?? this.selectionFocus?.scrollView;
+		if (selectionScrollView?.didLayoutWidthChange) {
+			const remap = selectionScrollView.getResizeRemap();
+			if (!remap) {
+				// Following the end drops old output; an end-following resize also drops selection.
+				this.clearTextSelection();
+			} else {
+				const anchor = this.remapSelectionPoint(this.selectionAnchor, remap);
+				const focus = this.remapSelectionPoint(this.selectionFocus, remap);
+				if (!anchor || !focus) {
+					this.clearTextSelection();
+				} else {
+					this.selectionAnchor = anchor;
+					this.selectionFocus = focus;
+					if (this.selectionInitialRange) {
+						const start = this.remapSelectionPoint(this.selectionInitialRange.start, remap);
+						const end = this.remapSelectionPoint(this.selectionInitialRange.end, remap);
+						this.selectionInitialRange = start && end ? { start, end } : undefined;
+					}
+				}
+			}
+		}
+
+		const primary = this.getPrimaryScrollView();
+		const search = this.activeSearch;
+		if (!search || !primary.didLayoutWidthChange) return;
+		const remap = primary.getResizeRemap();
+		if (!remap) return;
+		const anchor = remap.remap(search.anchorRow, 0);
+		if (anchor) search.anchorRow = anchor.row;
+		if (search.selectedKey) {
+			search.selectedKey = this.remapSearchKey(search.selectedKey, remap);
+		}
+	}
+
+	private remapSelectionPoint(
+		point: SelectionPoint | undefined,
+		remap: ScrollViewResizeRemap,
+	): SelectionPoint | undefined {
+		if (!point) return undefined;
+		if (!point.scrollView) return point;
+		const position = remap.remap(point.row, point.col);
+		if (!position) return undefined;
+		return { ...point, row: position.row, col: position.col };
+	}
+
+	private remapSearchKey(key: string, remap: ScrollViewResizeRemap): string | undefined {
+		const match = /^(\d+):(\d+):(\d+):(\d+)$/.exec(key);
+		if (!match) return undefined;
+		const start = remap.remap(Number(match[1]), Number(match[2]));
+		const end = remap.remap(Number(match[3]), Number(match[4]));
+		if (!start || !end) return undefined;
+		return `${start.row}:${start.col}:${end.row}:${end.col}`;
+	}
+
 	private handleMouseEvent(raw: SgrMouseEvent): void {
 		const isMotion = (raw.button & 32) !== 0;
 		const type: TuiMouseEvent["type"] = raw.release
@@ -1749,6 +1810,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const reusableOutput = this.contentChanged ? undefined : this.currentLayout?.renderCache;
 		this.contentChanged = false;
 		let nextLayout = renderLayoutFrame(root, width, height, requestViewRender, reusableOutput);
+		this.remapAfterResize();
 		if (this.refreshSearch(nextLayout)) {
 			nextLayout = renderLayoutFrame(root, width, height, requestViewRender, nextLayout.renderCache);
 		}

@@ -3,7 +3,11 @@ import { describe, it } from "vitest";
 import { Box } from "../../src/tui/engine/components/box.js";
 import { Image } from "../../src/tui/engine/components/image.js";
 import { MouseRegion } from "../../src/tui/engine/components/mouse-region.js";
-import { ScrollView } from "../../src/tui/engine/components/scroll-view.js";
+import {
+	ScrollView,
+	type ScrollViewContentSnapshot,
+	type ScrollViewSnapshotProvider,
+} from "../../src/tui/engine/components/scroll-view.js";
 import { Spacer } from "../../src/tui/engine/components/spacer.js";
 import { Text } from "../../src/tui/engine/components/text.js";
 import { renderLayoutFrame } from "../../src/tui/engine/layout.js";
@@ -24,6 +28,74 @@ function topLine(scrollView: ScrollView, width: number): string | undefined {
 /** First row of `components[index]` when the components are stacked at `width`. */
 function rowOf(components: readonly Component[], width: number, index: number): number {
 	return components.slice(0, index).reduce((rows, component) => rows + component.render(width).length, 0);
+}
+
+function wrapWords(text: string, width: number): string[] {
+	const lines: string[] = [];
+	let line = "";
+	for (const word of text.split(" ")) {
+		if (!line) line = word;
+		else if (line.length + 1 + word.length <= width) line = `${line} ${word}`;
+		else {
+			lines.push(line);
+			line = word;
+		}
+	}
+	if (line) lines.push(line);
+	return lines;
+}
+
+function plainSnapshot(width: number, lines: readonly string[]): ScrollViewContentSnapshot {
+	const nonSpaceCount = (text: string): number => text.replaceAll(" ", "").length;
+	return {
+		width,
+		height: lines.length,
+		anchorAt(row: number, col = 0) {
+			if (!Number.isInteger(row) || row < 0 || row >= lines.length) return undefined;
+			let offset = 0;
+			for (let index = 0; index < row; index++) offset += nonSpaceCount(lines[index]!);
+			const line = lines[row]!;
+			offset += nonSpaceCount(line.slice(0, Math.max(0, Math.min(Math.floor(col), line.length))));
+			return { offset };
+		},
+		positionOf(anchor: unknown) {
+			if (!anchor || typeof anchor !== "object" || !("offset" in anchor)) return undefined;
+			const offset = (anchor as { offset: number }).offset;
+			if (!Number.isInteger(offset) || offset < 0) return undefined;
+			let remaining = offset;
+			for (let row = 0; row < lines.length; row++) {
+				const cols = Array.from(lines[row]!)
+					.map((character, col) => ({ character, col }))
+					.filter(({ character }) => character !== " ")
+					.map(({ col }) => col);
+				if (remaining < cols.length) return { row, col: cols[remaining]! };
+				remaining -= cols.length;
+			}
+			const lastRow = lines.length - 1;
+			if (lastRow < 0) return undefined;
+			return { row: lastRow, col: lines[lastRow]!.length };
+		},
+	};
+}
+
+class WrappedPlainDocument implements ScrollViewSnapshotProvider {
+	renders = 0;
+	private snapshot: ScrollViewContentSnapshot | undefined;
+
+	constructor(private readonly text: string) {}
+
+	render(width: number): readonly string[] {
+		this.renders += 1;
+		const lines = wrapWords(this.text, Math.max(1, width));
+		this.snapshot = plainSnapshot(width, lines);
+		return lines;
+	}
+
+	getScrollSnapshot(): ScrollViewContentSnapshot | undefined {
+		return this.snapshot;
+	}
+
+	invalidate(): void {}
 }
 
 function mouseEvent(overrides: Partial<TuiMouseEvent> = {}): TuiMouseEvent {
@@ -429,5 +501,47 @@ describe("ScrollView resize anchoring (deferred #13255 cases)", () => {
 		scrollView.scrollTo(rowOf(messages, 30, 3));
 		assert.strictEqual(topLine(scrollView, 30), "message 4 one two three four");
 		assert.strictEqual(topLine(scrollView, 15), "message 4 one");
+	});
+});
+
+// L061: plain children can supply a per-frame snapshot protocol for the same resize anchoring.
+describe("ScrollView plain-child snapshot fallback (L061)", () => {
+	it("keeps the top row across a width change, returns to it, and exposes a one-pass row/column remap", () => {
+		const document = new WrappedPlainDocument(
+			"one two three four five six seven eight nine ten",
+		);
+		const scrollView = new ScrollView(document, { primary: true });
+		const requests: number[] = [];
+
+		const render = (width: number, cache?: ReturnType<typeof renderLayoutFrame>["renderCache"]) =>
+			renderLayoutFrame(scrollView, width, 1, () => requests.push(width), cache);
+
+		const wideFrame = render(17);
+		assert.strictEqual(scrollView.getResizeRemap(), undefined);
+		scrollView.scrollTo(3);
+		const viewOnly = render(17, wideFrame.renderCache);
+		assert.strictEqual(document.renders, 1);
+		assert.strictEqual(visibleLines(viewOnly.lines)[0], "ten");
+		assert.strictEqual(scrollView.didLayoutWidthChange, false);
+		assert.strictEqual(scrollView.getResizeRemap(), undefined);
+
+		const narrowFrame = render(12);
+		assert.strictEqual(scrollView.didLayoutWidthChange, true);
+		const remap = scrollView.getResizeRemap();
+		assert.ok(remap);
+		requests.length = 0;
+		assert.deepStrictEqual(remap.remap(3, 0), { row: 4, col: 5 });
+		assert.deepStrictEqual(requests, []);
+		assert.strictEqual(visibleLines(narrowFrame.lines)[0], "nine ten");
+		assert.strictEqual(scrollView.isFollowingEnd, false);
+
+		const sameWidth = render(12, narrowFrame.renderCache);
+		assert.strictEqual(scrollView.didLayoutWidthChange, false);
+		assert.strictEqual(scrollView.getResizeRemap(), undefined);
+		assert.strictEqual(visibleLines(sameWidth.lines)[0], "nine ten");
+
+		const wideAgain = render(17);
+		assert.strictEqual(visibleLines(wideAgain.lines)[0], "ten");
+		assert.strictEqual(scrollView.isFollowingEnd, false);
 	});
 });

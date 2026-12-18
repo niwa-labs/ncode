@@ -3,6 +3,35 @@ import { type ChildLines, type ChildLinesAnchor, type Component, Container, getR
 
 export type ScrollViewScrollbar = "hidden" | "auto" | "always";
 
+/** A row and column in a rendered scroll content frame. */
+export interface ScrollViewPosition {
+	readonly row: number;
+	readonly col: number;
+}
+
+/**
+ * Per-frame content snapshot used to preserve a detached reader's place across rewrapping.
+ * Plain children may expose one through {@link ScrollViewSnapshotProvider.getScrollSnapshot}.
+ * `anchorAt` captures a stable anchor for a rendered position and `positionOf` resolves it in
+ * this snapshot's own frame; the anchor value is opaque to ScrollView.
+ */
+export interface ScrollViewContentSnapshot {
+	readonly width: number;
+	readonly height: number;
+	anchorAt(row: number, col?: number): unknown;
+	positionOf(anchor: unknown): ScrollViewPosition | undefined;
+}
+
+/** Optional plain-child protocol for per-frame scroll content snapshots. */
+export interface ScrollViewSnapshotProvider extends Component {
+	getScrollSnapshot?(): ScrollViewContentSnapshot | undefined;
+}
+
+/** Remap from the frame before the latest width change to the frame laid out after it. */
+export interface ScrollViewResizeRemap {
+	remap(row: number, col?: number): ScrollViewPosition | undefined;
+}
+
 export interface ScrollViewOptions {
 	axis?: "vertical";
 	follow?: "none" | "end";
@@ -36,18 +65,27 @@ export class ScrollView extends Container {
 	private contentHeight = 0;
 	private currentViewportHeight = 0;
 	/**
-	 * The child's lines at the last layout, to map the top row onto rewrapped content: the child replaces its own when
-	 * it renders at a new width, before this view's layout. Usually the same object the child holds. Kept only while it
-	 * can be used: the child is a container whose lines match the laid-out rows, and the view is not following the end
-	 * (which needs no anchor), so a following view holds no reference to old output.
+	 * The child's snapshot at the last layout, to map the top row onto rewrapped content: the child replaces its own
+	 * when it renders at a new width, before this view's layout. Containers use their rendered child lines; plain
+	 * children may provide the optional snapshot protocol (L061). Kept only while it can be used: the snapshot matches
+	 * the laid-out rows, and the view is not following the end (which needs no anchor), so a following view holds no
+	 * reference to old output.
 	 */
-	private contentLines: ChildLines | undefined;
+	private contentSnapshot: ScrollViewContentSnapshot | undefined;
+	/** Width of the last laid-out snapshot only; kept after following the end drops old output. */
+	private lastContentWidth: number | undefined;
+	/** Content width the layout asked for just before updateLayout; detects reflows without a snapshot. */
+	private pendingLayoutWidth: number | undefined;
+	/** Whether the latest layout pass changed content width; used to drop stale selection when no remap is held. */
+	private layoutWidthChanged = false;
+	/** One-pass remap from the pre-rewrap frame; cleared on the next layout pass. */
+	private resizeRemap: ScrollViewResizeRemap | undefined;
 	/**
 	 * The anchor the last width change scrolled to. Used again on the next width change until a scroll or a content
 	 * change, so resizing back and forth returns to the same row: anchoring afresh at each width would move to the
 	 * start of the row holding the anchor, one row further up each time.
 	 */
-	private resizeAnchor: ChildLinesAnchor | undefined;
+	private resizeAnchor: unknown;
 	private followingEnd: boolean;
 	private followSuppressedAtEnd = false;
 	private requestRenderCallback: (() => void) | undefined;
@@ -102,6 +140,19 @@ export class ScrollView extends Container {
 		return this.scrollbarActive;
 	}
 
+	/** Whether the latest updateLayout observed a content-width change. */
+	get didLayoutWidthChange(): boolean {
+		return this.layoutWidthChanged;
+	}
+
+	/**
+	 * Remap positions from the frame before the latest width change into the current frame (L061).
+	 * Undefined without a width change, or when old output was dropped while following the end.
+	 */
+	getResizeRemap(): ScrollViewResizeRemap | undefined {
+		return this.resizeRemap;
+	}
+
 	setScrollbar(scrollbar: ScrollViewScrollbar): void {
 		if (scrollbar === this.currentScrollbar) return;
 		this.currentScrollbar = scrollbar;
@@ -112,7 +163,9 @@ export class ScrollView extends Container {
 
 	getContentWidth(width: number): number {
 		// L035: an always-visible bar reserves its full gutter, keeping at least one content column.
-		return this.scrollbar === "always" && width > 1 ? Math.max(1, width - this.scrollbarGutter) : width;
+		const contentWidth = this.scrollbar === "always" && width > 1 ? Math.max(1, width - this.scrollbarGutter) : width;
+		this.pendingLayoutWidth = contentWidth;
+		return contentWidth;
 	}
 
 	private markScrollbarActivity(): void {
@@ -218,30 +271,41 @@ export class ScrollView extends Container {
 		this.contentHeight = Math.max(0, Math.floor(contentHeight));
 		this.currentViewportHeight = Math.max(0, Math.floor(viewportHeight));
 		this.requestRenderCallback = requestRender;
-		const previousContent = this.contentLines;
+		const previousContent = this.contentSnapshot;
+		const previousWidth = this.lastContentWidth;
 		// Read from the child rather than passed in, so wrappers of updateLayout() cannot drop it. The child lines describe
 		// the rows just laid out only when they have the same height: a wrapper around the child's render() that adds or
-		// removes rows makes them unusable, one that only restyles rows keeps them.
-		const rendered = getRenderedChildLines(this.child);
-		const content = rendered?.height === this.contentHeight ? rendered : undefined;
+		// removes rows makes them unusable, one that only restyles rows keeps them. Plain children can provide the same
+		// information through getScrollSnapshot() (L061).
+		const content = resolveContentSnapshot(this.child, this.contentHeight);
+		const measuredWidth = this.pendingLayoutWidth;
+		this.pendingLayoutWidth = undefined;
+		const currentWidth = content?.width ?? measuredWidth;
+		const widthChanged =
+			currentWidth !== undefined && previousWidth !== undefined && currentWidth !== previousWidth;
+		this.layoutWidthChanged = widthChanged;
+		this.lastContentWidth = currentWidth;
 		const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
-		let anchor: ChildLinesAnchor | undefined;
+		let anchor: unknown;
 		if (this.followingEnd) {
 			this.currentScrollTop = maxScrollTop;
 		} else {
 			let scrollTop = this.currentScrollTop;
 			// A new width rewraps the content, so the old row index points at other content (#13255): keep the text
 			// that was at the top in view instead.
-			if (content && previousContent && content.width !== previousContent.width) {
-				anchor = this.resizeAnchor ?? previousContent.anchorAt(scrollTop);
-				const row = anchor && content.rowOf(anchor);
-				if (row === undefined) anchor = undefined;
-				else scrollTop = row;
+			if (content && previousContent && widthChanged) {
+				const candidate = this.resizeAnchor ?? previousContent.anchorAt(scrollTop, 0);
+				const position = candidate === undefined ? undefined : content.positionOf(candidate);
+				if (position === undefined) anchor = undefined;
+				else {
+					anchor = candidate;
+					scrollTop = position.row;
+				}
 			}
 			this.currentScrollTop = Math.max(0, Math.min(scrollTop, maxScrollTop));
 			// A resize that brings the end into view does not start following it: the reader is still at the anchor,
 			// and narrowing back returns there.
-			if (anchor && this.currentScrollTop === maxScrollTop) this.followSuppressedAtEnd = true;
+			if (anchor !== undefined && this.currentScrollTop === maxScrollTop) this.followSuppressedAtEnd = true;
 		}
 		if (this.currentScrollTop < maxScrollTop) this.followSuppressedAtEnd = false;
 		// L043: upstream re-arms followingEnd here when followEnd and the clamped position reaches the end; a detached
@@ -249,11 +313,21 @@ export class ScrollView extends Container {
 		// Old output is dropped once it cannot be used: when following the end, and when the content changed without a
 		// width change (the kept anchor's place may have moved).
 		if (this.followingEnd) {
-			this.contentLines = undefined;
+			this.contentSnapshot = undefined;
 			this.resizeAnchor = undefined;
+			this.resizeRemap = undefined;
 		} else {
-			this.contentLines = content;
-			if (anchor) this.resizeAnchor = anchor;
+			this.resizeRemap =
+				widthChanged && content && previousContent
+					? {
+							remap: (row: number, col = 0) => {
+								const previousAnchor = previousContent.anchorAt(row, col);
+								return previousAnchor === undefined ? undefined : content.positionOf(previousAnchor);
+							},
+						}
+					: undefined;
+			this.contentSnapshot = content;
+			if (anchor !== undefined) this.resizeAnchor = anchor;
 			else if (content !== previousContent) this.resizeAnchor = undefined;
 		}
 		if (this.contentHeight <= this.currentViewportHeight) this.hideTransientScrollbar();
@@ -281,4 +355,43 @@ export class ScrollView extends Container {
 	[LAYOUT_NODE](): ScrollLayoutNode {
 		return { type: "scroll", component: this.child, state: this };
 	}
+}
+
+/** Resolve the child's current rendered snapshot, preferring container child lines and the plain-child fallback. */
+function resolveContentSnapshot(child: Component, contentHeight: number): ScrollViewContentSnapshot | undefined {
+	const rendered = getRenderedChildLines(child);
+	if (rendered?.height === contentHeight) return childLinesSnapshot(rendered);
+	const provider = child as Partial<ScrollViewSnapshotProvider>;
+	if (typeof provider.getScrollSnapshot !== "function") return undefined;
+	const snapshot = provider.getScrollSnapshot();
+	if (
+		!snapshot ||
+		!Number.isFinite(snapshot.width) ||
+		snapshot.width <= 0 ||
+		snapshot.height !== contentHeight ||
+		typeof snapshot.anchorAt !== "function" ||
+		typeof snapshot.positionOf !== "function"
+	) {
+		return undefined;
+	}
+	return snapshot;
+}
+
+/** Adapt the existing ChildLines anchor contract to the snapshot protocol; ChildLines has no column mapping. */
+function childLinesSnapshot(childLines: ChildLines): ScrollViewContentSnapshot {
+	return {
+		width: childLines.width,
+		height: childLines.height,
+		anchorAt(row: number, col = 0) {
+			const anchor = childLines.anchorAt(row);
+			return anchor === undefined ? undefined : { anchor, col };
+		},
+		positionOf(anchor: unknown) {
+			if (!anchor || typeof anchor !== "object" || !("anchor" in anchor)) return undefined;
+			const wrapped = anchor as { anchor: ChildLinesAnchor; col: number };
+			const row = childLines.rowOf(wrapped.anchor);
+			if (row === undefined) return undefined;
+			return { row, col: Number.isFinite(wrapped.col) ? Math.max(0, Math.floor(wrapped.col)) : 0 };
+		},
+	};
 }

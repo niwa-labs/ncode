@@ -15,6 +15,7 @@ import {
   TuiMainScreen,
   TuiAltScreen,
   getCapabilities,
+  renderLatex,
   renderImage,
   setCapabilities,
   type Component,
@@ -1740,6 +1741,16 @@ describe('regular-mode retained document', () => {
 
     const rendered = scrollView.render(10);
     expect(rendered).toEqual(['xxxxxxx   ']);
+  });
+
+  it('keeps the local LaTeX compatibility surface (L058)', () => {
+    // The local feature set predates the 5262a58d target: target-only symbols stay unsupported.
+    expect(renderLatex('a \\bowtie b')).toBeUndefined();
+    expect(renderLatex('a \\fullouterjoin b')).toBeUndefined();
+    expect(renderLatex('a \\ltimes b')).toBeUndefined();
+    // Supported local symbols and display fractions keep rendering.
+    expect(renderLatex('\\alpha + \\beta')).toBe('α + β');
+    expect(renderLatex('\\frac{1}{2}', { display: true })).toBe('1\n─\n2');
   });
 
   it('dispatches fullscreen clicks through TuiAltScreen to PlanReviewPanel and supports full-view toggle', async () => {

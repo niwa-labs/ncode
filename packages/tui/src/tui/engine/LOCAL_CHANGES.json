@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "forkState": "pi_canonical_with_recorded_local_changes",
-  "baselineAdaptedTreeDigest": "b9664a663d6156d7c4be7bfd277ac35ba3884f3c00079875de891554ab8c9252",
+  "baselineAdaptedTreeDigest": "33d1093a3b811730760fa7dce2dc11a09010dc8a068a73051a5d6eed247ade77",
   "typescriptContract": {
     "config": "packages/tui/tsconfig.json",
     "target": "ES2022",
@@ -59,13 +59,14 @@
     },
     {
       "path": "components/scroll-view.ts",
-      "currentSha256": "614082e521df3050a7cd1090ffd503a8dd79e365456ac5a2c9132144d57e80ef",
+      "currentSha256": "5e6368b128ed804f352cb1ebff3ca16db25d6435aeeca8f716ae44cde30bbbd0",
       "changeIds": [
         "L035",
-        "L043"
+        "L043",
+        "L061"
       ],
-      "reason": "Keep the L035 reserved scrollbarGutter columns and padding plus L043 clamp-without-rearm behavior on the 5262a58d target.",
-      "behaviorImpact": "Always-visible bars reserve their hit gutter and pad full rows; detached scrolling remains detached across layout clamps."
+      "reason": "Keep the L035 reserved scrollbarGutter columns and padding plus L043 clamp-without-rearm behavior on the 5262a58d target; add L061 plain-child snapshot fallback and one-pass pre-rewrap row/column remap for detached resize anchoring.",
+      "behaviorImpact": "Always-visible bars reserve their hit gutter and pad full rows; detached scrolling remains detached across layout clamps and preserves its top logical row when plain children expose getScrollSnapshot()."
     },
     {
       "path": "components/select-list.ts",
@@ -176,13 +177,14 @@
     },
     {
       "path": "tui-alt-screen.ts",
-      "currentSha256": "74db6de0c365dbfdecb73f1dbd7e235341af6707f95f4eca0a56207dee0abba7",
+      "currentSha256": "9c4b33ca097296b0d73fdd0af27b6de008114282bd2f162dae184eec18438e17",
       "changeIds": [
         "L011",
-        "L035"
+        "L035",
+        "L061"
       ],
-      "reason": "Keep the product L011 layout mouse dispatch before Alt text selection and the L035 reserved-gutter hit test on the 5262a58d target.",
-      "behaviorImpact": "Product layout clicks and scrollbar gutter hits keep their behavior on the target fullscreen renderer."
+      "reason": "Keep the product L011 layout mouse dispatch before Alt text selection and the L035 reserved-gutter hit test on the 5262a58d target; add L061 selection/search remap through the ScrollView one-pass remap before refreshSearch.",
+      "behaviorImpact": "Product layout clicks and scrollbar gutter hits keep their behavior; a width resize remaps selection endpoints, search anchor and selected match key, dropping selection when old output is unavailable."
     },
     {
       "path": "tui-main-screen.ts",

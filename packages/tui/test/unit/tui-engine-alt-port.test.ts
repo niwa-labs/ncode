@@ -12,7 +12,11 @@ import { Editor, type EditorTheme } from "../../src/tui/engine/components/editor
 import { HStack } from "../../src/tui/engine/components/h-stack.js";
 import { Image } from "../../src/tui/engine/components/image.js";
 import { MouseRegion } from "../../src/tui/engine/components/mouse-region.js";
-import { ScrollView } from "../../src/tui/engine/components/scroll-view.js";
+import {
+	ScrollView,
+	type ScrollViewContentSnapshot,
+	type ScrollViewSnapshotProvider,
+} from "../../src/tui/engine/components/scroll-view.js";
 import { SelectList } from "../../src/tui/engine/components/select-list.js";
 import { Text } from "../../src/tui/engine/components/text.js";
 import { VStack } from "../../src/tui/engine/components/v-stack.js";
@@ -74,6 +78,76 @@ class RecordingTerminal extends VirtualTerminal {
 
 function staticComponent(lines: string[]): Component {
 	return { render: () => lines, invalidate: () => {} };
+}
+
+function wrapWords(text: string, width: number): string[] {
+	const lines: string[] = [];
+	let line = "";
+	for (const word of text.split(" ")) {
+		if (!line) line = word;
+		else if (line.length + 1 + word.length <= width) line = `${line} ${word}`;
+		else {
+			lines.push(line);
+			line = word;
+		}
+	}
+	if (line) lines.push(line);
+	return lines;
+}
+
+function wrapText(text: string, width: number): string[] {
+	return text.split("\n").flatMap((paragraph) => (paragraph === "" ? [""] : wrapWords(paragraph, width)));
+}
+
+function plainSnapshot(width: number, lines: readonly string[]): ScrollViewContentSnapshot {
+	const nonSpaceCount = (text: string): number => text.replaceAll(" ", "").length;
+	return {
+		width,
+		height: lines.length,
+		anchorAt(row: number, col = 0) {
+			if (!Number.isInteger(row) || row < 0 || row >= lines.length) return undefined;
+			let offset = 0;
+			for (let index = 0; index < row; index++) offset += nonSpaceCount(lines[index]!);
+			const line = lines[row]!;
+			offset += nonSpaceCount(line.slice(0, Math.max(0, Math.min(Math.floor(col), line.length))));
+			return { offset };
+		},
+		positionOf(anchor: unknown) {
+			if (!anchor || typeof anchor !== "object" || !("offset" in anchor)) return undefined;
+			const offset = (anchor as { offset: number }).offset;
+			if (!Number.isInteger(offset) || offset < 0) return undefined;
+			let remaining = offset;
+			for (let row = 0; row < lines.length; row++) {
+				const cols = Array.from(lines[row]!)
+					.map((character, col) => ({ character, col }))
+					.filter(({ character }) => character !== " ")
+					.map(({ col }) => col);
+				if (remaining < cols.length) return { row, col: cols[remaining]! };
+				remaining -= cols.length;
+			}
+			const lastRow = lines.length - 1;
+			if (lastRow < 0) return undefined;
+			return { row: lastRow, col: lines[lastRow]!.length };
+		},
+	};
+}
+
+class PlainWrappedDocument implements ScrollViewSnapshotProvider {
+	private snapshot: ScrollViewContentSnapshot | undefined;
+
+	constructor(private readonly text: string) {}
+
+	render(width: number): readonly string[] {
+		const lines = wrapText(this.text, Math.max(1, width));
+		this.snapshot = plainSnapshot(width, lines);
+		return lines;
+	}
+
+	getScrollSnapshot(): ScrollViewContentSnapshot | undefined {
+		return this.snapshot;
+	}
+
+	invalidate(): void {}
 }
 
 function writeEvents(terminal: RecordingTerminal): string {
@@ -2714,6 +2788,116 @@ describe("TuiAltScreen 5262a58d adaptation", () => {
 		await terminal.waitForRender();
 		assert.ok(scrollView.scrollTop > 0);
 		terminal.sendInput("\x1b[<0;8;8m");
+		tui.stop();
+	});
+
+	it("remaps selection endpoints and preserves selected text across a resize", async () => {
+		const copied: string[] = [];
+		const terminal = new RecordingTerminal(28, 8);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			copyOnSelect: false,
+			copySelection: async (text) => {
+				copied.push(text);
+				return true;
+			},
+		});
+		const text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
+		const document = new PlainWrappedDocument(text);
+		const scrollView = new ScrollView(document, { primary: true });
+		tui.setLayoutRoot(scrollView);
+		tui.start();
+		await terminal.waitForRender();
+
+		const wideLines = wrapWords(text, 28);
+		const wideRow = wideLines.findIndex((line) => line.includes("theta"));
+		const wideCol = wideLines[wideRow]!.indexOf("theta");
+		terminal.sendInput(`\x1b[<0;${wideCol + 1};${wideRow + 1}M`);
+		terminal.sendInput(`\x1b[<32;${wideCol + 5};${wideRow + 1}M`);
+		terminal.sendInput(`\x1b[<0;${wideCol + 5};${wideRow + 1}m`);
+		await terminal.waitForRender();
+		assert.strictEqual(tui.hasActiveSelection(), true);
+		assert.strictEqual(await tui.copyActiveSelectionToClipboard(), true);
+		assert.deepStrictEqual(copied, ["theta"]);
+
+		const narrowLines = wrapWords(text, 16);
+		const narrowRow = narrowLines.findIndex((line) => line.includes("theta"));
+		const narrowCol = narrowLines[narrowRow]!.indexOf("theta");
+		terminal.resize(16, 12);
+		await terminal.waitForRender();
+		assert.strictEqual(tui.hasActiveSelection(), true);
+		assert.strictEqual(await tui.copyActiveSelectionToClipboard(), true);
+		assert.deepStrictEqual(copied, ["theta", "theta"]);
+		assert.ok(
+			narrowRow !== wideRow || narrowCol !== wideCol,
+			"expected the wrapped position to change",
+		);
+		tui.stop();
+	});
+
+	it("drops an end-following selection on resize without changing follow state", async () => {
+		const terminal = new RecordingTerminal(24, 4);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, { copyOnSelect: false });
+		const document = new PlainWrappedDocument(
+			"one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty",
+		);
+		const scrollView = new ScrollView(document, { follow: "end", primary: true });
+		tui.setLayoutRoot(scrollView);
+		tui.start();
+		await terminal.waitForRender();
+		assert.strictEqual(scrollView.isFollowingEnd, true);
+
+		terminal.sendInput("\x1b[<0;1;2M");
+		terminal.sendInput("\x1b[<32;5;2M");
+		terminal.sendInput("\x1b[<0;5;2m");
+		await terminal.waitForRender();
+		assert.strictEqual(tui.hasActiveSelection(), true);
+
+		terminal.resize(16, 4);
+		await terminal.waitForRender();
+		assert.strictEqual(tui.hasActiveSelection(), false);
+		assert.strictEqual(scrollView.isFollowingEnd, true);
+		tui.stop();
+	});
+
+	it("keeps the selected search occurrence across a resize reflow", async () => {
+		const terminal = new RecordingTerminal(32, 12);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			searchMatchStyle: (text) => `[${text}]`,
+			searchCurrentMatchStyle: (text) => `<${text}>`,
+		});
+		const document = new PlainWrappedDocument(
+			"\n\n\n\nneedle-alpha beta gamma delta needle-beta",
+		);
+		const scrollView = new ScrollView(document, { primary: true });
+		tui.setLayoutRoot(scrollView);
+		tui.start();
+		await terminal.waitForRender();
+
+		terminal.sendInput("\x1b[102;6u");
+		terminal.sendInput("needle");
+		await terminal.waitForRender();
+		terminal.sendInput("\x07");
+		await terminal.waitForRender();
+		assert.ok(
+			terminal.getViewport().some((line) => line.includes("<needle>-beta")),
+			JSON.stringify(terminal.getViewport()),
+		);
+		assert.ok(
+			terminal.getViewport().some((line) => line.includes("[needle]-alpha")),
+			JSON.stringify(terminal.getViewport()),
+		);
+
+		terminal.resize(20, 12);
+		await terminal.waitForRender();
+		const viewport = terminal.getViewport();
+		assert.ok(
+			viewport.some((line) => line.includes("<needle>-beta")),
+			JSON.stringify(viewport),
+		);
+		assert.ok(
+			viewport.some((line) => line.includes("[needle]-alpha")),
+			JSON.stringify(viewport),
+		);
 		tui.stop();
 	});
 
