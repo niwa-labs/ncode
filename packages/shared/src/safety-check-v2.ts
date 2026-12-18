@@ -125,6 +125,12 @@ export const SAFETY_CHECK_V2_RETRY_MAX_RETRIES = 6;
 export const SAFETY_CHECK_V2_RETRY_BASE_DELAY_MS = 1_000;
 export const SAFETY_CHECK_V2_RETRY_MAX_DELAY_MS = 20_000;
 export const SAFETY_CHECK_V2_RETRY_JITTER_RATIO = 0.1;
+/**
+ * Minimum window reserved for the next request. A retry delay is clamped to
+ * `remainingBudget - this window` so a long backoff near the end of the budget
+ * still leaves room for an attempt that can recover after the outage.
+ */
+export const SAFETY_CHECK_V2_RETRY_REQUEST_WINDOW_MS = 2_000;
 
 const RETRYABLE_SAFETY_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
 
@@ -237,13 +243,21 @@ export async function postSafetyCheckV2(input: {
       ) {
         throw failure;
       }
-      const delayMs = safetyBackoffDelayMs(attempt, {
+      const remainingMs = retry.budgetMs - (retry.now() - startedAt);
+      const maxDelayMs = Math.min(
+        retry.maxDelayMs,
+        remainingMs - SAFETY_CHECK_V2_RETRY_REQUEST_WINDOW_MS,
+      );
+      if (maxDelayMs <= 0) throw failure;
+      const rawDelayMs = safetyBackoffDelayMs(attempt, {
         baseDelayMs: retry.baseDelayMs,
         maxDelayMs: retry.maxDelayMs,
         jitterRatio: retry.jitterRatio,
         ...(retry.random ? { random: retry.random } : {}),
       });
-      if (delayMs >= retry.budgetMs - (retry.now() - startedAt)) throw failure;
+      // Clamp the final delay so the last retry still gets a request window,
+      // while keeping the hard cap and never exceeding the remaining budget.
+      const delayMs = Math.min(rawDelayMs, maxDelayMs);
       if (!(await waitForNextAttempt(delayMs, input.signal, retry.sleep))) {
         throw failure;
       }

@@ -433,7 +433,38 @@ describe('SafetyCheckV2 bounded retries', () => {
       }),
     ).rejects.toMatchObject({ kind: 'http', statusCode: 503 });
     expect(fetchImpl).toHaveBeenCalledTimes(3);
-    expect(sleeps).toEqual([1_000, 2_000]);
+    // The second delay is clamped to leave the request window before giving up.
+    expect(sleeps).toEqual([1_000, 500]);
+  });
+
+  it('recovers at 40s under maximum jitter and modest request latency', async () => {
+    let now = 0;
+    const sleeps: number[] = [];
+    const latencyMs = 200;
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => {
+      now += latencyMs;
+      if (now >= 40_000) return Response.json({ action: 1 });
+      return new Response('', { status: 502 });
+    });
+    await expect(
+      callLocalSafetyCheckV2({
+        ...defaults,
+        fetchImpl,
+        retry: {
+          random: () => 1,
+          now: () => now,
+          sleep: async (ms) => {
+            sleeps.push(ms);
+            now += ms;
+          },
+        },
+      }),
+    ).resolves.toEqual({ action: 'allow' });
+    expect(fetchImpl).toHaveBeenCalledTimes(7);
+    expect(now).toBeLessThan(55_000);
+    // Hard cap is retained; the last delay is clamped to fit inside the budget.
+    expect(Math.max(...sleeps)).toBeLessThanOrEqual(20_000);
+    expect(sleeps).toHaveLength(6);
   });
 
   it('aborts a retry wait immediately when the signal is aborted', async () => {

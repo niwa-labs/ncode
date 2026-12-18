@@ -38,7 +38,7 @@ export interface LocalRuntimeHostOptions {
   outputSafetyMaxRegenerations?: number;
   authContextGetter?: () => LocalRuntimeAuthContext | undefined;
   routingContextGetter?: () => LocalRuntimeRoutingContext | undefined;
-  outputSafetyRetryDelay?: (delayMs?: number) => Promise<void> | void;
+  outputSafetyRetryDelay?: (delayMs?: number, signal?: AbortSignal) => Promise<void> | void;
   /** Injectable V2 transport retry policy; production defaults cover a ~55 s blip. */
   safetyRetry?: SafetyCheckV2RetryOptions;
   metricsClient?: MetricsClient;

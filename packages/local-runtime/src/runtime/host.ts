@@ -76,7 +76,7 @@ export {
 export class LocalRuntimeHost {
   private readonly piRunner: LocalTurnRunner;
   private readonly outputSafetyMaxRegenerations: number;
-  private readonly outputSafetyRetryDelay?: () => Promise<void>;
+  private readonly outputSafetyRetryDelay?: (delayMs?: number, signal?: AbortSignal) => Promise<void> | void;
   private readonly reviewContent: ContentSafetyChecker;
   private readonly metricsClient?: MetricsClient;
   private readonly evalReporterFactory?: LocalEvalReporterFactoryLike;
