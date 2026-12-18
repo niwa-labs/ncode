@@ -1867,7 +1867,7 @@ export class TuiCommandFlow {
       (strategy?.workerCompaction !== undefined &&
         strategy.workerCompaction !== 'wire_verbatim' &&
         strategy.workerCompaction !== 'off');
-    const selectedAdvisor = this.options.featureFlow.selectedAdvisor();
+    const selectedAdvisor = this.options.featureFlow?.selectedAdvisor?.();
     const contextAdvisorActive =
       selectedAdvisor?.enabled === true ||
       (strategy?.advisorMode !== undefined && strategy.advisorMode !== 'off') ||

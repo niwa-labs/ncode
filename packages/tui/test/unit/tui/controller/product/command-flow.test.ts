@@ -1912,15 +1912,15 @@ describe("TuiCommandFlow: slash commands vs the Queue while busy", () => {
       restoreSubmittedDraft,
       captureDraft: vi.fn(() => ({
         schemaVersion: 1 as const,
-        text: "/autocompact 80000",
-        cursor: 19,
+        text: "/unknowncmd 80000",
+        cursor: 17,
         pastes: [],
         pasteCounter: 0,
       })),
     };
     const { flow, queueFlow } = createBusyQueueFlow({ append, editor });
 
-    const disposition = await flow.submit("/autocompact 80000", busySeed, {
+    const disposition = await flow.submit("/unknowncmd 80000", busySeed, {
       busyAction: "queue",
     });
 
@@ -1930,7 +1930,7 @@ describe("TuiCommandFlow: slash commands vs the Queue while busy", () => {
     expect(queueFlow.cancelAdmission).toHaveBeenCalled();
     // ...the user is told NOW that the command does not exist...
     const warning = append.mock.calls.map(([text]) => text).join("\n");
-    expect(warning).toContain("/autocompact is not a recognized NCode command");
+    expect(warning).toContain("/unknowncmd is not a recognized NCode command");
     expect(warning).toContain("not queued");
     // ...and the draft is preserved for correction.
     expect(restoreSubmittedDraft).toHaveBeenCalled();
@@ -1941,11 +1941,11 @@ describe("TuiCommandFlow: slash commands vs the Queue while busy", () => {
     const { flow, queueFlow } = createBusyQueueFlow({ activeRunFlow });
 
     await expect(
-      flow.submit("/autocompact 80000", busySeed, { busyAction: "steer" }),
+      flow.submit("/unknowncmd 80000", busySeed, { busyAction: "steer" }),
     ).resolves.toBe("consumed");
 
     expect(activeRunFlow.steer).toHaveBeenCalledWith(
-      "/autocompact 80000",
+      "/unknowncmd 80000",
       expect.objectContaining({ requireActiveTurn: true }),
     );
     expect(queueFlow.enqueue).not.toHaveBeenCalled();

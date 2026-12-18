@@ -42,10 +42,11 @@ describe('createUnifiedCompactionComposition', () => {
     expect(seam!.entries).toBe(binding.entries);
     expect(seam!.append).toBe(binding.append);
     expect(seam!.budgets.tokenBudget).toBe(100_000);
-    // Adaptive <=400K blocking ratio (92%) is clamped by the 20K model reserve
-    // ceiling on a 100K window -> 80%; background sits at 77% (<= blocking).
-    expect(seam!.budgets.blockingThresholdRatio).toBeCloseTo(0.8);
-    expect(seam!.budgets.backgroundThresholdRatio).toBeCloseTo(0.77);
+    // Floating adaptive threshold on a 100K window: min(85K, 100K - 60K) = 40K,
+    // floored by the 35% small-window cap -> 65K blocking (65%), 50K background (50%)
+    // (stricter than the 20K model reserve ceiling at 80%).
+    expect(seam!.budgets.blockingThresholdRatio).toBeCloseTo(0.65);
+    expect(seam!.budgets.backgroundThresholdRatio).toBeCloseTo(0.5);
     const resolution = composition.lastResolution('s1');
     expect(resolution?.settings.enabled).toBe(true);
     expect(resolution?.settings.reserveTokens).toBe(20_000);
