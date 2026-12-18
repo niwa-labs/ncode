@@ -128,9 +128,9 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 
 - Origin: adapted from [drowzeys/minimax-code commit 0b24a7778741fda335a9a2074464c69911feb1aa](https://github.com/drowzeys/minimax-code/commit/0b24a7778741fda335a9a2074464c69911feb1aa), contributed by drowzeys under the existing MIT license in [issue #216](https://github.com/MiniMax-AI/minimax-code/issues/216).
 - Product contract: the fullscreen transcript enables an always-visible scrollbar with a three-column hit gutter. Track presses center the thumb and jump before dragging; thumb presses retain their grab offset without an initial jump.
-- Minimal difference: `components/scroll-view.ts` accepts an optional `scrollbarGutter` for always-visible bars, defaulting to one column and retaining at least one content column on narrow terminals. `tui-alt-screen.ts` restricts wide hit targets to that reserved gutter, factors drag mapping into `dragScrollbarTo`, and cancels a drag when an overlay receives the next mouse event. Auto bars retain a one-column target. `layout.ts` stays at the Pi baseline.
+- Minimal difference: `components/scroll-view.ts` accepts an optional `scrollbarGutter` for always-visible bars, defaulting to one column, retaining at least one content column on narrow terminals, and padding each rendered row by the full reserved gutter width. `tui-alt-screen.ts` restricts wide hit targets to that reserved gutter, uses the pin jump-then-drag scrollbar mapping (`dragScrollbarTo` is not carried), and cancels a drag when an overlay receives the next mouse event. Auto bars retain a one-column target. `layout.ts` stays at the Pi baseline apart from L011.
 - Adaptation: the original contribution widened hits over two live content columns. The reserved gutter prevents those presses from swallowing content clicks or text selection. `chat-layout.ts` opts into the three-column gutter.
-- Evidence: `test/unit/tui-scrollbar-interaction.test.ts` drives SGR press, motion, release and wheel events through VirtualTerminal, covering track jumps, thumb grabs, narrow terminals, content routing, selection, overlays and the actual fullscreen ChatLayout.
+- Evidence: `test/unit/tui-scrollbar-interaction.test.ts` drives SGR press, motion, release and wheel events through VirtualTerminal, covering track jumps, thumb grabs, narrow terminals, content routing, selection, overlays and the actual fullscreen ChatLayout. `test/unit/tui-engine-local-deltas.test.ts` verifies rows are padded by the full reserved `scrollbarGutter` width.
 - Removal condition: the pinned baseline provides equivalent reserved-gutter track and drag interaction and MCode migrates to it.
 
 ## L034: Regular viewport reconstruction after document changes
@@ -225,7 +225,7 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 
 - Product contract: a long Regular-mode session keeps frame cost bounded without rewriting native scrollback.
 - Minimal difference: `Component.takeDiscardedRows()` lets the root report leading rows it dropped since the last frame. When those rows are all above the previous viewport, `tui-main-screen.ts` drops them from its retained lines and rebases its viewport and cursor rows before diffing. Other cases keep the existing differential and reconstruction paths.
-- Product boundary: the MCode Transcript only drops whole units of final rows far above the screen, so the remaining output is an exact suffix of the previous output. A later reconstruction, such as a resize, replays only the retained rows.
+- Product boundary: the MCode Transcript only drops whole units of final rows far above the screen, so the remaining output is an exact suffix of the previous output. A viewport-only reconstruction replays only the retained rows; before a full clear-and-replay, L057 restores the trimmed prefix through `Component.resetNativeHistory()`.
 - Evidence: `tui-engine-local-deltas.test.ts` retained-document cases assert no scrollback erase and exact native history after trimming (failing without the rebase), and exact history without stale rows when a root reports too few or too many discarded rows.
 - Removal condition: the pinned baseline supports discarding a committed document prefix.
 
@@ -267,18 +267,50 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 - Validation: `test/unit/tui-command-argument-autocomplete.test.ts` and upstream Editor/autocomplete suites.
 - Removal condition: migrate back when the pinned baseline supports equivalent candidate phases.
 
+## L054: Read queued stdin before the sequence timeout fires
+
+- Origin: upstream MCode `L050` (renumbered to `L054` in Ncode because `L050` is already assigned to the Markdown hard-break backport).
+- Product contract: a terminal report (notably a fullscreen SGR mouse report) never becomes composer text and is never split into a lone Escape, whether or not the TUI is busy. Escape while a task runs stops that task, so a misread fragment is destructive.
+- Cause: Node runs due timers before stdin reads within one event-loop turn. When a render blocks past the sequence timeout (50ms, 10ms for a lone ESC) and a report arrives split by the pty with its tail already queued, the timeout callback emitted the head as a complete sequence and the tail then reached the editor character by character. Fullscreen enables all-motion mouse reporting (`?1003h`), so moving the mouse keeps producing reports and a tab switch that triggers a redraw lands in that window.
+- Minimal difference: `stdin-buffer.ts` splits the sequence timeout into `timeout - 1` and 1ms; the second timer is created inside the first callback, so Node runs it in a later turn after queued stdin has been read. `process()` still cancels that timer when the follow-up data arrives. Total timeout length, sequence parsing, paste handling and the public API are unchanged; tests that only fake `setTimeout` still apply.
+- Tradeoff: only covers misreads caused by a blocked event loop. A terminal that genuinely sends the tail later than the timeout keeps the existing behavior; no content-guessing swallow rule is added.
+- Evidence: `tui-stdin-buffer-blocked-loop.test.ts` queues the tail of a report over a real socket while the event loop is blocked and asserts a complete mouse sequence with no lone Escape, both cases failing before the change; it also confirms genuinely late input still yields Escape plus text. Real Warp was not verified.
+- Removal condition: the pinned baseline drains queued input before running the sequence timeout, or Ncode stops blocking the event loop synchronously while reading input.
+
+## L055: Disable autowrap inside regular-mode frames
+
+- Origin: upstream MCode `L049` (renumbered to `L055` in Ncode because `L049` is already assigned to the Editor completion/history backport); the pinned implementation wraps each frame with DECAWM off/on.
+- Product contract: a rendered regular-mode line must occupy one physical row even when the terminal draws a grapheme cluster wider than `visibleWidth()` measures (for example ZWJ emoji in xterm.js/VS Code); differential redraws must not drift down one row per frame.
+- Minimal difference: `tui-main-screen.ts` writes `?2026h?7l` at frame start and `?7h?2026l` at frame end in the full-redraw, deletion-only and differential paths, restoring autowrap between frames and before exit.
+- Evidence: `test/unit/tui-engine-local-deltas.test.ts` wraps regular-mode frames with DECAWM off/on inside synchronized output.
+- Removal condition: the pinned baseline disables autowrap inside regular-mode synchronized frames or otherwise prevents over-wide-row drift.
+
+## L056: Clear the reverse-video fake cursor on regular-mode stop
+
+- Product contract: leaving the regular-mode screen removes the focused input's reverse-video fake cursor without overwriting the real character beneath it, such as a placeholder's leading glyph or draft text.
+- Minimal difference: `tui-main-screen.ts` `beforeTerminalStop` rewrites the active hardware-cursor row without SGR 7/27 (`\r\x1b[2K<cleaned>\r`) instead of writing a blank space before moving to the document end.
+- Evidence: `test/scenarios/tui-pty-xray.test.mjs` asserts the exit placeholder stays intact (`assertIntactExitPlaceholder`); `tui-ime-cursor.test.ts` covers cursor restoration frames.
+- Removal condition: the pinned baseline restores a clean regular-mode screen on stop without clobbering the rendered row.
+
+## L057: Restore trimmed leading rows before full history replay
+
+- Product contract: after the Transcript discards rows already in native scrollback (L046), a later full reconstruction still replays the complete document, including the discarded prefix, without losing rows or re-parsing cached units.
+- Minimal difference: `tui.ts` adds optional `Component.resetNativeHistory()`; `tui-main-screen.ts` exposes `resetNativeHistory()` that walks mounted roots and, before a full clear-and-replay (`fullRender` with clear and not viewport-only), calls it and re-renders, composites overlays and re-extracts the cursor before painting. Viewport-only redraws and resize previews keep trimmed state.
+- Evidence: `tui-transcript-view.test.ts` covers ReplayLineCache and two-frame trimming with `resetNativeHistory()` and chains the reset through TuiSurfaceHost and TuiChatLayout before clearing scrollback; `tui-engine-local-deltas.test.ts` retains the L046 discarded-row cases.
+- Removal condition: the pinned baseline supports discarding committed rows and restoring them before reconstruction.
+
 ## Unnumbered local additions
 
 Entries without an `L0xx` id. The numbered registry tracks deltas against upstream files; these
 two rows record local files and carried content that have no upstream counterpart to diff against.
 No new id was minted for them and the `L048` slot stays unallocated, per the verified-registry rule.
 
-### `tui-trace.ts` — MCODE_TUI_TRACE frame-boundary sidecar (local file)
+### `tui-trace.ts` — NCODE_TUI_TRACE/MCODE_TUI_TRACE frame-boundary sidecar (local file)
 
-- Origin: W01 tui-trace sidecar, review recommendation R2 (`MCODE_TUI_TRACE`).
+- Origin: W01 tui-trace sidecar, review recommendation R2 (`MCODE_TUI_TRACE`); the Ncode path isolation added `NCODE_TUI_TRACE` precedence.
 - Product contract: video-review and render-performance analysis need frame-boundary timing joined against the raw terminal output stream, without touching the render hot path.
-- Minimal difference: `tui-trace.ts` implements an opt-in (`MCODE_TUI_TRACE=<path>`) JSONL sidecar with a bounded asynchronous sink; `terminal.ts` gains optional `traceFrameBegin`/`traceFrameEnd`, and `tui.ts` brackets `renderFrame()` with them. No upstream equivalent exists at the pin.
-- User impact: none by default; with tracing off the hot path pays one `undefined` check per write.
+- Minimal difference: `tui-trace.ts` implements an opt-in (`NCODE_TUI_TRACE=<path>`, falling back to the legacy `MCODE_TUI_TRACE=<path>`) JSONL sidecar with a bounded asynchronous sink; `terminal.ts` gains optional `traceFrameBegin`/`traceFrameEnd`, and `tui.ts` brackets `renderFrame()` with them. No upstream equivalent exists at the pin.
+- User impact: none by default; `NCODE_TUI_TRACE` wins when both variables are set; with tracing off the hot path pays one `undefined` check per write.
 - Evidence: `test/unit/tui-trace.test.ts`; `test/unit/tui-render-observability.test.ts`.
 - Disposition: none — MCode-owned observability infrastructure, deliberately local. Tracked in `BASELINE.json.localSourceFiles`.
 

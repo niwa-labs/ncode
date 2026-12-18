@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "forkState": "pi_canonical_with_recorded_local_changes",
-  "baselineAdaptedTreeDigest": "45583a230ecf47e082f2db80b07646f7619e34fe252c394c0de738fe7782a9c1",
+  "baselineAdaptedTreeDigest": "580a02265574b743532f06dc3dd0e519abb3b8637d646a85ff39ad334724de7c",
   "typescriptContract": {
     "config": "packages/tui/tsconfig.json",
     "target": "ES2022",
@@ -69,14 +69,13 @@
     },
     {
       "path": "components/scroll-view.ts",
-      "currentSha256": "9f5663a7f1a976e476f503781370ef86d2dea55f43388096329e8c972fec06a0",
+      "currentSha256": "ca20629345089ec58a0852d4805a9e56bdc507ff475ea3e695645a93ba82703e",
       "changeIds": [
         "L035",
-        "L043",
-        "L005"
+        "L043"
       ],
-      "reason": "Take the pin scroll view (TuiMouseEventResult mouse contract, scrollbar hide-delay activity, clamped layout updates) and keep the L035 scrollbarGutter reserved-column option plus track/thumb styles; L043 clamp-without-rearm is upstream-equivalent in the pin updateLayout.",
-      "behaviorImpact": "Always-visible bars reserve their gutter; wheel/track interaction follows the pin result contract; detached scrolling survives layout clamps."
+      "reason": "Take the pin scroll view (TuiMouseEventResult mouse contract, scrollbar hide-delay activity, clamped layout updates) and keep the L035 scrollbarGutter reserved-column option plus track/thumb styles, padding each rendered row by the full reserved gutter width. L043 clamp-without-rearm stays local: the pin updateLayout re-arms follow-end when clamped content fits again, while the local updateLayout clamps without changing follow state.",
+      "behaviorImpact": "Always-visible bars reserve their gutter and pad rows to the full terminal width; wheel/track interaction follows the pin result contract; detached scrolling stays detached across layout clamps."
     },
     {
       "path": "components/select-list.ts",
@@ -175,13 +174,14 @@
     },
     {
       "path": "stdin-buffer.ts",
-      "currentSha256": "854011be5556784863e6c94f61ae78376109a115964ee580850d4e74ad9a7a32",
+      "currentSha256": "523f4e4f13e5df72c834dec3c475e16a302cdf4e1cfcc27957cae3d407380061",
       "changeIds": [
         "L005",
-        "L036"
+        "L036",
+        "L054"
       ],
-      "reason": "Take the pin terminal-reply batching (recognized OSC/DCS/APC reply headers hold for their terminator, CAN/SUB cancel the string, an aborting ESC stays buffered, and a flushed Alt-key pair reparses its tail) so fragmented color replies cannot become keypresses; keep the strict TypeScript guards and the L036 unframed multiline text chunk before key splitting.",
-      "behaviorImpact": "Plain-text chunks with internal line endings use the existing paste path; standalone Enter and control sequences retain key semantics."
+      "reason": "Take the pin terminal-reply batching (recognized OSC/DCS/APC reply headers hold for their terminator, CAN/SUB cancel the string, an aborting ESC stays buffered, and a flushed Alt-key pair reparses its tail) so fragmented color replies cannot become keypresses; keep the strict TypeScript guards, the L036 unframed multiline text chunk before key splitting, and L054: arm the final 1ms of the sequence timeout from inside the timer so stdin already queued while the event loop was blocked is read before the timeout fires.",
+      "behaviorImpact": "Plain-text chunks with internal line endings use the existing paste path; standalone Enter and control sequences retain key semantics. While a render blocks the event loop, a split SGR mouse report no longer reaches the composer as text and no longer reads as Escape; the total timeout and genuinely late input are unchanged."
     },
     {
       "path": "terminal-colors.ts",
@@ -216,19 +216,20 @@
     },
     {
       "path": "tui-alt-screen.ts",
-      "currentSha256": "9b5c531c2073006fd0737243139ebec7b2a235afe56251b394345f7b32fc7a98",
+      "currentSha256": "205d08c748064c330e01d23625148013e9885d7dcc144a1aa35c218722f50356",
       "changeIds": [
         "L005",
+        "L011",
         "L031",
         "L035",
         "L051"
       ],
-      "reason": "Rebase onto pin 48c8f3228 (layout-targeted mouse dispatch, primaryScrollView, search overlay navigation directions, wheel-scroll, WezTerm kitty ordering); keep the L031 focused-panel handlesViewportKeys paging clause and the L035 reserved-gutter hit test plus scrollbarGutter option; take the pin jump-then-drag scrollbar mechanics and event-result contract in place of the fork dragScrollbarTo; L019/L020/L025 are upstream-equivalent in the pin. Backport Pi #12047 to the fullscreen renderer.",
-      "behaviorImpact": "Standalone fixed-frame panels keep PgUp/PgDn; always-visible scrollbars never swallow content clicks beside the painted bar; track jumps and thumb drags follow the pin semantics. Cached Kitty images survive a full redraw such as terminal resize."
+      "reason": "Rebase onto pin 48c8f3228 (layout-targeted mouse dispatch, primaryScrollView, search overlay navigation directions, wheel-scroll, WezTerm kitty ordering); restore the L011 product layout dispatch before Alt text selection (toLayoutMouseEvent + dispatchLayoutMouseEvent, clearing selection on press); keep the L031 focused-panel handlesViewportKeys paging clause and the L035 reserved-gutter hit test plus scrollbarGutter option; take the pin jump-then-drag scrollbar mechanics and event-result contract in place of the fork dragScrollbarTo; L019/L020/L025 are upstream-equivalent in the pin. Backport Pi #12047 to the fullscreen renderer (L051).",
+      "behaviorImpact": "Fullscreen product interactions receive layout-targeted clicks before Alt text selection; standalone fixed-frame panels keep PgUp/PgDn; always-visible scrollbars never swallow content clicks beside the painted bar; track jumps and thumb drags follow the pin semantics. Cached Kitty images survive a full redraw such as terminal resize."
     },
     {
       "path": "tui-main-screen.ts",
-      "currentSha256": "6406513115cbc2330b35a50d30c6218482378c001c64a6d2a1c392d56c6dc13c",
+      "currentSha256": "0e82da0d8010b6717e346e90c3c79667de37cb94ea28d65da96fe6f7b0801c2e",
       "changeIds": [
         "L005",
         "L017",
@@ -242,17 +243,20 @@
         "L041",
         "L044",
         "L046",
-        "L047"
+        "L047",
+        "L055",
+        "L056",
+        "L057"
       ],
-      "reason": "Rebase onto pin 48c8f3228 (single-arg fullRender, resolveFakeCursors, optional logDirectory) keeping the regular-mode contract: L027 resize tail preview + 150ms replay, L033 OSC 133 strip, L034 complete reconstruction with L047 deferral, L038 shrink-absorb padding at the first diverging stripped row (banner regression), L039 EL2 row erase, L037 in-frame cursor commit before ?2026l, L041 layout keys + overlay tracking, L046 takeDiscardedRows rebase, L047 one-second follow window; viewport-only fullRender(true,true) preserved on clearOnShrink/deleted-lines/extraLines paths; pin redraw-log rename not adopted (mcode:tui structured log + PI_DEBUG_REDRAW dump).",
-      "behaviorImpact": "Regular-mode redraws preserve native scrollback and unique history, scrolled-up readers stay in place until the next key, and the welcome banner keeps its rows during activity collapse."
+      "reason": "Rebase onto pin 48c8f3228 (single-arg fullRender, resolveFakeCursors, optional logDirectory) keeping the regular-mode contract: L027 resize tail preview + 150ms replay, L033 OSC 133 strip, L034 complete reconstruction with L047 deferral, L038 shrink-absorb padding at the first diverging stripped row (banner regression), L039 EL2 row erase, L037 in-frame cursor commit before ?2026l, L041 layout keys + overlay tracking, L046 takeDiscardedRows rebase, L047 one-second follow window, L055 DECAWM off/on inside each synchronized frame, L056 reverse-video fake-cursor cleanup on stop, L057 resetNativeHistory before a full clear-and-replay; viewport-only fullRender(true,true) preserved on clearOnShrink/deleted-lines/extraLines paths; pin redraw-log rename not adopted (mcode:tui structured log + PI_DEBUG_REDRAW dump).",
+      "behaviorImpact": "Regular-mode redraws preserve native scrollback and unique history, scrolled-up readers stay in place until the next key, and the welcome banner keeps its rows during activity collapse. Over-wide grapheme clusters cannot soft-wrap rows and defer later frames; stop leaves the placeholder or draft row intact; a full reconstruction replays trimmed leading rows."
     },
     {
       "path": "tui-trace.ts",
-      "currentSha256": "5c36a69a5742b4dac84e0f4ad024973031300e9d4d72254334e2cfef3b3a1371",
+      "currentSha256": "9791714c8c9220fc94feb87754c23825804884af269160a40f3529762eac1d98",
       "changeIds": [],
-      "reason": "MCode-owned local file (origin: W01 tui-trace sidecar, review recommendation R2), kept unnumbered — it is fork infrastructure, not a delta against an upstream file, and the L0xx registry stays reserved for pin deltas. MCODE_TUI_TRACE sidecar: JSONL frame-boundary trace fed by the optional Terminal.traceFrameBegin/End hooks, driven from TuiBase.renderFrame(). No upstream equivalent at the pin.",
-      "behaviorImpact": "Opt-in only (MCODE_TUI_TRACE=<path>): out-of-band JSONL frame/write/drop records join render-frame boundaries against terminal output; with tracing off the render hot path pays one undefined check per write."
+      "reason": "MCode-owned local file (origin: W01 tui-trace sidecar, review recommendation R2), kept unnumbered — it is fork infrastructure, not a delta against an upstream file, and the L0xx registry stays reserved for pin deltas. NCODE_TUI_TRACE/MCODE_TUI_TRACE sidecar: JSONL frame-boundary trace fed by the optional Terminal.traceFrameBegin/End hooks, driven from TuiBase.renderFrame(). NCODE_TUI_TRACE takes precedence over the legacy MCODE_TUI_TRACE path. No upstream equivalent at the pin.",
+      "behaviorImpact": "Opt-in only (NCODE_TUI_TRACE=<path>, with legacy MCODE_TUI_TRACE=<path> as fallback; NCODE_TUI_TRACE wins when both are set): out-of-band JSONL frame/write/drop records join render-frame boundaries against terminal output; with tracing off the render hot path pays one undefined check per write."
     },
     {
       "path": "components/box.ts",
@@ -276,10 +280,11 @@
         "L044",
         "L046",
         "L047",
-        "L052"
+        "L052",
+        "L057"
       ],
-      "reason": "Rebase onto pin 48c8f3228: take queryTerminalColors (fragmented replies, palette), onTerminalColorSchemeChange, program-status plumbing, wheel-scroll input, overlay focus restore and resolveFakeCursors; keep the observability render frame (observeRender/observeRenderWait/transcript performance), L023 within-chunk color dispatch over the pin query system (reply consumption gated on a pending query, matching the pin: with no query pending an OSC color reply is ordinary input again), the L027 onTerminalResize hook (pin wires resize straight to requestRender), L040 immediate-render-before-dispatch ordering, L044 backpressure deferral in renderFrame, the L046/L041 Component surface and the L047 onUserInput/containsUserInput classification; requestImmediateRender stays public; PI_HARDWARE_CURSOR/PI_CLEAR_ON_SHRINK env initializers stay authoritative; queryTerminalBackgroundColor remains as a product wrapper. Backport Pi #12109 image-aware overlay compositing.",
-      "behaviorImpact": "Urgent product interactions render immediately without resetting differential state; color replies sharing a chunk with keys no longer swallow the keys; resize still replays through the renderer hook; synchronous submission renders exactly one frame; output-driven reconstruction waits for user input; slow terminals coalesce to the latest model. Overlapping overlays hide image placements until dismissed."
+      "reason": "Rebase onto pin 48c8f3228: take queryTerminalColors (fragmented replies, palette), onTerminalColorSchemeChange, program-status plumbing, wheel-scroll input, overlay focus restore and resolveFakeCursors; keep the observability render frame (observeRender/observeRenderWait/transcript performance), L023 within-chunk color dispatch over the pin query system (reply consumption gated on a pending query, matching the pin: with no query pending an OSC color reply is ordinary input again), the L027 onTerminalResize hook (pin wires resize straight to requestRender), L040 immediate-render-before-dispatch ordering, L044 backpressure deferral in renderFrame, the L046/L041 Component surface, the L047 onUserInput/containsUserInput classification and the L057 optional Component.resetNativeHistory hook; requestImmediateRender stays public; PI_HARDWARE_CURSOR/PI_CLEAR_ON_SHRINK env initializers stay authoritative; queryTerminalBackgroundColor remains as a product wrapper. Backport Pi #12109 image-aware overlay compositing.",
+      "behaviorImpact": "Urgent product interactions render immediately without resetting differential state; color replies sharing a chunk with keys no longer swallow the keys; resize still replays through the renderer hook; synchronous submission renders exactly one frame; output-driven reconstruction waits for user input; slow terminals coalesce to the latest model. Overlapping overlays hide image placements until dismissed. A full regular-mode reconstruction restores rows trimmed from native history before replaying."
     },
     {
       "path": "utils.ts",
