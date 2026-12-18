@@ -36,6 +36,18 @@ export function createObservedTerminal(
     get outputPending() {
       return terminal.outputPending;
     },
+    ...(terminal.restoreOnExit
+      ? {
+          restoreOnExit: (before: string, after: string): void =>
+            terminal.restoreOnExit?.(before, after),
+        }
+      : {}),
+    ...(terminal.traceFrameBegin
+      ? { traceFrameBegin: (): void => terminal.traceFrameBegin?.() }
+      : {}),
+    ...(terminal.traceFrameEnd
+      ? { traceFrameEnd: (): void => terminal.traceFrameEnd?.() }
+      : {}),
     drainOutput: () => terminal.drainOutput?.() ?? Promise.resolve(),
     setProgramStatus: (status) => terminal.setProgramStatus?.(status),
     get focused() {

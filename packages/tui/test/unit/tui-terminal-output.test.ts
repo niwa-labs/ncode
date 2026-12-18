@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -13,7 +16,7 @@ type WriteCallback = (
   error: NodeJS.ErrnoException | null,
   bytes: number,
 ) => void;
-const { write } = vi.hoisted(() => ({
+const { write, writeSync } = vi.hoisted(() => ({
   write:
     vi.fn<
       (
@@ -25,10 +28,13 @@ const { write } = vi.hoisted(() => ({
         callback: WriteCallback,
       ) => void
     >(),
+  writeSync:
+    vi.fn<(fd: number, data: string | Uint8Array) => number>(),
 }));
 vi.mock("node:fs", async (original) => ({
   ...(await original<typeof import("node:fs")>()),
   write,
+  writeSync,
 }));
 
 afterEach(() => {
@@ -36,6 +42,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   write.mockReset();
+  writeSync.mockReset();
 });
 
 function outputHarness() {
@@ -359,5 +366,113 @@ describe("terminal output backpressure", () => {
     ).toEqual(history);
     expect(terminal.writes.join("")).not.toContain("stale");
     tui.stop();
+  });
+
+  it("forwards restoreOnExit through the observed terminal when a process exit skips stop()", () => {
+    const h = outputHarness();
+    const stdin = Object.assign(new PassThrough(), {
+      isRaw: false,
+      setRawMode: vi.fn(),
+    });
+    vi.spyOn(process, "stdin", "get").mockReturnValue(
+      stdin as typeof process.stdin,
+    );
+    vi.spyOn(process, "kill").mockReturnValue(true);
+    vi.stubEnv("TERM_PROGRAM", "");
+    const terminal = new ProcessTerminal();
+    const observed = createObservedTerminal(terminal, vi.fn());
+    const tui = new TuiMainScreen(observed);
+    const exitListenersBefore = new Set(process.listeners("exit"));
+    tui.start();
+    while (h.pending.length) h.complete();
+    const exitHandlers = process
+      .listeners("exit")
+      .filter((listener) => !exitListenersBefore.has(listener));
+    expect(exitHandlers).toHaveLength(1);
+    try {
+      exitHandlers[0]!();
+      expect(writeSync).toHaveBeenCalledOnce();
+      const [fd, data] = writeSync.mock.calls[0]!;
+      expect(fd).toBe(process.stdout.fd);
+      const text =
+        typeof data === "string" ? data : Buffer.from(data).toString("utf8");
+      expect(text).toMatch(/^\x1b\[\?25h\x1b\[\?1004l\x1b\[\?2004l/);
+      expect(text).toContain("\x1b[<u");
+    } finally {
+      tui.stop();
+      while (h.pending.length) h.complete();
+    }
+  });
+
+  it("forwards optional hooks with the wrapped terminal receiver and exact signatures", () => {
+    const calls: Array<[string, unknown, number, ...string[]]> = [];
+    const terminal = Object.assign(new VirtualTerminal(80, 24), {
+      restoreOnExit(this: unknown, before: string, after: string): void {
+        calls.push(["restore", this, arguments.length, before, after]);
+      },
+      traceFrameBegin(this: unknown): void {
+        calls.push(["begin", this, arguments.length]);
+      },
+      traceFrameEnd(this: unknown): void {
+        calls.push(["end", this, arguments.length]);
+      },
+    });
+    const observed = createObservedTerminal(terminal, vi.fn());
+    observed.restoreOnExit?.("before", "after");
+    observed.traceFrameBegin?.();
+    observed.traceFrameEnd?.();
+    expect(calls.map(([name]) => name)).toEqual(["restore", "begin", "end"]);
+    for (const call of calls) {
+      expect(call[1]).toBe(terminal);
+      expect(call[2]).toBe(call[0] === "restore" ? 2 : 0);
+    }
+    expect(calls[0]?.slice(3)).toEqual(["before", "after"]);
+  });
+
+  it("omits optional hooks the wrapped terminal does not implement", () => {
+    const observed = createObservedTerminal(new VirtualTerminal(80, 24), vi.fn());
+    expect("restoreOnExit" in observed).toBe(false);
+    expect("traceFrameBegin" in observed).toBe(false);
+    expect("traceFrameEnd" in observed).toBe(false);
+    expect(observed.restoreOnExit).toBeUndefined();
+    expect(observed.traceFrameBegin).toBeUndefined();
+    expect(observed.traceFrameEnd).toBeUndefined();
+  });
+
+  it("delivers frame trace begin/end records through the observed terminal", async () => {
+    const h = outputHarness();
+    const traceDir = mkdtempSync(join(tmpdir(), "observed-terminal-trace-"));
+    const tracePath = join(traceDir, "trace.jsonl");
+    vi.stubEnv("NCODE_TUI_TRACE", "");
+    vi.stubEnv("MCODE_TUI_TRACE", tracePath);
+    const terminal = new ProcessTerminal();
+    const observed = createObservedTerminal(terminal, vi.fn());
+    try {
+      observed.traceFrameBegin?.();
+      observed.write("frame body");
+      observed.traceFrameEnd?.();
+      let records: Array<Record<string, unknown>> = [];
+      await vi.waitFor(() => {
+        expect(existsSync(tracePath)).toBe(true);
+        records = readFileSync(tracePath, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        expect(records.some((record) => record.kind === "frame.end")).toBe(true);
+      });
+      const begin = records.find((record) => record.kind === "frame.begin");
+      const end = records.find((record) => record.kind === "frame.end");
+      expect(begin?.frameNo).toBe(1);
+      expect(end?.frameNo).toBe(1);
+      expect(Number(end?.bytes)).toBeGreaterThanOrEqual(
+        Buffer.byteLength("frame body", "utf8"),
+      );
+    } finally {
+      observed.stop();
+      while (h.pending.length) h.complete();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      rmSync(traceDir, { recursive: true, force: true });
+    }
   });
 });
