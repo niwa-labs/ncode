@@ -237,10 +237,13 @@ export class LocalRuntimeHost {
     const inputReviewPending = (async () => {
       if (!input.reviewUserInput?.trim()) return;
       try {
-        const result = await this.reviewContent(
-          input.reviewUserInput,
-          SAFETY_SCENE.UserInput,
-        );
+        const result = input.signal
+          ? await this.reviewContent(
+              input.reviewUserInput,
+              SAFETY_SCENE.UserInput,
+              input.signal,
+            )
+          : await this.reviewContent(input.reviewUserInput, SAFETY_SCENE.UserInput);
         if (input.signal?.aborted) return;
         inputSafety.replacement =
           result.action === "replace" ? result.suggestion : undefined;
@@ -318,7 +321,11 @@ export class LocalRuntimeHost {
       const isRegeneration = regenerationCount > 0;
       const safetyAbort = new AbortController();
       const safetyWriter = new LocalOutputSafetyEventWriter(input.eventWriter, {
-        checkText: (content, scene) => this.reviewContent(content, scene),
+        checkText: (content, scene, signal) =>
+          signal
+            ? this.reviewContent(content, scene, signal)
+            : this.reviewContent(content, scene),
+        ...(input.signal ? { signal: input.signal } : {}),
         onBlocked: () => abortSafetyAttempt(safetyAbort),
         ...(this.outputSafetyRetryDelay
           ? { retryDelay: this.outputSafetyRetryDelay }

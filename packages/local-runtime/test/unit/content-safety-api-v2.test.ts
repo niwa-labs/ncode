@@ -5,7 +5,11 @@ import {
   safetyBackoffDelayMs,
 } from '@mavis/shared/safety-check-v2';
 import { callLocalSafetyCheckV2 } from '../../src/content-safety/api-v2.js';
-import { callSafetyApi, SAFETY_SCENE } from '../../src/content-safety/api.js';
+import {
+  callSafetyApi,
+  createContentSafetyChecker,
+  SAFETY_SCENE,
+} from '../../src/content-safety/api.js';
 
 const defaults = {
   request: {
@@ -503,6 +507,55 @@ describe('SafetyCheckV2 bounded retries', () => {
     ).rejects.toMatchObject({ kind: 'transport', transportKind: 'aborted' });
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('threads the turn signal through checker fetch and auth-refresh replay without serializing it', async () => {
+    const abort = new AbortController();
+    const signals: (AbortSignal | null | undefined)[] = [];
+    let token = 'first';
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      signals.push(init?.signal);
+      expect(JSON.parse(String(init?.body))).not.toHaveProperty('signal');
+      return token === 'first' ? new Response('', { status: 401 }) : Response.json({ action: 1 });
+    });
+    const checker = createContentSafetyChecker({
+      apiVersion: 'v2',
+      fetchImpl,
+      region: () => 'cn',
+      buildEnv: () => 'test',
+      authContextGetter: () => ({ accessToken: token }),
+      authContextInvalidator: async () => {
+        token = 'second';
+      },
+      retry: { maxRetries: 0 },
+    });
+    await expect(checker('hello', SAFETY_SCENE.UserInput, abort.signal)).resolves.toMatchObject({
+      pass: true,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(signals).toHaveLength(2);
+    abort.abort();
+    expect(signals.every((signal) => signal?.aborted === true)).toBe(true);
+  });
+
+  it('does not replay after auth refresh when the turn signal already aborted', async () => {
+    const abort = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('', { status: 401 }));
+    const checker = createContentSafetyChecker({
+      apiVersion: 'v2',
+      fetchImpl,
+      region: () => 'cn',
+      buildEnv: () => 'test',
+      authContextGetter: () => ({ accessToken: 'first' }),
+      authContextInvalidator: async () => {
+        abort.abort();
+      },
+      retry: { maxRetries: 0 },
+    });
+    await expect(checker('hello', SAFETY_SCENE.UserInput, abort.signal)).resolves.toMatchObject({
+      errorKind: 'auth_error',
+    });
+    expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
   it('keeps backoff exponential, jittered symmetrically and bounded by the cap', () => {

@@ -21,10 +21,13 @@ const NO_TOOL_REVIEW: SafetyVerdict = { kind: 'unavailable', cause: 'upstream' }
  * transport timeout.
  */
 export function createDesktopSafetyCheck(review: ContentSafetyReviewPort): SafetyCheck {
-  return async (input) => {
+  return async (input, signal) => {
     const scene = dialogScene(input.stage);
     if (scene === undefined) return NO_TOOL_REVIEW;
-    return toSafetyVerdict(await review(input.content, scene));
+    const result = signal
+      ? await review(input.content, scene, signal)
+      : await review(input.content, scene);
+    return toSafetyVerdict(result);
   };
 }
 

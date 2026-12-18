@@ -17,6 +17,7 @@ type LocalRuntimeAuthContext = { accessToken?: string; loginEpoch?: string };
 export type ContentSafetyChecker = (
   content: string,
   scene: SafetyScene,
+  signal?: AbortSignal,
 ) => Promise<SafetyCheckResult>;
 
 interface ContentSafetyCheckerOptions {
@@ -39,7 +40,7 @@ export function createContentSafetyChecker(
   deps: ContentSafetyCheckerOptions,
 ): ContentSafetyChecker {
   const callApi = deps.apiVersion === 'v2' ? callTurnSafetyApi : callSafetyApi;
-  return async (content, scene) => {
+  return async (content, scene, signal) => {
     try {
       const authContext = deps.authContextGetter?.();
       const loginEpoch = authContext?.loginEpoch;
@@ -47,9 +48,15 @@ export function createContentSafetyChecker(
         authContext?.accessToken?.trim() ||
         process.env.NCODE_ACCESS_TOKEN?.trim() ||
         process.env.MAVIS_ACCESS_TOKEN?.trim();
-      const request = createRequest(deps, content, scene, authContext);
+      const request = createRequest(deps, content, scene, authContext, signal);
+      if (signal?.aborted) return { pass: false, errorKind: 'local_error', retryable: false };
       const result = await callApi(request);
-      if (result.errorKind !== 'auth_error' || !rejectedToken || !deps.authContextInvalidator) {
+      if (
+        signal?.aborted ||
+        result.errorKind !== 'auth_error' ||
+        !rejectedToken ||
+        !deps.authContextInvalidator
+      ) {
         return result;
       }
       return await retryAfterAuthRefresh({
@@ -76,6 +83,7 @@ function createRequest(
   content: string,
   scene: SafetyScene,
   authContext: LocalRuntimeAuthContext | undefined,
+  signal: AbortSignal | undefined,
 ) {
   return {
     content,
@@ -86,6 +94,7 @@ function createRequest(
     ...(deps.region ? { region: deps.region } : {}),
     ...(deps.buildEnv ? { buildEnv: deps.buildEnv } : {}),
     ...(deps.testBaseURLGetter ? { testBaseURL: deps.testBaseURLGetter() } : {}),
+    ...(signal ? { signal } : {}),
     ...(deps.retry ? { retry: deps.retry } : {}),
   };
 }
@@ -106,10 +115,12 @@ async function retryAfterAuthRefresh({
   callApi: typeof callSafetyApi;
 }): Promise<SafetyCheckResult> {
   try {
+    if (request.signal?.aborted) return result;
     // A review belongs to the login that submitted its content, even across refresh.
     const currentEpoch = deps.authContextGetter?.()?.loginEpoch;
     if (currentEpoch !== undefined && currentEpoch !== loginEpoch) return result;
     await deps.authContextInvalidator?.(rejectedToken, loginEpoch);
+    if (request.signal?.aborted) return result;
     const freshAuth = deps.authContextGetter?.();
     if (freshAuth?.loginEpoch !== loginEpoch) return result;
     const freshToken =
@@ -121,7 +132,11 @@ async function retryAfterAuthRefresh({
       result.retryWithV2 && request.scene === SAFETY_SCENE.StreamChunk
         ? SAFETY_SCENE.MessageOutput
         : request.scene;
-    return await callApi({ ...request, scene: retryScene, authContext: freshAuth });
+    return await callApi({
+      ...request,
+      scene: retryScene,
+      authContext: freshAuth,
+    });
   } catch {
     return result;
   }

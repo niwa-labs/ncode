@@ -303,6 +303,7 @@
       "packages/local-runtime-v2/src/service/browser-use/headless/headless-chrome-transport.test.ts",
       "packages/local-runtime-v2/src/service/browser-use/program/browser-program-runner.test.ts",
       "packages/local-runtime-v2/src/service/browser-use/turn-context-reminders.test.ts",
+      "packages/local-runtime-v2/src/service/content-safety/cancellation.test.ts",
       "packages/local-runtime-v2/src/service/mcp/project-config.test.ts",
       "packages/local-runtime-v2/src/service/mcp/runtime/builtin-matrix.test.ts",
       "packages/local-runtime-v2/src/service/model-system/catalog/agent-model-selection.test.ts",

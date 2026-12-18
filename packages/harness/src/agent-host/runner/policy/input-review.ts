@@ -65,9 +65,10 @@ export async function reviewInputText(
     deps.retryDelay,
   );
   for (;;) {
+    if (input.signal?.aborted) return false;
     const startMs = Date.now();
     const startPerfMs = performance.now();
-    const result = await reviewInputOnce(deps.reviewContent, reviewText);
+    const result = await reviewInputOnce(deps.reviewContent, reviewText, input.signal);
     if (input.signal?.aborted) return false;
     const verdict = classifyInputReview(result, input.contentReviewRequired === true);
     // 慢送审只算这一次审核本身，不含下面的离线等待与系统休眠时间。
@@ -131,9 +132,13 @@ function createNetworkFailureRetry(
 async function reviewInputOnce(
   reviewContent: ContentSafetyReviewPort,
   text: string,
+  signal?: AbortSignal,
 ): Promise<SafetyCheckResult | undefined> {
   try {
-    return normalizeInputReviewResult(await reviewContent(text, 300));
+    const result = signal
+      ? await reviewContent(text, 300, signal)
+      : await reviewContent(text, 300);
+    return normalizeInputReviewResult(result);
   } catch {
     return undefined;
   }

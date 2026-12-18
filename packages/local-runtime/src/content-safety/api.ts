@@ -121,6 +121,8 @@ export async function callSafetyApi(input: {
   buildEnv?: () => MavisBuildEnv;
   /** Loopback-only endpoint used by deterministic external tests in test builds. */
   testBaseURL?: string;
+  /** Turn/request abort signal; aborts the HTTP request promptly without being serialized. */
+  signal?: AbortSignal;
   /** Injectable transport retry options for V2 turn reviews. */
   retry?: SafetyCheckV2RetryOptions;
 }): Promise<SafetyCheckResult> {
@@ -170,7 +172,12 @@ export async function callSafetyApi(input: {
             }
           : {}),
       }),
-      signal: AbortSignal.timeout(CONTENT_REVIEW_TIMEOUT_MS),
+      signal: input.signal
+        ? AbortSignal.any([
+            input.signal,
+            AbortSignal.timeout(CONTENT_REVIEW_TIMEOUT_MS),
+          ])
+        : AbortSignal.timeout(CONTENT_REVIEW_TIMEOUT_MS),
     });
   } catch (error) {
     reportFailure({
@@ -305,6 +312,7 @@ export async function callSafetyApi(input: {
 export type ContentSafetyChecker = (
   content: string,
   scene: SafetyScene,
+  signal?: AbortSignal,
 ) => Promise<SafetyCheckResult>;
 
 export function createContentSafetyChecker(deps: {
@@ -322,7 +330,7 @@ export function createContentSafetyChecker(deps: {
   retry?: SafetyCheckV2RetryOptions;
 }): ContentSafetyChecker {
   const callApi = deps.apiVersion === "v2" ? callTurnSafetyApi : callSafetyApi;
-  return async (content, scene) => {
+  return async (content, scene, signal) => {
     try {
       const authContext = deps.authContextGetter?.();
       const rejectedToken =
@@ -340,10 +348,13 @@ export function createContentSafetyChecker(deps: {
         ...(deps.testBaseURLGetter
           ? { testBaseURL: deps.testBaseURLGetter() }
           : {}),
+        ...(signal ? { signal } : {}),
         ...(deps.retry ? { retry: deps.retry } : {}),
       };
+      if (signal?.aborted) return { pass: false, errorKind: "local_error", retryable: false };
       const result = await callApi(request);
       if (
+        signal?.aborted ||
         result.errorKind !== "auth_error" ||
         !rejectedToken ||
         !deps.authContextInvalidator
@@ -352,6 +363,7 @@ export function createContentSafetyChecker(deps: {
       }
       try {
         await deps.authContextInvalidator(rejectedToken);
+        if (signal?.aborted) return result;
         const freshAuth = deps.authContextGetter?.();
         const freshToken =
           freshAuth?.accessToken?.trim() ||

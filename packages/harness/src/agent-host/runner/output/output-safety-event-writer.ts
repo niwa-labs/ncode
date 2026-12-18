@@ -594,10 +594,13 @@ export class LocalOutputSafetyEventWriter implements PiEventWriter {
     const metrics = this.options.metricsClient;
     let reviewScene = scene;
     for (let attempt = 0; attempt <= this.localErrorMaxRetries; attempt += 1) {
+      if (this.options.signal?.aborted) return false;
       const startMs = Date.now();
       const startPerfMs = performance.now();
-      const result = await this.options.checkText(text, reviewScene);
-      if (this.isStopped()) return false;
+      const result = this.options.signal
+        ? await this.options.checkText(text, reviewScene, this.options.signal)
+        : await this.options.checkText(text, reviewScene);
+      if (this.options.signal?.aborted || this.isStopped()) return false;
       if (result.retryWithV2) reviewScene = sceneForV2Retry(reviewScene);
       const elapsedMs = measureReviewElapsedMs(startMs, startPerfMs);
       metrics?.histogram('output_safety_check_duration_ms', elapsedMs);
@@ -633,6 +636,7 @@ export class LocalOutputSafetyEventWriter implements PiEventWriter {
     elapsedMs: number,
     scene: SafetyScene,
   ): Promise<number | undefined> {
+    if (this.options.signal?.aborted) return undefined;
     const metrics = this.options.metricsClient;
     metrics?.counter('output_safety_error_total', 1, {
       errorKind: result.errorKind === 'api_error' ? 'api_error' : 'local_error',

@@ -28,8 +28,9 @@ export const OUTPUT_SAFETY_LOCAL_ERROR_RETRY_MAX_DELAY_MS = 5_000;
 /** Default bounded backoff before re-submitting one `local_error` review window. */
 export function defaultOutputSafetyLocalErrorRetryDelay(
   delayMs: number = OUTPUT_SAFETY_LOCAL_ERROR_RETRY_BASE_DELAY_MS,
+  signal?: AbortSignal,
 ): Promise<void> {
-  return waitSafetyRetryDelay(delayMs).then(() => undefined);
+  return waitSafetyRetryDelay(delayMs, signal).then(() => undefined);
 }
 
 export interface LocalOutputSafetyDeps {
@@ -39,7 +40,11 @@ export interface LocalOutputSafetyDeps {
    * not block model output on infra errors, whether the gateway was degraded or
    * unreachable).
    */
-  checkText: (content: string, scene: SafetyScene) => Promise<SafetyCheckResult>;
+  checkText: (
+    content: string,
+    scene: SafetyScene,
+    signal?: AbortSignal
+  ) => Promise<SafetyCheckResult>;
   /** Sliding-window flush threshold in characters (default 80). */
   chunkThreshold?: number;
   /**
@@ -56,7 +61,9 @@ export interface LocalOutputSafetyDeps {
    * instantly (pass a no-op) and keep the wait out of the hot path.
    * Called once per retry, never before the initial review call.
    */
-  retryDelay?: (delayMs: number) => Promise<void> | void;
+  retryDelay?: (delayMs: number, signal?: AbortSignal) => Promise<void> | void;
+  /** The Turn's stop signal: a canceled turn aborts the pending review and its backoff promptly. */
+  signal?: AbortSignal;
   /**
    * Invoked the first time review blocks this attempt. The host wires this to an
    * internal AbortController so pi stops generating the rest of the (doomed) turn

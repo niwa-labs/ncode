@@ -37,22 +37,29 @@ export function resolveSafetyPolicy(policy: SafetyPolicy | undefined): SafetyPol
 }
 
 /**
- * Settles with `onTimeout` when `review` is still running after `timeoutMs`. The review
- * port has no signal, so the request itself runs on until its transport timeout.
+ * Settles with `onTimeout` when `review` is still running after `timeoutMs`, or
+ * immediately when the optional `signal` aborts. Callers pass the same signal
+ * into the review port so the underlying request and its retry waits stop too.
  */
 export async function withSafetyTimeout<T>(
   review: Promise<T>,
   timeoutMs: number,
   onTimeout: T,
+  signal?: AbortSignal,
 ): Promise<T> {
+  if (signal?.aborted) return onTimeout;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: () => void = () => undefined;
   const timeout = new Promise<T>((resolve) => {
     timer = setTimeout(() => resolve(onTimeout), timeoutMs);
+    onAbort = () => resolve(onTimeout);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
   try {
     return await Promise.race([review, timeout]);
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 

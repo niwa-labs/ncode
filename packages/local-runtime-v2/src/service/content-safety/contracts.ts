@@ -23,6 +23,8 @@ export interface SafetyApiInput {
   buildEnv?: () => MavisBuildEnv;
   /** Loopback-only endpoint used by deterministic external tests in test builds. */
   testBaseURL?: string;
+  /** Turn/request abort signal; aborts the HTTP request promptly without being serialized. */
+  signal?: AbortSignal;
   /** Injectable V2 transport retry options for fast tests. */
   retry?: SafetyCheckV2RetryOptions;
 }

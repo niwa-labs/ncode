@@ -62,10 +62,12 @@ export function createGatewayOutputReview(
     options.metricsClient,
     options.host ?? options.contentSafety?.host,
   );
-  return async ({ stage, content }): Promise<ContentReviewError | undefined> => {
+  return async ({ stage, content, signal }): Promise<ContentReviewError | undefined> => {
+    if (signal?.aborted) return undefined;
     if (content.trim() === '' || !policy.enabledStages.includes(stage)) return undefined;
     const scene = stage === 'thinking' ? SAFETY_SCENE.ThinkingContent : SAFETY_SCENE.MessageOutput;
-    const result = await reviewText(content, scene, policy.timeoutMs, options);
+    const result = await reviewText(content, scene, policy.timeoutMs, options, signal);
+    if (signal?.aborted) return undefined;
     metrics.check(stage as SafetyStage, verdictOf(result));
     return result === undefined ? undefined : toContentReviewError(result, scene, options);
   };
@@ -76,9 +78,15 @@ async function reviewText(
   scene: typeof SAFETY_SCENE.ThinkingContent | typeof SAFETY_SCENE.MessageOutput,
   timeoutMs: number,
   options: GatewayOutputReviewOptions,
+  signal?: AbortSignal,
 ): Promise<SafetyCheckResult | undefined> {
   try {
-    return await withSafetyTimeout(options.review(text, scene), timeoutMs, REVIEW_TIMED_OUT);
+    return await withSafetyTimeout(
+      signal ? options.review(text, scene, signal) : options.review(text, scene),
+      timeoutMs,
+      REVIEW_TIMED_OUT,
+      signal,
+    );
   } catch (error) {
     options.logger?.warn?.(
       {

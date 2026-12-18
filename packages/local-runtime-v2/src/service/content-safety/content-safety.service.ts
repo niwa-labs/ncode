@@ -27,10 +27,16 @@ export class ContentSafetyService {
   }
   constructor(private readonly options: ContentSafetyServiceOptions) {}
 
-  readonly review = async (content: string, scene: SafetyScene): Promise<SafetyCheckResult> => {
+  readonly review = async (
+    content: string,
+    scene: SafetyScene,
+    signal?: AbortSignal,
+  ): Promise<SafetyCheckResult> => {
     if (this.closed) return { pass: false, errorKind: 'local_error' };
     try {
-      return await this.options.review(content, scene);
+      return signal
+        ? await this.options.review(content, scene, signal)
+        : await this.options.review(content, scene);
     } catch {
       return { pass: false, errorKind: 'local_error' };
     }

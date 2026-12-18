@@ -91,7 +91,7 @@ export class LocalOutputSafetyEventWriter implements PiEventWriter {
   private readonly deps: LocalOutputSafetyDeps;
   private readonly threshold: number;
   private readonly localErrorMaxRetries: number;
-  private readonly retryDelay: (delayMs: number) => Promise<void> | void;
+  private readonly retryDelay: (delayMs: number, signal?: AbortSignal) => Promise<void> | void;
 
   /**
    * V2: Consume the latest matched guide_prompt (model guidance from V2 SafetyCheckV2.Action=Guide)
@@ -298,11 +298,14 @@ export class LocalOutputSafetyEventWriter implements PiEventWriter {
     let retryScene = scene;
     // 1 initial call + up to localErrorMaxRetries re-submissions of the SAME text.
     for (let attempt = 0; attempt <= this.localErrorMaxRetries; attempt += 1) {
+      if (this.deps.signal?.aborted) return false;
       if (this.blocked || this.networkStopped) return false;
       const startMs = Date.now();
-      const result = await this.deps.checkText(text, retryScene);
-      // A concurrent input verdict may have retired this attempt while review was pending.
-      if (this.blocked || this.networkStopped) return false;
+      const result = this.deps.signal
+        ? await this.deps.checkText(text, retryScene, this.deps.signal)
+        : await this.deps.checkText(text, retryScene);
+      // A concurrent input verdict or a canceled Turn may have retired this attempt.
+      if (this.deps.signal?.aborted || this.blocked || this.networkStopped) return false;
       metrics?.histogram('output_safety_check_duration_ms', Date.now() - startMs);
       if (result.errorKind === 'local_error') {
         if (result.retryWithV2 && retryScene === SAFETY_SCENE.StreamChunk) {
@@ -322,7 +325,9 @@ export class LocalOutputSafetyEventWriter implements PiEventWriter {
               maxDelayMs: OUTPUT_SAFETY_LOCAL_ERROR_RETRY_MAX_DELAY_MS,
               jitterRatio: 0.2,
             }),
+            this.deps.signal,
           );
+          if (this.deps.signal?.aborted) return false;
           continue;
         }
         // Retries exhausted without a verdict: soft-stop and preserve approved content without retracting it.
