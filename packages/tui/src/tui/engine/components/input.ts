@@ -1,15 +1,16 @@
 import { getKeybindings } from "../keybindings.js";
-import { decodeKittyPrintable } from "../keys.js";
+import { decodePrintableKey } from "../keys.js";
 import { KillRing } from "../kill-ring.js";
-import { type Component, CURSOR_MARKER, type Focusable, renderFakeCursor } from "../tui.js";
-import { UndoStack } from "../undo-stack.js";
 import {
-	getGraphemeSegmenter,
-	isWhitespaceChar,
-	sliceByColumn,
-	visibleWidth,
-	truncateToWidth,
-} from "../utils.js";
+	type Component,
+	CURSOR_MARKER,
+	type Focusable,
+	renderFakeCursor,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+} from "../tui.js";
+import { UndoStack } from "../undo-stack.js";
+import { getGraphemeSegmenter, isWhitespaceChar, sliceByColumn, truncateToWidth, visibleWidth } from "../utils.js";
 import { findWordBackward, findWordForward } from "../word-navigation.js";
 
 const segmenter = getGraphemeSegmenter();
@@ -21,7 +22,9 @@ interface InputState {
 
 export interface InputOptions {
 	prompt?: string;
+	/** L008: product hook to normalize bracketed paste content before insertion. */
 	transformPaste?: (value: string) => string;
+	/** L008: product hook to display a masked value (for example a secret input). */
 	mask?: string;
 	/** Display-only text shown while the value is empty; never enters the editable value. */
 	placeholder?: string;
@@ -34,6 +37,12 @@ export interface InputOptions {
 export class Input implements Component, Focusable {
 	private value: string = "";
 	private cursor: number = 0; // Cursor position in the value
+	private readonly prompt: string;
+	private readonly transformPaste?: (value: string) => string;
+	private readonly mask?: string;
+	private readonly placeholder: string;
+	private readonly placeholderStyle: (text: string) => string;
+	private renderedStartColumn = 0;
 	public onSubmit?: (value: string) => void;
 	public onEscape?: () => void;
 
@@ -50,31 +59,36 @@ export class Input implements Component, Focusable {
 
 	// Undo support
 	private undoStack = new UndoStack<InputState>();
-	private readonly options: InputOptions;
-	private readonly placeholder: string;
-	private readonly placeholderStyle: (text: string) => string;
 
 	constructor(options: InputOptions = {}) {
+		this.prompt = options.prompt ?? "> ";
+		this.transformPaste = options.transformPaste;
+		this.mask = options.mask;
 		this.placeholder = options.placeholder ?? "";
 		this.placeholderStyle = options.placeholderStyle ?? ((text) => text);
-		this.options = options;
 	}
 
 	getValue(): string {
 		return this.value;
 	}
 
+	/**
+	 * Replace the value and put the cursor after it, as `Editor.setText` does, so typing continues a prefilled value.
+	 * The change is one undo step, and typing, kills and yank-pop after it do not continue edits from before it.
+	 */
 	setValue(value: string): void {
+		this.lastAction = null;
+		if (value !== this.value) this.pushUndo();
 		this.value = value;
-		this.cursor = Math.min(this.cursor, value.length);
+		this.cursor = value.length;
 	}
 
+	/** L008: product editors place the cursor at the end of a prefilled value. */
 	moveCursorToEnd(): void {
 		this.cursor = this.value.length;
 	}
 
-	handleInput(inputData: string): void {
-		let data = inputData;
+	handleInput(data: string): void {
 		// Handle bracketed paste mode
 		// Start of paste: \x1b[200~
 		// End of paste: \x1b[201~
@@ -218,13 +232,11 @@ export class Input implements Component, Focusable {
 			return;
 		}
 
-		// Kitty CSI-u printable character (e.g. \x1b[97u for 'a').
-		// Terminals with Kitty protocol flag 1 (disambiguate) send CSI-u for all keys,
-		// including plain printable characters. Decode before the control-char check
-		// since CSI-u sequences contain \x1b which would be rejected.
-		const kittyPrintable = decodeKittyPrintable(data);
-		if (kittyPrintable !== undefined) {
-			this.insertCharacter(kittyPrintable);
+		// Kitty CSI-u and xterm modifyOtherKeys printable character (e.g. \x1b[97u or \x1b[27;2;69~).
+		// Decode before the control-char check since escape sequences contain \x1b which would be rejected.
+		const printable = decodePrintableKey(data);
+		if (printable !== undefined) {
+			this.insertCharacter(printable);
 			return;
 		}
 
@@ -237,6 +249,24 @@ export class Input implements Component, Focusable {
 		if (!hasControlChars) {
 			this.insertCharacter(data);
 		}
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (event.type !== "press" || event.button !== "left" || event.y !== 0) return undefined;
+		const visibleColumn = Math.max(0, event.x - 2);
+		const targetColumn = this.renderedStartColumn + visibleColumn;
+		let currentColumn = 0;
+		this.cursor = this.value.length;
+		for (const grapheme of segmenter.segment(this.value)) {
+			const nextColumn = currentColumn + visibleWidth(grapheme.segment);
+			if (targetColumn < nextColumn) {
+				this.cursor = grapheme.index;
+				break;
+			}
+			currentColumn = nextColumn;
+		}
+		this.lastAction = null;
+		return { handled: true, focus: true };
 	}
 
 	private insertCharacter(char: string): void {
@@ -393,8 +423,8 @@ export class Input implements Component, Focusable {
 		this.pushUndo();
 
 		// Clean the pasted text - remove newlines and carriage returns
-		const cleanText = this.options.transformPaste
-			? this.options.transformPaste(pastedText)
+		const cleanText = this.transformPaste
+			? this.transformPaste(pastedText)
 			: pastedText.replace(/\r\n/g, "").replace(/\r/g, "").replace(/\n/g, "").replace(/\t/g, "    ");
 
 		// Insert at cursor position
@@ -408,31 +438,32 @@ export class Input implements Component, Focusable {
 
 	render(width: number): string[] {
 		// Calculate visible window
-		const prompt = this.options.prompt ?? "> ";
-		const availableWidth = width - visibleWidth(prompt);
+		const availableWidth = width - visibleWidth(this.prompt);
 
 		if (availableWidth <= 0) {
-			return [prompt];
+			return [truncateToWidth(this.prompt, width, "")];
 		}
 
 		if (this.value.length === 0 && this.placeholder) {
 			const placeholder = truncateToWidth(this.placeholder, availableWidth, "");
-			const graphemes = [...getGraphemeSegmenter().segment(placeholder)];
+			const graphemes = [...segmenter.segment(placeholder)];
 			const atCursor = graphemes[0]?.segment ?? " ";
 			const afterCursor = placeholder.slice(atCursor.length);
 			const marker = this.focused ? CURSOR_MARKER : "";
 			const cursorChar = renderFakeCursor(this.placeholderStyle(atCursor));
 			const textWithCursor = marker + cursorChar + this.placeholderStyle(afterCursor);
 			const padding = " ".repeat(Math.max(0, availableWidth - visibleWidth(textWithCursor)));
-			return [prompt + textWithCursor + padding];
+			return [this.prompt + textWithCursor + padding];
 		}
 
-		const renderedValue = this.options.mask ? [...this.value].map(() => this.options.mask).join("") : this.value;
-		const renderedCursor = this.options.mask
-			? [...this.value.slice(0, this.cursor)].length * visibleWidth(this.options.mask)
+		// L008: mask the value and keep cursor display in masked columns.
+		const renderedValue = this.mask ? [...this.value].map(() => this.mask).join("") : this.value;
+		const renderedCursor = this.mask
+			? [...this.value.slice(0, this.cursor)].length * visibleWidth(this.mask)
 			: this.cursor;
 		let visibleText = "";
 		let cursorDisplay = renderedCursor;
+		this.renderedStartColumn = 0;
 		const totalWidth = visibleWidth(renderedValue);
 
 		if (totalWidth < availableWidth) {
@@ -459,6 +490,7 @@ export class Input implements Component, Focusable {
 					startCol = Math.max(0, cursorCol - halfWidth);
 				}
 
+				this.renderedStartColumn = startCol;
 				visibleText = sliceByColumn(renderedValue, startCol, scrollWidth, true);
 				const beforeCursor = sliceByColumn(renderedValue, startCol, Math.max(0, cursorCol - startCol), true);
 				cursorDisplay = beforeCursor.length;
@@ -480,14 +512,16 @@ export class Input implements Component, Focusable {
 		// Hardware cursor marker (zero-width, emitted before fake cursor for IME positioning)
 		const marker = this.focused ? CURSOR_MARKER : "";
 
-		// Use inverse video to show cursor
-		const cursorChar = `\x1b[7m${atCursor}\x1b[27m`; // ESC[7m = reverse video, ESC[27m = normal
+		// TUI draws the focused fake cursor in reverse video, or omits it when the hardware cursor is shown.
+		// L008: unfocused product inputs rendered outside the TUI frame pipeline keep the legacy SGR inverse
+		// so direct component consumers still see plain terminal output.
+		const cursorChar = this.focused ? renderFakeCursor(atCursor) : `\x1b[7m${atCursor}\x1b[27m`;
 		const textWithCursor = beforeCursor + marker + cursorChar + afterCursor;
 
 		// Calculate visual width
 		const visualLength = visibleWidth(textWithCursor);
 		const padding = " ".repeat(Math.max(0, availableWidth - visualLength));
-		const line = prompt + textWithCursor + padding;
+		const line = this.prompt + textWithCursor + padding;
 
 		return [line];
 	}
