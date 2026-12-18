@@ -1,5 +1,4 @@
 import {
-  BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS,
   evaluateAdaptiveCompressionTrigger,
   type ContextCompressionStrategyId,
 } from '@mavis/context-compaction';
@@ -21,7 +20,7 @@ import { formatTuiActionFailure } from '../../../user-facing-failure.js';
 import { Key, matchesKey } from '../../engine/public.js';
 import type { Component, Focusable } from '../../rendering/component.js';
 import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
-import { truncateToWidth, wrapTextWithAnsi } from '../../rendering/text.js';
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from '../../rendering/text.js';
 import { tuiChalk as chalk, tuiColors as colors } from '../../theme/runtime.js';
 import type { TuiTodoItem } from '../../todo/model.js';
 import { ContextVisualization } from '../../transcript/context-visualization.js';
@@ -50,7 +49,8 @@ const TAB_NAMES: Readonly<Record<TuiContextPageTab, string>> = {
 
 const CONTEXT_MODE_CYCLE: readonly ContextStrategyPreset[] = ['raw', 'graph', 'fold', 'tail'];
 const STAGES_CYCLE: readonly StageTrackingMode[] = ['off', 'track', 'steer'];
-const WORKER_COMPACTION_CYCLE: readonly ContextCompressionStrategyId[] = [
+const STANDARD_COMPACTION_CYCLE: readonly ContextCompressionStrategyId[] = ['wire_verbatim', 'off'];
+const THINKER_WORKER_COMPACTION_CYCLE: readonly ContextCompressionStrategyId[] = [
   'wire_verbatim',
   'structured_graph',
   'structured_fold',
@@ -62,7 +62,13 @@ const THINKER_COMPACTION_CYCLE: readonly ContextCompressionStrategyId[] = [
   'hybrid_rollover',
   'off',
 ];
-const ADVISOR_MODE_CYCLE: readonly AdvisorSessionMode[] = [
+const STANDARD_ADVISOR_MODE_CYCLE: readonly AdvisorSessionMode[] = [
+  'off',
+  'tool',
+  'verify',
+  'proactive',
+];
+const FULL_ADVISOR_MODE_CYCLE: readonly AdvisorSessionMode[] = [
   'off',
   'tool',
   'verify',
@@ -72,24 +78,252 @@ const ADVISOR_MODE_CYCLE: readonly AdvisorSessionMode[] = [
 ];
 const ADVISOR_SOURCE_CYCLE: readonly AdvisorStreamSource[] = [
   'auto',
-  'thinker_raw',
   'worker',
+  'thinker_raw',
   'evidence',
 ];
 
-const ADVISOR_SOURCE_EXPLANATIONS: Readonly<Record<AdvisorStreamSource, string>> = {
-  auto: 'Uses thinker_raw when Thinker is active (or evidence in guarded/adaptive modes); falls back to worker stream otherwise.',
-  thinker_raw: "Inspects Thinker's un-rewritten raw conversation stream before Worker folding.",
-  worker: "Inspects Worker's active (possibly folded/compacted) conversation stream.",
-  evidence:
-    'Lean grounded evidence brief: verbatim user prompt, structured Thinker artifact, cited E<n> spans, and uncited error blind-spot slot.',
+const THINKER_RESET_FIELDS = ['contextMode', 'stages'] as const;
+const COMPACTION_RESET_FIELDS = [
+  'workerCompaction',
+  'thinkerCompaction',
+  'proactiveCompaction',
+  'compactionBackgroundPercent',
+  'compactionBlockingPercent',
+  'compactionKeepRecentTokens',
+  'compactionRetainUserMessages',
+  'compactionRequestShape',
+] as const;
+const ADVISOR_RESET_FIELDS = ['advisorMode', 'advisorSource'] as const;
+
+interface ChoiceMeta {
+  readonly label: string;
+  readonly heading: string;
+  readonly detail: string;
+  readonly tone?: 'default' | 'accent' | 'thinker' | 'warning' | 'danger';
+}
+
+const CONTEXT_MODE_META: Readonly<Record<ContextStrategyPreset, ChoiceMeta>> = {
+  raw: {
+    label: 'Off (raw)',
+    heading: 'Context mode · Off (raw) [default]',
+    detail:
+      'Main model reads the normal conversation history directly. Thinker does not rewrite turns or add extra calls; differs from Graph, Fold, and Tail which run a companion Thinker session.',
+    tone: 'default',
+  },
+  graph: {
+    label: 'Graph',
+    heading: 'Context mode · Graph (structured work graph)',
+    detail:
+      'Thinker maintains a live structured work-state graph alongside the main model and folds older Worker turns into compact verified summaries. Saves Worker context on long tasks; differs from Fold (nested summary tree) and Tail (never rewrites history).',
+    tone: 'thinker',
+  },
+  fold: {
+    label: 'Fold',
+    heading: 'Context mode · Fold (hierarchical tree)',
+    detail:
+      'Thinker compresses older Worker turns into a hierarchical tree of summaries instead of one flat work graph. Suits long linear investigations; differs from Graph (single living state) and Tail (append-only, no rewrites).',
+    tone: 'thinker',
+  },
+  tail: {
+    label: 'Tail',
+    heading: 'Context mode · Tail (append-only state)',
+    detail:
+      'Thinker observes in the background and appends compact state deltas without rewriting Worker history. Preserves 100% of the main model KV cache; differs from Graph and Fold which rewrite older turns to shrink Worker tokens.',
+    tone: 'thinker',
+  },
 };
+
+const STAGES_META: Readonly<Record<StageTrackingMode, ChoiceMeta>> = {
+  off: {
+    label: 'Off',
+    heading: 'Stage tracking · Off [default in raw mode]',
+    detail:
+      'No stage plan or progress tracking is extracted. Differs from Track (passive checklist for visibility) and Steer (active focus reminders injected into turns).',
+    tone: 'default',
+  },
+  track: {
+    label: 'Track',
+    heading: 'Stage tracking · Track (observe only)',
+    detail:
+      'Thinker tracks completed and active task stages in the background for progress visibility and evidence, without injecting guidance into the main model. Differs from Steer, which actively nudges the main model.',
+    tone: 'accent',
+  },
+  steer: {
+    label: 'Steer',
+    heading: 'Stage tracking · Steer (track + guide)',
+    detail:
+      'Thinker tracks task stages and injects brief stage-focus reminders into Worker turns to keep long tasks on track. Differs from Track (passive observation only) and Off.',
+    tone: 'thinker',
+  },
+};
+
+const WORKER_COMPACTION_META: Readonly<Record<ContextCompressionStrategyId, ChoiceMeta>> = {
+  wire_verbatim: {
+    label: 'Standard',
+    heading: 'Compaction · Standard [default]',
+    detail:
+      'Automatically summarizes older turns as the context window fills up, keeps the recent tail and your original prompts verbatim, and swaps seamlessly when background pre-compaction is ready. Differs from Off (stops at limit) and Thinker strategies (continuous turn folding).',
+    tone: 'accent',
+  },
+  structured_graph: {
+    label: 'Graph',
+    heading: 'Worker compaction · Structured graph (Thinker)',
+    detail:
+      'Thinker continuously folds completed Worker turns into a live structured work graph instead of waiting for window thresholds. Shrinks Worker context early; differs from Standard (threshold summary) and Tail (never rewrites Worker history).',
+    tone: 'thinker',
+  },
+  structured_fold: {
+    label: 'Fold',
+    heading: 'Worker compaction · Structured fold (Thinker)',
+    detail:
+      'Thinker continuously compresses completed Worker turns in a hierarchical summary tree. Differs from Graph (flat living work graph) and Standard (threshold-based summary).',
+    tone: 'thinker',
+  },
+  structured_tail: {
+    label: 'Tail',
+    heading: 'Worker compaction · Structured tail (Thinker)',
+    detail:
+      'Appends compact Thinker state deltas without rewriting Worker history, keeping the main model KV cache intact until standard window thresholds trigger. Differs from Graph and Fold which rewrite older turns.',
+    tone: 'thinker',
+  },
+  hybrid_rollover: {
+    label: 'Hybrid rollover',
+    heading: 'Compaction · Hybrid rollover',
+    detail:
+      'Combines a native summary checkpoint with structured state blocks across context rollovers.',
+    tone: 'thinker',
+  },
+  segment: {
+    label: 'Segment',
+    heading: 'Compaction · Segment',
+    detail: 'Segment-profile aware compaction coordinator for segmented sessions.',
+    tone: 'accent',
+  },
+  off: {
+    label: 'Off',
+    heading: 'Compaction · Off (manual only)',
+    detail:
+      'Disables proactive auto-compaction: when the context window fills up, the agent stops with a context-limit error until you run /compact manually. Useful for strict debugging; differs from Standard which compacts automatically.',
+    tone: 'danger',
+  },
+};
+
+const THINKER_COMPACTION_META: Readonly<Record<ContextCompressionStrategyId, ChoiceMeta>> = {
+  wire_verbatim: {
+    label: 'Standard',
+    heading: 'Thinker compaction · Standard [default]',
+    detail:
+      'Compacts Thinker’s own companion history using standard verbatim-preserving summary checkpoints when Thinker approaches its window thresholds.',
+    tone: 'accent',
+  },
+  hybrid_rollover: {
+    label: 'Hybrid rollover',
+    heading: 'Thinker compaction · Hybrid rollover',
+    detail:
+      'Rolls Thinker into a fresh companion context combining a native summary checkpoint with its latest structured work-state blocks. Differs from Standard by carrying explicit structured state across rollovers.',
+    tone: 'thinker',
+  },
+  off: {
+    label: 'Off',
+    heading: 'Thinker compaction · Off',
+    detail:
+      'Disables automatic compaction for Thinker’s companion context; Thinker stops compressing its own history until reset or manually compacted.',
+    tone: 'danger',
+  },
+  structured_graph: WORKER_COMPACTION_META.structured_graph,
+  structured_fold: WORKER_COMPACTION_META.structured_fold,
+  structured_tail: WORKER_COMPACTION_META.structured_tail,
+  segment: WORKER_COMPACTION_META.segment,
+};
+
+const ADVISOR_MODE_META: Readonly<Record<AdvisorSessionMode, ChoiceMeta>> = {
+  off: {
+    label: 'Off',
+    heading: 'Advisor mode · Off',
+    detail:
+      'Advisor is disabled for this session. The main model works solo with zero advisor calls or extra latency.',
+    tone: 'default',
+  },
+  tool: {
+    label: 'On demand',
+    heading: 'Advisor mode · On demand [default when Advisor is on]',
+    detail:
+      'The main model decides when to call the advisor tool mid-task for a second opinion. No automatic stops; differs from Verify (which also forces a check before finishing) and Regular (scheduled every N steps).',
+    tone: 'accent',
+  },
+  verify: {
+    label: 'Verify',
+    heading: 'Advisor mode · Verify before finish',
+    detail:
+      'Same as On demand during the task, PLUS forces one mandatory final advisor review right before the final reply if tools ran since the last check. Costs 1 extra call at the end for higher accuracy; differs from Commit gate (which checks before editing, not at the end).',
+    tone: 'warning',
+  },
+  proactive: {
+    label: 'Regular',
+    heading: 'Advisor mode · Regular reviews',
+    detail:
+      'Advisor automatically reviews work every N steps and once before the final reply; the main model does not call the advisor itself. Most thorough, but slowest and highest token cost; differs from On demand and Verify where the model asks only when needed.',
+    tone: 'warning',
+  },
+  guarded: {
+    label: 'Commit gate',
+    heading: 'Advisor mode · Commit gate (Thinker-backed)',
+    detail:
+      'Thinker tracks hypotheses and triggers a blocking advisor check right before the first code edit (commit gate) or when hypotheses stall — no manual advisor tool and no step timer. Differs from Verify (checks at the end) and Adaptive (also allows manual advisor calls).',
+    tone: 'thinker',
+  },
+  adaptive: {
+    label: 'Adaptive',
+    heading: 'Advisor mode · Adaptive gate + tool (Thinker-backed)',
+    detail:
+      'Combines Commit gate (Thinker pre-edit gate and stall escalations) with On demand (main model can also call the advisor tool mid-turn), deduplicated so the same evidence is not reviewed twice.',
+    tone: 'thinker',
+  },
+};
+
+const ADVISOR_SOURCE_META: Readonly<Record<AdvisorStreamSource, ChoiceMeta>> = {
+  auto: {
+    label: 'Auto',
+    heading: 'Input source · Auto [default]',
+    detail:
+      'Automatically picks the best feed for the active mode: compact Evidence brief for Commit gate/Adaptive, Thinker raw when Thinker rewrites history, or Worker transcript otherwise.',
+    tone: 'accent',
+  },
+  worker: {
+    label: 'Worker',
+    heading: 'Input source · Worker transcript',
+    detail:
+      'Sends the main model’s active conversation history as-is. Full context without Thinker transformation; higher input tokens than Evidence.',
+    tone: 'accent',
+  },
+  thinker_raw: {
+    label: 'Thinker raw',
+    heading: 'Input source · Thinker raw stream',
+    detail:
+      'Sends Thinker’s un-rewritten raw conversation stream before Worker folding so Advisor sees details folded out of Worker context. Differs from Worker (post-folding) and Evidence (compact brief).',
+    tone: 'thinker',
+  },
+  evidence: {
+    label: 'Evidence',
+    heading: 'Input source · Grounded evidence brief',
+    detail:
+      'Sends a lean brief (original user prompt, structured Thinker work state, cited spans, and errors) instead of the full transcript. Lowest token cost; requires Thinker.',
+    tone: 'thinker',
+  },
+};
+
+type ThinkerRowId = 'contextMode' | 'stages' | 'model' | 'reset';
+type CompactionRowId = 'workerCompaction' | 'thinkerCompaction' | 'autocompact' | 'reset';
+type AdvisorRowId = 'advisorMode' | 'advisorSource' | 'model' | 'reset';
+type TabRowId = ThinkerRowId | CompactionRowId | AdvisorRowId;
 
 const GRID_FILLED = '⛁';
 const GRID_PARTIAL = '⛀';
 const GRID_FREE = '⛶';
 const GRID_COMPACTION = '⛝';
 const COLOR_THINKER = '#2dd4bf';
+const LABEL_WIDTH = 20;
 
 export function parseTuiContextPageTab(raw: string | undefined): TuiContextPageTab | undefined {
   if (!raw) return undefined;
@@ -124,7 +358,7 @@ export interface TuiContextPagePanelOptions {
   ) => Promise<SessionContextStrategyPayload | undefined>;
   readonly onOpenThinkerPicker?: () => void | Promise<void>;
   readonly onOpenAdvisorPicker?: () => void | Promise<void>;
-  readonly onTriggerCompact?: () => void | Promise<void>;
+  readonly onOpenAutoCompact?: () => void | Promise<void>;
 }
 
 type ContextPageState =
@@ -133,13 +367,14 @@ type ContextPageState =
   | { readonly kind: 'error'; readonly message: string };
 
 /**
- * Interactive 4-tab `/context` inspection & session-strategy control panel.
+ * Interactive multi-tab `/context` inspection & session-strategy control panel.
  *
- * Tabs:
- * 1. Overview   — Worker context map, message mix, token budget, 3-layer stack summary, per-agent usage.
- * 2. Thinker    — Companion Thinker preset/stages/model, 10×5 glyph map, savings, and live stage checklist.
- * 3. Compaction — Per-role strategy policy, registered compressors, and exact adaptive thresholds.
- * 4. Advisor    — Advisor mode, model, cadence, stream source (`thinker_raw` vs `worker`), and review count.
+ * Navigation matches `/autocompact` and `/model`:
+ * - `Tab` / `Shift+Tab` / `1-4` switch tabs (`←/→` also switch tabs on read-only Overview).
+ * - `↑/↓` select interactive settings rows (and scroll lower details when overflowing).
+ * - `←/→` (or `Space`) adjust the focused setting, with live contrasting explanations below.
+ * - `Enter` opens sub-pickers (`/thinker`, `/autocompact`, `/advisor`) or triggers Reset.
+ * - `Ctrl+R` resets the current tab's session overrides back to defaults.
  */
 export class TuiContextPagePanel implements Component, Focusable {
   readonly fullscreenViewport = true;
@@ -155,6 +390,7 @@ export class TuiContextPagePanel implements Component, Focusable {
   private scrollOffset = 0;
   private lastPageSize = 1;
   private lastMaxScrollOffset = 0;
+  private focusedRowIndex = 0;
 
   constructor(private readonly options: TuiContextPagePanelOptions) {
     this.activeTab = options.initialTab ?? 'overview';
@@ -175,6 +411,7 @@ export class TuiContextPagePanel implements Component, Focusable {
   setTab(tab: TuiContextPageTab): void {
     if (this.disposed || this.activeTab === tab) return;
     this.activeTab = tab;
+    this.focusedRowIndex = 0;
     this.statusMessage = '';
     this.resetScroll();
     this.options.requestRender();
@@ -190,13 +427,15 @@ export class TuiContextPagePanel implements Component, Focusable {
         ...extras,
       };
     }
-    if (snapshot.strategy) {
-      this.strategyOverride = { ...snapshot.strategy, ...this.strategyOverride };
+    if (snapshot.strategy !== undefined) {
+      this.strategyOverride = { ...snapshot.strategy };
     }
     const visible = this.visibleTabs();
     if (!visible.includes(this.activeTab)) {
       this.activeTab = visible[0] ?? 'overview';
+      this.focusedRowIndex = 0;
     }
+    this.clampFocus();
     if (!wasReady) this.resetScroll();
     this.options.requestRender();
   }
@@ -214,11 +453,11 @@ export class TuiContextPagePanel implements Component, Focusable {
       this.options.onCancel();
       return;
     }
-    if (matchesKey(data, Key.tab) || matchesKey(data, Key.right)) {
+    if (matchesKey(data, Key.tab)) {
       this.cycleTab(1);
       return;
     }
-    if (matchesKey(data, Key.shift('tab')) || matchesKey(data, Key.left)) {
+    if (matchesKey(data, Key.shift('tab'))) {
       this.cycleTab(-1);
       return;
     }
@@ -229,14 +468,6 @@ export class TuiContextPagePanel implements Component, Focusable {
         return;
       }
     }
-    if (matchesKey(data, Key.up)) {
-      this.scrollByRows(-1);
-      return;
-    }
-    if (matchesKey(data, Key.down)) {
-      this.scrollByRows(1);
-      return;
-    }
     if (matchesKey(data, Key.pageUp)) {
       this.scrollByPage(-1);
       return;
@@ -246,59 +477,75 @@ export class TuiContextPagePanel implements Component, Focusable {
       return;
     }
 
-    if (this.mutating) return;
-    const lower = data.toLowerCase();
-    if (this.activeTab === 'thinker') {
-      if (lower === 'm') {
-        const current = this.effectiveContextMode();
-        const next = cycleValue(CONTEXT_MODE_CYCLE, current);
-        void this.applyStrategyPatch({ contextMode: next }, `Context mode → ${next}`);
+    const rows = this.focusableRows();
+    if (rows.length === 0) {
+      if (matchesKey(data, Key.right)) {
+        this.cycleTab(1);
         return;
       }
-      if (lower === 's') {
-        const current = this.effectiveStages();
-        const next = cycleValue(STAGES_CYCLE, current);
-        void this.applyStrategyPatch({ stages: next }, `Stages → ${next}`);
+      if (matchesKey(data, Key.left)) {
+        this.cycleTab(-1);
         return;
       }
-      if (lower === 't' && this.options.onOpenThinkerPicker) {
-        this.options.onCancel();
-        void this.options.onOpenThinkerPicker();
-      }
-    } else if (this.activeTab === 'compaction') {
-      if (lower === 'w') {
-        const current = this.effectiveWorkerCompaction();
-        const next = cycleValue(WORKER_COMPACTION_CYCLE, current);
-        void this.applyStrategyPatch({ workerCompaction: next }, `Worker compaction → ${next}`);
+      if (matchesKey(data, Key.up)) {
+        this.scrollByRows(-1);
         return;
       }
-      if (lower === 'k' && this.isThinkerActive()) {
-        const current = this.effectiveThinkerCompaction();
-        const next = cycleValue(THINKER_COMPACTION_CYCLE, current);
-        void this.applyStrategyPatch({ thinkerCompaction: next }, `Thinker compaction → ${next}`);
+      if (matchesKey(data, Key.down)) {
+        this.scrollByRows(1);
         return;
       }
-      if (lower === 'c' && this.options.onTriggerCompact) {
-        this.options.onCancel();
-        void this.options.onTriggerCompact();
-      }
-    } else if (this.activeTab === 'advisor') {
-      if (lower === 'a') {
-        const current = this.effectiveAdvisorMode();
-        const next = cycleValue(ADVISOR_MODE_CYCLE, current);
-        void this.applyStrategyPatch({ advisorMode: next }, `Advisor mode → ${next}`);
+      return;
+    }
+
+    if (matchesKey(data, Key.up)) {
+      if (this.scrollOffset > 0 && this.focusedRowIndex === rows.length - 1) {
+        this.scrollByRows(-1);
         return;
       }
-      if (lower === 'r') {
-        const current = this.effectiveAdvisorSource();
-        const next = cycleValue(ADVISOR_SOURCE_CYCLE, current);
-        void this.applyStrategyPatch({ advisorSource: next }, `Advisor source → ${next}`);
+      this.focusedRowIndex = Math.max(0, this.focusedRowIndex - 1);
+      if (this.focusedRowIndex === 0 && this.scrollOffset > 0) {
+        this.scrollOffset = 0;
+      }
+      this.options.requestRender();
+      return;
+    }
+    if (matchesKey(data, Key.down)) {
+      if (this.focusedRowIndex < rows.length - 1) {
+        this.focusedRowIndex += 1;
+        this.options.requestRender();
         return;
       }
-      if (lower === 'e' && this.options.onOpenAdvisorPicker) {
-        this.options.onCancel();
-        void this.options.onOpenAdvisorPicker();
+      if (this.lastMaxScrollOffset > 0) {
+        this.scrollByRows(1);
       }
+      return;
+    }
+
+    if (this.mutating || this.state.kind !== 'ready') return;
+
+    if (matchesKey(data, Key.ctrl('r'))) {
+      void this.resetActiveTabToDefaults();
+      return;
+    }
+
+    const focusedRow = rows[this.focusedRowIndex];
+    if (!focusedRow) return;
+
+    if (matchesKey(data, Key.left)) {
+      this.adjustRow(focusedRow, -1);
+      return;
+    }
+    if (matchesKey(data, Key.right)) {
+      this.adjustRow(focusedRow, 1);
+      return;
+    }
+    if (matchesKey(data, Key.space)) {
+      this.activateOrCycleRow(focusedRow, true);
+      return;
+    }
+    if (matchesKey(data, Key.enter)) {
+      this.activateOrCycleRow(focusedRow, false);
     }
   }
 
@@ -334,6 +581,155 @@ export class TuiContextPagePanel implements Component, Focusable {
     this.options.onDispose?.();
   }
 
+  private focusableRows(): readonly TabRowId[] {
+    if (this.state.kind !== 'ready') return [];
+    if (this.activeTab === 'overview') return [];
+    if (this.activeTab === 'thinker') {
+      const rows: ThinkerRowId[] = ['contextMode', 'stages'];
+      if (this.options.onOpenThinkerPicker) rows.push('model');
+      rows.push('reset');
+      return rows;
+    }
+    if (this.activeTab === 'compaction') {
+      const rows: CompactionRowId[] = ['workerCompaction'];
+      if (this.isThinkerActive()) rows.push('thinkerCompaction');
+      if (this.options.onOpenAutoCompact) rows.push('autocompact');
+      rows.push('reset');
+      return rows;
+    }
+    const rows: AdvisorRowId[] = ['advisorMode'];
+    if (this.shouldShowAdvisorSourceRow()) rows.push('advisorSource');
+    if (this.options.onOpenAdvisorPicker) rows.push('model');
+    rows.push('reset');
+    return rows;
+  }
+
+  private clampFocus(): void {
+    const rows = this.focusableRows();
+    if (rows.length === 0) {
+      this.focusedRowIndex = 0;
+      return;
+    }
+    this.focusedRowIndex = Math.max(0, Math.min(this.focusedRowIndex, rows.length - 1));
+  }
+
+  private focusedRow(): TabRowId | undefined {
+    const rows = this.focusableRows();
+    return rows[Math.max(0, Math.min(this.focusedRowIndex, Math.max(0, rows.length - 1)))];
+  }
+
+  private adjustRow(row: TabRowId, delta: -1 | 1): void {
+    if (row === 'contextMode') {
+      const next = stepValue(CONTEXT_MODE_CYCLE, this.effectiveContextMode(), delta);
+      void this.applyStrategyPatch(
+        { contextMode: next },
+        `Context mode → ${CONTEXT_MODE_META[next].label}`,
+      );
+      return;
+    }
+    if (row === 'stages') {
+      const next = stepValue(STAGES_CYCLE, this.effectiveStages(), delta);
+      void this.applyStrategyPatch({ stages: next }, `Stage tracking → ${STAGES_META[next].label}`);
+      return;
+    }
+    if (row === 'workerCompaction') {
+      const cycle = this.availableWorkerCompactionCycle();
+      const next = stepValue(cycle, this.effectiveWorkerCompaction(), delta);
+      void this.applyStrategyPatch(
+        { workerCompaction: next },
+        `${this.isThinkerActive() ? 'Worker compaction' : 'Session compaction'} → ${WORKER_COMPACTION_META[next].label}`,
+      );
+      return;
+    }
+    if (row === 'thinkerCompaction') {
+      const next = stepValue(THINKER_COMPACTION_CYCLE, this.effectiveThinkerCompaction(), delta);
+      void this.applyStrategyPatch(
+        { thinkerCompaction: next },
+        `Thinker compaction → ${THINKER_COMPACTION_META[next].label}`,
+      );
+      return;
+    }
+    if (row === 'advisorMode') {
+      const cycle = this.availableAdvisorModeCycle();
+      const next = stepValue(cycle, this.effectiveAdvisorMode(), delta);
+      void this.applyStrategyPatch(
+        { advisorMode: next },
+        `Advisor mode → ${ADVISOR_MODE_META[next].label}`,
+      );
+      return;
+    }
+    if (row === 'advisorSource') {
+      const next = stepValue(ADVISOR_SOURCE_CYCLE, this.effectiveAdvisorSource(), delta);
+      void this.applyStrategyPatch(
+        { advisorSource: next },
+        `Advisor input source → ${ADVISOR_SOURCE_META[next].label}`,
+      );
+    }
+  }
+
+  private activateOrCycleRow(row: TabRowId, fromSpace: boolean): void {
+    if (row === 'reset') {
+      void this.resetActiveTabToDefaults();
+      return;
+    }
+    if (row === 'model') {
+      if (this.activeTab === 'thinker' && this.options.onOpenThinkerPicker) {
+        this.options.onCancel();
+        void this.options.onOpenThinkerPicker();
+      } else if (this.activeTab === 'advisor' && this.options.onOpenAdvisorPicker) {
+        this.options.onCancel();
+        void this.options.onOpenAdvisorPicker();
+      }
+      return;
+    }
+    if (row === 'autocompact' && this.options.onOpenAutoCompact) {
+      this.options.onCancel();
+      void this.options.onOpenAutoCompact();
+      return;
+    }
+    if (fromSpace || row === 'contextMode' || row === 'stages' || row === 'workerCompaction' || row === 'thinkerCompaction' || row === 'advisorMode' || row === 'advisorSource') {
+      this.adjustRow(row, 1);
+    }
+  }
+
+  private async resetActiveTabToDefaults(): Promise<void> {
+    if (this.activeTab === 'thinker') {
+      if (!this.isThinkerCustomized()) {
+        this.statusMessage = 'Thinker settings are already at defaults.';
+        this.options.requestRender();
+        return;
+      }
+      await this.applyStrategyPatch(
+        { clearFields: [...THINKER_RESET_FIELDS] },
+        'Thinker settings reset to defaults',
+      );
+      return;
+    }
+    if (this.activeTab === 'compaction') {
+      if (!this.isCompactionCustomized()) {
+        this.statusMessage = 'Compaction settings are already at defaults.';
+        this.options.requestRender();
+        return;
+      }
+      await this.applyStrategyPatch(
+        { clearFields: [...COMPACTION_RESET_FIELDS] },
+        'Compaction settings reset to defaults',
+      );
+      return;
+    }
+    if (this.activeTab === 'advisor') {
+      if (!this.isAdvisorCustomized()) {
+        this.statusMessage = 'Advisor settings are already at defaults.';
+        this.options.requestRender();
+        return;
+      }
+      await this.applyStrategyPatch(
+        { clearFields: [...ADVISOR_RESET_FIELDS] },
+        'Advisor settings reset to defaults',
+      );
+    }
+  }
+
   private isThinkerActive(): boolean {
     if (this.options.thinkerEnabled === true) return true;
     if (this.activeTab === 'thinker') return true;
@@ -359,6 +755,77 @@ export class TuiContextPagePanel implements Component, Focusable {
       return true;
     }
     return false;
+  }
+
+  private availableWorkerCompactionCycle(): readonly ContextCompressionStrategyId[] {
+    if (this.isThinkerActive()) return THINKER_WORKER_COMPACTION_CYCLE;
+    const current = this.effectiveWorkerCompaction();
+    if (!STANDARD_COMPACTION_CYCLE.includes(current)) {
+      return THINKER_WORKER_COMPACTION_CYCLE;
+    }
+    return STANDARD_COMPACTION_CYCLE;
+  }
+
+  private availableAdvisorModeCycle(): readonly AdvisorSessionMode[] {
+    const current = this.effectiveAdvisorMode();
+    if (this.isThinkerActive() || current === 'guarded' || current === 'adaptive') {
+      return FULL_ADVISOR_MODE_CYCLE;
+    }
+    return STANDARD_ADVISOR_MODE_CYCLE;
+  }
+
+  private shouldShowAdvisorSourceRow(): boolean {
+    if (this.isThinkerActive()) return true;
+    const currentMode = this.effectiveAdvisorMode();
+    if (currentMode === 'guarded' || currentMode === 'adaptive') return true;
+    return this.effectiveAdvisorSource() !== 'auto';
+  }
+
+  private defaultStagesForPreset(preset: ContextStrategyPreset): StageTrackingMode {
+    return preset === 'tail' ? 'track' : preset !== 'raw' ? 'steer' : 'off';
+  }
+
+  private defaultAdvisorMode(): AdvisorSessionMode {
+    const advisorSnap = this.state.kind === 'ready' ? this.state.snapshot.advisor : undefined;
+    if (advisorSnap?.mode) return advisorSnap.mode;
+    if (advisorSnap?.enabled || this.extras.selectedAdvisor?.enabled) return 'tool';
+    return 'off';
+  }
+
+  private defaultAdvisorSource(): AdvisorStreamSource {
+    const advisorSnap = this.state.kind === 'ready' ? this.state.snapshot.advisor : undefined;
+    return advisorSnap?.source ?? 'auto';
+  }
+
+  private isThinkerCustomized(): boolean {
+    const s = this.effectiveStrategy();
+    const preset = this.effectiveContextMode();
+    return (
+      (s.contextMode !== undefined && s.contextMode !== 'raw') ||
+      (s.stages !== undefined && s.stages !== this.defaultStagesForPreset(preset))
+    );
+  }
+
+  private isCompactionCustomized(): boolean {
+    const s = this.effectiveStrategy();
+    return (
+      (s.workerCompaction !== undefined && s.workerCompaction !== 'wire_verbatim') ||
+      (s.thinkerCompaction !== undefined && s.thinkerCompaction !== 'wire_verbatim') ||
+      s.proactiveCompaction !== undefined ||
+      typeof s.compactionBackgroundPercent === 'number' ||
+      typeof s.compactionBlockingPercent === 'number' ||
+      typeof s.compactionKeepRecentTokens === 'number' ||
+      s.compactionRetainUserMessages === false ||
+      s.compactionRequestShape === 'isolated'
+    );
+  }
+
+  private isAdvisorCustomized(): boolean {
+    const s = this.effectiveStrategy();
+    return (
+      (s.advisorMode !== undefined && s.advisorMode !== this.defaultAdvisorMode()) ||
+      (s.advisorSource !== undefined && s.advisorSource !== this.defaultAdvisorSource())
+    );
   }
 
   private visibleTabs(): readonly TuiContextPageTab[] {
@@ -391,23 +858,18 @@ export class TuiContextPagePanel implements Component, Focusable {
     try {
       const updated = await this.options.onUpdateStrategy(patch);
       if (this.disposed) return;
-      this.strategyOverride = {
-        ...this.strategyOverride,
-        ...patch,
-        ...(updated ?? {}),
-      };
+      const nextStrategy = mergeStrategyWithClear(this.effectiveStrategy(), patch, updated);
+      this.strategyOverride = nextStrategy;
       if (this.state.kind === 'ready') {
         this.state = {
           kind: 'ready',
           snapshot: {
             ...this.state.snapshot,
-            strategy: {
-              ...(this.state.snapshot.strategy ?? {}),
-              ...this.strategyOverride,
-            },
+            strategy: nextStrategy,
           },
         };
       }
+      this.clampFocus();
       this.statusMessage = `Session updated: ${label}`;
     } catch (error) {
       if (this.disposed) return;
@@ -496,6 +958,7 @@ export class TuiContextPagePanel implements Component, Focusable {
   private renderFrame(rawWidth: number, maxRows: number | undefined): string[] {
     const width = Math.max(0, Math.floor(rawWidth));
     if (width === 0) return [];
+    this.clampFocus();
     const baseFooter = this.buildFooterHint(false);
     const initial = panelLayout(width, maxRows, baseFooter);
     const pinnedHeader = this.renderPinnedHeader(initial.contentWidth);
@@ -535,22 +998,24 @@ export class TuiContextPagePanel implements Component, Focusable {
   }
 
   private buildFooterHint(scrollable: boolean): string {
-    const actions: string[] = [];
     const tabs = this.visibleTabs();
-    if (this.activeTab === 'thinker') {
-      actions.push('m mode', 's stages');
-      if (this.options.onOpenThinkerPicker) actions.push('t model');
-    } else if (this.activeTab === 'compaction') {
-      actions.push('w worker');
-      if (this.isThinkerActive()) actions.push('k thinker');
-      if (this.options.onTriggerCompact) actions.push('c compact');
-    } else if (this.activeTab === 'advisor') {
-      actions.push('a mode', 'r source');
-      if (this.options.onOpenAdvisorPicker) actions.push('e model');
+    const actions: string[] = [];
+    if (this.activeTab === 'overview' || this.state.kind !== 'ready') {
+      actions.push(`Tab/←→/1-${String(tabs.length)} tabs`);
+      if (scrollable) actions.push('↑↓ scroll');
+      actions.push('Esc close');
+      return actions.join(' · ');
     }
-    actions.push(`Tab/←→/1-${String(tabs.length)} tabs`);
-    if (scrollable) actions.push('↑↓ scroll');
-    actions.push('Esc close');
+    const row = this.focusedRow();
+    actions.push('↑↓ select');
+    if (row === 'reset') {
+      actions.push('Enter reset');
+    } else if (row === 'model' || row === 'autocompact') {
+      actions.push('Enter open');
+    } else {
+      actions.push('←/→ change');
+    }
+    actions.push('Ctrl+R reset', `Tab/1-${String(tabs.length)} tabs`, 'Esc close');
     return actions.join(' · ');
   }
 
@@ -652,7 +1117,7 @@ export class TuiContextPagePanel implements Component, Focusable {
     const rows = [
       chalk.bold.hex(colors.text)(heading),
       truncateToWidth(
-        `${chalk.hex(colors.signal)(primaryLabel)}  ${chalk.hex(colors.text)(workerModel)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(colors.accent)(workerStrategy)} ${chalk.hex(colors.dim)(`· ${workerUsage}`)}`,
+        `${chalk.hex(colors.signal)(primaryLabel)}  ${chalk.hex(colors.text)(workerModel)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(colors.accent)(WORKER_COMPACTION_META[workerStrategy].label)} ${chalk.hex(colors.dim)(`· ${workerUsage}`)}`,
         width,
         '…',
       ),
@@ -685,9 +1150,13 @@ export class TuiContextPagePanel implements Component, Focusable {
       const advisorModel = this.resolveAdvisorModelLabel(snapshot);
       const advisorSource = this.effectiveAdvisorSource();
       const reviewCount = snapshot.advisor?.reviewCount ?? 0;
+      const modeDetail =
+        this.isThinkerActive() || advisorSource !== 'auto'
+          ? `${ADVISOR_MODE_META[advisorMode].label} (${advisorSource})`
+          : ADVISOR_MODE_META[advisorMode].label;
       rows.push(
         truncateToWidth(
-          `${chalk.hex(advisorMode === 'off' ? colors.dim : colors.warning)('◆ Advisor')}  ${chalk.hex(colors.text)(advisorModel)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(advisorMode === 'off' ? colors.dim : colors.warning)(`${advisorMode} (${advisorSource})`)} ${chalk.hex(colors.dim)(`· ${reviewCount} review${reviewCount === 1 ? '' : 's'}`)}`,
+          `${chalk.hex(advisorMode === 'off' ? colors.dim : colors.warning)('◆ Advisor')}  ${chalk.hex(colors.text)(advisorModel)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(advisorMode === 'off' ? colors.dim : colors.warning)(modeDetail)} ${chalk.hex(colors.dim)(`· ${reviewCount} review${reviewCount === 1 ? '' : 's'}`)}`,
           width,
           '…',
         ),
@@ -710,6 +1179,7 @@ export class TuiContextPagePanel implements Component, Focusable {
     const strategy = this.effectiveStrategy();
     const preset = this.effectiveContextMode();
     const stages = this.effectiveStages();
+    const focused = this.focusedRow();
     const modelLabel =
       s?.modelId ??
       strategy.thinkerModel ??
@@ -717,6 +1187,53 @@ export class TuiContextPagePanel implements Component, Focusable {
       'Same as Worker';
     const effortLabel =
       s?.effort ?? strategy.thinkerEffort ?? this.extras.selectedThinker?.effort ?? 'default';
+
+    const lines: string[] = [
+      `${chalk.bold.hex(colors.text)('Companion Thinker')} ${chalk.hex(colors.dim)('·')} ${chalk.hex(COLOR_THINKER)(CONTEXT_MODE_META[preset].label)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(colors.muted)(`stages: ${STAGES_META[stages].label}`)}`,
+      '',
+      renderChoiceSettingRow({
+        label: 'Context mode',
+        focused: focused === 'contextMode',
+        options: CONTEXT_MODE_CYCLE,
+        active: preset,
+        meta: CONTEXT_MODE_META,
+        isCustom: strategy.contextMode !== undefined && strategy.contextMode !== 'raw',
+        width,
+      }),
+      renderChoiceSettingRow({
+        label: 'Stage tracking',
+        focused: focused === 'stages',
+        options: STAGES_CYCLE,
+        active: stages,
+        meta: STAGES_META,
+        isCustom: strategy.stages !== undefined && strategy.stages !== this.defaultStagesForPreset(preset),
+        width,
+      }),
+    ];
+
+    if (this.options.onOpenThinkerPicker) {
+      lines.push(
+        renderActionSettingRow({
+          label: 'Thinker model',
+          focused: focused === 'model',
+          value: `${safeInline(modelLabel)} (${safeInline(effortLabel)})`,
+          cta: 'Enter → /thinker',
+          width,
+        }),
+      );
+    }
+
+    lines.push(
+      '',
+      renderResetButtonRow({
+        label: 'Reset Thinker to defaults',
+        focused: focused === 'reset',
+        isCustomized: this.isThinkerCustomized(),
+      }),
+      '',
+      ...renderExplanationBox(this.describeThinkerFocus(focused, preset, stages), width),
+    );
+
     const rawThinkerAdvisor = strategy.thinkerAdvisorModel?.trim();
     const thinkerAdvisorLower = rawThinkerAdvisor?.toLowerCase();
     const thinkerAdvisorEnabled =
@@ -724,26 +1241,20 @@ export class TuiContextPagePanel implements Component, Focusable {
       thinkerAdvisorLower !== 'off' &&
       thinkerAdvisorLower !== 'none';
     const thinkerAdvisorEffort = strategy.thinkerAdvisorEffort?.trim() || 'medium';
-    const thinkerAdvisorLabel = thinkerAdvisorEnabled
-      ? `${safeInline(rawThinkerAdvisor!)} (${safeInline(thinkerAdvisorEffort)})`
-      : 'off';
-    const protocolLabel =
-      s?.toolProtocol ?? (preset === 'raw' ? 'none (raw mode)' : 'unified_f3');
 
-    const lines: string[] = [
-      `${chalk.bold.hex(colors.text)('Companion Thinker')} ${chalk.hex(colors.dim)('·')} ${chalk.hex(COLOR_THINKER)(preset)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(colors.muted)(`stages: ${stages}`)}`,
-      '',
-      keyValueRow('Preset', preset, COLOR_THINKER),
-      keyValueRow('Stages', stages, stages === 'off' ? colors.muted : colors.signal),
-      keyValueRow('Model', `${safeInline(modelLabel)} (${safeInline(effortLabel)})`),
-      keyValueRow(
-        'Thinker Advisor',
-        thinkerAdvisorLabel,
-        thinkerAdvisorEnabled ? colors.warning : colors.muted,
-      ),
-      keyValueRow('Tool protocol', safeInline(protocolLabel)),
+    lines.push('', chalk.hex(colors.line)('─'.repeat(Math.max(1, width))), '');
+    if (thinkerAdvisorEnabled) {
+      lines.push(
+        keyValueRow(
+          'Thinker Advisor',
+          `${safeInline(rawThinkerAdvisor!)} (${safeInline(thinkerAdvisorEffort)})`,
+          colors.warning,
+        ),
+      );
+    }
+    lines.push(
       keyValueRow('Companion session', s ? safeInline(s.sessionId) : 'not started yet'),
-    ];
+    );
 
     if (s) {
       const activityBits = [`${s.flushCount} flush${s.flushCount === 1 ? '' : 'es'}`];
@@ -773,7 +1284,7 @@ export class TuiContextPagePanel implements Component, Focusable {
         ...wrapMultiline(
           chalk.hex(colors.muted)(
             preset === 'raw' && stages === 'off'
-              ? 'Thinker is currently off for this session. Press [m] to switch context mode (graph/fold) or [s] to enable stage tracking.'
+              ? 'Thinker is currently off for this session. Use ←/→ on Context mode or Stage tracking above to enable it.'
               : 'Thinker is armed for this session and will populate its companion context on the next turn.',
           ),
           width,
@@ -789,29 +1300,27 @@ export class TuiContextPagePanel implements Component, Focusable {
     });
     lines.push(...stagesText.split('\n'));
 
-    lines.push(
-      '',
-      chalk.hex(colors.dim)(
-        'Actions: [m] cycle context mode · [s] cycle stages · [t] choose Thinker model',
-      ),
-    );
     return lines.map((line) => truncateToWidth(line, width, chalk.hex(colors.dim)('…')));
   }
 
   private renderCompactionTab(snapshot: TuiContextSnapshotResponse, width: number): string[] {
+    const strategy = this.effectiveStrategy();
+    const thinkerActive = this.isThinkerActive();
     const workerStrat = this.effectiveWorkerCompaction();
     const thinkerStrat = this.effectiveThinkerCompaction();
-    const subagentStrat: ContextCompressionStrategyId = 'wire_verbatim';
+    const workerCycle = this.availableWorkerCompactionCycle();
+    const focused = this.focusedRow();
+
     const workerWindow =
       snapshot.contextUsage?.contextWindowTokens ?? snapshot.model?.contextWindow ?? 0;
     const workerUsed = snapshot.contextUsage?.usedTokens ?? 0;
     const customBgRatio =
-      typeof snapshot.strategy?.compactionBackgroundPercent === 'number'
-        ? snapshot.strategy.compactionBackgroundPercent / 100
+      typeof strategy.compactionBackgroundPercent === 'number'
+        ? strategy.compactionBackgroundPercent / 100
         : undefined;
     const customBlockingRatio =
-      typeof snapshot.strategy?.compactionBlockingPercent === 'number'
-        ? snapshot.strategy.compactionBlockingPercent / 100
+      typeof strategy.compactionBlockingPercent === 'number'
+        ? strategy.compactionBlockingPercent / 100
         : undefined;
     const workerTrigger =
       workerWindow > 0
@@ -833,13 +1342,136 @@ export class TuiContextPagePanel implements Component, Focusable {
           })
         : undefined;
 
-    const thinkerActive = this.isThinkerActive();
     const lines: string[] = [
-      chalk.bold.hex(colors.text)('Universal Compression Policy'),
+      chalk.bold.hex(colors.text)('Compaction Settings'),
       '',
-      keyValueRow(thinkerActive ? 'Worker role' : 'Session policy', workerStrat, colors.signal),
-      ...(thinkerActive ? [keyValueRow('Thinker role', thinkerStrat, COLOR_THINKER)] : []),
-      keyValueRow('Subagents role', subagentStrat, colors.muted),
+      renderChoiceSettingRow({
+        label: thinkerActive ? 'Worker compaction' : 'Session compaction',
+        focused: focused === 'workerCompaction',
+        options: workerCycle,
+        active: workerStrat,
+        meta: WORKER_COMPACTION_META,
+        isCustom: strategy.workerCompaction !== undefined && strategy.workerCompaction !== 'wire_verbatim',
+        width,
+      }),
+    ];
+
+    if (thinkerActive) {
+      lines.push(
+        renderChoiceSettingRow({
+          label: 'Thinker compaction',
+          focused: focused === 'thinkerCompaction',
+          options: THINKER_COMPACTION_CYCLE,
+          active: thinkerStrat,
+          meta: THINKER_COMPACTION_META,
+          isCustom:
+            strategy.thinkerCompaction !== undefined &&
+            strategy.thinkerCompaction !== 'wire_verbatim',
+          width,
+        }),
+      );
+    }
+
+    if (this.options.onOpenAutoCompact) {
+      const proactiveOff = strategy.proactiveCompaction === false;
+      const thresholdSummary =
+        workerStrat === 'off'
+          ? 'disabled (manual /compact only)'
+          : workerTrigger && workerWindow > 0
+            ? `${proactiveOff ? 'swap only' : `bg ${Math.round(workerTrigger.backgroundRatio * 100)}%`} · swap ${Math.round(workerTrigger.blockingRatio * 100)}% · tail ${formatCompact(strategy.compactionKeepRecentTokens ?? 20_000)}`
+            : `tail ${formatCompact(strategy.compactionKeepRecentTokens ?? 20_000)} · user msgs ${strategy.compactionRetainUserMessages === false ? 'off' : 'on'}`;
+      lines.push(
+        renderActionSettingRow({
+          label: 'Thresholds & tail',
+          focused: focused === 'autocompact',
+          value: thresholdSummary,
+          cta: 'Enter → /autocompact',
+          width,
+        }),
+      );
+    }
+
+    lines.push(
+      '',
+      renderResetButtonRow({
+        label: 'Reset compaction to defaults',
+        focused: focused === 'reset',
+        isCustomized: this.isCompactionCustomized(),
+      }),
+      '',
+      ...renderExplanationBox(
+        this.describeCompactionFocus(focused, workerStrat, thinkerStrat, thinkerActive),
+        width,
+      ),
+      '',
+      chalk.hex(colors.line)('─'.repeat(Math.max(1, width))),
+      '',
+      chalk.bold.hex(colors.text)('Adaptive Window Thresholds'),
+    );
+
+    if (workerTrigger && workerWindow > 0) {
+      const bgPct = Math.round(workerTrigger.backgroundRatio * 100);
+      const blockPct = Math.round(workerTrigger.blockingRatio * 100);
+      const distanceBg = Math.max(0, workerTrigger.backgroundThresholdTokens - workerUsed);
+      const proactiveOff = strategy.proactiveCompaction === false;
+      lines.push(
+        keyValueRow(
+          thinkerActive ? 'Worker window' : 'Context window',
+          `${formatCompact(workerUsed)} / ${formatCompact(workerWindow)} (${formatPercent(workerUsed, workerWindow)})`,
+        ),
+        keyValueRow(
+          'Background start',
+          workerStrat === 'off'
+            ? 'disabled (compaction off)'
+            : proactiveOff
+              ? `disabled (swap only at ${blockPct}%)`
+              : `${formatCompact(workerTrigger.backgroundThresholdTokens)} (${bgPct}%) · ${formatCompact(distanceBg)} away`,
+          !proactiveOff && workerTrigger.level === 'background' ? colors.warning : colors.text,
+        ),
+        keyValueRow(
+          'Auto-swap limit',
+          workerStrat === 'off'
+            ? 'disabled (stops at context limit; run /compact)'
+            : `${formatCompact(workerTrigger.blockingThresholdTokens)} (${blockPct}%) · level: ${proactiveOff && workerTrigger.level === 'background' ? 'none' : workerTrigger.level}`,
+          workerStrat === 'off' || workerTrigger.level === 'blocking' ? colors.error : colors.text,
+        ),
+        keyValueRow(
+          'Retention',
+          `recent tail ${formatCompact(strategy.compactionKeepRecentTokens ?? 20_000)} · user msgs ${strategy.compactionRetainUserMessages === false ? 'off' : 'on'}`,
+          colors.muted,
+        ),
+      );
+    } else {
+      lines.push(
+        chalk.hex(colors.muted)('Context window size is not yet available for this session.'),
+      );
+    }
+
+    if (snapshot.compactionBuffer && snapshot.compactionBuffer.status !== 'idle') {
+      lines.push(
+        keyValueRow(
+          'Compaction buffer',
+          snapshot.compactionBuffer.status === 'preparing'
+            ? `preparing${
+                snapshot.compactionBuffer.steps && snapshot.compactionBuffer.steps > 0
+                  ? ` (${Math.round(snapshot.compactionBuffer.steps)} steps…)`
+                  : '…'
+              }`
+            : `ready${
+                snapshot.compactionBuffer.steps && snapshot.compactionBuffer.steps > 0
+                  ? ` · ${Math.round(snapshot.compactionBuffer.steps)} steps buffered`
+                  : ''
+              }${
+                workerTrigger && workerWindow > 0
+                  ? ` · auto-swap at ${formatCompact(workerTrigger.blockingThresholdTokens)} (${Math.round(workerTrigger.blockingRatio * 100)}%)`
+                  : ''
+              }`,
+          snapshot.compactionBuffer.status === 'ready' ? COLOR_THINKER : colors.warning,
+        ),
+      );
+    }
+
+    lines.push(
       keyValueRow(
         'Compaction state',
         formatCompactionStateLine(snapshot.compaction),
@@ -849,69 +1481,7 @@ export class TuiContextPagePanel implements Component, Focusable {
             ? colors.success
             : colors.muted,
       ),
-      ...(snapshot.compactionBuffer && snapshot.compactionBuffer.status !== 'idle'
-        ? [
-            keyValueRow(
-              'Compaction buffer',
-              snapshot.compactionBuffer.status === 'preparing'
-                ? `preparing${
-                    snapshot.compactionBuffer.steps && snapshot.compactionBuffer.steps > 0
-                      ? ` (${Math.round(snapshot.compactionBuffer.steps)} steps…)`
-                      : '…'
-                  }`
-                : `ready${
-                    snapshot.compactionBuffer.steps && snapshot.compactionBuffer.steps > 0
-                      ? ` · ${Math.round(snapshot.compactionBuffer.steps)} steps buffered`
-                      : ''
-                  }${
-                    workerTrigger && workerWindow > 0
-                      ? ` · auto-swap at ${formatCompact(workerTrigger.blockingThresholdTokens)} (${Math.round(workerTrigger.blockingRatio * 100)}%)`
-                      : ''
-                  }`,
-              snapshot.compactionBuffer.status === 'ready' ? COLOR_THINKER : colors.warning,
-            ),
-          ]
-        : []),
-    ];
-
-    lines.push('', chalk.bold.hex(colors.text)('Adaptive Window Thresholds'));
-    if (workerTrigger && workerWindow > 0) {
-      const bgPct = Math.round(workerTrigger.backgroundRatio * 100);
-      const blockPct = Math.round(workerTrigger.blockingRatio * 100);
-      const distanceBg = Math.max(0, workerTrigger.backgroundThresholdTokens - workerUsed);
-      const proactiveOff = snapshot.strategy?.proactiveCompaction === false;
-      lines.push(
-        keyValueRow(
-          'Worker window',
-          `${formatCompact(workerUsed)} / ${formatCompact(workerWindow)} (${formatPercent(workerUsed, workerWindow)})`,
-        ),
-        keyValueRow(
-          'Background trigger',
-          workerStrat === 'off'
-            ? 'disabled (strategy off)'
-            : proactiveOff
-              ? `disabled (blocking only at ${blockPct}%)`
-              : `${formatCompact(workerTrigger.backgroundThresholdTokens)} (${bgPct}%) · ${formatCompact(distanceBg)} away`,
-          !proactiveOff && workerTrigger.level === 'background' ? colors.warning : colors.text,
-        ),
-        keyValueRow(
-          'Blocking swap',
-          workerStrat === 'off'
-            ? 'disabled (stops at context limit; manual /compact)'
-            : `${formatCompact(workerTrigger.blockingThresholdTokens)} (${blockPct}%) · level: ${proactiveOff && workerTrigger.level === 'background' ? 'none' : workerTrigger.level}`,
-          workerStrat === 'off' || workerTrigger.level === 'blocking' ? colors.error : colors.text,
-        ),
-        keyValueRow(
-          'Retention & prompt',
-          `tail ${formatCompact(snapshot.strategy?.compactionKeepRecentTokens ?? 20_000)} · user msgs ${snapshot.strategy?.compactionRetainUserMessages === false ? 'off' : 'on'} · ${snapshot.strategy?.compactionRequestShape === 'isolated' ? 'isolated' : 'shared KV cache'}`,
-          colors.muted,
-        ),
-      );
-    } else {
-      lines.push(
-        chalk.hex(colors.muted)('Worker window size is not yet available for this session.'),
-      );
-    }
+    );
 
     if (thinkerTrigger && thinkerWindow > 0) {
       const tBgPct = Math.round(thinkerTrigger.backgroundRatio * 100);
@@ -925,40 +1495,6 @@ export class TuiContextPagePanel implements Component, Focusable {
       );
     }
 
-    lines.push('', chalk.bold.hex(colors.text)('Registered Compression Strategies'));
-    for (const descriptor of Object.values(BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS)) {
-      if (!thinkerActive && !descriptor.supportedRoles.includes('worker')) continue;
-      const activeTags: string[] = [];
-      if (descriptor.id === workerStrat) activeTags.push(thinkerActive ? 'Worker' : 'Session');
-      if (thinkerActive && descriptor.id === thinkerStrat) activeTags.push('Thinker');
-      if (descriptor.id === subagentStrat) activeTags.push('Subagent');
-      const marker =
-        activeTags.length > 0 ? chalk.hex(colors.success)('●') : chalk.hex(colors.dim)('○');
-      const rolesText = (
-        thinkerActive
-          ? descriptor.supportedRoles
-          : descriptor.supportedRoles.filter((role) => role !== 'thinker')
-      ).join(', ');
-      const activeBadge =
-        activeTags.length > 0
-          ? ` ${chalk.bold.hex(colors.signal)(`[${activeTags.join(' · ')}]`)}`
-          : '';
-      lines.push(
-        `${marker} ${chalk.bold.hex(colors.text)(descriptor.id)} ${chalk.hex(colors.muted)(`(${descriptor.name} · roles: ${rolesText})`)}${activeBadge}`,
-      );
-      lines.push(
-        ...wrapIndented(chalk.hex(colors.dim)(descriptor.description), width, '  '),
-      );
-    }
-
-    lines.push(
-      '',
-      chalk.hex(colors.dim)(
-        thinkerActive
-          ? 'Actions: [w] cycle worker compaction · [k] cycle thinker compaction · [c] run /compact now'
-          : 'Actions: [w] cycle compaction · [c] run /compact now',
-      ),
-    );
     return lines.map((line) => truncateToWidth(line, width, chalk.hex(colors.dim)('…')));
   }
 
@@ -968,6 +1504,9 @@ export class TuiContextPagePanel implements Component, Focusable {
     const mode = this.effectiveAdvisorMode();
     const source = this.effectiveAdvisorSource();
     const enabled = mode !== 'off';
+    const focused = this.focusedRow();
+    const modeCycle = this.availableAdvisorModeCycle();
+    const showSource = this.shouldShowAdvisorSourceRow();
     const modelLabel = this.resolveAdvisorModelLabel(snapshot);
     const effortLabel =
       strategy.advisorEffort ??
@@ -981,49 +1520,168 @@ export class TuiContextPagePanel implements Component, Focusable {
     const reviewCount = advisorSnap?.reviewCount ?? 0;
 
     const lines: string[] = [
-      `${chalk.bold.hex(colors.text)('Advisor Layer')} ${chalk.hex(colors.dim)('·')} ${chalk.hex(enabled ? colors.success : colors.muted)(enabled ? mode.toUpperCase() : 'OFF')}`,
+      `${chalk.bold.hex(colors.text)('Advisor Settings')} ${chalk.hex(colors.dim)('·')} ${chalk.hex(enabled ? colors.success : colors.muted)(enabled ? ADVISOR_MODE_META[mode].label : 'Off')}`,
       '',
-      keyValueRow('Enabled', enabled ? 'yes' : 'no', enabled ? colors.success : colors.muted),
-      keyValueRow('Mode', mode, enabled ? colors.warning : colors.muted),
-      keyValueRow('Model', `${safeInline(modelLabel)} (${safeInline(effortLabel)})`),
-      keyValueRow(
-        'Proactive cadence',
-        mode === 'verify'
-          ? 'tool on-demand + mandatory pre-finish final review'
-          : mode === 'proactive'
-            ? `every ${cadenceSteps} step${cadenceSteps === 1 ? '' : 's'}`
-            : mode === 'guarded'
-              ? 'guarded (hypothesis ledger + pre-mutation commit gate)'
-              : mode === 'adaptive'
-                ? 'adaptive (hypothesis ledger + commit gate + advisor tool)'
-                : `on-demand (${cadenceSteps} steps when proactive)`,
-      ),
-      keyValueRow(
-        'Stream source',
-        source,
-        source === 'thinker_raw' || source === 'evidence' ? COLOR_THINKER : colors.signal,
-      ),
-      ...wrapIndented(
-        chalk.hex(colors.dim)(ADVISOR_SOURCE_EXPLANATIONS[source]),
+      renderChoiceSettingRow({
+        label: 'Advisor mode',
+        focused: focused === 'advisorMode',
+        options: modeCycle,
+        active: mode,
+        meta: ADVISOR_MODE_META,
+        isCustom: strategy.advisorMode !== undefined && strategy.advisorMode !== this.defaultAdvisorMode(),
         width,
-        '  ',
-      ),
+      }),
+    ];
+
+    if (showSource) {
+      lines.push(
+        renderChoiceSettingRow({
+          label: 'Input source',
+          focused: focused === 'advisorSource',
+          options: ADVISOR_SOURCE_CYCLE,
+          active: source,
+          meta: ADVISOR_SOURCE_META,
+          isCustom:
+            strategy.advisorSource !== undefined &&
+            strategy.advisorSource !== this.defaultAdvisorSource(),
+          width,
+        }),
+      );
+    }
+
+    if (this.options.onOpenAdvisorPicker) {
+      lines.push(
+        renderActionSettingRow({
+          label: 'Model & interval',
+          focused: focused === 'model',
+          value: `${safeInline(modelLabel)} (${safeInline(effortLabel)})`,
+          cta: 'Enter → /advisor',
+          width,
+        }),
+      );
+    }
+
+    lines.push(
+      '',
+      renderResetButtonRow({
+        label: 'Reset Advisor to defaults',
+        focused: focused === 'reset',
+        isCustomized: this.isAdvisorCustomized(),
+      }),
+      '',
+      ...renderExplanationBox(this.describeAdvisorFocus(focused, mode, source, cadenceSteps), width),
+      '',
+      chalk.hex(colors.line)('─'.repeat(Math.max(1, width))),
       '',
       chalk.bold.hex(colors.text)('Review Telemetry'),
+      keyValueRow('Model', `${safeInline(modelLabel)} (${safeInline(effortLabel)})`),
+      keyValueRow(
+        'Cadence',
+        mode === 'off'
+          ? 'disabled'
+          : mode === 'verify'
+            ? 'on-demand tool + mandatory pre-finish review'
+            : mode === 'proactive'
+              ? `every ${cadenceSteps} step${cadenceSteps === 1 ? '' : 's'} + final review`
+              : mode === 'guarded'
+                ? 'pre-edit commit gate + hypothesis stall checks'
+                : mode === 'adaptive'
+                  ? 'commit gate + stall checks + on-demand tool'
+                  : 'on-demand tool only',
+      ),
       keyValueRow('Reviews / calls', String(reviewCount)),
       keyValueRow('Last outcome', advisorSnap?.lastOutcome ?? 'none yet'),
       ...(advisorSnap?.lastReviewAtMs !== undefined
         ? [keyValueRow('Last review', new Date(advisorSnap.lastReviewAtMs).toISOString())]
         : []),
-    ];
-
-    lines.push(
-      '',
-      chalk.hex(colors.dim)(
-        'Actions: [a] cycle advisor mode · [r] cycle stream source · [e] choose Advisor model',
-      ),
     );
+
     return lines.map((line) => truncateToWidth(line, width, chalk.hex(colors.dim)('…')));
+  }
+
+  private describeThinkerFocus(
+    focused: TabRowId | undefined,
+    preset: ContextStrategyPreset,
+    stages: StageTrackingMode,
+  ): { readonly heading: string; readonly detail: string; readonly tone?: ChoiceMeta['tone'] } {
+    if (focused === 'stages') return STAGES_META[stages];
+    if (focused === 'model') {
+      return {
+        heading: 'Thinker model & effort',
+        detail:
+          'Choose which model and reasoning effort power the companion Thinker session separately from the main Worker model. Press Enter to open /thinker.',
+        tone: 'accent',
+      };
+    }
+    if (focused === 'reset') {
+      return {
+        heading: 'Reset Thinker overrides',
+        detail:
+          'Clears session-level Context mode and Stage tracking overrides back to your profile defaults (Ctrl+R).',
+        tone: 'default',
+      };
+    }
+    return CONTEXT_MODE_META[preset];
+  }
+
+  private describeCompactionFocus(
+    focused: TabRowId | undefined,
+    workerStrat: ContextCompressionStrategyId,
+    thinkerStrat: ContextCompressionStrategyId,
+    thinkerActive: boolean,
+  ): { readonly heading: string; readonly detail: string; readonly tone?: ChoiceMeta['tone'] } {
+    if (focused === 'thinkerCompaction') return THINKER_COMPACTION_META[thinkerStrat];
+    if (focused === 'autocompact') {
+      return {
+        heading: 'Auto-compaction thresholds & retention',
+        detail:
+          'Opens /autocompact to tune background start %, auto-swap limit %, recent verbatim tail size, and user-message preservation with a live before/after diagram. Manual /compact is never triggered from this menu.',
+        tone: 'accent',
+      };
+    }
+    if (focused === 'reset') {
+      return {
+        heading: 'Reset compaction overrides',
+        detail:
+          'Clears per-session compaction strategy and threshold overrides back to standard adaptive defaults (Ctrl+R).',
+        tone: 'default',
+      };
+    }
+    const meta = WORKER_COMPACTION_META[workerStrat];
+    if (!thinkerActive && workerStrat === 'wire_verbatim') {
+      return {
+        heading: 'Session compaction · Standard [default]',
+        detail:
+          'Automatically prepares a summary in the background as context fills up and swaps cleanly at the limit while keeping recent turns and your prompts verbatim. Differs from Off, which stops at the context limit until you run /compact manually.',
+        tone: 'accent',
+      };
+    }
+    return meta;
+  }
+
+  private describeAdvisorFocus(
+    focused: TabRowId | undefined,
+    mode: AdvisorSessionMode,
+    source: AdvisorStreamSource,
+    cadenceSteps: number,
+  ): { readonly heading: string; readonly detail: string; readonly tone?: ChoiceMeta['tone'] } {
+    if (focused === 'advisorSource') return ADVISOR_SOURCE_META[source];
+    if (focused === 'model') {
+      return {
+        heading: 'Advisor model, effort & interval',
+        detail: `Opens /advisor to pick the advisor model and effort, toggle pre-finish verification, or adjust the regular review interval (currently ${cadenceSteps} step${cadenceSteps === 1 ? '' : 's'}).`,
+        tone: 'accent',
+      };
+    }
+    if (focused === 'reset') {
+      return {
+        heading: 'Reset Advisor overrides',
+        detail:
+          'Clears session-level Advisor mode and input-source overrides back to your saved /advisor defaults (Ctrl+R).',
+        tone: 'default',
+      };
+    }
+    return ADVISOR_MODE_META[mode];
   }
 
   private resolveAdvisorModelLabel(snapshot: TuiContextSnapshotResponse): string {
@@ -1041,6 +1699,136 @@ export class TuiContextPagePanel implements Component, Focusable {
     this.lastPageSize = 1;
     this.lastMaxScrollOffset = 0;
   }
+}
+
+function mergeStrategyWithClear(
+  current: SessionContextStrategyPayload,
+  patch: SessionContextStrategyPayload,
+  updated: SessionContextStrategyPayload | undefined,
+): SessionContextStrategyPayload {
+  const next: Record<string, unknown> = { ...current };
+  if (Array.isArray(patch.clearFields)) {
+    for (const field of patch.clearFields) {
+      delete next[field];
+    }
+  }
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === 'clearFields') continue;
+    if (value === null || value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  if (updated) {
+    const returnedEntries = Object.entries(updated).filter(([key]) => key !== 'clearFields');
+    if (Array.isArray(patch.clearFields) && returnedEntries.length === 0) {
+      return next as SessionContextStrategyPayload;
+    }
+    for (const [key, value] of returnedEntries) {
+      if (value === null || value === undefined) delete next[key];
+      else next[key] = value;
+    }
+  }
+  return next as SessionContextStrategyPayload;
+}
+
+function toneColor(tone: ChoiceMeta['tone']): string {
+  if (tone === 'danger') return colors.error;
+  if (tone === 'warning') return colors.warning;
+  if (tone === 'thinker') return COLOR_THINKER;
+  if (tone === 'accent') return colors.success;
+  return colors.signal;
+}
+
+function renderChoiceSettingRow<T extends string>(params: {
+  readonly label: string;
+  readonly focused: boolean;
+  readonly options: readonly T[];
+  readonly active: T;
+  readonly meta: Readonly<Record<T, ChoiceMeta>>;
+  readonly isCustom: boolean;
+  readonly width: number;
+}): string {
+  const prefix = params.focused ? chalk.bold.hex(colors.signal)('› ') : '  ';
+  const paddedLabel = params.label.padEnd(LABEL_WIDTH);
+  const labelText = params.focused
+    ? chalk.bold.hex(colors.signal)(paddedLabel)
+    : chalk.hex(colors.muted)(paddedLabel);
+  const tag = params.isCustom
+    ? chalk.hex(colors.warning)('· custom')
+    : chalk.hex(colors.dim)('· default');
+
+  const pills = params.options
+    .map((option) => {
+      const item = params.meta[option];
+      const active = option === params.active;
+      if (active) {
+        const color = toneColor(item.tone);
+        return chalk.bold.hex(color)(`● ${item.label}`);
+      }
+      return chalk.hex(colors.dim)(`○ ${item.label}`);
+    })
+    .join('  ');
+
+  const fullLine = `${prefix}${labelText} ${pills}  ${tag}`;
+  if (visibleWidth(fullLine) <= params.width) {
+    return fullLine;
+  }
+
+  const activeItem = params.meta[params.active];
+  const activeColor = toneColor(activeItem.tone);
+  const idx = Math.max(0, params.options.indexOf(params.active));
+  const compactValue = `${chalk.hex(params.focused ? colors.signal : colors.dim)('‹')} ${chalk.bold.hex(activeColor)(activeItem.label)} ${chalk.hex(params.focused ? colors.signal : colors.dim)('›')} ${chalk.hex(colors.dim)(`(${String(idx + 1)}/${String(params.options.length)})`)}`;
+  return `${prefix}${labelText} ${compactValue}  ${tag}`;
+}
+
+function renderActionSettingRow(params: {
+  readonly label: string;
+  readonly focused: boolean;
+  readonly value: string;
+  readonly cta: string;
+  readonly width: number;
+}): string {
+  const prefix = params.focused ? chalk.bold.hex(colors.signal)('› ') : '  ';
+  const paddedLabel = params.label.padEnd(LABEL_WIDTH);
+  const labelText = params.focused
+    ? chalk.bold.hex(colors.signal)(paddedLabel)
+    : chalk.hex(colors.muted)(paddedLabel);
+  const valueText = chalk.hex(params.focused ? colors.text : colors.muted)(params.value);
+  const ctaText = params.focused
+    ? chalk.bold.hex(colors.signal)(`[${params.cta}]`)
+    : chalk.hex(colors.dim)(`[${params.cta}]`);
+  const fullLine = `${prefix}${labelText} ${valueText}  ${ctaText}`;
+  if (visibleWidth(fullLine) <= params.width) return fullLine;
+  return `${prefix}${labelText} ${ctaText}`;
+}
+
+function renderResetButtonRow(params: {
+  readonly label: string;
+  readonly focused: boolean;
+  readonly isCustomized: boolean;
+}): string {
+  const prefix = params.focused ? chalk.bold.hex(colors.signal)('› ') : '  ';
+  if (!params.isCustomized) {
+    const button = params.focused
+      ? chalk.hex(colors.muted)(`[ ↺ ${params.label} ]`)
+      : chalk.hex(colors.dim)(`[ ↺ ${params.label} ]`);
+    return `${prefix}${button}  ${chalk.hex(colors.dim)('already default')}`;
+  }
+  const button = params.focused
+    ? chalk.bold.hex(colors.warning)(`[ ↺ ${params.label} ]`)
+    : chalk.hex(colors.text)(`[ ↺ ${params.label} ]`);
+  return `${prefix}${button}`;
+}
+
+function renderExplanationBox(
+  info: { readonly heading: string; readonly detail: string; readonly tone?: ChoiceMeta['tone'] },
+  width: number,
+): string[] {
+  const accent = toneColor(info.tone);
+  const bar = chalk.hex(accent)('│');
+  const innerWidth = Math.max(12, width - 2);
+  const headingLines = wrapTextWithAnsi(chalk.bold.hex(accent)(info.heading), innerWidth);
+  const detailLines = wrapTextWithAnsi(chalk.hex(colors.muted)(info.detail), innerWidth);
+  return [...headingLines, ...detailLines].map((line) => `${bar} ${line}`);
 }
 
 function renderThinkerContextGrid(
@@ -1071,7 +1859,10 @@ function renderThinkerContextGrid(
 
   const cells: string[] = [];
   for (let i = 0; i < usedCells; i += 1) {
-    const isPartial = i === usedCells - 1 && exactUsed - Math.floor(exactUsed) > 0 && exactUsed - Math.floor(exactUsed) < 0.7;
+    const isPartial =
+      i === usedCells - 1 &&
+      exactUsed - Math.floor(exactUsed) > 0 &&
+      exactUsed - Math.floor(exactUsed) < 0.7;
     cells.push(chalk.hex(COLOR_THINKER)(isPartial ? GRID_PARTIAL : GRID_FILLED));
   }
   for (let i = 0; i < freeCells; i += 1) {
@@ -1143,7 +1934,7 @@ function renderUsageBySourceCard(usage: TuiSessionUsage, width: number): string[
 }
 
 function keyValueRow(label: string, value: string, valueColor = colors.text): string {
-  const padded = `${label}:`.padEnd(20);
+  const padded = `${label}:`.padEnd(LABEL_WIDTH);
   return `${chalk.hex(colors.muted)(padded)} ${chalk.hex(valueColor)(value)}`;
 }
 
@@ -1157,9 +1948,10 @@ function formatCompactionStateLine(
   return state;
 }
 
-function cycleValue<T>(list: readonly T[], current: T): T {
+function stepValue<T>(list: readonly T[], current: T, delta: -1 | 1): T {
   const index = list.indexOf(current);
-  const next = list[(index + 1) % list.length];
+  const start = index >= 0 ? index : 0;
+  const next = list[(start + delta + list.length) % list.length];
   return next !== undefined ? next : current;
 }
 
@@ -1172,11 +1964,6 @@ function wrapMultiline(value: string, width: number): string[] {
   return value
     .split('\n')
     .flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, width)) : ['']));
-}
-
-function wrapIndented(value: string, width: number, indent: string): string[] {
-  const innerWidth = Math.max(1, width - indent.length);
-  return wrapMultiline(value, innerWidth).map((line) => (line ? `${indent}${line}` : ''));
 }
 
 function cleanText(value: string): string {

@@ -5383,4 +5383,37 @@ describe('Wave 2: F3 Unified Thinker, L2a Per-Turn Layout, wire_verbatim Thinker
       else process.env.NCODE_ADVISOR_LAB_LOG = prevLab;
     }
   });
+
+  it('clears individual per-session overrides via clearFields and removes empty sidecar', () => {
+    const dir = createTempDir();
+    const store = createSessionContextStrategyFileStore(dir);
+    const registry = createSessionContextStrategyRegistry({ store });
+    registry.set('sess-clear-1', {
+      contextMode: 'graph',
+      stages: 'steer',
+      advisorMode: 'verify',
+      advisorSource: 'evidence',
+    });
+    expect(registry.get('sess-clear-1')).toEqual({
+      contextMode: 'graph',
+      stages: 'steer',
+      advisorMode: 'verify',
+      advisorSource: 'evidence',
+    });
+
+    const afterAdvisorReset = registry.set('sess-clear-1', {
+      clearFields: ['advisorMode', 'advisorSource'],
+    });
+    expect(afterAdvisorReset).toEqual({
+      contextMode: 'graph',
+      stages: 'steer',
+    });
+
+    const afterAllReset = registry.set('sess-clear-1', {
+      clearFields: ['contextMode', 'stages'],
+    });
+    expect(afterAllReset).toEqual({});
+    expect(registry.get('sess-clear-1')).toBeUndefined();
+    expect(store.read('sess-clear-1')).toBeUndefined();
+  });
 });

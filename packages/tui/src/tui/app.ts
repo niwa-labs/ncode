@@ -673,7 +673,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     selectedThinker: () => featureFlow.selectedThinker(),
     onOpenThinkerPicker: () => featureFlow.showThinkerPicker(''),
     onOpenAdvisorPicker: () => featureFlow.showAdvisorPicker(''),
-    onTriggerCompact: () => featureFlow.compactSession('', hasLiveRun()),
+    onOpenAutoCompact: () => handleAutoCompactCommand(''),
     refreshQueue: (sessionId) => queueFlow.refresh(sessionId),
     keybindings: options.keybindings,
     isStopped: () => stopped,
