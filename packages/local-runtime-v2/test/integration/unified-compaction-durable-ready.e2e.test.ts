@@ -44,7 +44,7 @@ import type { SessionRecord } from "../../src/service/session-system/index.js";
 
 const SESSION = "session-unified-durable-ready";
 const WINDOW = 200_000;
-/** Adaptive 200K defaults: background at 52.23% (104 460, ~48% left), blocking at 67.23% (134 460, ~33% left). */
+/** Adaptive 200K defaults: background at 55% (110 000, 45% left), blocking at 70% (140 000, 30% left). */
 const MODEL_MAX_TOKENS = 4096;
 const SYSTEM_PROMPT = "fixture system prompt";
 /** One owner message of a round: 10 000 tokens to the provider, 7 500 to the estimate. */
@@ -288,7 +288,7 @@ describe("the anchored trigger through the durable ready store", () => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
-  it("prepares a summary at the adaptive background line (~48% left) and installs it at the blocking edge without another request", async () => {
+  it("prepares a summary at the adaptive background line (~45% left) and installs it at the blocking edge without another request", async () => {
     const path = composeTurnPath();
     roots.push(path.root);
     /** The meter at the first crossing of each line. */
@@ -345,9 +345,9 @@ describe("the anchored trigger through the durable ready store", () => {
 
     expect(path.calls.main).toBe(12);
     expect(prepared, "a summary is prepared at the background line").toBe(true);
-    expect(backgroundCrossingLeft).toBe(46);
+    expect(backgroundCrossingLeft).toBe(45);
     expect(summaryRequestsAtTheEdge, "one summary request from the background line to the blocking edge").toBe(1);
-    expect(blockingCrossingLeft).toBe(31);
+    expect(blockingCrossingLeft).toBe(30);
 
     // The blocking edge: the commit that crossed the line installed the
     // prepared summary. The store is empty and the provider was not asked again.

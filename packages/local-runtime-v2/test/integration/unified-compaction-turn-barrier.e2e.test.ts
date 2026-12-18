@@ -942,31 +942,31 @@ const FIT_TURN_ID = 'turn-unified-barrier-fit';
 /** The default model's window; fixture main requests leave room below blocking without dynamic clamping. */
 const FIT_WINDOW_TOKENS = 512_000;
 const FIT_MAIN_MAX_TOKENS = 48_000;
-/** Adaptive 512K blocking line (80%, 409.6K); background sits 60K earlier (~68.28%, ~349.6K). */
+/** Adaptive 512K blocking line (85%, 435.2K); background sits 60K earlier (~73.28%, ~375.2K). */
 const FIT_BLOCKING_TOKENS = Math.floor(
   FIT_WINDOW_TOKENS * resolveDefaultCompactionThresholds(FIT_WINDOW_TOKENS).blockingThresholdRatio,
 );
-/** Turn C2's message (370K tokens, inside 350K..409.6K background band); turn C3's pushes past blocking. */
-const LONG_MESSAGE_CHARS = 1_480_000;
+/** Turn C2's message (390K tokens, inside 375K..435K background band); turn C3's pushes past blocking. */
+const LONG_MESSAGE_CHARS = 1_560_000;
 const NEW_MESSAGE_CHARS = 300_000;
-/** The provider's measurement of the answer to the 1.48 MB message. */
-const MEASURED_LONG_TURN = 370_009;
+/** The provider's measurement of the answer to the 1.56 MB message. */
+const MEASURED_LONG_TURN = 390_009;
 const FIT_SUMMARY_TEXT = 'SUMMARY OF THE EARLIER CONVERSATION';
 const FIT_SYSTEM_PROMPT = 'fixture system prompt';
-/** The M2.7 shape of round 3: a 200 000 window and two 500 KB turns. */
+/** The M2.7 shape of round 3: a 200 000 window and two 440 KB turns. */
 const NARROW_WINDOW_TOKENS = 200_000;
 const NARROW_MAIN_MAX_TOKENS = 4096;
 const NARROW_BLOCKING_TOKENS = Math.floor(
   NARROW_WINDOW_TOKENS * resolveDefaultCompactionThresholds(NARROW_WINDOW_TOKENS).blockingThresholdRatio,
 );
 const HALF_MB_CHARS = 440_000;
-/** The in-flight shape: a large early exchange (300K) + recent (75K) = 375K (background), then steer (75K) -> blocking. */
-const EARLY_MESSAGE_CHARS = 1_200_000;
+/** The in-flight shape: a large early exchange (320K) + recent (75K) = 395K (background), then steer (75K) -> blocking. */
+const EARLY_MESSAGE_CHARS = 1_280_000;
 const RECENT_MESSAGE_CHARS = 300_000;
 const SMALL_MESSAGE_CHARS = 10_000;
 const STEER_MESSAGE_CHARS = 300_000;
 /** The provider's measurement of the answer to the recent message. */
-const MEASURED_RECENT_TURN = 375_008;
+const MEASURED_RECENT_TURN = 395_008;
 
 const FIT_MODEL: Model<Api> = {
   id: 'fixture-model',

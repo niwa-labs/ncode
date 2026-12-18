@@ -193,11 +193,11 @@ describe('BackgroundCompactionScheduler triggers', () => {
 
   it('byte axis alone triggers: huge manifest with tiny token usage', async () => {
     const summarizer = new RecordingSummarizer('S');
-    // ~40k tokens across 200 entries (~172KB bytes): the byte budget trips in
-    // the 74%..80% background band (1M token window) long before tokens do.
+    // ~40k tokens across 200 entries (~166KB bytes): the byte budget trips in
+    // the 79%..85% background band (1M token window) long before tokens do.
     const bigText = 'x'.repeat(800);
     const entries: LogEntry[] = Array.from({ length: 200 }, (_, i) => messageEntry(userMessage(`${bigText} ${i}`)));
-    const { scheduler } = createScheduler(entries, summarizer, { tokenBudget: 1_000_000, byteBudget: 215_000 });
+    const { scheduler } = createScheduler(entries, summarizer, { tokenBudget: 1_000_000, byteBudget: 205_000 });
     const notification = scheduler.notify();
     expect(notification.level).toBe('background');
     expect(notification.evaluation.reasons[0]).toMatchObject({ axis: 'bytes' });
@@ -743,10 +743,10 @@ describe('a stopped admission and the job it joined', () => {
 describe('tail-share guard and strict progressive recovery passes', () => {
   it('declines a held ready summary whose appended tail exceeds 40% of the blocking budget', async () => {
     const log = new MemoryLog();
-    // 400K window: background at 65% (260K), blocking at 80% (320K), 40% tail cap = 128K.
+    // 400K window: background at 70% (280K), blocking at 85% (340K), 40% tail cap = 136K.
     log.entries.push(
       messageEntry(userMessage('initial request')),
-      messageEntry(assistantMessage(filler(1_120_000), { totalTokens: 280_000 })),
+      messageEntry(assistantMessage(filler(1_160_000), { totalTokens: 290_000 })),
     );
     const summarizer = new RecordingSummarizer('PRE_BURST_SUMMARY', 'POST_BURST_SUMMARY');
     let stored: import('../../src/index.js').ReadyCompaction | undefined;

@@ -1,24 +1,24 @@
 /**
  * Wave 3 (canon 05 §2.3/§2.7): the explicit threshold knobs of the double
- * trigger — the codex background scheme, updated with DeepSeek Harness
- * window-aware adaptive defaults.
+ * trigger — the codex background scheme, updated with a DeepSeek Harness-style
+ * floating headroom curve anchored at an 85% ceiling.
  *
  * - The BLOCKING threshold (swap/admission edge, never above `window − reserve`)
- *   follows DeepSeek Harness's `min(0.80 * W, W - 65_536)` headroom curve
- *   (with headroom capped at 35% of `W` so small BYOK windows stay >= 65%):
+ *   follows `min(0.85 * W, W - 60_000)` (with headroom capped at 35% of `W` so
+ *   small BYOK windows stay >= 65%):
  *   - `128K`: **65%** (~83K — 45K headroom)
- *   - `200K`: **67.23%** (~134.5K — exact 65_536 headroom)
- *   - `400K`: **80%** (320K — 80K headroom)
- *   - `512K`: **80%** (~410K — 102K headroom)
- *   - `1M`: **80%** (800K — 200K headroom)
+ *   - `200K`: **70%** (140K — 60K headroom)
+ *   - `400K`: **85%** (340K — 60K headroom)
+ *   - `512K`: **85%** (~435K — 77K headroom)
+ *   - `1M`: **85%** (850K — 150K headroom)
  * - The BACKGROUND (proactive) threshold starts non-blocking summarization ahead
  *   of the blocking edge by a fixed token lead (`60K`, capped at `15%` of the
  *   window on windows below 400K):
  *   - `128K`: 50% (64K) -> 65% (83.2K)
- *   - `200K`: 52.23% (104.5K) -> 67.23% (134.5K)
- *   - `400K`: 65% (260K) -> 80% (320K) — 60K lead, 80K headroom
- *   - `512K`: 68.28% (349.6K) -> 80% (409.6K) — 60K lead, 102K headroom
- *   - `1M`: 74% (740K) -> 80% (800K) — 60K lead, 200K headroom
+ *   - `200K`: 55% (110K) -> 70% (140K)
+ *   - `400K`: 70% (280K) -> 85% (340K) — 60K lead, 60K headroom
+ *   - `512K`: 73.28% (375.2K) -> 85% (435.2K) — 60K lead, 77K headroom
+ *   - `1M`: 79% (790K) -> 85% (850K) — 60K lead, 150K headroom
  *
  * Explicit env knobs (`NCODE_COMPACTION_BG_THRESHOLD` /
  * `MCODE_COMPACTION_BG_THRESHOLD`, `NCODE_COMPACTION_BLOCKING_THRESHOLD` /
@@ -37,14 +37,14 @@ export const ADAPTIVE_SMALL_WINDOW_TOKENS = 400_000;
 /** Context window anchor at or above which the conservative large-window ratio applies. */
 export const ADAPTIVE_LARGE_WINDOW_TOKENS = 1_000_000;
 
-/** Default blocking ceiling ratio (DeepSeek Harness 80% ceiling). */
-export const ADAPTIVE_SMALL_BLOCKING_RATIO = 0.8;
+/** Default blocking ceiling ratio (85% ceiling with floating headroom below 400K). */
+export const ADAPTIVE_SMALL_BLOCKING_RATIO = 0.85;
 
-/** Default blocking ratio on large windows (`>= 1M`, DeepSeek Harness 80% ceiling). */
-export const ADAPTIVE_LARGE_BLOCKING_RATIO = 0.8;
+/** Default blocking ratio on large windows (`>= 1M`, 85% ceiling). */
+export const ADAPTIVE_LARGE_BLOCKING_RATIO = 0.85;
 
-/** Minimum free headroom reserved below the context window (DeepSeek Harness `65_536` tokens). */
-export const ADAPTIVE_HEADROOM_TOKENS = 65_536;
+/** Minimum free headroom reserved below the context window (60K tokens — exact 85% at 400K, floats down below 400K). */
+export const ADAPTIVE_HEADROOM_TOKENS = 60_000;
 
 /** Upper bound on headroom as a share of tiny BYOK windows so blocking stays `>= 65%`. */
 export const ADAPTIVE_MAX_HEADROOM_RATIO = 0.35;
@@ -55,11 +55,11 @@ export const ADAPTIVE_BACKGROUND_LEAD_TOKENS = 60_000;
 /** Maximum background lead as a share of the window on windows below 400K. */
 export const ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO = 0.15;
 
-/** Window-agnostic fallback background percent (matches the 400K anchor: 80% - 15%). */
-export const DEFAULT_BACKGROUND_THRESHOLD_PERCENT = 65;
+/** Window-agnostic fallback background percent (matches the 400K anchor: 85% - 15%). */
+export const DEFAULT_BACKGROUND_THRESHOLD_PERCENT = 70;
 
-/** Window-agnostic fallback blocking percent (matches DeepSeek Harness 80% ceiling). */
-export const DEFAULT_BLOCKING_THRESHOLD_PERCENT = 80;
+/** Window-agnostic fallback blocking percent (matches the 85% ceiling). */
+export const DEFAULT_BLOCKING_THRESHOLD_PERCENT = 85;
 
 /** Primary env knob: the background (non-blocking) trigger, percent of the window. */
 export const NCODE_COMPACTION_BG_THRESHOLD_ENV = 'NCODE_COMPACTION_BG_THRESHOLD';
@@ -98,7 +98,7 @@ function roundRatio(ratio: number): number {
 
 /**
  * Computes the window-aware default `(background, blocking)` threshold ratios
- * following DeepSeek Harness's `min(0.80 * W, W - 65_536)` curve (headroom
+ * following the floating headroom curve `min(0.85 * W, W - 60_000)` (headroom
  * capped at 35% of `W` for tiny windows), with a fixed 60K-token background
  * lead (capped at 15% of the window below 400K).
  */

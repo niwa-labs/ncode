@@ -32,11 +32,11 @@ describe('TuiAutoCompactPanel', () => {
     expect(out).toContain('Auto-Compaction');
     expect(out).toContain('Adaptive defaults');
     expect(out).toContain('● Adaptive (bg + swap)');
-    expect(out).toContain('65%');
-    expect(out).toContain('260k/400k');
-    expect(out).toContain('80%');
-    expect(out).toContain('320k/400k');
-    expect(out).toContain('80k reserve');
+    expect(out).toContain('70%');
+    expect(out).toContain('280k/400k');
+    expect(out).toContain('85%');
+    expect(out).toContain('340k/400k');
+    expect(out).toContain('60k reserve');
     expect(out).toContain('Keep recent tail');
     expect(out).toContain('20k');
     expect(out).toContain('Preserve user msgs');
@@ -69,11 +69,11 @@ describe('TuiAutoCompactPanel', () => {
 
   it('clears custom back to adaptive/default when dialed back to the default value', () => {
     const { panel } = createPanel();
-    // Focus Background start -> 65 -> 66 (custom) -> 65 (adaptive)
+    // Focus Background start -> 70 -> 71 (custom) -> 70 (adaptive)
     panel.handleInput('\x1b[B');
     panel.handleInput('\x1b[C');
-    expect(panel.currentSettings().backgroundPercent).toBe(66);
-    expect(stripAnsi(panel.renderViewport(104, 20).join('\n'))).toContain('66%');
+    expect(panel.currentSettings().backgroundPercent).toBe(71);
+    expect(stripAnsi(panel.renderViewport(104, 20).join('\n'))).toContain('71%');
     expect(stripAnsi(panel.renderViewport(104, 20).join('\n'))).toContain('custom');
 
     panel.handleInput('\x1b[D');
@@ -82,11 +82,11 @@ describe('TuiAutoCompactPanel', () => {
     expect(bgBack).toContain('Already using adaptive defaults');
     expect(bgBack).not.toContain('custom');
 
-    // Focus Auto-swap limit -> 80 -> 78 (custom) -> 80 (adaptive)
+    // Focus Auto-swap limit -> 85 -> 83 (custom) -> 85 (adaptive)
     panel.handleInput('\x1b[B');
     panel.handleInput('\x1b[D');
     panel.handleInput('\x1b[D');
-    expect(panel.currentSettings().blockingPercent).toBe(78);
+    expect(panel.currentSettings().blockingPercent).toBe(83);
     panel.handleInput('\x1b[C');
     panel.handleInput('\x1b[C');
     expect(panel.currentSettings().blockingPercent).toBeUndefined();
@@ -102,12 +102,12 @@ describe('TuiAutoCompactPanel', () => {
 
   it('adjusts thresholds, recent tail, user retention, and prompt shape, and resets via the in-dialog button', async () => {
     const { panel, options } = createPanel();
-    // Background start: 65 - 5 - 2 = 58%
+    // Background start: 70 - 5 - 2 = 63%
     panel.handleInput('\x1b[B');
     panel.handleInput('[');
     panel.handleInput('\x1b[D');
     panel.handleInput('\x1b[D');
-    // Auto-swap limit: 80 - 5 = 75%
+    // Auto-swap limit: 85 - 5 = 80%
     panel.handleInput('\x1b[B');
     panel.handleInput('[');
     // Keep recent tail: 20k + 12k = 32k
@@ -119,8 +119,8 @@ describe('TuiAutoCompactPanel', () => {
 
     expect(panel.currentSettings()).toEqual({
       mode: 'background',
-      backgroundPercent: 58,
-      blockingPercent: 75,
+      backgroundPercent: 63,
+      blockingPercent: 80,
       keepRecentTokens: 32_000,
       retainUserMessages: false,
     });
@@ -138,37 +138,37 @@ describe('TuiAutoCompactPanel', () => {
 
     // Re-customize swap below bg+3 to verify minimum gap enforcement, then save.
     panel.handleInput('\x1b[B'); // bg
-    panel.handleInput('['); // 65 -> 60
+    panel.handleInput('['); // 70 -> 65
     panel.handleInput('\x1b[B'); // swap
-    for (let i = 0; i < 5; i += 1) panel.handleInput('['); // 80 -> 55, nudges bg to 52
-    expect(panel.currentSettings().blockingPercent).toBe(55);
-    expect(panel.currentSettings().backgroundPercent).toBe(52);
+    for (let i = 0; i < 5; i += 1) panel.handleInput('['); // 85 -> 60, nudges bg to 57
+    expect(panel.currentSettings().blockingPercent).toBe(60);
+    expect(panel.currentSettings().backgroundPercent).toBe(57);
 
     panel.handleInput('\r');
     await vi.waitFor(() => expect(options.onClose).toHaveBeenCalledOnce());
     expect(options.save).toHaveBeenCalledWith({
       mode: 'background',
-      backgroundPercent: 52,
-      blockingPercent: 55,
+      backgroundPercent: 57,
+      blockingPercent: 60,
     });
   });
 
   it('clamps Background start at the 40% runway admission floor so it never falls into fresh-cut fallback', () => {
     const { panel } = createPanel({ contextWindowTokens: 1_000_000 });
-    // 1M default: bg 74%, swap 80% -> floor is ceil(80 * 0.6) = 48%
+    // 1M default: bg 79%, swap 85% -> floor is ceil(85 * 0.6) = 51%
     panel.handleInput('\x1b[B'); // focus Background start
     for (let i = 0; i < 20; i += 1) panel.handleInput('[');
-    expect(panel.currentSettings().backgroundPercent).toBe(48);
+    expect(panel.currentSettings().backgroundPercent).toBe(51);
     const out = stripAnsi(panel.renderViewport(104, 26).join('\n'));
-    expect(out).toContain('48%');
+    expect(out).toContain('51%');
     expect(out).toContain('instant 0ms swap');
     expect(out).not.toContain('runway >40%');
 
-    // Raising Auto-swap limit from 80% to 85% nudges Background start up to ceil(85 * 0.6) = 51%.
+    // Raising Auto-swap limit from 85% to 90% nudges Background start up to ceil(90 * 0.6) = 54%.
     panel.handleInput('\x1b[B'); // focus Auto-swap limit
-    panel.handleInput(']'); // 80 -> 85
-    expect(panel.currentSettings().blockingPercent).toBe(85);
-    expect(panel.currentSettings().backgroundPercent).toBe(51);
+    panel.handleInput(']'); // 85 -> 90
+    expect(panel.currentSettings().blockingPercent).toBe(90);
+    expect(panel.currentSettings().backgroundPercent).toBe(54);
   });
 
   it('renders Off mode in red with an explicit agent-stop warning while keeping manual options editable', async () => {
@@ -296,7 +296,7 @@ describe('auto-compaction helpers and /autocompact catalog entry', () => {
       requestShape: 'isolated',
     });
 
-    expect(formatAutoCompactSummary({ mode: 'background' }, 400_000)).toContain('65% → Swap 80%');
+    expect(formatAutoCompactSummary({ mode: 'background' }, 400_000)).toContain('70% → Swap 85%');
     expect(formatAutoCompactSummary({ mode: 'off' }, 400_000)).toContain('stops at context limit');
   });
 

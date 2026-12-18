@@ -146,8 +146,8 @@ export interface CompactionModelWindow {
  *   a different model never reuses the previous model's budget);
  * - the BLOCKING threshold of the token axis is the resolved knob
  *   (`NCODE_COMPACTION_BLOCKING_THRESHOLD` / `MCODE_COMPACTION_BLOCKING_THRESHOLD`
- *   when set, otherwise the DeepSeek Harness adaptive default:
- *   `min(0.80 * W, W - 65_536)` with 35% headroom cap on tiny windows)
+ *   when set, otherwise the adaptive floating headroom default:
+ *   `min(0.85 * W, W - 60_000)` with 35% headroom cap on tiny windows)
  *   capped by the pi reserve boundary — never above
  *   `(contextWindow - reserveTokens) / contextWindow`;
  * - the background threshold is the resolved knob

@@ -130,14 +130,14 @@ describe('resolveCompactionBudgets (per-model budgets merged with our double tri
   it('blocking fires exactly at the reserve boundary of the resolved model', () => {
     const window = 400_000;
     // reserve = 25% of the window: the pi boundary (window - reserve)/window
-    // sits at 75% (below the 80% adaptive ceiling, above the 65% background line).
+    // sits at 75% (below the 85% adaptive ceiling, above the 70% background line).
     const budgets = resolveCompactionBudgets(
       { enabled: true, reserveTokens: 100_000, keepRecentTokens: 20_000 },
       { contextWindowTokens: window },
     );
     expect(budgets.tokenBudget).toBe(window);
     expect(budgets.blockingThresholdRatio).toBeCloseTo(0.75, 12);
-    expect(budgets.backgroundThresholdRatio).toBe(0.65);
+    expect(budgets.backgroundThresholdRatio).toBe(0.7);
     // Just below the boundary: background only.
     expect(evaluateTriggers({ tokens: window - 100_001 }, budgets).level).toBe('background');
     // At the boundary — the pi rule `contextTokens >= contextWindow - reserve`
@@ -152,7 +152,7 @@ describe('resolveCompactionBudgets (per-model budgets merged with our double tri
       { contextWindowTokens: window },
     );
     expect(budgets.blockingThresholdRatio).toBeCloseTo(0.6, 12);
-    // The adaptive background default (0.65) sits above the 0.60 reserve
+    // The adaptive background default (0.70) sits above the 0.60 reserve
     // boundary, so it clamps down to 0.60.
     expect(budgets.backgroundThresholdRatio).toBeCloseTo(0.6, 12);
     expect(evaluateTriggers({ tokens: window - 160_001 }, budgets).level).toBe('none');

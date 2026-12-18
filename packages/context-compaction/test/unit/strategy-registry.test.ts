@@ -69,26 +69,26 @@ describe('universal context compressor registry & adaptive triggers', () => {
 
   it('evaluates adaptive thresholds consistently for 400K and 1M windows', () => {
     const small400kBg = evaluateAdaptiveCompressionTrigger({
-      usedTokens: 270_000,
+      usedTokens: 290_000,
       contextWindowTokens: 400_000,
     });
     expect(small400kBg.level).toBe('background');
-    expect(small400kBg.backgroundThresholdTokens).toBe(260_000);
-    expect(small400kBg.blockingThresholdTokens).toBe(320_000);
+    expect(small400kBg.backgroundThresholdTokens).toBe(280_000);
+    expect(small400kBg.blockingThresholdTokens).toBe(340_000);
 
     const small400kBlock = evaluateAdaptiveCompressionTrigger({
-      usedTokens: 325_000,
+      usedTokens: 345_000,
       contextWindowTokens: 400_000,
     });
     expect(small400kBlock.level).toBe('blocking');
 
     const large1mBg = evaluateAdaptiveCompressionTrigger({
-      usedTokens: 750_000,
+      usedTokens: 800_000,
       contextWindowTokens: 1_000_000,
     });
     expect(large1mBg.level).toBe('background');
-    expect(large1mBg.backgroundThresholdTokens).toBe(740_000);
-    expect(large1mBg.blockingThresholdTokens).toBe(800_000);
+    expect(large1mBg.backgroundThresholdTokens).toBe(790_000);
+    expect(large1mBg.blockingThresholdTokens).toBe(850_000);
   });
 
   it('parses CLI/ACP strategy aliases cleanly', () => {
