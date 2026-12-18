@@ -123,11 +123,22 @@ function advisorMessageDedupKey(message: AgentMessage): string {
   return `hash:${role}:${ts}:${digest}`;
 }
 
+function readAdvisorMessageTimestamp(msg: AgentMessage): number {
+  const rec = msg as unknown as Record<string, unknown>;
+  return typeof rec.timestamp === 'number' && Number.isFinite(rec.timestamp) && rec.timestamp > 0
+    ? rec.timestamp
+    : 0;
+}
+
 /**
  * Selects whether Advisor reads Thinker's raw un-rewritten chronological Worker stream (plus
  * structured state header and any newest unobserved Worker tail messages) or Worker's active
  * messages. Falls back seamlessly to Worker messages whenever Thinker is inactive or has not
  * observed raw messages yet.
+ *
+ * Preserves chronological order when Thinker activates mid-session so pre-Thinker Worker
+ * messages stay at index 0 instead of being pushed after Thinker's growing raw stream,
+ * keeping the Advisor prompt prefix byte-identical for KV-cache hits across calls.
  */
 export function resolveAdvisorSourceMessages(
   input: AdvisorSourceMessageResolutionInput,
@@ -146,23 +157,50 @@ export function resolveAdvisorSourceMessages(
     return input.workerMessages;
   }
 
+  const nonSyntheticWorker: AgentMessage[] = [];
+  for (const msg of input.workerMessages) {
+    if (!isSyntheticContextRewriteMessage(msg)) {
+      nonSyntheticWorker.push(msg);
+    }
+  }
+
+  const thinkerRefs = new Set<AgentMessage>(thinkerRaw.messages);
+  const thinkerKeys = new Set<string>(thinkerRaw.messages.map((msg) => advisorMessageDedupKey(msg)));
+  const firstThinkerIndexInWorker = nonSyntheticWorker.findIndex(
+    (msg) => thinkerRefs.has(msg) || thinkerKeys.has(advisorMessageDedupKey(msg)),
+  );
+
+  let preThinkerWorkerCount = 0;
+  if (firstThinkerIndexInWorker > 0) {
+    preThinkerWorkerCount = firstThinkerIndexInWorker;
+  } else if (firstThinkerIndexInWorker === -1 && nonSyntheticWorker.length > 0) {
+    const firstWorkerTs = readAdvisorMessageTimestamp(nonSyntheticWorker[0]!);
+    const firstThinkerTs = readAdvisorMessageTimestamp(thinkerRaw.messages[0]!);
+    if (firstWorkerTs > 0 && firstThinkerTs > 0 && firstWorkerTs < firstThinkerTs) {
+      preThinkerWorkerCount = nonSyntheticWorker.length;
+    }
+  }
+
   const output: AgentMessage[] = [];
   const seenRefs = new Set<AgentMessage>();
   const seenKeys = new Set<string>();
-  for (const msg of thinkerRaw.messages) {
-    output.push(msg);
-    seenRefs.add(msg);
-    seenKeys.add(advisorMessageDedupKey(msg));
-  }
-
-  for (const msg of input.workerMessages) {
-    if (isSyntheticContextRewriteMessage(msg)) continue;
-    if (seenRefs.has(msg)) continue;
+  const pushUnique = (msg: AgentMessage): void => {
+    if (seenRefs.has(msg)) return;
     const key = advisorMessageDedupKey(msg);
-    if (seenKeys.has(key)) continue;
+    if (seenKeys.has(key)) return;
     seenRefs.add(msg);
     seenKeys.add(key);
     output.push(msg);
+  };
+
+  for (let i = 0; i < preThinkerWorkerCount; i += 1) {
+    pushUnique(nonSyntheticWorker[i]!);
+  }
+  for (const msg of thinkerRaw.messages) {
+    pushUnique(msg);
+  }
+  for (let i = preThinkerWorkerCount; i < nonSyntheticWorker.length; i += 1) {
+    pushUnique(nonSyntheticWorker[i]!);
   }
 
   // Place mutable Thinker structured state at the TAIL (never index 0!) so the append-only

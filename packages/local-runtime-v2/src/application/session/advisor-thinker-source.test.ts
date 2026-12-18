@@ -360,6 +360,82 @@ describe('Lab 3 A4: Advisor per-session overrides & Thinker raw stream source', 
     ).toBeUndefined();
   });
 
+  it('resolveAdvisorSourceMessages keeps pre-Thinker prefix stable for KV-cache hits when Thinker activates mid-session', () => {
+    const structurer = new ContextStructurerSessionManager({ stateDir: '/tmp/nonexistent-structurer' });
+    const w1 = { id: 'w1', role: 'user', content: 'Turn 1 prompt', timestamp: 100 } as unknown as AgentMessage;
+    const w2 = { id: 'w2', role: 'assistant', content: 'Turn 1 answer', timestamp: 200 } as unknown as AgentMessage;
+    const w3 = { id: 'w3', role: 'user', content: 'Turn 2 prompt', timestamp: 300 } as unknown as AgentMessage;
+    const w4 = { id: 'w4', role: 'assistant', content: 'Turn 2 answer', timestamp: 400 } as unknown as AgentMessage;
+    const w5 = { id: 'w5', role: 'user', content: 'Turn 3 prompt', timestamp: 500 } as unknown as AgentMessage;
+    const w6 = { id: 'w6', role: 'assistant', content: 'Turn 3 answer', timestamp: 600 } as unknown as AgentMessage;
+
+    const binding: ResolvedAdvisorModel = {
+      providerId: 'minimax',
+      modelId: 'MiniMax-M4',
+      contextWindow: 400_000,
+      maxOutputTokens: 16_384,
+      source: 'auto',
+    };
+
+    // Call #1: Thinker is off -> Worker messages [w1, w2]
+    const call1 = resolveAdvisorSourceMessages({
+      sessionId: 'sess-mid-thinker',
+      workerMessages: [w1, w2],
+      binding,
+      getThinkerRawStream: (id) => structurer.getRawStreamForAdvisor(id),
+    });
+    expect(call1).toEqual([w1, w2]);
+
+    // Thinker activates mid-session and starts observing from turn 2 onward ([w3, w4])
+    structurer.observeRawWorkerMessages('sess-mid-thinker', [w3, w4]);
+
+    // Call #2: pre-Thinker messages [w1, w2] stay at index 0..1 (byte-identical prefix to call #1!)
+    const call2 = resolveAdvisorSourceMessages({
+      sessionId: 'sess-mid-thinker',
+      workerMessages: [w1, w2, w3, w4],
+      binding,
+      getThinkerRawStream: (id) => structurer.getRawStreamForAdvisor(id),
+    });
+    expect(call2).toEqual([w1, w2, w3, w4]);
+    expect(call2.slice(0, call1.length)).toEqual(call1);
+
+    // Call #3: Thinker observes [w5] and Worker also has newest tail [w6] -> prefix [w1..w4] stays unchanged!
+    structurer.observeRawWorkerMessages('sess-mid-thinker', [w5]);
+    const call3 = resolveAdvisorSourceMessages({
+      sessionId: 'sess-mid-thinker',
+      workerMessages: [w1, w2, w3, w4, w5, w6],
+      binding,
+      getThinkerRawStream: (id) => structurer.getRawStreamForAdvisor(id),
+    });
+    expect(call3).toEqual([w1, w2, w3, w4, w5, w6]);
+    expect(call3.slice(0, call2.length)).toEqual(call2);
+
+    // Zero-overlap case where Worker messages are strictly older than Thinker raw stream
+    const disjointPre = resolveAdvisorSourceMessages({
+      sessionId: 'sess-disjoint-pre',
+      workerMessages: [w1, w2],
+      binding,
+      getThinkerRawStream: () => ({ messages: [w3, w4], structuredStateHeader: '' }),
+    });
+    expect(disjointPre).toEqual([w1, w2, w3, w4]);
+
+    // Zero-overlap case where Thinker raw stream is strictly older than rewritten Worker tail
+    const rewriteMsg = {
+      role: 'custom',
+      customType: 'context_rewrite',
+      content: '<structured-context-rewrite>summary</structured-context-rewrite>',
+      display: false,
+      timestamp: 450,
+    } as unknown as AgentMessage;
+    const disjointPost = resolveAdvisorSourceMessages({
+      sessionId: 'sess-disjoint-post',
+      workerMessages: [rewriteMsg, w5, w6],
+      binding,
+      getThinkerRawStream: () => ({ messages: [w1, w2], structuredStateHeader: '' }),
+    });
+    expect(disjointPost).toEqual([w1, w2, w5, w6]);
+  });
+
   it('wires Thinker raw stream through AdvisorCaptureStore (tool mode) and proactive review hooks + records advisor usage to auxiliary ledger', async () => {
     const auxUsage = createSessionAuxiliaryUsageRegistry();
     const u1 = { id: 'u1', role: 'user', content: 'Audit auth', timestamp: 1 } as unknown as AgentMessage;
