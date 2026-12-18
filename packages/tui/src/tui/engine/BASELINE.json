@@ -48,7 +48,7 @@
   },
   "sourceFileCount": 47,
   "upstreamTreeDigest": "e50aa89f68212b891ad5096e7956f610b24339e158cdd596b074f08612e5d424",
-  "adaptedTreeDigest": "33d1093a3b811730760fa7dce2dc11a09010dc8a068a73051a5d6eed247ade77",
+  "adaptedTreeDigest": "41191a70133d56f5df00a466bbdaf97b33eb620ad5431e65e9fc44f01d69478d",
   "localSourceFiles": [
     {
       "path": "public.ts",
@@ -128,7 +128,7 @@
     {
       "path": "components/scroll-view.ts",
       "upstreamSha256": "bb202203e1a04a54ccf55a20d04732f3c157976a483591387769f30f0e00091e",
-      "adaptedSha256": "5e6368b128ed804f352cb1ebff3ca16db25d6435aeeca8f716ae44cde30bbbd0"
+      "adaptedSha256": "612e2743b40d0f5e8b2bd936ef4272d0e592570ad6bdd128749aaddcb9d3de2a"
     },
     {
       "path": "components/select-list.ts",

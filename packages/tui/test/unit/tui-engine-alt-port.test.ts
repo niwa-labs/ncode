@@ -30,7 +30,7 @@ import {
 } from "../../src/tui/engine/terminal-image.js";
 import { CURSOR_MARKER, type Component, renderFakeCursor, type TuiMouseEvent } from "../../src/tui/engine/tui.js";
 import { TuiAltScreen } from "../../src/tui/engine/tui-alt-screen.js";
-import { stripTerminalSequences, visibleWidth } from "../../src/tui/engine/utils.js";
+import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "../../src/tui/engine/utils.js";
 import { VirtualTerminal } from "../pi-084-upstream/virtual-terminal.js";
 
 // Ported from Pi 5262a58d packages/tui/test/tui-alt-screen.test.ts and the
@@ -140,6 +140,77 @@ class PlainWrappedDocument implements ScrollViewSnapshotProvider {
 	render(width: number): readonly string[] {
 		const lines = wrapText(this.text, Math.max(1, width));
 		this.snapshot = plainSnapshot(width, lines);
+		return lines;
+	}
+
+	getScrollSnapshot(): ScrollViewContentSnapshot | undefined {
+		return this.snapshot;
+	}
+
+	invalidate(): void {}
+}
+
+interface DisplayCell {
+	readonly char: string;
+	readonly col: number;
+}
+
+function displayCells(line: string): DisplayCell[] {
+	const cells: DisplayCell[] = [];
+	let col = 0;
+	for (const char of Array.from(line)) {
+		cells.push({ char, col });
+		col += visibleWidth(char);
+	}
+	return cells;
+}
+
+/** Snapshot that maps display columns of CJK/emoji lines to non-space character offsets. */
+function displayColumnSnapshot(width: number, lines: readonly string[]): ScrollViewContentSnapshot {
+	const rows = lines.map(displayCells);
+	const textCells = (cells: readonly DisplayCell[]) => cells.filter((cell) => cell.char !== " ");
+	return {
+		width,
+		height: lines.length,
+		anchorAt(row, col = 0) {
+			if (!Number.isInteger(row) || row < 0 || row >= lines.length) return undefined;
+			let offset = 0;
+			for (let index = 0; index < row; index += 1) offset += textCells(rows[index]!).length;
+			const column = Number.isFinite(col) ? Math.max(0, Math.floor(col)) : 0;
+			for (const cell of textCells(rows[row]!)) {
+				if (cell.col >= column) break;
+				offset += 1;
+			}
+			return { offset };
+		},
+		positionOf(anchor) {
+			if (!anchor || typeof anchor !== "object" || !("offset" in anchor)) return undefined;
+			const offset = (anchor as { offset: number }).offset;
+			if (!Number.isInteger(offset) || offset < 0) return undefined;
+			let remaining = offset;
+			for (let row = 0; row < rows.length; row += 1) {
+				const cells = textCells(rows[row]!);
+				if (remaining < cells.length) {
+					const cell = cells[remaining]!;
+					return { row, col: cell.col };
+				}
+				remaining -= cells.length;
+			}
+			const lastRow = rows.length - 1;
+			if (lastRow < 0) return undefined;
+			return { row: lastRow, col: visibleWidth(lines[lastRow]!) };
+		},
+	};
+}
+
+class UnicodeWrappedDocument implements ScrollViewSnapshotProvider {
+	private snapshot: ScrollViewContentSnapshot | undefined;
+
+	constructor(private readonly text: string) {}
+
+	render(width: number): readonly string[] {
+		const lines = wrapTextWithAnsi(this.text, Math.max(1, width));
+		this.snapshot = displayColumnSnapshot(width, lines);
 		return lines;
 	}
 
@@ -2832,6 +2903,55 @@ describe("TuiAltScreen 5262a58d adaptation", () => {
 			"expected the wrapped position to change",
 		);
 		tui.stop();
+	});
+
+	it("keeps CJK and emoji selection text across a resize reflow", async () => {
+		const text = "alpha 中文测试 emoji 🚀🌟 delta epsilon 日本語テキスト";
+		for (const selection of ["🚀🌟", "日本語テキスト"]) {
+			const copied: string[] = [];
+			const terminal = new RecordingTerminal(30, 8);
+			const tui = new TuiAltScreen(terminal, undefined, undefined, {
+				copyOnSelect: false,
+				copySelection: async (value) => {
+					copied.push(value);
+					return true;
+				},
+			});
+			const scrollView = new ScrollView(new UnicodeWrappedDocument(text), { primary: true });
+			tui.setLayoutRoot(scrollView);
+			tui.start();
+			await terminal.waitForRender();
+
+			const wideLines = wrapTextWithAnsi(text, 30);
+			const wideRow = wideLines.findIndex((line) => line.includes(selection));
+			const wideLine = wideLines[wideRow]!;
+			const startCol = visibleWidth(wideLine.slice(0, wideLine.indexOf(selection)));
+			const lastChar = Array.from(selection).at(-1)!;
+			const endCol = visibleWidth(wideLine.slice(0, wideLine.lastIndexOf(lastChar)));
+			terminal.sendInput(`\x1b[<0;${startCol + 1};${wideRow + 1}M`);
+			terminal.sendInput(`\x1b[<32;${endCol + 1};${wideRow + 1}M`);
+			terminal.sendInput(`\x1b[<0;${endCol + 1};${wideRow + 1}m`);
+			await terminal.waitForRender();
+			assert.strictEqual(tui.hasActiveSelection(), true);
+			assert.strictEqual(await tui.copyActiveSelectionToClipboard(), true);
+			assert.deepStrictEqual(copied, [selection]);
+
+			terminal.resize(15, 12);
+			await terminal.waitForRender();
+			assert.strictEqual(tui.hasActiveSelection(), true);
+			assert.strictEqual(await tui.copyActiveSelectionToClipboard(), true);
+			assert.deepStrictEqual(copied, [selection, selection]);
+
+			const narrowLines = wrapTextWithAnsi(text, 15);
+			const narrowRow = narrowLines.findIndex((line) => line.includes(selection));
+			const narrowLine = narrowLines[narrowRow]!;
+			const narrowCol = visibleWidth(narrowLine.slice(0, narrowLine.indexOf(selection)));
+			assert.ok(
+				narrowRow !== wideRow || narrowCol !== startCol,
+				`expected the wrapped position of ${selection} to change`,
+			);
+			tui.stop();
+		}
 	});
 
 	it("drops an end-following selection on resize without changing follow state", async () => {

@@ -377,9 +377,20 @@ function resolveContentSnapshot(child: Component, contentHeight: number): Scroll
 	return snapshot;
 }
 
+/**
+ * Adapters indexed by the rendered {@link ChildLines} they wrap. A container keeps returning the same
+ * ChildLines until its output changes, so caching the adapter keeps snapshot identity stable across
+ * unchanged layout passes: updateLayout() compares `content !== previousContent` to decide whether
+ * the resize anchor still applies, and a fresh adapter per pass would drop it without a width change.
+ * Weak keys keep dropped output collectable without an explicit release.
+ */
+const childLinesSnapshots = new WeakMap<ChildLines, ScrollViewContentSnapshot>();
+
 /** Adapt the existing ChildLines anchor contract to the snapshot protocol; ChildLines has no column mapping. */
 function childLinesSnapshot(childLines: ChildLines): ScrollViewContentSnapshot {
-	return {
+	const cached = childLinesSnapshots.get(childLines);
+	if (cached) return cached;
+	const snapshot: ScrollViewContentSnapshot = {
 		width: childLines.width,
 		height: childLines.height,
 		anchorAt(row: number, col = 0) {
@@ -394,4 +405,6 @@ function childLinesSnapshot(childLines: ChildLines): ScrollViewContentSnapshot {
 			return { row, col: Number.isFinite(wrapped.col) ? Math.max(0, Math.floor(wrapped.col)) : 0 };
 		},
 	};
+	childLinesSnapshots.set(childLines, snapshot);
+	return snapshot;
 }

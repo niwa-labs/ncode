@@ -5,7 +5,11 @@ import { renderLayoutFrame } from '../../src/tui/engine/layout.js';
 import { TuiChatLayout, type TuiChatLayoutParts } from '../../src/tui/shell/chat-layout.js';
 import { createTranscriptCell } from '../../src/tui/transcript/model.js';
 import { TranscriptStore } from '../../src/tui/transcript/store.js';
-import { TranscriptView } from '../../src/tui/transcript/view.js';
+import {
+  type TranscriptViewAnchor,
+  type TranscriptViewRowMap,
+  TranscriptView,
+} from '../../src/tui/transcript/view.js';
 
 function layoutTerminal(columns: number, rows: number): ConstructorParameters<typeof TuiChatLayout>[0] {
   return { columns, rows } as unknown as ConstructorParameters<typeof TuiChatLayout>[0];
@@ -135,7 +139,75 @@ describe('TuiChatLayout fullscreen row-map bridge', () => {
     expect(scrollView!.getResizeRemap()).toBeUndefined();
     expect(scrollView!.scrollTop).toBe(2);
   });
+
+  it('maps bridge columns by exact padding 1 and 2 in both directions', () => {
+    const terminal = layoutTerminal(60, 16);
+    const raw = ['T1', 'T2', 'T3'];
+    const rowMapTranscript = {
+      render: () => raw,
+      invalidate: () => undefined,
+      getRowMap: () => identityRowMap(raw.length, raw),
+    };
+    const layout = new TuiChatLayout(
+      terminal,
+      conversationParts({ transcript: rowMapTranscript }),
+      () => 'fixed',
+    );
+
+    const narrowFrame = renderLayoutFrame(layout.fullscreenLayoutRoot, 60, 10, () => undefined);
+    const scrollView = narrowFrame.primaryScrollView as ScrollView | undefined;
+    expect(scrollView).toBeDefined();
+    scrollView!.scrollTo(0, { disableFollow: true });
+    renderLayoutFrame(layout.fullscreenLayoutRoot, 60, 10, () => undefined);
+    // Width 60 reserves a 3-column gutter, so the body lays out at 57 columns: standard padding 1.
+    expect(visibleBodyLines(scrollView!, 60)[0]).toBe(' T1');
+
+    renderLayoutFrame(layout.fullscreenLayoutRoot, 80, 10, () => undefined);
+    expect(scrollView!.didLayoutWidthChange).toBe(true);
+    const toWide = scrollView!.getResizeRemap();
+    expect(toWide).toBeDefined();
+    // Width 80 lays the body out at 77 columns: wide padding 2. Body column -> transcript col -> body col.
+    expect(visibleBodyLines(scrollView!, 80)[0]).toBe('  T1');
+    expect(toWide!.remap(1, 5)).toEqual({ row: 1, col: 6 });
+    expect(toWide!.remap(1, 1)).toEqual({ row: 1, col: 2 });
+    expect(toWide!.remap(1, 0)).toEqual({ row: 1, col: 2 });
+    // Rows outside the bridged transcript stay unanchored.
+    expect(toWide!.remap(3, 1)).toBeUndefined();
+
+    renderLayoutFrame(layout.fullscreenLayoutRoot, 60, 10, () => undefined);
+    expect(scrollView!.didLayoutWidthChange).toBe(true);
+    const toNarrow = scrollView!.getResizeRemap();
+    expect(toNarrow).toBeDefined();
+    expect(toNarrow!.remap(1, 5)).toEqual({ row: 1, col: 4 });
+    expect(toNarrow!.remap(1, 2)).toEqual({ row: 1, col: 1 });
+    expect(toNarrow!.remap(1, 1)).toEqual({ row: 1, col: 1 });
+    expect(toNarrow!.remap(1, 0)).toEqual({ row: 1, col: 1 });
+  });
 });
+
+const ROW_MAP_OWNER = Symbol('bridge-row-map');
+
+/** Transcript row map with identity row/column mapping for exact bridge column assertions. */
+function identityRowMap(height: number, lines: readonly string[]): TranscriptViewRowMap {
+  return {
+    width: 1,
+    height,
+    lines,
+    anchorAt: (row, col = 0) =>
+      ({
+        owner: ROW_MAP_OWNER,
+        key: `row:${row}`,
+        textBefore: row,
+        columnDelta: col,
+        place: { kind: 'text', atEnd: false },
+      }) as TranscriptViewAnchor,
+    positionOf: (anchor) => ({ row: anchor.textBefore, col: anchor.columnDelta }),
+  };
+}
+
+function visibleBodyLines(scrollView: ScrollView, width: number): string[] {
+  return scrollView.render(width).map((line) => stripVTControlCharacters(line).trimEnd());
+}
 
 describe('TuiChatLayout document inset cache', () => {
   it('keeps cache identity for the same raw transcript array and padding and clears on invalidate', () => {

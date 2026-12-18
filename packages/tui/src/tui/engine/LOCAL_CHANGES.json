@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "forkState": "pi_canonical_with_recorded_local_changes",
-  "baselineAdaptedTreeDigest": "33d1093a3b811730760fa7dce2dc11a09010dc8a068a73051a5d6eed247ade77",
+  "baselineAdaptedTreeDigest": "41191a70133d56f5df00a466bbdaf97b33eb620ad5431e65e9fc44f01d69478d",
   "typescriptContract": {
     "config": "packages/tui/tsconfig.json",
     "target": "ES2022",
@@ -59,14 +59,14 @@
     },
     {
       "path": "components/scroll-view.ts",
-      "currentSha256": "5e6368b128ed804f352cb1ebff3ca16db25d6435aeeca8f716ae44cde30bbbd0",
+      "currentSha256": "612e2743b40d0f5e8b2bd936ef4272d0e592570ad6bdd128749aaddcb9d3de2a",
       "changeIds": [
         "L035",
         "L043",
         "L061"
       ],
-      "reason": "Keep the L035 reserved scrollbarGutter columns and padding plus L043 clamp-without-rearm behavior on the 5262a58d target; add L061 plain-child snapshot fallback and one-pass pre-rewrap row/column remap for detached resize anchoring.",
-      "behaviorImpact": "Always-visible bars reserve their hit gutter and pad full rows; detached scrolling remains detached across layout clamps and preserves its top logical row when plain children expose getScrollSnapshot()."
+      "reason": "Keep the L035 reserved scrollbarGutter columns and padding plus L043 clamp-without-rearm behavior on the 5262a58d target; add L061 plain-child snapshot fallback, one-pass pre-rewrap row/column remap for detached resize anchoring, and a ChildLines snapshot adapter cached per rendered object so unchanged layout passes keep snapshot identity.",
+      "behaviorImpact": "Always-visible bars reserve their hit gutter and pad full rows; detached scrolling remains detached across layout clamps and preserves its top logical row when plain children expose getScrollSnapshot(); container children keep their resize anchor across an unchanged pass between width changes."
     },
     {
       "path": "components/select-list.ts",

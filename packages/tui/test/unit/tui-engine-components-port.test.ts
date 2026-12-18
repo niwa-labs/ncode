@@ -502,6 +502,48 @@ describe("ScrollView resize anchoring (deferred #13255 cases)", () => {
 		assert.strictEqual(topLine(scrollView, 30), "message 4 one two three four");
 		assert.strictEqual(topLine(scrollView, 15), "message 4 one");
 	});
+
+	// #248 F1: childLinesSnapshot() used to return a fresh adapter per layout pass, so an
+	// unchanged pass between two width changes looked like changed content and dropped the anchor.
+	it("keeps the resize anchor across an unchanged pass between width changes (Container)", () => {
+		const long = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike";
+		const messages = [
+			new Text(`a\nb\nc\n${long}`, 0, 0),
+			...Array.from({ length: 6 }, (_, index) => new Text(`message ${index + 2} ${WORDS}`, 0, 0)),
+		];
+		const document = new Container();
+		for (const message of messages) document.addChild(message);
+		const scrollView = new ScrollView(document, { follow: "end", primary: true });
+
+		topLine(scrollView, 30);
+		scrollView.scrollTo(4);
+		assert.strictEqual(topLine(scrollView, 30), "foxtrot golf hotel india");
+		assert.strictEqual(topLine(scrollView, 15), "echo foxtrot");
+		// Same-width pass between the two width changes.
+		assert.strictEqual(topLine(scrollView, 15), "echo foxtrot");
+		// Back at the wide width the reader returns to the same row, not one holding a re-anchored row.
+		assert.strictEqual(topLine(scrollView, 30), "foxtrot golf hotel india");
+		assert.strictEqual(topLine(scrollView, 15), "echo foxtrot");
+	});
+
+	it("keeps the top row across Unicode reflow (CJK and emoji)", () => {
+		const paragraph = "alpha 中文测试 emoji 🚀🌟 delta epsilon 日本語テキスト";
+		const text = ["alpha", "second", "third", "fourth"]
+			.map((lead) => paragraph.replace("alpha", lead))
+			.join("\n");
+		const document = new Container();
+		document.addChild(new Text(text, 0, 0));
+		const scrollView = new ScrollView(document, { primary: true });
+
+		topLine(scrollView, 30);
+		scrollView.scrollTo(3);
+		assert.strictEqual(topLine(scrollView, 30), "delta epsilon 日本語テキスト");
+		// The anchor's text sits on the second row of its paragraph at width 30 and its third at width 15.
+		assert.strictEqual(topLine(scrollView, 15), "delta epsilon");
+		assert.strictEqual(topLine(scrollView, 15), "delta epsilon");
+		assert.strictEqual(topLine(scrollView, 30), "delta epsilon 日本語テキスト");
+		assert.strictEqual(topLine(scrollView, 15), "delta epsilon");
+	});
 });
 
 // L061: plain children can supply a per-frame snapshot protocol for the same resize anchoring.

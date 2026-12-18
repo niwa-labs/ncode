@@ -369,11 +369,14 @@ resize replay and optional focus-report contracts (`L025` was retired at the W09
   pre-rewrap snapshot only for the one layout pass after a width change and exposes a bounded
   `getResizeRemap()`; `tui-alt-screen.ts` remaps selection endpoints and search positions through
   it before `refreshSearch`, without scheduling an extra render. Containers keep using
-  `ChildLines`; L035 and L043 are unchanged.
+  `ChildLines`, whose snapshot adapter is cached per rendered `ChildLines` object so an unchanged
+  layout pass keeps snapshot identity and the resize anchor; L035 and L043 are unchanged.
 - Evidence: `tui-engine-components-port.test.ts` (ScrollView plain-child fallback, row/column
-  remap, no requestRender, L043), `tui-engine-alt-port.test.ts` (selection text across resize,
-  selected search occurrence, end-following selection drop), and `tui-chat-layout.test.ts` plus
-  `tui-transcript-performance.test.ts` for the layout bridge and detached streaming resize.
+  remap, no requestRender, L043, container anchor across an unchanged pass, CJK/emoji reflow),
+  `tui-engine-alt-port.test.ts` (selection text across resize, CJK/emoji selection text, selected
+  search occurrence, end-following selection drop), and `tui-chat-layout.test.ts` (row-map bridge
+  offsets and exact padding 1/2 column mapping) plus `tui-transcript-performance.test.ts` for the
+  layout bridge and detached streaming resize.
 - Removal condition: the pinned baseline provides a plain-child snapshot protocol and alt-screen
   reflow remapping for selection/search.
 
