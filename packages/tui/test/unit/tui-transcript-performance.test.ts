@@ -982,6 +982,36 @@ describe('cached view anchor mapping', () => {
     expect(removalView.render(60)).toEqual([]);
     expect(removalView.positionOf(goneAnchor!)).toBeUndefined();
 
+    const firstSource = new TranscriptStore([
+      createTranscriptCell({
+        id: 'same-id',
+        kind: 'assistant',
+        status: 'succeeded',
+        content: 'ALPHA',
+        createdAtMs: 1,
+      }),
+    ]);
+    const secondSource = new TranscriptStore([
+      createTranscriptCell({
+        id: 'same-id',
+        kind: 'assistant',
+        status: 'succeeded',
+        content: 'BETA',
+        createdAtMs: 1,
+      }),
+    ]);
+    let activeSource = firstSource;
+    const sourceView = new TranscriptView(() => activeSource);
+    const firstSourceFrame = sourceView.render(80);
+    const firstSourceMap = sourceView.getRowMap();
+    const firstSourceAnchor = sourceView.anchorAt(0, 0);
+    expect(stripVTControlCharacters(firstSourceFrame.join('\n'))).toContain('ALPHA');
+    activeSource = secondSource;
+    const secondSourceFrame = sourceView.render(80);
+    expect(stripVTControlCharacters(secondSourceFrame.join('\n'))).toContain('BETA');
+    expect(sourceView.positionOf(firstSourceAnchor!)).toBeUndefined();
+    expect(firstSourceMap?.positionOf(firstSourceAnchor!)).toEqual({ row: 0, col: 0 });
+
     const reorderStore = new TranscriptStore([
       createTranscriptCell({
         id: 'first-cell',

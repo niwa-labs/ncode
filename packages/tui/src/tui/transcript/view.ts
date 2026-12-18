@@ -70,6 +70,8 @@ const TRANSCRIPT_VIEW_NOTICE_KEY = 'notice:hidden-turns';
 const TRANSCRIPT_VIEW_SEPARATOR_PREFIX = 'separator:';
 
 export interface TranscriptViewAnchor {
+  /** Identity of the source snapshot this anchor was created from. */
+  readonly owner: symbol;
   readonly key: string;
   /** Visible text characters before the anchor point inside its rendered entry. */
   readonly textBefore: number;
@@ -111,6 +113,7 @@ class TranscriptFrameRowMap implements TranscriptViewRowMap {
   private readonly entriesByKey: ReadonlyMap<string, ViewRowMapEntry>;
 
   constructor(
+    private readonly owner: symbol,
     readonly width: number,
     readonly lines: readonly string[],
     entries: readonly ViewRowMapEntry[],
@@ -137,6 +140,7 @@ class TranscriptFrameRowMap implements TranscriptViewRowMap {
         blankRowsAbove += 1;
       }
       return {
+        owner: this.owner,
         key: entry.key,
         textBefore: beforeChars,
         columnDelta: 0,
@@ -155,6 +159,7 @@ class TranscriptFrameRowMap implements TranscriptViewRowMap {
     }
     if (!reference) {
       return {
+        owner: this.owner,
         key: entry.key,
         textBefore: beforeChars + currentChars.length,
         columnDelta: normalizedCol - visibleWidth(stripAnsi(line)),
@@ -162,6 +167,7 @@ class TranscriptFrameRowMap implements TranscriptViewRowMap {
       };
     }
     return {
+      owner: this.owner,
       key: entry.key,
       textBefore: beforeChars + consumed,
       columnDelta: normalizedCol - reference.col,
@@ -170,7 +176,9 @@ class TranscriptFrameRowMap implements TranscriptViewRowMap {
   }
 
   positionOf(anchor: TranscriptViewAnchor): TranscriptViewPosition | undefined {
-    if (!anchor || typeof anchor.key !== 'string' || !anchor.place) return undefined;
+    if (!anchor || anchor.owner !== this.owner || typeof anchor.key !== 'string' || !anchor.place) {
+      return undefined;
+    }
     const entry = this.entriesByKey.get(anchor.key);
     if (!entry) return undefined;
     const rawTextBefore = Number.isFinite(anchor.textBefore)
@@ -287,6 +295,7 @@ export class TranscriptView implements Component {
   private frameUnitCacheHits = 0;
   private frameUnitCacheMisses = 0;
   private currentRowMap: TranscriptViewRowMap | undefined;
+  private rowMapOwner = Symbol('transcript-view-source');
   private readonly projectionWindow: TranscriptProjectionWindow;
 
   private readonly displayModes: TranscriptDisplayModeResolver;
@@ -411,6 +420,7 @@ export class TranscriptView implements Component {
       this.invalidate();
       this.resetRetainedDocumentState();
       this.previousSource = source;
+      this.rowMapOwner = Symbol('transcript-view-source');
     }
     const presentationRevision = this.displayModes.revision;
     const appendOnly = this.appendOnly();
@@ -595,6 +605,7 @@ export class TranscriptView implements Component {
     this.pruneUnitCaches(activeUnitKeys);
     this.stableRows = stableRows;
     const rowMap = new TranscriptFrameRowMap(
+      this.rowMapOwner,
       normalizedWidth,
       lines,
       cutRow > 0 ? shiftRowMapEntries(rowMapEntries, cutRow) : rowMapEntries,
