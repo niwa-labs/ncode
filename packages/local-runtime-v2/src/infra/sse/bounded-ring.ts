@@ -34,6 +34,13 @@ export interface BoundedRingOptions {
 }
 
 export interface RingRetentionSnapshot<T> {
+  /**
+   * Borrowed live view of the ring's internal entry array. It is only valid for
+   * the synchronous duration of the eviction policy call: policies must not
+   * mutate it and must not retain the array reference (later appends and
+   * prefix evictions mutate the same array). Copy it when a durable snapshot
+   * is needed.
+   */
   readonly entries: readonly RingEntry<T>[];
   readonly retainedBytes: number;
   readonly maxItems: number;
@@ -45,7 +52,9 @@ export interface RingRetentionSnapshot<T> {
  *
  * The ring owns cursor and bound enforcement; callers may use this generic
  * prefix policy to preserve application-level grouping without teaching the
- * SSE primitive about those groups.
+ * SSE primitive about those groups. The policy is synchronous and receives
+ * borrowed ring state: it must neither mutate `snapshot.entries` nor retain
+ * the array after returning.
  */
 export type RingEvictionPolicy<T> = (snapshot: RingRetentionSnapshot<T>) => number;
 
@@ -132,7 +141,7 @@ export class BoundedRing<T> {
     while (this.entries.length > 0) {
       const selected = normalizedEvictionCount(
         this.evictionPolicy?.({
-          entries: [...this.entries],
+          entries: this.entries,
           retainedBytes: this.retainedBytes,
           maxItems: this.maxItems,
           maxBytes: this.maxBytes,
@@ -149,15 +158,18 @@ export class BoundedRing<T> {
   }
 
   private evictPrefix(count: number): number {
-    return Array.from({ length: count }).reduce<number>((evictedCount) => {
-      const evicted = this.entries.shift();
-      if (!evicted) return evictedCount;
+    const actual = Math.min(count, this.entries.length);
+    if (actual <= 0) return 0;
+    for (let index = 0; index < actual; index += 1) {
+      const evicted = this.entries[index];
+      if (!evicted) continue;
       this.identities.delete(evicted.identity);
       this.retainedBytes -= evicted.byteSize;
       const sequence = this.parseCursor(evicted.cursor);
       if (sequence !== undefined) this.droppedThrough = sequence;
-      return evictedCount + 1;
-    }, 0);
+    }
+    this.entries.splice(0, actual);
+    return actual;
   }
 
   private formatCursor(sequence: bigint): string {
