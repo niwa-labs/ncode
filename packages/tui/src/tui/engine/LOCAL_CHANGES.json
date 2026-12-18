@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "forkState": "pi_canonical_with_recorded_local_changes",
-  "baselineAdaptedTreeDigest": "bfce657a2de7c451a59ae8b9817acd947e44ab86ea474858d9bb8b049e59b167",
+  "baselineAdaptedTreeDigest": "b9664a663d6156d7c4be7bfd277ac35ba3884f3c00079875de891554ab8c9252",
   "typescriptContract": {
     "config": "packages/tui/tsconfig.json",
     "target": "ES2022",
@@ -13,116 +13,78 @@
   "files": [
     {
       "path": "autocomplete.ts",
-      "currentSha256": "03044e5d0fa90bffd1963b3f200dd013a00be0de677d61539ec563f5abadff34",
+      "currentSha256": "79f758401bd3f81c7d43498b6dffd7e8d23ad293c85ede0eb150f42f3fb8b90e",
       "changeIds": [
         "L016",
-        "L018",
         "L030",
         "L032",
         "L053"
       ],
-      "upstreamCommit": "b37ebb7f22ec1a8fbf882366dc20ae6d6010a6e2",
-      "reason": "Contain fd child stdout and stderr stream failures at the autocomplete owner and order nested matches after shallower same-score matches. \u63d0\u4f9b\u65b9\u901a\u8fc7\u4e0a\u4e0b\u6587\u56de\u8c03\u63a7\u5236\u81ea\u52a8\u89e6\u53d1\uff0c\u5e76\u901a\u8fc7 applyOnEnter \u63a7\u5236 Enter \u662f\u5426\u586b\u5165\u5019\u9009\u3002 \u547d\u4ee4\u53c2\u6570\u5019\u9009\u6807\u8bb0\u9636\u6bb5\u4e0e\u663e\u5f0f submitOnEnter \u5c5e\u6027\uff0c\u63a5\u53d7\u547d\u4ee4\u540e\u7eed\u67e5\u53c2\u6570\uff0c\u5e76\u9694\u79bb\u53c2\u6570\u56de\u8c03\u5931\u8d25\u3002",
-      "behaviorImpact": "A failed background file-autocomplete scan returns no suggestions while the active MCode session remains usable, and direct paths remain visible when recursive results are abundant. Shell \u8865\u5168\u53ea\u7531 Tab \u6253\u5f00\uff0c\u83dc\u5355\u5185\u8f93\u5165\u7ee7\u7eed\u8fc7\u6ee4\uff1bEnter \u6267\u884c\u5f53\u524d\u8f93\u5165\uff0cTab \u586b\u5165\u9009\u4e2d\u9879\u3002\u5176\u4ed6\u63d0\u4f9b\u65b9\u6cbf\u7528\u9ed8\u8ba4\u884c\u4e3a\u3002 \u5e26\u53c2\u6570\u5019\u9009\u7684\u547d\u4ee4\u652f\u6301\u8fde\u7eed\u8865\u5168\uff0c\u663e\u5f0f\u58f0\u660e submitOnEnter \u7684\u547d\u4ee4\u5728\u547d\u4ee4\u9636\u6bb5 Enter \u76f4\u63a5\u63d0\u4ea4\uff0c\u5176\u4f59\u547d\u4ee4 Enter \u7eed\u67e5\u53c2\u6570\uff0c\u53c2\u6570\u9636\u6bb5 Enter \u4ec5\u586b\u5165\uff0cEsc \u4fdd\u7559\u8349\u7a3f\uff1b\u65e0\u53c2\u6570\u547d\u4ee4\u4fdd\u6301\u539f\u884c\u4e3a\u3002"
+      "reason": "Contain fd child stdout/stderr failure at the autocomplete owner (L016); add shouldAutoTriggerCompletion and applyOnEnter policies (L030), command/argument continuation kinds (L032), and explicit submitOnEnter command handling (L053) on the 5262a58d target.",
+      "behaviorImpact": "A failed background fd scan returns no suggestions without crashing the active TUI Session; shell completion opens only on Tab and Enter submits current input; argument completion continues after commands and submitOnEnter commands submit bare on Enter."
     },
     {
       "path": "components/editor.ts",
-      "currentSha256": "5f27e28726d4de41d2d64424c866f0661ed3fa56147d29df4a698a3c4575ae00",
+      "currentSha256": "a260bec0540a53ef32603843af34fa269eafca360d748c3b1ae15578d07d7216",
       "changeIds": [
-        "L005",
         "L009",
         "L022",
         "L030",
         "L032",
         "L042",
-        "L049",
         "L053"
       ],
-      "reason": "Preserve product history metadata through a generic text transform and draft extension state. Keep strict TypeScript fixes and add the smallest generic snapshot, paste, telemetry, programmatic submission, undo-extension and empty-placeholder hooks needed by the MCode product wrapper. \u63d0\u4f9b\u65b9\u901a\u8fc7\u4e0a\u4e0b\u6587\u56de\u8c03\u63a7\u5236\u81ea\u52a8\u89e6\u53d1\uff0c\u5e76\u901a\u8fc7 applyOnEnter \u63a7\u5236 Enter \u662f\u5426\u586b\u5165\u5019\u9009\u3002 \u5f3a\u5236\u8865\u5168\u4e0a\u4e0b\u6587\u5931\u6548\u65f6\u7acb\u5373\u53d6\u6d88\u8bf7\u6c42\u5e76\u6e05\u7a7a\u83dc\u5355\u3002 \u652f\u6301\u5355\u5e27 placeholder \u8986\u76d6\uff0c\u7531 Editor \u7edf\u4e00\u4fdd\u7559 padding\u3001\u53ef\u89c1\u5149\u6807\u548c IME \u5b9a\u4f4d\u6807\u8bb0\u3002 \u547d\u4ee4\u53c2\u6570\u5019\u9009\u6807\u8bb0\u9636\u6bb5\uff0cTab \u7eed\u67e5\u53c2\u6570\uff0cEnter \u4ec5\u5bf9\u663e\u5f0f\u58f0\u660e submitOnEnter \u7684\u547d\u4ee4\u76f4\u63a5\u63d0\u4ea4\uff0c\u5e76\u9694\u79bb\u53c2\u6570\u56de\u8c03\u5931\u8d25\u3002 Backport Pi #12312 and #12370 while preserving typed command menus and transport history.",
-      "behaviorImpact": "MCode Draft, attachment, product-level submission-intent and empty-input guidance semantics use the canonical Pi Editor cursor, width, padding, history, undo, paste-marker and autocomplete behavior. Shell \u8865\u5168\u53ea\u7531 Tab \u6253\u5f00\uff0c\u83dc\u5355\u5185\u8f93\u5165\u7ee7\u7eed\u8fc7\u6ee4\uff1bEnter \u6267\u884c\u5f53\u524d\u8f93\u5165\uff0cTab \u586b\u5165\u9009\u4e2d\u9879\u3002\u5176\u4ed6\u63d0\u4f9b\u65b9\u6cbf\u7528\u9ed8\u8ba4\u884c\u4e3a\u3002 \u5220\u9664 Shell \u6807\u8bb0\u6216\u547d\u4ee4\u540d\u524d\u7f00\u540e\u7acb\u5373\u5173\u95ed\u5019\u9009\uff1b\u5df2\u53d6\u6d88\u8bf7\u6c42\u7684\u5ef6\u8fdf\u7ed3\u679c\u65e0\u6cd5\u6062\u590d\u65e7\u83dc\u5355\u3002 \u5e26\u53c2\u6570\u5019\u9009\u7684\u547d\u4ee4\u652f\u6301\u8fde\u7eed\u8865\u5168\uff0c\u663e\u5f0f\u58f0\u660e submitOnEnter \u7684\u547d\u4ee4\u5728\u547d\u4ee4\u9636\u6bb5 Enter \u76f4\u63a5\u63d0\u4ea4\uff0c\u5176\u4f59\u547d\u4ee4 Enter \u7eed\u67e5\u53c2\u6570\uff0c\u53c2\u6570\u9636\u6bb5 Enter \u4ec5\u586b\u5165\uff0cEsc \u4fdd\u7559\u8349\u7a3f\uff1b\u65e0\u53c2\u6570\u547d\u4ee4\u4fdd\u6301\u539f\u884c\u4e3a\u3002 Absolute path completion keeps the prompt in the editor, and repeated prompt entries move to the front."
+      "reason": "Add generic Editor state snapshot/range/paste/telemetry/undo hooks (L009), display-only placeholder and per-frame override (L022), completion trigger/Enter policies (L030), command-phase continuation (L032), history text decode and draft extension (L042), and submitOnEnter (L053) on the 5262a58d target.",
+      "behaviorImpact": "Product Draft, attachment and submission-intent semantics use the target Editor while retaining serializable state, paste, telemetry, history decoding, placeholder and completion policy hooks."
     },
     {
       "path": "components/input.ts",
-      "currentSha256": "707a60d543374161b5834fb75e19195dc70c95d94fe0c526ccb82fa9cbabf1be",
-      "changeIds": [
-        "L008",
-        "L022",
-        "L005"
-      ],
-      "reason": "Keep the product L008 hooks (prompt/transformPaste/mask/filtering) and port the pin display-only placeholder option (placeholder/placeholderStyle with fake-cursor marker, APC-resolved).",
-      "behaviorImpact": "Search and secret inputs keep product presentation; empty inputs render the placeholder without touching the editable value."
-    },
-    {
-      "path": "components/markdown.ts",
-      "currentSha256": "52656409257dcbcc80cf183ccc79770df7158eb982533cd19ab6656bb6981d16",
-      "changeIds": [
-        "L005",
-        "L007",
-        "L013",
-        "L029",
-        "L026",
-        "L045",
-        "L050"
-      ],
-      "reason": "Keep strict TypeScript fixes and product Markdown hooks, plus Pi's post-baseline wrapped-table style restoration. \u94fe\u63a5\u6807\u7b7e\u4f7f\u7528\u72ec\u7acb\u6837\u5f0f\u4e0a\u4e0b\u6587\uff0c\u9632\u6b62\u5916\u5c42\u6b63\u6587\u6216\u6807\u9898\u989c\u8272\u8986\u76d6\u94fe\u63a5\u989c\u8272\u3002 \u7a33\u5b9a Markdown \u5757\u7f13\u5b58 Backport Pi #12045 to the cached Markdown token renderer.",
-      "behaviorImpact": "MCode keeps its compact code presentation without reimplementing Pi Markdown or leaking wrapped link styles into table borders and adjacent cells. \u94fe\u63a5\u4fdd\u7559\u5d4c\u5957\u5f3a\u8c03\u4e0e\u884c\u5185\u4ee3\u7801\uff0c\u5e76\u5728\u7ed3\u675f\u540e\u6062\u590d\u5916\u5c42\u6837\u5f0f\u3002 \u4fdd\u7559\u4e24\u4e2a\u5c3e\u90e8\u5757\u5e76\u5bf9\u5f15\u7528\u56de\u9000\u5168\u6587\u3002 Markdown hard breaks preserve rows following inline image escapes."
-    },
-    {
-      "path": "components/mouse-region.ts",
-      "currentSha256": "ca4a9764dd4bcc9ec20f490eee9da03ecfd52d74f027dbd77f4d12098a329dfb",
-      "changeIds": [
-        "L005"
-      ],
-      "reason": "W5 L005 type-only: render(width): readonly string[] so the MouseRegion passthrough satisfies the 5262a58d Component.render contract that may return cached readonly arrays; no runtime behavior change.",
-      "behaviorImpact": "None; the renderer passes the child's lines through unchanged and callers must not mutate Component.render output."
-    },
-    {
-      "path": "components/scroll-view.ts",
-      "currentSha256": "4c6b94ce63bc39b89bd8acd6d4d061106ec729db026f302d6cd6d11c67dbca6d",
-      "changeIds": [
-        "L035",
-        "L043",
-        "L005"
-      ],
-      "reason": "Take the pin scroll view (TuiMouseEventResult mouse contract, scrollbar hide-delay activity, clamped layout updates) and keep the L035 scrollbarGutter reserved-column option plus track/thumb styles, padding each rendered row by the full reserved gutter width. L043 clamp-without-rearm stays local: the pin updateLayout re-arms follow-end when clamped content fits again, while the local updateLayout clamps without changing follow state. W5 adds only the type-level L005 render(width): readonly string[] signature so the delegating override satisfies the 5262a58d Component.render contract; runtime output is unchanged.",
-      "behaviorImpact": "Always-visible bars reserve their gutter and pad rows to the full terminal width; wheel/track interaction follows the pin result contract; detached scrolling stays detached across layout clamps."
-    },
-    {
-      "path": "components/select-list.ts",
-      "currentSha256": "aad8db044ab75d7a08307409c671311dcb6dc41272377b305a88d623d64dc2fe",
+      "currentSha256": "c9b02f040c7a0af5d39b0e1a912c538d67da90dfe55e3c6cde1196357d40a9bb",
       "changeIds": [
         "L008"
       ],
-      "reason": "Add grouped Provider headings to replace the superseded MCode SelectList copy while retaining Pi filtering and single-line descriptions.",
-      "behaviorImpact": "MCode decision and picker lists retain Provider grouping while using Pi selection and single-line description behavior."
+      "reason": "Keep product prompt, transformPaste, mask and moveCursorToEnd hooks plus the unfocused legacy cursor display (L008) on the target Input; the target display-only placeholder option stays.",
+      "behaviorImpact": "Search and secret inputs retain product presentation while using the target placeholder and editing behavior."
     },
     {
-      "path": "components/settings-list.ts",
-      "currentSha256": "3f76de86dcedc7f348e75462e78a9f3a28b6a0ea1cd303bab46b0b8a944b76f9",
+      "path": "components/markdown.ts",
+      "currentSha256": "f6e92d17592d31656bb3327a4784c0ec8420657d92029c47fc72a1a64ca1d475",
       "changeIds": [
-        "L005"
+        "L007",
+        "L029",
+        "L045"
       ],
-      "reason": "W09 L005: make modulo-bounded value access explicit and the optional Input mouse handler structural under the shared strict TypeScript contract; W5 adds the type-only readonly render(width): readonly string[] signature for the 5262a58d Component.render contract (no runtime change).",
-      "behaviorImpact": "none_intended"
+      "reason": "Keep plain code-block chrome (L007), isolated link-label styling (L029) and getStableLineCount committed-block prefix (L045) on the target Markdown component.",
+      "behaviorImpact": "MCode keeps compact code blocks, link colors independent of enclosing heading/paragraph colors, and a stable committed prefix for regular-mode streaming history. The target block cache supersedes L026 and target #12045 supersedes L050."
     },
     {
-      "path": "components/text.ts",
-      "currentSha256": "c5b976ffa596e9db3fb160bc6ab735cdf0ebad6a01a04a7bbd373a78eafb940e",
+      "path": "components/scroll-view.ts",
+      "currentSha256": "614082e521df3050a7cd1090ffd503a8dd79e365456ac5a2c9132144d57e80ef",
       "changeIds": [
-        "L013"
+        "L035",
+        "L043"
       ],
-      "reason": "Adopt Pi's post-baseline adaptive horizontal padding for terminals narrower than the configured margins.",
-      "behaviorImpact": "Text rows stay within the terminal width instead of wrapping or corrupting the cursor in narrow panes."
+      "reason": "Keep the L035 reserved scrollbarGutter columns and padding plus L043 clamp-without-rearm behavior on the 5262a58d target.",
+      "behaviorImpact": "Always-visible bars reserve their hit gutter and pad full rows; detached scrolling remains detached across layout clamps."
+    },
+    {
+      "path": "components/select-list.ts",
+      "currentSha256": "34b94fc54fed5432dbd02e665130376e2059bbf47a68a54783c45b84dc7af98b",
+      "changeIds": [
+        "L008"
+      ],
+      "reason": "Keep grouped Provider headings, width clamping and bounded plain descriptions (L008) on the target SelectList.",
+      "behaviorImpact": "Product decision and picker lists retain Provider grouping while using target filtering and selection behavior."
     },
     {
       "path": "index.ts",
-      "currentSha256": "2c88d10f796f94d090bfab39a6788773037e7047537e3290a054cb7b86e6db8f",
+      "currentSha256": "985a2ca3cf45bbf7130058ff531a4ecef3aa0c9e777facd9b950781e2f6cb53b",
       "changeIds": [
         "L009",
-        "L021"
+        "L023"
       ],
-      "reason": "Export the generic Editor state snapshot type and re-export the pin terminal capability override API (setCapabilityOverrides/setCapabilities/resetCapabilitiesCache) through the product-facing Engine barrel. The L021 Engine source delta is upstream-equivalent at the pin; the entry remains only for the product-facing re-export until the product migrates off it.",
-      "behaviorImpact": "Product adapters can type serializable Pi Editor state and inject deterministic terminal capability behavior without importing Engine internals."
+      "reason": "Rebuild the engine barrel from the 5262a58d NodeNext target while retaining the EditorStateSnapshot type export (L009) and local terminal-color helper exports OscColorTarget, parseOscColorResponse and parseOsc11BackgroundColor (L023). L021 retires because the target barrel already exports the capability override API.",
+      "behaviorImpact": "Product imports keep the Editor snapshot type and local terminal-color helpers; all target exports are available through the same public boundary."
     },
     {
       "path": "keybindings.ts",
@@ -130,8 +92,8 @@
       "changeIds": [
         "L005"
       ],
-      "reason": "L005 is type-only: make the exhaustive keybinding definition lookup explicit with `this.definitions[keybinding]!` under the strict TypeScript contract; the rest of this file is the 5262a58d target with only the L001 `.js` import rewrite. The prior Ncode file was 836aee6d (the 0.84.2 import) plus the L005 hook (2 diff lines), not the nominal 48c8f322 baseline: it had cursorLineStart [home, ctrl+home, ctrl+a], cursorLineEnd [end, ctrl+end, ctrl+e], deleteCharBackward [backspace], deleteCharForward [delete, ctrl+d], previousPrompt ctrl+shift+up, nextPrompt ctrl+shift+down, top home, bottom end, and no getSelectPageIndex export.",
-      "behaviorImpact": "Adopts 5262a58d key defaults, changing Ncode behavior: altScreen.top/bottom are ctrl+home/ctrl+end (were home/end); previousPrompt/nextPrompt are [ctrl+shift+up, ctrl+up]/[ctrl+shift+down, ctrl+down] (were ctrl+shift+up/ctrl+shift+down only); cursorLineStart/End drop ctrl+home/ctrl+end; deleteCharBackward/Forward add shift+backspace/shift+delete; getSelectPageIndex is newly exported; select up/down stay up/down. L005 itself has no runtime effect. Product host overrides in `shell/keybindings.ts` (582-588) already bind previousPrompt/nextPrompt to these same keys, so product behavior for those two is unchanged."
+      "reason": "Keep only the type-level non-null assertion on the keybinding lookup (L005) on the 5262a58d target; no runtime difference.",
+      "behaviorImpact": "Target key defaults are adopted; L005 has no runtime effect."
     },
     {
       "path": "keys.ts",
@@ -139,17 +101,18 @@
       "changeIds": [
         "L024"
       ],
-      "reason": "L024: keep the minimal legacy-terminal mapping Ctrl+/ -> 0x1F in rawCtrlChar for the /btw side-session shortcut. The prior Ncode keys.ts was 836aee6d (the 0.84.2 import) plus the L024 hook (5 diff lines), not the nominal 48c8f322 baseline (missing pin/target functional-key, shifted-symbol and printable-decode fixes); W3 rebuilds from 5262a58d and re-applies only L024.",
-      "behaviorImpact": "Legacy terminals match Ctrl+/ as 0x1F; kitty and modifyOtherKeys terminals keep distinguishable Ctrl+/ sequences. The 5262a58d base also brings Kitty F1-F12 matching/parsing, F13+ PUA rejection, DEL/C1 printable rejection and base-layout symbol handling; L024 is the only residual difference from target."
+      "reason": "Keep the minimal legacy-terminal Ctrl+/ to 0x1F mapping (L024) on the 5262a58d target.",
+      "behaviorImpact": "Legacy terminals match Ctrl+/ while kitty and modifyOtherKeys keep distinct sequences."
     },
     {
       "path": "latex.ts",
       "currentSha256": "b4b4982ad3a5f10d05cecd4966c35032f2b5efedb4dc8cf7f819ceb614606d4c",
       "changeIds": [
-        "L005"
+        "L005",
+        "L058"
       ],
-      "reason": "Make the parser-loop character invariant explicit under the shared MCode strict TypeScript contract.",
-      "behaviorImpact": "none_intended"
+      "reason": "Keep the strict parser-loop non-null assertion (L005) and the earlier local LaTeX symbol/layout behavior (L058): target mappings bowtie, Join, ltimes, rtimes, leftouterjoin, rightouterjoin, fullouterjoin, display-script layout, font-switch commands and cases layout are intentionally not adopted per #76.",
+      "behaviorImpact": "Local LaTeX rendering remains at the pre-5262a58d feature set; W12 does not change LaTeX behavior."
     },
     {
       "path": "layout.ts",
@@ -157,8 +120,8 @@
       "changeIds": [
         "L011"
       ],
-      "reason": "Take the 5262a58d layout renderer (LayoutRenderCache, required LayoutFrame.renderCache, renderLayoutFrame(..., reusableOutput?) view-only output reuse, cached readonly component output, Kitty image crop search bounded by getMaxKittyImageRows) and keep the product L011 dispatch as a self-contained contract: dispatchLayoutMouseEvent walks the target layout and calls the dedicated handleLayoutMouse(event): boolean (intersection predicate, decoupled from the target Component.handleMouse). No L005 strict change is needed on the target file.",
-      "behaviorImpact": "Fullscreen product interactions stay mouse-operable through the product layout contract while layout frames can reuse the previous frame's component output on view-only frames and crop tall Kitty images bounded by the tallest registered image. The L005 entry is retired from this file because the 5262a58d layout compiles exactly under strict NodeNext."
+      "reason": "Keep the product L011 layout mouse dispatch contract (TuiMouseEvent, dispatchLayoutMouseEvent, handleLayoutMouse) on the 5262a58d target.",
+      "behaviorImpact": "Product layout clicks keep the L011 event shape while engine frames use target layout dispatch."
     },
     {
       "path": "native-module-path.ts",
@@ -166,7 +129,7 @@
       "changeIds": [
         "L014"
       ],
-      "reason": "Adapt Pi's post-baseline native module candidate resolver to the @minimax/code package layout.",
+      "reason": "Keep the @minimax/code package-aware native helper candidate resolver (L014) on the target.",
       "behaviorImpact": "Installed npm packages and standalone archives share one deterministic native helper resolution path."
     },
     {
@@ -178,8 +141,8 @@
         "L008",
         "L011"
       ],
-      "reason": "Provide the only product-facing Engine boundary and expose current Pi key, text, layout-frame and mouse utilities plus the recorded product input hooks.",
-      "behaviorImpact": "Product key, text, layout, mouse, Input and SelectList behavior, including regular feature viewport allocation, use the canonical Pi Engine implementation through one public barrel."
+      "reason": "Keep public.ts as the sole product-facing Engine boundary, re-exporting index.js plus local layout, input, kill-ring, undo, word-navigation and utility surfaces.",
+      "behaviorImpact": "Product key, text, layout, mouse, Input and SelectList behavior uses the canonical Pi Engine implementation through one public barrel; explicit layout TuiMouseEvent shadows the target event type for product L011 consumers."
     },
     {
       "path": "stdin-buffer.ts",
@@ -189,18 +152,17 @@
         "L036",
         "L054"
       ],
-      "reason": "Rebase onto 5262a58d target: take the target terminal-reply batching (recognized OSC/DCS/APC reply headers hold for their terminator, CAN/SUB cancel the string, an aborting ESC stays buffered, and a flushed Alt-key pair reparses its tail) so fragmented color replies cannot become keypresses; keep the strict TypeScript guards (L005), the L036 unframed multiline text chunk before key splitting, and L054: arm the final 1ms of the sequence timeout from inside the timer so stdin already queued while the event loop was blocked is read before the timeout fires.",
-      "behaviorImpact": "Plain-text chunks with internal line endings use the existing paste path; standalone Enter and control sequences retain key semantics. While a render blocks the event loop, a split SGR mouse report no longer reaches the composer as text and no longer reads as Escape; the total timeout and genuinely late input are unchanged."
+      "reason": "Keep the strict non-null guard (L005), unframed multiline paste fallback (L036) and queued-stdin timeout split (L054) on the 5262a58d target.",
+      "behaviorImpact": "Plain-text chunks with internal line endings use the paste path; split SGR mouse reports are read before the timeout fires without changing genuine late input."
     },
     {
       "path": "terminal-colors.ts",
       "currentSha256": "da4def8c78fb50a33aa72488d8dd4f5a84e5c68d519352fbb0ea0c6ae2102c53",
       "changeIds": [
-        "L005",
         "L023"
       ],
-      "reason": "Rebase onto the pin color core (parseOscColorResponse for OSC 10/11/4, TerminalColors) and keep chunk-internal extraction: extractOscColorResponse (generalized) and extractTerminalColorSchemeReport strip replies/reports anywhere in a read chunk.",
-      "behaviorImpact": "An asynchronous color reply or DEC 2031 report is still recognized when it arrives coalesced with unrelated input; the remaining bytes stay dispatchable."
+      "reason": "Keep chunk-internal OSC 10/11/4 and DEC 2031 extraction helpers (L023) on the target color core.",
+      "behaviorImpact": "Asynchronous color reports coalesced with unrelated input are still recognized and the remaining bytes stay dispatchable."
     },
     {
       "path": "terminal.ts",
@@ -209,30 +171,26 @@
         "L028",
         "L044"
       ],
-      "reason": "Rebase onto 5262a58d target: take OSC 7501 program status, best-effort SIGWINCH refresh, native-platform helpers and the DA1 negotiation rework; restore L028 focus reporting (mode 1004, `focused`, including the `?1004l` reset in `stop()` and `restoreOnExit()`) that the target removed; route every control write through the L044 ordered async bounded fs.write queue with drain-aware input idle windows; keep the MCODE_TUI_TRACE frame hooks and optional Terminal surface members for product/test doubles. Audit after W4: no L005 or L014 lines remain in this file; L014 lives only in native-module-path.ts.",
-      "behaviorImpact": "Product notification policy still reads Terminal.focused; exit restores focus reporting off; slow or paused POSIX output never blocks input/cancel and all controls share the ordered queue; handoffs drain before another process owns the terminal."
+      "reason": "Keep focus reporting (L028) and the ordered asynchronous output queue with drain hooks (L044) on the 5262a58d target; the MCODE_TUI_TRACE hooks and optional test-double members remain.",
+      "behaviorImpact": "Product notification policy reads Terminal.focused; exit restores focus reporting; slow POSIX output never blocks input and drains before handoff."
     },
     {
       "path": "tui-alt-screen.ts",
-      "currentSha256": "c5dcc6e5a170614783078db35b7d55b9349ebf899a81d304ffb84bdb20066c68",
+      "currentSha256": "74db6de0c365dbfdecb73f1dbd7e235341af6707f95f4eca0a56207dee0abba7",
       "changeIds": [
-        "L005",
         "L011",
-        "L031",
-        "L035",
-        "L051"
+        "L035"
       ],
-      "reason": "Rebase onto pin 48c8f3228 (layout-targeted mouse dispatch, primaryScrollView, search overlay navigation directions, wheel-scroll, WezTerm kitty ordering); restore the L011 product layout dispatch before Alt text selection (toLayoutMouseEvent + dispatchLayoutMouseEvent, clearing selection on press); keep the L031 focused-panel handlesViewportKeys paging clause and the L035 reserved-gutter hit test plus scrollbarGutter option; take the pin jump-then-drag scrollbar mechanics and event-result contract in place of the fork dragScrollbarTo; L019/L020/L025 are upstream-equivalent in the pin. Backport Pi #12047 to the fullscreen renderer (L051). W5 compatibility: while this renderer stays at pin 48c8f3228 until W7/8, the L031 focused-panel paging reader checks the 5262a58d Component.capturesViewportInput property that replaces the retired local handlesViewportKeys, and override render() returns readonly string[] to match the 5262a58d Component contract. No screen behavior is ported in W5.",
-      "behaviorImpact": "Unchanged from the pin renderer in W5: fullscreen panel paging still defers viewport keys to a focused panel, now via capturesViewportInput; product layout clicks, reserved scrollbar gutter and cached Kitty redraws keep their behavior until W7/8."
+      "reason": "Keep the product L011 layout mouse dispatch before Alt text selection and the L035 reserved-gutter hit test on the 5262a58d target.",
+      "behaviorImpact": "Product layout clicks and scrollbar gutter hits keep their behavior on the target fullscreen renderer."
     },
     {
       "path": "tui-main-screen.ts",
-      "currentSha256": "0e82da0d8010b6717e346e90c3c79667de37cb94ea28d65da96fe6f7b0801c2e",
+      "currentSha256": "f80197cbf3d6617b406740992cdbcb98eaa41a9396632e4ec4f31705dc7cb79f",
       "changeIds": [
         "L005",
         "L017",
         "L027",
-        "L033",
         "L034",
         "L037",
         "L038",
@@ -244,24 +202,18 @@
         "L047",
         "L055",
         "L056",
-        "L057"
+        "L057",
+        "L059"
       ],
-      "reason": "Rebase onto pin 48c8f3228 (single-arg fullRender, resolveFakeCursors, optional logDirectory) keeping the regular-mode contract: L027 resize tail preview + 150ms replay, L033 OSC 133 strip, L034 complete reconstruction with L047 deferral, L038 shrink-absorb padding at the first diverging stripped row (banner regression), L039 EL2 row erase, L037 in-frame cursor commit before ?2026l, L041 layout keys + overlay tracking, L046 takeDiscardedRows rebase, L047 one-second follow window, L055 DECAWM off/on inside each synchronized frame, L056 reverse-video fake-cursor cleanup on stop, L057 resetNativeHistory before a full clear-and-replay; viewport-only fullRender(true,true) preserved on clearOnShrink/deleted-lines/extraLines paths; pin redraw-log rename not adopted (mcode:tui structured log + PI_DEBUG_REDRAW dump).",
-      "behaviorImpact": "Regular-mode redraws preserve native scrollback and unique history, scrolled-up readers stay in place until the next key, and the welcome banner keeps its rows during activity collapse. Over-wide grapheme clusters cannot soft-wrap rows and defer later frames; stop leaves the placeholder or draft row intact; a full reconstruction replays trimmed leading rows."
+      "reason": "Take the 5262a58d regular-screen renderer (prepareFrame, target OSC 133 strip) and keep the regular-mode hooks L005, L017, L027, L034, L037, L038, L039, L040, L041, L044, L046, L047, L055, L056, L057 plus the L059 PI_DEBUG_REDRAW/pi-debug.log and mcode:tui debug-log exception. L033 retires because the target supplies the OSC 133 strip.",
+      "behaviorImpact": "Regular-mode redraws preserve native scrollback and unique history, keep scrolled-up readers in place, disable autowrap inside frames, commit cursor state with the frame, and keep the existing PI_DEBUG_REDRAW debug dump."
     },
     {
       "path": "tui-trace.ts",
       "currentSha256": "9791714c8c9220fc94feb87754c23825804884af269160a40f3529762eac1d98",
       "changeIds": [],
-      "reason": "MCode-owned local file (origin: W01 tui-trace sidecar, review recommendation R2), kept unnumbered \u2014 it is fork infrastructure, not a delta against an upstream file, and the L0xx registry stays reserved for pin deltas. NCODE_TUI_TRACE/MCODE_TUI_TRACE sidecar: JSONL frame-boundary trace fed by the optional Terminal.traceFrameBegin/End hooks, driven from TuiBase.renderFrame(). NCODE_TUI_TRACE takes precedence over the legacy MCODE_TUI_TRACE path. No upstream equivalent at the pin.",
+      "reason": "MCode-owned local file (origin: W01 tui-trace sidecar, review recommendation R2), kept unnumbered — it is fork infrastructure, not a delta against an upstream file, and the L0xx registry stays reserved for pin deltas. NCODE_TUI_TRACE/MCODE_TUI_TRACE sidecar: JSONL frame-boundary trace fed by the optional Terminal.traceFrameBegin/End hooks, driven from TuiBase.renderFrame(). NCODE_TUI_TRACE takes precedence over the legacy MCODE_TUI_TRACE path. No upstream equivalent at the pin.",
       "behaviorImpact": "Opt-in only (NCODE_TUI_TRACE=<path>, with legacy MCODE_TUI_TRACE=<path> as fallback; NCODE_TUI_TRACE wins when both are set): out-of-band JSONL frame/write/drop records join render-frame boundaries against terminal output; with tracing off the render hot path pays one undefined check per write."
-    },
-    {
-      "path": "components/box.ts",
-      "currentSha256": "8ef6766a1c4470986c88c3e3f9d285efdd27290154589f96947b87f3cc0fe0fc",
-      "changeIds": [],
-      "reason": "Carried 0.84.2-era Box (background compositing through utils.applyBackgroundToLine; no mouse dispatch, no setPaddingX). The W09 pin rework of Box (mouse-layout dispatch, flattened child lines, cache identity) was deferred per state/w09-part-b.md section 2 \u2014 the port needs flattenLines from pin utils.ts \u2014 so the file diverges from the pin beyond L001 without a numbered delta. Unnumbered until the pin port lands; no product importer exists (engine barrel re-export only).",
-      "behaviorImpact": "none_intended for current product surfaces (Box is re-exported but unused); taking the pin Box adds fullscreen mouse dispatch through boxed containers once landed."
     },
     {
       "path": "tui.ts",
@@ -277,8 +229,8 @@
         "L047",
         "L057"
       ],
-      "reason": "Take the 5262a58d tui.ts (ChildLines/Container reuse, capturesViewportInput superseding L031, SEGMENT_RESET export, prepareTextLine + resolveFakeCursor, suspend signal handler, exit restore wiring to terminal.restoreOnExit, requestViewRender, 2x-median frame pacing, composite overlay image hiding #12109 retiring L052) and re-apply the local hooks: L023 within-chunk color dispatch over the combined color query (reply consumption gated on a pending query; with no query pending an OSC color reply is ordinary input again) plus the queryTerminalBackgroundColor product wrapper, L027 onTerminalResize hook (start passes resize to the hook; default delegates to requestRender), L040 immediate-render-before-dispatch ordering, L041/L046/L057 optional Component hooks (getViewportLayoutKey, takeDiscardedRows, resetNativeHistory), L044 backpressure deferral merged into the pacing renderFrame (a skipped frame never samples frame cost; skipped waits record observeRenderWait), and the local render observability frame (setObservability/setTranscriptPerformanceProvider, traceFrameBegin/End, observeRender, transcript performance once per second). requestImmediateRender stays public (L015); PI_HARDWARE_CURSOR/PI_CLEAR_ON_SHRINK env initializers stay authoritative. The prior Ncode file was the 48c8f322 pin plus the W09 hooks, not the 5262a58d target. One lint-only line adds the repo's no-this-alias suppression on ChildLines.anchorAt's nested walk (behavior unchanged from target).",
-      "behaviorImpact": "Adopts 5262a58d frame pacing (content frames wait twice the median cost of the last five, capped at 100ms; view changes at the minimum interval once a renderer uses requestViewRender), the suspend signal handler (SIGTSTP listener only while started), exit restore when a process exits without stop(), readonly Component.render output with ChildLines reuse, all-marker stripping in prepareTextLine/extractCursorPosition, and L031 retirement in favor of capturesViewportInput. Local hooks stay: immediate rendering without resetting differential state, within-chunk color report dispatch, resize hook, synchronous submission renders exactly one frame, output backpressure coalescing without sampling skipped frames, user-input classification, and observability/trace hooks."
+      "reason": "Keep the target 5262a58d TuiBase and Component surface with local hooks L015 requestImmediateRender, L023 within-chunk color dispatch/queryTerminalBackgroundColor, L027 resize hook, L040 submission ordering, L041/L046/L057 component hooks, L044 backpressure deferral, and render observability/trace hooks.",
+      "behaviorImpact": "Target pacing, suspend and exit restore run with local immediate scheduling, color reporting, resize, backpressure, layout/discard hooks and observability."
     }
   ]
 }

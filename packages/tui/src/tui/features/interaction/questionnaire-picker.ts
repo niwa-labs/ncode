@@ -686,7 +686,7 @@ export class TuiQuestionnairePicker implements Component, Focusable {
   }
 }
 
-function renderGoalAutoReplyCountdown(remainingSeconds: number, width: number): string[] {
+function renderGoalAutoReplyCountdown(remainingSeconds: number, width: number): readonly string[] {
   const message =
     remainingSeconds === 0
       ? `${chalk.hex(colors.orbit)('◷')} ${chalk.hex(colors.muted)(

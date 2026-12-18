@@ -18,7 +18,10 @@ import {
   setKittyProtocolActive,
 } from '../../src/tui/engine/keys.js';
 import { formatProgramStatus, isProgramStatusReply } from '../../src/tui/engine/program-status.js';
+import type { EditorStateSnapshot } from '../../src/tui/engine/index.js';
+import type { TuiMouseEvent as LayoutTuiMouseEvent } from '../../src/tui/engine/layout.js';
 import * as enginePublic from '../../src/tui/engine/public.js';
+import type { TuiMouseEvent as PublicTuiMouseEvent } from '../../src/tui/engine/public.js';
 import { UNDO_STACK_LIMIT, UndoStack } from '../../src/tui/engine/undo-stack.js';
 import { type Component, CURSOR_MARKER, type TUI } from '../../src/tui/engine/tui.js';
 import { TuiMainScreen } from '../../src/tui/engine/tui-main-screen.js';
@@ -1640,5 +1643,39 @@ describe("L006 public utility surface and target leaf exports", () => {
 	it("L024 changes only rawCtrlChar matching for legacy Ctrl+/", () => {
 		assert.strictEqual(parseKey("\x1f"), "ctrl+-");
 		assert.strictEqual(matchesKey("\x1f", "ctrl+/"), true);
+	});
+
+	it("W12 barrel preserves local exports and public layout mouse precedence", () => {
+		// Public explicitly re-exports the local L011 layout event shape, which must win over
+		// the target tui.ts TuiMouseEvent re-exported by index.ts via export-star.
+		const publicMouse: PublicTuiMouseEvent = { action: "press", button: "primary", x: 3, y: 4 };
+		const layoutMouse: LayoutTuiMouseEvent = publicMouse;
+		assert.deepStrictEqual(layoutMouse, { action: "press", button: "primary", x: 3, y: 4 });
+
+		const snapshot: EditorStateSnapshot = {
+			schemaVersion: 1,
+			text: "",
+			cursor: 0,
+			pastes: [],
+			pasteCounter: 0,
+		};
+		assert.strictEqual(snapshot.schemaVersion, 1);
+		assert.strictEqual(typeof enginePublic.parseOscColorResponse, "function");
+		assert.strictEqual(typeof enginePublic.parseOsc11BackgroundColor, "function");
+
+		// Target barrel additions reach product code through both index.ts and public.ts.
+		for (const name of [
+			"setCapabilityOverrides",
+			"setCapabilities",
+			"resetCapabilitiesCache",
+			"getSelectPageIndex",
+			"TuiAltScreen",
+			"renderFakeCursor",
+			"formatProgramStatus",
+			"encodeITerm2",
+			"renderImage",
+		] as const) {
+			assert.strictEqual(typeof enginePublic[name], "function", name);
+		}
 	});
 });

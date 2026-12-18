@@ -3,6 +3,16 @@
 This ledger starts at the exact Pi source baseline recorded in `BASELINE.json`. It records every
 MCode-owned difference from that baseline.
 
+W12 single-pin reconciliation: `BASELINE.json` now records the Pi target revision
+`5262a58d0eaabda452c14f86e2036bab48a68e90` (package version `1.10.0`, describe unavailable because
+no tags are reachable locally) for every upstream file. The W3–W11 partial-port notes below are
+historical records of the mixed interim tree; per-file `upstreamRevision` fields and
+`rebase.partialRebase` have been removed, and the tree digests cover the single target tree.
+Current ledger files and IDs are the 20 entries in `LOCAL_CHANGES.json`; retired entries are marked
+below (L005 remains only on files with strict type fixes; L013, L018, L021, L026, L031, L033,
+L049, L050, L051 and L052 are retired; L058 records latex drift and L059 the PI_DEBUG_REDRAW
+debug-log compatibility exception).
+
 | ID   | Origin                 | Scope                                                                   | Change                                                                                                                                                                                          | Behavior impact                                                                                                                                   | Evidence                                                                                   |
 | ---- | ---------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | L001 | Initial import         | all upstream TypeScript files                                           | Rewrite relative `.ts` module specifiers to `.js` for NodeNext.                                                                                                                                 | none                                                                                                                                              | `BASELINE.json`; baseline verifier                                                         |
@@ -18,19 +28,21 @@ MCode-owned difference from that baseline.
 | L013 | Pi maintenance         | `components/text.ts` and `components/markdown.ts`                       | Adopt Pi post-0.84.2 fixes for adaptive narrow-width padding and wrapped table style restoration.                                                                                               | Narrow panes stay within terminal width, and wrapped links do not leak styles into table borders or adjacent cells.                               | Engine local-delta narrow-width regression; Pi Markdown corpus                             |
 | L014 | Native packaging       | `native-module-path.ts`                                                 | Resolve native helpers from the installed `@minimax/code` package root before standalone archive fallbacks (`native-modifiers.ts` and `native-platform.ts` are pin-identical delegates that call it; drift audit after W4 found no L014 line in `terminal.ts`). | Packaged Apple Terminal and Windows modifier/VT helpers load from the actual release layout.                                                    | Native candidate unit contract; package layout inspection                                  |
 | L015 | Render scheduling      | `tui.ts`                                                                | Expose Pi's existing immediate scheduler separately from the destructive `force` reset path.                                                                                                    | Product interactions schedule immediate rendering without resetting differential state or clearing native scrollback; L044 governs delivery under backpressure.                                         | Engine local-delta immediate-render regression; Surface Host focused tests                 |
-| L016 | Process resilience     | `autocomplete.ts` fd child output streams                               | Handle stdout/stderr stream errors at the file-autocomplete owner, terminate the failed child and resolve the scan with no suggestions.                                                         | A broken background fd pipe cannot escalate through `uncaughtException` and stop the active TUI Session.                                          | `tui-autocomplete-process-streams.test.ts`; process-guard focused tests                    |
+| L016 | Process resilience     | `autocomplete.ts` fd child output streams                               | Handle stdout/stderr stream errors at the file-autocomplete owner, terminate the failed child and resolve the scan with no suggestions.                                                         | A broken background fd pipe cannot escalate through `uncaughtException` and stop the active TUI Session.                                          | `tui-engine-input-port.test.ts` fd stream-error regression; `tui-process-guards.test.ts` |
 | L017 | Pi maintenance         | `tui-main-screen.ts`                                                    | Stream full and differential renders through Pi's bounded terminal writer instead of constructing one unbounded output string (Pi `6c4f360264397c59801f6da2bdac13e3b1fcbe91`).                  | Large regular-mode renders preserve output order without exceeding V8's maximum string length.                                                    | Pi 0.84.4 render regression; bounded-write focused test                                    |
 | L018 | Pi maintenance         | `autocomplete.ts`                                                       | Search direct children separately, merge them with recursive matches, and sort equal-score results by depth, length, then path (Pi `b37ebb7f22ec1a8fbf882366dc20ae6d6010a6e2`).                 | Direct workspace paths remain visible and stable before deeply nested matches when recursive results are abundant.                                | Pi 0.84.4 autocomplete regression; autocomplete focused test                               |
-| L021 | Pi capability          | `index.ts`                                                              | Re-export the pin capability override API (`setCapabilityOverrides`/`setCapabilities`/`resetCapabilitiesCache`) through the product-facing Engine barrel; the Engine source delta was retired at the W09 rebase (`terminal-image.ts` is now the pin file). | QA and hosts can force deterministic terminal capability behavior while conservative auto-detection remains the default.                          | `tui-status-line-items.test.ts`; capability focused tests                                  |
+| L021 | Pi capability          | `index.ts`                                                              | Retired at W12: the 5262a58d target index already exports the capability override API (`setCapabilityOverrides`/`setCapabilities`/`resetCapabilitiesCache`); no local index delta remains for L021. | None beyond target behavior.                                                                                                                       | `tui-status-line-items.test.ts`; capability focused tests                                  |
 | L022 | Product input | `components/editor.ts` | Add a display-only empty-editor placeholder using standard cursor, width, and padding rendering. | Guide initial input without writing placeholder text into the editable draft or duplicating engine layout. | Product editor behavior and focused TUI application tests |
 | L023 | Terminal theme tracking | `terminal-colors.ts` and `tui.ts` | Extract OSC 11 responses and DEC 2031 reports within each chunk, then dispatch remaining input instead of dropping the whole chunk. | Detect theme changes even when reports share a read chunk with normal input, without swallowing keys. | `tui-terminal-color-sequences.test.ts` (chunk-internal extraction and key dispatch) plus `tui/theme/runtime.test.ts` and `tui-app.test.ts` over the pin color-query system |
-| L029 | Product readability | `components/markdown.ts` | Render link labels in an isolated context so inner body / heading ANSI colors cannot override link styling. | Preserve nested bold, italic, inline code, wrapping, and table link semantics; restore outer styling afterward. | `tui-markdown-readability.test.ts`; Engine Markdown corpus |
+| L029 | Product readability | `components/markdown.ts` | Render link labels in an isolated context so inner body / heading ANSI colors cannot override link styling. | Preserve nested bold, italic, inline code, wrapping, and table link semantics; restore outer styling afterward. | `tui-engine-markdown-port.test.ts`; `tui-engine-local-deltas.test.ts` |
 | L024 | Product input | `keys.ts` | Add the minimal legacy-terminal mapping where `Ctrl+/` and `Ctrl+_` share `0x1F`, supporting the `/btw` side-session shortcut. | Legacy terminals match `Ctrl+/`; kitty and modifyOtherKeys retain distinct sequences. | `tui-keybindings.test.ts`; baseline verifier |
-| L026 | Streaming display | `components/markdown.ts` | Cache stable blocks, retain two trailing blocks, and fall back to full parsing for reference definitions. | Preserve canonical per-character output while reducing repeated parsing of long replies. | `tui-markdown-stream.test.ts`; Pi Markdown corpus |
-| L027 | Continuous resize | `tui.ts` and `tui-main-screen.ts` | Add a resize hook, immediately draw the visible tail, and replay history after 150ms. | Keep input visible during resize and restore ordered history after stabilization and exit. | `tui-resize-replay.test.ts`; Pi render/shrink corpus |
+| L026 | Streaming display | `components/markdown.ts` | Retired at W12: the 5262a58d target block cache supersedes the fork's stable-block cache; only L045's committed-prefix accessor remains. | Target block reuse preserves streaming performance. | `tui-engine-markdown-port.test.ts`; Pi Markdown corpus |
+| L027 | Continuous resize | `tui.ts` and `tui-main-screen.ts` | Add a resize hook, immediately draw the visible tail, and replay history after 150ms. | Keep input visible during resize and restore ordered history after stabilization and exit. | `tui-engine-main-port.test.ts`; `tui-engine-local-deltas.test.ts`; Pi render/shrink corpus |
 | L028 | Notification focus | `terminal.ts` and `tui.ts` | Record focus reports and forward them to viewport listeners; do not send focus sequences to the editor; reset `?1004` and `focused` in `stop()` and `restoreOnExit()`. | Product focus suppression is configurable; cmux focus remains host-owned. | `tui-engine-local-deltas.test.ts`; `tui-engine-terminal.test.ts`; `tui-terminal-presentation.test.ts` |
 
-| L030 | Shell completion | `autocomplete.ts` and `components/editor.ts` | Add optional `shouldAutoTriggerCompletion` and candidate `applyOnEnter` policies so providers control automatic triggering and Enter behavior. | Shell typing does not open completion automatically. Tab opens or accepts it; Enter always submits current text. Open menus keep filtering. Invalid forced-completion context immediately cancels requests and clears menus, including removal of the shell marker or an empty command prefix. `/` and `@` keep their defaults. | `tui-bash-autocomplete.test.ts`, product editor behavior, and upstream editor tests |
+| L030 | Shell completion | `autocomplete.ts` and `components/editor.ts` | Add optional `shouldAutoTriggerCompletion` and candidate `applyOnEnter` policies so providers control automatic triggering and Enter behavior. | Shell typing does not open completion automatically. Tab opens or accepts it; Enter always submits current text. Open menus keep filtering. Invalid forced-completion context immediately cancels requests and clears menus, including removal of the shell marker or an empty command prefix. `/` and `@` keep their defaults. | `tui-engine-editor-port.test.ts`, `tui-engine-input-port.test.ts`, and editor behavior tests |
+| L058 | LaTeX compatibility | `latex.ts` | Preserve the earlier local LaTeX symbol/layout feature set; target mappings (`bowtie`, `Join`, `ltimes`, `rtimes`, `leftouterjoin`, `rightouterjoin`, `fullouterjoin`), display-script layout, font-switch commands and cases layout are intentionally not adopted per #76. | Local LaTeX rendering remains at the pre-5262a58d feature set; no W12 behavior change. | `tui-engine-local-deltas.test.ts`; baseline verifier |
+| L059 | Debug compatibility | `tui-main-screen.ts` | Keep local `PI_DEBUG_REDRAW` / `pi-debug.log` (pid, deferral, masked row shape) and `mcode:tui` structured reconstruction logging; the target `PI_TUI_DEBUG_REDRAW` / `pi-tui-debug.log` rename is not adopted. | Existing debug-log workflows keep working; default rendering is unchanged. | `tui-engine-main-port.test.ts`; `tui-engine-local-deltas.test.ts` |
 
 `L010` was retired after the ownership review. cmux owns focused-surface notification suppression
 and does not provide a reliable product-level focus contract through `CSI 1004`; gating notification
@@ -83,7 +95,7 @@ containment for fd-backed autocomplete.
 `L017` can be removed once the pinned baseline contains the bounded terminal writer and MCode
 no longer needs the NodeNext-adapted copy of that implementation.
 
-`L018` can be removed once the pinned baseline orders direct and recursive autocomplete matches
+`L018` is retired at W12: the 5262a58d target orders direct and recursive autocomplete matches
 with the same depth, length and path tie-breakers.
 
 `L019`, `L020` and `L025` were retired at the W09 rebase: the pinned baseline ships `/` and `-`
@@ -92,18 +104,19 @@ helpers, and the cached search corpus with invalidation (`refreshSearch`), so th
 conditions are met. Their rows were removed from the table above; the W09 engine rebase log records
 the per-file take.
 
-`L021`'s Engine source delta was retired at the W09 rebase: the pinned baseline exposes the same
-host and environment capability overrides, and `terminal-image.ts` is now the pin file. The entry
-remains, narrowed to the product-facing `index.ts` re-export of
-`setCapabilityOverrides`/`setCapabilities`/`resetCapabilitiesCache`, because MCode still consumes
-that export (product tests and hosts go through the public barrel); it can be removed once the
-product no longer needs the Engine barrel export.
+`L021` is retired at W12: the 5262a58d target `index.ts` exports
+`setCapabilityOverrides`/`setCapabilities`/`resetCapabilitiesCache` directly, and
+`terminal-image.ts` is the target file. No local delta remains; the local `index.ts` residual is
+only the L009/L023 re-exports.
 
-`L022` supports a per-frame `render(width, placeholder)` override, falling back to the constructor option when omitted. `/btw` supplies display copy only; it no longer slices and replaces rendered editor lines, avoiding truncation of the zero-width cursor marker after padding. Drafts, history, and submitted text are unchanged. Evidence: regular / fullscreen cursor regression in `tui-composer-cursor.test.ts` and the per-frame placeholder contract in `editor-behavior.test.ts`.
+`L022` supports a per-frame `render(width, placeholder)` override, falling back to the constructor option when omitted. `/btw` supplies display copy only; it no longer slices and replaces rendered editor lines, avoiding truncation of the zero-width cursor marker after padding. Drafts, history, and submitted text are unchanged. Evidence: `tui-ime-cursor.test.ts`, `tui-engine-editor-port.test.ts` and `editor-behavior.test.ts`.
 
 Remove `L022` when the pinned baseline provides equivalent display-only placeholders and per-frame overrides. Remove `L023` when it extracts OSC 11 / DEC 2031 within chunks and dispatches remaining input. Remove `L029` when equivalent link-style isolation is available.
 
-Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/` codes. Remove L026–L028 when it provides the same incremental Markdown, resize replay, and optional focus-report contracts (`L025` was retired at the W09 rebase). Remove `L030` when equivalent context-trigger callbacks and Enter completion policies are available.
+Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/` codes. `L026`
+is retired at W12 (target block cache); remove `L027`–`L028` when the target provides equivalent
+resize replay and optional focus-report contracts (`L025` was retired at the W09 rebase). Remove
+`L030` when equivalent context-trigger callbacks and Enter completion policies are available.
 
 ## L031: Focused panel keyboard paging ownership
 
@@ -111,14 +124,18 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 - W5 retirement at the Component surface: Pi `5262a58d` provides `Component.capturesViewportInput` and the target `TuiAltScreen` consumes it, so `tui.ts` no longer carries `handlesViewportKeys`; the 19 product panels declare `readonly capturesViewportInput = true` and `tui-alt-screen.ts` keeps the same focused-component deferral through that property until W7/8 ports the renderer. Components without it retain existing behavior; mouse and global search are unchanged.
 - User impact: paging scrolls fixed-frame panel content instead of being swallowed by an empty outer viewport.
 - Evidence: `tui-engine-tui-hooks.test.ts` sends PgDn through VirtualTerminal to a focused panel declaring `capturesViewportInput` and asserts the panel receives it; the product panel suites and built CLI regular / fullscreen PTY checks at 40×12 (changelog lines 1–5 to 5–9) cover the panel behavior. The `tui-chat-layout.test.ts` / `tui-alt-screen.test.ts` citations from earlier waves do not exist in this repository.
-- Removal condition: W8 replaces the compatibility reader in `tui-alt-screen.ts` with the target renderer; the Component property itself is upstream.
+- Retirement: W8 replaces the compatibility reader in `tui-alt-screen.ts` with the target renderer;
+  the Component property itself is upstream. L031 is retired at W12.
 
 ## L032: Continuous command-argument completion
 
 - Product contract: `/plan`, `/permission`, and `/goal` arguments appear immediately after command completion. Selecting an argument only fills the draft; a space after the command must not cause file-trigger gating to block Tab.
 - Minimal difference: `autocomplete.ts` marks command-name candidates with `continueCompletion` and slash results with `kind`, using `shouldAutoTriggerCompletion` for argument context. Failed or cancelled argument callbacks return empty results. `components/editor.ts` follows marked candidates, determines Enter behavior by candidate phase, and reuses provider-declared argument context for explicit Tab.
 - User impact: Tab continues from command to argument; accepting arguments remains separate from submission. Commands without argument candidates, file references, and shell input keep their existing behavior.
-- Focused evidence: `test/unit/tui-command-argument-autocomplete.test.ts` covers product assembly, aliases, descriptions, Tab / Enter / Esc, cursor suffixes, slash arguments, failures, and delayed results. Existing file, shell, editor, catalog, active-run-flow, and upstream editor / autocomplete tests verify compatibility.
+- Focused evidence: `tui-engine-input-port.test.ts` covers command/argument provider states,
+  continuation, failures and `submitOnEnter`; `tui-engine-editor-port.test.ts` covers the editor
+  completion policies; catalog, active-run-flow and existing editor/autocomplete tests verify
+  compatibility. The former `tui-command-argument-autocomplete.test.ts` citation was stale.
 - Removal condition: migrate back when the pinned baseline supports equivalent candidate phases and continuous command-argument completion. Product commands and runtime data remain product-owned.
 
 ## L033: Strip OSC 133 navigation markers in normal mode
@@ -126,7 +143,8 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 - Product contract: OSC 133 A/B/C zones are internal navigation metadata and must not reach a normal-mode terminal.
 - Change: strip leading zone prefixes before comparing screen lines, so initial frames, differential redraws, and history caches stay clean. Fullscreen behavior is unchanged.
 - Evidence: `test/unit/tui-engine-local-deltas.test.ts` checks initial and differential writes.
-- Removal condition: the pinned baseline supplies equivalent normal-mode filtering.
+- Retirement: W12 takes the target `tui-main-screen.ts` OSC 133 strip; the stale `(L033)` code
+  comment is removed and L033 is retired.
 
 ## L035: Fullscreen scrollbar track interaction
 
@@ -247,16 +265,19 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 
 - Pi #12312 and #12370. Untyped completion providers use the context before completion to distinguish path menus from command names. Explicit menu kinds and continuation retain the product behavior. Repeated prompt transports move to the front, preserving distinct mention identities.
 - Evidence is in `editor-behavior.test.ts`. Remove this adaptation when the engine baseline includes both fixes.
+- Retirement: W11 rebuilds `components/editor.ts` from 5262a58d and both fixes are target-native; L049 is retired.
 
 ## L050: Preserve hard breaks after inline images
 
 - Pi #12045. The cached Markdown token renderer splits image lines at hard breaks before bypassing wrapping. Text after an inline image keeps its own rows.
 - Evidence is in `tui-engine-local-deltas.test.ts` and the upstream Markdown suite. Remove the adaptation when the engine baseline includes the fix.
+- Retirement: W12 target 5262a58d contains #12045; L050 is retired.
 
 ## L051: Preserve Kitty uploads during fullscreen redraws
 
 - Pi #12047. With cached uploads, delete placements and erase individual rows without issuing the display erase that would free the uploads. The alternate screen can re-place images after resizing.
 - Evidence is in `tui-engine-local-deltas.test.ts`. Remove the adaptation when the engine baseline includes the fix.
+- Retirement: W8 target alt-screen renderer contains #12047; L051 is retired.
 
 ## L052: Hide images covered by overlays
 
@@ -269,7 +290,9 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 - Origin: upstream MCode `L044` (renumbered to `L053` in Ncode because `L044` is already assigned to terminal backpressure deferral).
 - Product contract: commands declaring `submitOnEnter` submit the bare command on Enter in the command menu while offering argument completion on Tab or space.
 - Minimal delta: `autocomplete.ts` carries `submitOnEnter` alongside `continueCompletion`; `components/editor.ts` submits bare commands when `submitOnEnter` is set.
-- Validation: `test/unit/tui-command-argument-autocomplete.test.ts` and upstream Editor/autocomplete suites.
+- Validation: the local completion hook tests in `tui-engine-input-port.test.ts` and
+  `tui-engine-editor-port.test.ts`, plus product autocompact/advisor catalog checks. The former
+  `tui-command-argument-autocomplete.test.ts` citation was stale.
 - Removal condition: migrate back when the pinned baseline supports equivalent candidate phases.
 
 ## L054: Read queued stdin before the sequence timeout fires
@@ -303,6 +326,27 @@ Remove `L024` when the pinned baseline natively matches legacy-terminal `Ctrl+/`
 - Minimal difference: `tui.ts` adds optional `Component.resetNativeHistory()`; `tui-main-screen.ts` exposes `resetNativeHistory()` that walks mounted roots and, before a full clear-and-replay (`fullRender` with clear and not viewport-only), calls it and re-renders, composites overlays and re-extracts the cursor before painting. Viewport-only redraws and resize previews keep trimmed state.
 - Evidence: `tui-transcript-view.test.ts` covers ReplayLineCache and two-frame trimming with `resetNativeHistory()` and chains the reset through TuiSurfaceHost and TuiChatLayout before clearing scrollback; `tui-engine-local-deltas.test.ts` retains the L046 discarded-row cases.
 - Removal condition: the pinned baseline supports discarding committed rows and restoring them before reconstruction.
+
+## L058: Preserve the earlier local LaTeX feature set
+
+- Product contract: W12 preserves the existing MCode LaTeX rendering surface without widening scope
+  to unrelated target math features (#76).
+- Actual drift: `latex.ts` keeps the earlier symbol/command set and layout behavior; target
+  mappings `bowtie`, `Join`, `ltimes`, `rtimes`, `leftouterjoin`, `rightouterjoin`,
+  `fullouterjoin`, display-script layout, font-switch commands and the cases layout are not
+  adopted. L005 separately keeps the strict parser-loop non-null assertion.
+- Evidence: `tui-engine-local-deltas.test.ts` and baseline verification against the fresh
+  5262a58d archive. No behavior change in W12.
+
+## L059: Keep the PI_DEBUG_REDRAW debug dump and mcode:tui reconstruction log
+
+- Product contract: existing debug-log workflows continue to read `PI_DEBUG_REDRAW=1` output from
+  `<logDirectory>/pi-debug.log`, including pid, deferral state and masked changed-row shape; the
+  `mcode:tui` structured reconstruction log remains the observability channel.
+- Actual drift: the target's `PI_TUI_DEBUG_REDRAW` / `pi-tui-debug.log` rename is not adopted;
+  this is a long-standing local difference (#170).
+- Evidence: `tui-engine-main-port.test.ts` and `tui-engine-local-deltas.test.ts` assert the
+  `PI_DEBUG_REDRAW` dump.
 
 ## Unnumbered local additions
 
@@ -461,9 +505,9 @@ imported 0.84.2 tree, upstream-equivalents taken from the pin, local deltas re-a
 ## W3 engine leaves partial port (48c8f322 → 5262a58d, six paths)
 
 Ported paths: `utils.ts`, `fuzzy.ts`, `keys.ts`, `keybindings.ts`, `undo-stack.ts`,
-`program-status.ts`. `BASELINE.json.upstream.head` stays `48c8f322` until W12; the six entries pin
+`program-status.ts`. `BASELINE.json.upstream.head` stayed `48c8f322` until the W12 reconciliation; the six entries pin
 `upstreamSha256`/`upstreamRevision` to `5262a58d`, and `partialRebase.paths` lists them (W4 adds the
-four terminal-layer paths, ten total). Every other engine file remains at `48c8f322` until W12, so
+four terminal-layer paths, ten total). Every other engine file remained at `48c8f322` until the W12 reconciliation, so
 `upstreamTreeDigest` is the mixed baseline.
 Provenance: before W3 the engine was not uniformly at nominal `48c8f322` — the W09 log covers Part A
 core only, and Part B never landed — so `utils.ts` was `836aee6d` (the 0.84.2 import) +32/-10,
@@ -519,7 +563,7 @@ hand-applying a non-applying `48c8f322..5262a58d` patch. The residual diff again
 
 Ported paths: `terminal.ts`, `stdin-buffer.ts`, `terminal-image.ts`, `program-resume.ts`. Together
 with the six W3 paths, `partialRebase.paths` now lists the ten approved paths and both `BASELINE.json`
-tree digests cover this mixed tree; `BASELINE.json.upstream.head` stays `48c8f322` until W12.
+tree digests covered this mixed tree; `BASELINE.json.upstream.head` stayed `48c8f322` until the W12 reconciliation.
 `program-resume.ts` is a new upstream file identical to `5262a58d` (blob `e6c6195d29`) and is
 recorded in `BASELINE.json.files[]` with `upstreamRevision` `5262a58d`: `sourceFileCount` is 47,
 `localSourceFiles` stays at 2, and the engine has 49 `.ts` files total. `terminal-image.ts` matches
@@ -546,7 +590,7 @@ filenames do not exist in the repository).
 Ported paths: `tui.ts` and `layout.ts`. Together with the ten W3/W4 paths,
 `partialRebase.paths` now lists the twelve approved paths (`tui-alt-screen.ts` remains at the
 `48c8f322` pin until W7/8) and both `BASELINE.json` tree digests cover this mixed tree;
-`BASELINE.json.upstream.head` stays `48c8f322` until W12 and `sourceFileCount` stays 47.
+`BASELINE.json.upstream.head` stayed `48c8f322` until the W12 reconciliation and `sourceFileCount` stays 47.
 `layout.ts` takes the target renderer with only the `L011` product mouse-dispatch block; its former
 `L005` entry retires because the target file compiles under strict NodeNext unchanged. `tui.ts`
 takes the target file and re-applies `L015`, `L023`, `L027`, `L040`, `L041`, `L044`, `L046`, `L047`
