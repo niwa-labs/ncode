@@ -38,9 +38,8 @@
     "get-east-asian-width": "^1.6.0",
     "gpt-tokenizer": "^3.4.0",
     "jszip": "^3.10.1",
-    "marked": "18.0.12",
-    "marked-cjk-friendly-product": "npm:marked-cjk-friendly@0.1.2",
-    "marked-pi": "npm:marked@18.0.11",
+    "marked": "18.0.11",
+    "marked-cjk-friendly": "0.1.2",
     "saxes": "6.0.0",
     "undici": "^8.10.2",
     "ws": "^8.20.0"

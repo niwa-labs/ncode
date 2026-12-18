@@ -1397,14 +1397,11 @@ importers:
         specifier: ^3.10.1
         version: 3.10.2
       marked:
-        specifier: 18.0.12
-        version: 18.0.12
-      marked-cjk-friendly-product:
-        specifier: npm:marked-cjk-friendly@0.1.2
-        version: marked-cjk-friendly@0.1.2(marked@18.0.12)
-      marked-pi:
-        specifier: npm:marked@18.0.11
-        version: marked@18.0.11
+        specifier: 18.0.11
+        version: 18.0.11
+      marked-cjk-friendly:
+        specifier: 0.1.2
+        version: 0.1.2(marked@18.0.11)
       saxes:
         specifier: 6.0.0
         version: 6.0.0
@@ -4715,11 +4712,6 @@ packages:
 
   marked@18.0.11:
     resolution: {integrity: sha512-HnslJfsZkRPBDJRHvVtAaWlZHEpSu7u8LgQuJCELjRKuWR+hpq4A7sLq3p8HaI9ypVoXDXxV34CsQJEe1+J5Aw==}
-    engines: {node: '>= 20'}
-    hasBin: true
-
-  marked@18.0.12:
-    resolution: {integrity: sha512-LEm4ga2YeI2T3GVHj9b0BaDPPk93LLTHMFeMyQbNIzPxc8vCI0y/scy0ZA6z6lXKyT9j9Nhl/OC6ZYKYGuFScA==}
     engines: {node: '>= 20'}
     hasBin: true
 
@@ -8775,13 +8767,7 @@ snapshots:
     dependencies:
       marked: 18.0.11
 
-  marked-cjk-friendly@0.1.2(marked@18.0.12):
-    dependencies:
-      marked: 18.0.12
-
   marked@18.0.11: {}
-
-  marked@18.0.12: {}
 
   math-intrinsics@1.1.0: {}
 

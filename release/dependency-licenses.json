@@ -3793,8 +3793,7 @@
     {
       "name": "marked",
       "versions": [
-        "18.0.11",
-        "18.0.12"
+        "18.0.11"
       ],
       "license": "MIT",
       "homepage": "https://marked.js.org"
