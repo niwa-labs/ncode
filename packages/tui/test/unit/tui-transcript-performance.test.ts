@@ -914,6 +914,52 @@ describe('cached view anchor mapping', () => {
     expect(arrayView.getRowMap()).toBe(arrayMap);
   });
 
+  it('keeps each frame row map independent while resolving anchors across widths', () => {
+    const store = new TranscriptStore([
+      createTranscriptCell({
+        id: 'wide-cell',
+        kind: 'assistant',
+        status: 'succeeded',
+        content:
+          'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau',
+        createdAtMs: 1,
+      }),
+    ]);
+    const view = new TranscriptView(store);
+    const wide = view.render(100);
+    const wideMap = view.getRowMap();
+    expect(wideMap).toBeDefined();
+    const widePlain = stripVTControlCharacters(wide.join('\n')).split('\n');
+    const wideRow = widePlain.findIndex((line) => line.includes('theta'));
+    const wideCol = widePlain[wideRow]!.indexOf('theta');
+    expect(wideRow).toBeGreaterThanOrEqual(0);
+
+    const narrow = view.render(32);
+    const narrowMap = view.getRowMap();
+    expect(narrowMap).toBeDefined();
+    expect(narrowMap).not.toBe(wideMap);
+    const narrowPlain = stripVTControlCharacters(narrow.join('\n')).split('\n');
+
+    const cellAtSpy = vi.spyOn(store, 'cellAt');
+    const before = view.getPerformanceSnapshot();
+    // The scroll update measures the old frame only after the new width's frame replaced
+    // the view cache, so snapshot A must measure its own lines and resolve through snapshot B.
+    const anchorA = wideMap!.anchorAt(wideRow, wideCol);
+    expect(anchorA).toBeDefined();
+    expect(wideMap!.positionOf(anchorA!)).toEqual({ row: wideRow, col: wideCol });
+    const narrowPosition = narrowMap!.positionOf(anchorA!);
+    expect(narrowPosition).toBeDefined();
+    expect(narrowPlain[narrowPosition!.row]!.slice(narrowPosition!.col)).toMatch(/^theta/u);
+    expect(cellAtSpy).not.toHaveBeenCalled();
+    expect(view.getPerformanceSnapshot()).toEqual(before);
+    cellAtSpy.mockRestore();
+
+    const cached = view.render(32);
+    expect(cached).toBe(narrow);
+    expect(view.getRowMap()).toBe(narrowMap);
+    expect(narrowMap!.lines).toBe(narrow);
+  });
+
   it('remaps a mid-row anchor across reflow and falls back for missing or truncated anchors', () => {
     const store = new TranscriptStore([
       createTranscriptCell({
