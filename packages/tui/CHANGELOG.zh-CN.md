@@ -1,5 +1,15 @@
 # Ncode 更新日志
 
+## 0.5.10 · 2026-12-18
+
+- **交互式 `/autocompact` 配置面板、实时压缩缓冲状态与 ACP 主动压缩**：新增 `/autocompact`（别名 `/auto-compact`，支持 `adaptive | swap-only | off` 快捷参数），内置锚定当前模型真实上下文窗口的 `Before` / `After` 分段压缩示意图，支持切换压缩模式（`Adaptive (bg + swap)`、`Swap only`、`Off`）、自定义后台/切换阈值（自动遵守 40% 准入跑道上限）、近期尾部保留预算、原样保留用户消息开关、面板内恢复默认及持久化写入 `config.yaml`；将后台主动压缩在 ACP 与无头运行中也设为默认开启（可通过 `NCODE_COMPACTION_MODE` / `MCODE_COMPACTION_MODE` 统一控制），并在 TUI 状态栏与 `/context` 中实时展示压缩缓冲进度（准备中 `◌ bg Nst…`、就绪倒计时 `⛝ Nst ●●○○ ⇄`）。
+- **DeepSeek Harness 压缩阈值曲线、输出余量防护与截断恢复**：采用 DeepSeek Harness 自适应压缩阈值曲线（`min(0.80 * W, W - 65_536)`，小窗口余量上限 35%——例如 `400K` 为 `65%→80%`、`1M` 为 `74%→80%`、`200K` 为 `52%→67%`）；在 `context-wire` 还原时完整保留服务商规范的 `usage`、`stopReason` 与 `timestamp`；新增发包前输出余量守卫，在预计输出预算将被饿死时预先触发阻塞压缩；将异常兜底由 1-token 且关闭推理改为保留推理的安全最小预算；将 `stopReason === 'length'` 与空回复提醒解耦，并接入 Pi 的 `isRecoverableLength` 输出预算不足压缩重试机制（不改动推理强度）。
+- **顾问 `verify` 模式、全新 `/advisor` 配置弹窗与精简复核指令**：在 CLI、ACP、SDK 与 `/advisor` 中新增 `verify` 顾问模式（保留按需调用 `advisor` 工具，并在自上次顾问咨询后执行过工具步骤时于回合交付前自动进行强制终检，复用工具系统提示词以维持 KV 缓存命中）；`/advisor` 直接打开配置弹窗，提供 `Advisor joins`（`When model asks` 与支持调整步数间隔的 `Regular reviews`）以及带用量提示的 `Pre-finish verify` 开关；自动将顾问上下文窗口锚定至不小于当前工作会话窗口；将顾问提示词精简为 100 词以内的编号行动建议（并增加单回合调用预算与重复调用抑制）；在状态栏展示顾问推理强度与 `verify` / 定期复核徽标，并修复关闭顾问时状态栏未能即时移除的问题。
+- **内置模式更新与推理强度界面打磨**：将内置 `deep` 模式升级为 `DeepSeek-Flash`（`max`，1M 窗口）搭配 `verify` 模式下的 `MiniMax-M4`（`max`）顾问，将 `build` 模式工作与顾问窗口统一为 400K，并将模式的 `advisorMode` 贯通至 TUI、`exec` 与 CLI 启动；状态栏推理强度改为干净的桌面版纯文字配色层级（移除多余图标与背景色块），在 `/mode` 表格中高亮推理强度、提示词档位与窗口列，并在 `/model` 推理强度滑块中始终将 `default` 保持在最左侧。
+- **`/sessions` 会话管理器指标升级**：批量加载各会话的回合数、上下文占用、磁盘体积与美元费用（含顾问与压缩等辅助调用用量），在 `/sessions` 列表中对齐展示回合数与费用列，并在右侧详情面板展示体积、上下文 Token、提问/回合数与费用。
+- **状态栏与 `/context` 细节修复**：新增仅在开启时显示的 `ptc`（`ƒ PTC`）状态栏条目（关闭或轻量模式下自动隐藏）；在 `/statusline` 中为 `model-with-reasoning`/`model` 及 `context-meter`/`context-remaining` 施加互斥约束（同时对手动编辑的配置自动去重），修复切换 `context-remaining`、`token-quota`、`ptc` 等条目时双行状态栏预览未及时重绘的问题；并在 `/context` 斜杠命令提示与参数补全中隐藏未启用的 `thinker` / `advisor` 标签页。
+- 基于 MCode 0.8.5（已同步至 `787f87af`，含精选的 0.8.6–0.8.8 功能与修复），内置 Pi 1.9.0。
+
 ## 0.5.9 · 2026-12-17
 
 - **升级后自动回收旧版本空闲守护进程**：在 `daemon.json` 与 `daemon.status` 中记录真实的 CLI 构建标识（`buildId`），并在 CLI 启动及 `ncode update` 完成后自动平滑重启版本落后的空闲 `ncoded` 守护进程（若有活跃回合则保守跳过），避免新版 CLI 继续沿用旧守护进程的工具集与运行时行为。

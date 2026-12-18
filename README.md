@@ -20,7 +20,7 @@
   <a href="#runtime-and-safety">Runtime</a> ·
   <a href="#niwa-and-ncode">ACP</a> ·
   <a href="#documentation">Docs</a> ·
-  <a href="packages/tui/CHANGELOG.md">v0.5.8</a>
+  <a href="packages/tui/CHANGELOG.md">v0.5.10</a>
 </p>
 
 ![Ncode-chan, the Scholar Fox and Space Bunny beside a golden astrolabe framing the Pi core](docs/assets/ncode-hero.jpg)
@@ -48,7 +48,7 @@ Type `/mode` or press `Alt+P` to compare models, reasoning effort and context wi
 | --- | --- | --- |
 | `default` | `full` | Work across tools, MCP servers and skills with a fast worker and an M4 advisor. |
 | `build` | `core` | Implement a change and test it with the same advisor, without MCP or skills. |
-| `deep` | `core` | Give M4 a tricky bug or architecture decision to reason through on its own. |
+| `deep` | `core` | Tackle hard bugs or architecture decisions with max-effort Flash and mandatory pre-finish M4 verification. |
 | `explore` | `mini` | Trace a code path or audit a repository with direct tool calls. |
 | `fast` | `mini` | Triage logs or batch small checks with low reasoning effort and PTC. |
 
@@ -57,7 +57,7 @@ These five built-in modes require a MiniMax subscription. For any provider, defi
 ### Tune the prompt, advisor and tools
 
 - **Prompt tiers** — `--prompt full|core|mini` selects the full toolset, a focused coding prompt (both with `edit` and atomic multi-file `apply_patch`), or a minimal prompt for lean exploration. Use `--prompt lightweight` for conversation without tools.
-- **Advisor routing** — Pair your everyday model with a second reviewer via `/advisor`. Choose when to consult it with `tool`, `proactive`, `guarded` or `adaptive`.
+- **Advisor routing** — Pair your everyday model with a second reviewer via `/advisor`. Choose when to consult it with `tool`, `verify` (mandatory pre-finish check), `proactive`, `guarded` or `adaptive`.
 - **Parallel reads & atomic patches** — Contiguous read-only tool calls (`read`, `glob`, `grep`, `web_search`, `tool_search`) run concurrently up to 10-wide around sequential write/shell barriers, while `apply_patch` validates multi-file diffs up front (zero partial writes on failure) before committing.
 - **Resilient Smart PTC** — Programmatic Tool Calling batches operations inside a QuickJS-WASM sandbox with `run_code`, keeping intermediate results out of the prompt with typed `ToolCallError` recovery and clean sibling cancellation on failure. High-effort runs favor direct calls; override with `--ptc` or `--no-ptc`.
 
@@ -65,7 +65,7 @@ These five built-in modes require a MiniMax subscription. For any provider, defi
 
 **KV-cache protection.** Before a switch breaks the prompt cache, `/model` and `/mode` ask for confirmation. Deterministic serialization keeps the prefix stable, and subagents launched with `fork: true` inherit the exact prefix to reuse a warm cache.
 
-**Long sessions.** Open `/context` to inspect usage across four tabs. Background compaction keeps the first and most recent user instructions verbatim ahead of the summary. The full transcript stays on disk, with progressive recovery if context overflows.
+**Long sessions.** Open `/context` to inspect active contexts and thresholds, or tune modes, thresholds and retention live in `/autocompact`. Background compaction keeps the first and most recent user instructions verbatim ahead of the summary. The full transcript stays on disk, with progressive recovery if context overflows.
 
 <details>
 <summary>Compression, tool output and loop protection</summary>
