@@ -20,6 +20,16 @@ import {
 } from '../src/tui/features/inspection/context-page-panel.js';
 import { formatTuiExitUsageSummary } from '../src/tui/exit-summary.js';
 import { formatTuiExitMessage } from '../src/tui/launcher.js';
+import { TuiActiveRunFlow } from '../src/tui/controller/run/active-run-flow.js';
+import {
+  applyTuiRenderTheme,
+  getTuiThemeSnapshot,
+  tuiChalk,
+} from '../src/tui/theme/runtime.js';
+import {
+  MINIMAX_CODE_DARK_THEME,
+  MINIMAX_CODE_LIGHT_THEME,
+} from '../src/tui/theme/palettes.js';
 import { TuiTodoProjection } from '../src/tui/controller/projection/turn-todo-projection.js';
 import { TuiTodoPanel } from '../src/tui/shell/todo-panel.js';
 import { hydrateTuiHistory } from '../src/tui/controller/projection/turn-history-projection.js';
@@ -772,17 +782,75 @@ describe('context-structurer TUI surface', () => {
     }
   });
 
-  it('renders 4-tab TuiContextPagePanel with arrow-key settings controls, live contrasting explanations, reset-to-defaults, and sub-picker jumps', async () => {
+  it('renders ContextVisualization with calm muted color for Auto-compact buffer instead of bright warning yellow', () => {
+    const previous = getTuiThemeSnapshot();
+    const previousPalette =
+      previous.appearance === 'light' ? MINIMAX_CODE_LIGHT_THEME : MINIMAX_CODE_DARK_THEME;
+    try {
+      applyTuiRenderTheme(MINIMAX_CODE_DARK_THEME, 3);
+      const inspection = createTuiContextInspection({
+        status: 'live',
+        modelLabel: 'minimax/MiniMax-M3.1-Flash',
+        contextUsage: {
+          contextWindowTokens: 200_000,
+          usedTokens: 50_000,
+          totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+          components: [
+            { kind: 'SYSTEM_PROMPT', tokens: 10_000 },
+            { kind: 'MESSAGES', tokens: 40_000 },
+          ],
+        },
+        structurer: {
+          sessionId: sampleRewrite.structurerSessionId,
+          mode: sampleRewrite.mode,
+          topology: sampleRewrite.topology,
+          flushCount: sampleRewrite.flushCount,
+          rolloverCount: sampleRewrite.rolloverCount,
+          tokensBefore: 58_000,
+          tokensAfter: 16_000,
+          structuredTokens: 5_000,
+          rawKeptTokens: 3_000,
+          rawTailTokens: 8_000,
+          usedTokens: 42_000,
+          contextWindowTokens: 200_000,
+          subtasks: sampleRewrite.subtasks,
+        },
+      });
+      expect(inspection?.visualization?.kind).toBe('context');
+      if (inspection?.visualization?.kind !== 'context') return;
+      const lines = new ContextVisualization(inspection.visualization).render(100);
+      const mutedGlyph = tuiChalk.hex(MINIMAX_CODE_DARK_THEME.colors.muted)('⛝');
+      const warningGlyph = tuiChalk.hex(MINIMAX_CODE_DARK_THEME.colors.warning)('⛝');
+      const bufferLine = lines.find((line) => stripAnsi(line).includes('Auto-compact buffer'));
+      expect(bufferLine).toBeDefined();
+      expect(bufferLine).toContain(mutedGlyph);
+      expect(bufferLine).not.toContain(warningGlyph);
+      const rolloverLine = lines.find((line) =>
+        stripAnsi(line).includes('Self-rollover reserve (15%)'),
+      );
+      expect(rolloverLine).toBeDefined();
+      expect(rolloverLine).toContain(mutedGlyph);
+      expect(rolloverLine).not.toContain(warningGlyph);
+      const fullOutput = lines.join('\n');
+      expect(fullOutput).toContain(mutedGlyph);
+      expect(fullOutput).not.toContain(warningGlyph);
+    } finally {
+      applyTuiRenderTheme(previousPalette, previous.colorLevel);
+    }
+  });
+
+  it('renders 2-tab TuiContextPagePanel when Thinker is active with arrow-key settings controls, explanations, reset-to-defaults, and /thinker jump', async () => {
     expect(parseTuiContextPageTab('thinker')).toBe('thinker');
-    expect(parseTuiContextPageTab('compaction')).toBe('compaction');
-    expect(parseTuiContextPageTab('advisor')).toBe('advisor');
     expect(parseTuiContextPageTab('overview')).toBe('overview');
+    expect(parseTuiContextPageTab('compaction')).toBeUndefined();
+    expect(parseTuiContextPageTab('compact')).toBeUndefined();
+    expect(parseTuiContextPageTab('advisor')).toBeUndefined();
+    expect(parseTuiContextPageTab('3')).toBeUndefined();
+    expect(parseTuiContextPageTab('4')).toBeUndefined();
     expect(parseTuiContextPageTab('explain this repo')).toBeUndefined();
 
     const onUpdateStrategy = vi.fn(async (patch) => patch);
     const onOpenThinkerPicker = vi.fn();
-    const onOpenAdvisorPicker = vi.fn();
-    const onOpenAutoCompact = vi.fn();
     const onCancel = vi.fn();
     const requestRender = vi.fn();
 
@@ -792,8 +860,6 @@ describe('context-structurer TUI surface', () => {
       onCancel,
       onUpdateStrategy,
       onOpenThinkerPicker,
-      onOpenAdvisorPicker,
-      onOpenAutoCompact,
     });
     panel.setSnapshot(
       {
@@ -907,13 +973,14 @@ describe('context-structurer TUI surface', () => {
       },
     );
 
-    // Tab 1: Overview (read-only; Left/Right switches tabs)
+    // Tab 1: Overview shows only [1 Overview] and 2 Thinker (no Compaction / Advisor tabs)
     expect(panel.currentTab()).toBe('overview');
     const overviewText = panel.render(100).map(stripAnsi).join('\n');
-    expect(overviewText).toContain('1 Overview');
-    expect(overviewText).toContain('2 Thinker');
-    expect(overviewText).toContain('3 Compaction');
-    expect(overviewText).toContain('4 Advisor');
+    expect(overviewText).toContain('[1 Overview]   2 Thinker');
+    expect(overviewText).not.toContain('Compaction');
+    expect(overviewText).not.toContain('3 Compaction');
+    expect(overviewText).not.toContain('4 Advisor');
+    expect(overviewText).toContain('Tab/←→/1-2 tabs');
     expect(overviewText).toContain('3-Layer Context Stack');
     expect(overviewText).toContain('MiniMax-M3.1-Flash (worker)');
     expect(overviewText).toContain('claude-opus-4-6 (thinker)');
@@ -956,100 +1023,15 @@ describe('context-structurer TUI surface', () => {
     await Promise.resolve();
     expect(onUpdateStrategy).toHaveBeenCalledWith({ clearFields: ['contextMode', 'stages'] });
 
-    // Switch to Tab 3: Compaction via '3' hotkey
-    panel.handleInput('3');
-    expect(panel.currentTab()).toBe('compaction');
-    const compactionText = panel.render(100).map(stripAnsi).join('\n');
-    expect(compactionText).toContain('Compaction Settings');
-    expect(compactionText).toContain('Adaptive Window Thresholds');
-    expect(compactionText).toContain('Timing & cut depth');
-    expect(compactionText).toContain('Cut depth / bg');
-    expect(compactionText).toContain('Live tail');
-    expect(compactionText).toContain('Auto (bg in TUI)');
-    expect(compactionText).not.toContain('Registered Compression Strategies');
-    expect(compactionText).not.toContain('shared KV cache');
-
-    // Pressing 'c' does NOT trigger any accidental compaction or close the panel
-    const cancelCountBeforeC = onCancel.mock.calls.length;
-    panel.handleInput('c');
-    expect(onCancel.mock.calls.length).toBe(cancelCountBeforeC);
-
-    // Row 0 (Worker compaction): Right cycles wire_verbatim -> structured_graph
-    panel.handleInput('\x1b[C');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ workerCompaction: 'structured_graph' });
-
-    // Row 1 (Thinker compaction): Right cycles wire_verbatim -> hybrid_rollover
-    panel.handleInput('\x1b[B');
-    panel.handleInput('\x1b[C');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ thinkerCompaction: 'hybrid_rollover' });
-
-    // Row 2 (Thresholds & tail): Enter opens /autocompact
-    panel.handleInput('\x1b[B');
-    panel.handleInput('\r');
-    expect(onOpenAutoCompact).toHaveBeenCalledOnce();
-
-    // Switch to Tab 4: Advisor via Tab key
-    panel.handleInput('\t');
-    expect(panel.currentTab()).toBe('advisor');
-    const advisorText = panel.render(100).map(stripAnsi).join('\n');
-    expect(advisorText).toContain('openai/gpt-5');
-    expect(advisorText).toContain('Input source');
-
-    // Row 0 (Advisor mode): Right cycles off -> tool -> verify -> proactive -> guarded -> adaptive
-    panel.handleInput('\x1b[C');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'tool' });
-    panel.handleInput('\x1b[C');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'verify' });
-    expect(panel.render(100).map(stripAnsi).join('\n')).toContain('differs from Commit gate');
-    panel.handleInput('\x1b[C');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'proactive' });
-    panel.handleInput('\x1b[C');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'guarded' });
-    expect(panel.render(100).map(stripAnsi).join('\n')).toContain('Commit gate (Thinker-backed)');
-    panel.handleInput('\x1b[C');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorMode: 'adaptive' });
-
-    // Row 1 (Input source): Right cycles auto -> worker -> thinker_raw -> evidence
-    panel.handleInput('\x1b[B');
-    panel.handleInput('\x1b[C');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorSource: 'worker' });
-    panel.handleInput('\x1b[C');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorSource: 'thinker_raw' });
-    panel.handleInput('\x1b[C');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({ advisorSource: 'evidence' });
-
-    // Row 2 (Model & interval): Enter opens /advisor picker
-    panel.handleInput('\x1b[B');
-    panel.handleInput('\r');
-    expect(onOpenAdvisorPicker).toHaveBeenCalledOnce();
-
-    // Row 3 (Reset Advisor): Enter clears advisorMode + advisorSource overrides
-    panel.handleInput('\x1b[B');
-    panel.handleInput('\r');
-    await Promise.resolve();
-    expect(onUpdateStrategy).toHaveBeenCalledWith({
-      clearFields: ['advisorMode', 'advisorSource'],
-    });
-
-    // Shift+Tab navigates backwards and Esc closes
+    // Shift+Tab cycles back to Overview and Esc closes
     panel.handleInput('\x1b[Z');
-    expect(panel.currentTab()).toBe('compaction');
+    expect(panel.currentTab()).toBe('overview');
     const cancelCountBeforeEsc = onCancel.mock.calls.length;
     panel.handleInput('\x1b');
     expect(onCancel.mock.calls.length).toBe(cancelCountBeforeEsc + 1);
   });
 
-  it('matches /context [tab] arguments while keeping free-form /context text as a user prompt', async () => {
+  it('matches /context arguments and gracefully routes compaction/advisor to dedicated handlers', async () => {
     const baseCtx = {
       hasSession: true,
       hasParentSession: false,
@@ -1070,9 +1052,66 @@ describe('context-structurer TUI surface', () => {
     });
     expect(contextHandler).toHaveBeenCalledWith(expect.objectContaining({ args: 'compaction' }));
 
+    await expect(catalog.dispatch('/context compact')).resolves.toMatchObject({
+      status: 'handled',
+    });
+    expect(contextHandler).toHaveBeenCalledWith(expect.objectContaining({ args: 'compact' }));
+
+    await expect(catalog.dispatch('/context advisor')).resolves.toMatchObject({
+      status: 'handled',
+    });
+    expect(contextHandler).toHaveBeenCalledWith(expect.objectContaining({ args: 'advisor' }));
+
     await expect(catalog.dispatch('/context explain this repository')).resolves.toMatchObject({
       status: 'unrecognized',
     });
+
+    const onOpenAutoCompact = vi.fn();
+    const onOpenAdvisorPicker = vi.fn();
+    const showInteraction = vi.fn();
+    const makeFlow = (withHandlers: boolean) =>
+      new TuiActiveRunFlow({
+        runtime: {
+          getContextSnapshot: vi.fn(async () => ({
+            status: 'live' as const,
+            modelLabel: 'minimax/MiniMax-M3.1-Flash',
+          })),
+        } as never,
+        controller: {
+          snapshot: () => ({
+            session: { sessionId: 'sess-ctx-route' },
+            contextSnapshot: undefined,
+            compactionBuffer: undefined,
+          }),
+          currentTodos: () => [],
+        } as never,
+        editor: { setAutocompleteProvider: vi.fn(), getText: () => '' } as never,
+        terminal: { rows: 40, columns: 100 } as never,
+        workspaceDir: '/tmp',
+        liveRunId: () => undefined,
+        skillCommands: () => [],
+        requireSession: () => ({ sessionId: 'sess-ctx-route' }) as never,
+        append: vi.fn(),
+        stage: vi.fn(),
+        showInteraction,
+        closeInteraction: vi.fn(() => true),
+        onChanged: vi.fn(),
+        queueEnabled: true,
+        ...(withHandlers ? { onOpenAutoCompact, onOpenAdvisorPicker } : {}),
+      });
+
+    const routedFlow = makeFlow(true);
+    await routedFlow.showContext('compaction');
+    await routedFlow.showContext('compact');
+    await routedFlow.showContext('advisor');
+    expect(onOpenAutoCompact).toHaveBeenCalledTimes(2);
+    expect(onOpenAdvisorPicker).toHaveBeenCalledTimes(1);
+    expect(showInteraction).not.toHaveBeenCalled();
+
+    const fallbackFlow = makeFlow(false);
+    await fallbackFlow.showContext('compaction');
+    await fallbackFlow.showContext('advisor');
+    expect(showInteraction).toHaveBeenCalledTimes(2);
   });
 
   it('formats TUI exit token usage summary with single-model collapse and multi-agent breakdown', () => {
@@ -1261,15 +1300,64 @@ describe('context-structurer TUI surface', () => {
     expect(overviewText).toContain('tool-output:stub · guards:on');
   });
 
-  it('shows only active contexts and tabs when Thinker and/or Advisor are off', () => {
-    // 1. Standard session with Advisor on and Thinker off (e.g. Mode build):
-    const buildPanel = new TuiContextPagePanel({
+  it('hides the tab bar when Thinker is off and only shows Advisor under Active Contexts after reviews run', () => {
+    // 1. Advisor enabled with reviewCount === 0 and Thinker off:
+    const idleAdvisorRequestRender = vi.fn();
+    const idleAdvisorPanel = new TuiContextPagePanel({
+      initialTab: 'thinker',
+      maxRows: 40,
+      thinkerEnabled: false,
+      requestRender: idleAdvisorRequestRender,
+      onCancel: vi.fn(),
+    });
+    idleAdvisorPanel.setSnapshot({
+      status: 'live',
+      model: { provider: 'minimax', id: 'DeepSeek-Flash', contextWindow: 1_000_000 },
+      contextUsage: {
+        contextWindowTokens: 1_000_000,
+        usedTokens: 28_400,
+        totalCountSource: 'PROVIDER_USAGE_ANCHORED',
+        components: [{ kind: 'SYSTEM_PROMPT', tokens: 2_400 }],
+      },
+      advisor: {
+        enabled: true,
+        mode: 'tool',
+        model: 'minimax/MiniMax-M4',
+        reviewCount: 0,
+      },
+    });
+    // Clamps initialTab back to overview when Thinker is actually off
+    expect(idleAdvisorPanel.currentTab()).toBe('overview');
+    const idleOverview = idleAdvisorPanel.render(100).map(stripAnsi).join('\n');
+    expect(idleOverview).not.toContain('1 Overview');
+    expect(idleOverview).not.toContain('Compaction');
+    expect(idleOverview).not.toContain('Thinker');
+    expect(idleOverview).not.toContain('◆ Advisor');
+    expect(idleOverview).not.toContain('0 reviews');
+    expect(idleOverview).not.toContain('Tab/←→/1-1 tabs');
+    expect(idleOverview).toContain('Active Contexts');
+    expect(idleOverview).toContain('● Session');
+    expect(idleOverview).toContain('Esc close');
+
+    // Tab/Shift+Tab/Left/Right/digits are clean no-ops in single-tab mode
+    const rendersBeforeKeys = idleAdvisorRequestRender.mock.calls.length;
+    idleAdvisorPanel.handleInput('\t');
+    idleAdvisorPanel.handleInput('\x1b[Z');
+    idleAdvisorPanel.handleInput('\x1b[C');
+    idleAdvisorPanel.handleInput('\x1b[D');
+    idleAdvisorPanel.handleInput('1');
+    idleAdvisorPanel.handleInput('2');
+    expect(idleAdvisorPanel.currentTab()).toBe('overview');
+    expect(idleAdvisorRequestRender.mock.calls.length).toBe(rendersBeforeKeys);
+
+    // 2. Advisor enabled with reviewCount > 0 and Thinker off:
+    const activeAdvisorPanel = new TuiContextPagePanel({
       maxRows: 40,
       thinkerEnabled: false,
       requestRender: vi.fn(),
       onCancel: vi.fn(),
     });
-    buildPanel.setSnapshot({
+    activeAdvisorPanel.setSnapshot({
       status: 'live',
       model: { provider: 'minimax', id: 'DeepSeek-Flash', contextWindow: 1_000_000 },
       contextUsage: {
@@ -1285,64 +1373,19 @@ describe('context-structurer TUI surface', () => {
         reviewCount: 1,
       },
     });
-    const buildOverview = buildPanel.render(100).map(stripAnsi).join('\n');
-    expect(buildOverview).toContain('1 Overview');
-    expect(buildOverview).toContain('2 Compaction');
-    expect(buildOverview).toContain('3 Advisor');
-    expect(buildOverview).not.toContain('Thinker');
-    expect(buildOverview).toContain('Active Contexts');
-    expect(buildOverview).toContain('● Worker');
-    expect(buildOverview).toContain('◆ Advisor');
-    expect(buildOverview).toContain('Tab/←→/1-3 tabs');
+    const activeAdvisorOverview = activeAdvisorPanel.render(100).map(stripAnsi).join('\n');
+    expect(activeAdvisorOverview).not.toContain('1 Overview');
+    expect(activeAdvisorOverview).not.toContain('Compaction');
+    expect(activeAdvisorOverview).not.toContain('Thinker');
+    expect(activeAdvisorOverview).toContain('Active Contexts');
+    expect(activeAdvisorOverview).toContain('● Worker');
+    expect(activeAdvisorOverview).toContain('◆ Advisor');
+    expect(activeAdvisorOverview).toContain('1 review');
+    expect(activeAdvisorOverview).toContain('Esc close');
 
-    // Pressing '2' selects Compaction and hides Thinker-only options; cycling compaction
-    // stays strictly within Standard/Off and never resurrects the Thinker tab.
-    const onBuildUpdate = vi.fn(async (patch) => patch);
-    const buildPanelInteractive = new TuiContextPagePanel({
-      maxRows: 40,
-      thinkerEnabled: false,
-      requestRender: vi.fn(),
-      onCancel: vi.fn(),
-      onUpdateStrategy: onBuildUpdate,
-    });
-    buildPanelInteractive.setSnapshot({
-      status: 'live',
-      model: { provider: 'minimax', id: 'DeepSeek-Flash', contextWindow: 1_000_000 },
-      contextUsage: {
-        contextWindowTokens: 1_000_000,
-        usedTokens: 28_400,
-        totalCountSource: 'PROVIDER_USAGE_ANCHORED',
-        components: [{ kind: 'SYSTEM_PROMPT', tokens: 2_400 }],
-      },
-      advisor: {
-        enabled: true,
-        mode: 'tool',
-        model: 'minimax/MiniMax-M4',
-        reviewCount: 1,
-      },
-    });
-    buildPanelInteractive.handleInput('2');
-    expect(buildPanelInteractive.currentTab()).toBe('compaction');
-    const buildCompaction = buildPanelInteractive.render(100).map(stripAnsi).join('\n');
-    expect(buildCompaction).not.toContain('Thinker compaction');
-    expect(buildCompaction).not.toContain('structured_graph');
-    buildPanelInteractive.handleInput('\x1b[C');
-    expect(onBuildUpdate).toHaveBeenCalledWith({ workerCompaction: 'off' });
-    expect(buildPanelInteractive.render(100).map(stripAnsi).join('\n')).not.toContain('2 Thinker');
-
-    // Advisor tab when Thinker is off hides Thinker-only guarded/adaptive modes and Input source
-    buildPanelInteractive.handleInput('3');
-    expect(buildPanelInteractive.currentTab()).toBe('advisor');
-    const buildAdvisor = buildPanelInteractive.render(100).map(stripAnsi).join('\n');
-    expect(buildAdvisor).not.toContain('Commit gate');
-    expect(buildAdvisor).not.toContain('Input source');
-    expect(buildAdvisor).toContain('On demand');
-    expect(buildAdvisor).toContain('Verify');
-    expect(buildAdvisor).toContain('Regular');
-
-    // 2. Solo session with both Thinker and Advisor off (e.g. Mode fast):
+    // 3. Scrollable single-tab panel shows ↑↓ scroll · Esc close without tab hint
     const fastPanel = new TuiContextPagePanel({
-      maxRows: 40,
+      maxRows: 10,
       thinkerEnabled: false,
       requestRender: vi.fn(),
       onCancel: vi.fn(),
@@ -1357,34 +1400,43 @@ describe('context-structurer TUI surface', () => {
           totalCountSource: 'PROVIDER_USAGE_ANCHORED',
           components: [{ kind: 'SYSTEM_PROMPT', tokens: 1_000 }],
         },
-        compactionBuffer: {
-          status: 'ready',
-          steps: 14,
-          tokensBefore: 316_000,
-          estimatedTokensAfter: 48_000,
-        },
       },
       { ptcEnabled: true },
     );
     const fastOverview = fastPanel.render(100).map(stripAnsi).join('\n');
-    expect(fastOverview).toContain('1 Overview');
-    expect(fastOverview).toContain('2 Compaction');
+    expect(fastOverview).not.toContain('1 Overview');
+    expect(fastOverview).not.toContain('Compaction');
     expect(fastOverview).not.toContain('Thinker');
     expect(fastOverview).not.toContain('Advisor');
-    expect(fastOverview).toContain('Active Contexts');
-    expect(fastOverview).toContain('● Session');
-    expect(fastOverview).toContain('PTC:on');
-    expect(fastOverview).toContain('Tab/←→/1-2 tabs');
-    fastPanel.handleInput('\t');
-    expect(fastPanel.currentTab()).toBe('compaction');
-    const fastCompaction = fastPanel.render(100).map(stripAnsi).join('\n');
-    expect(fastCompaction).toContain('Compaction buffer');
-    expect(fastCompaction).toContain('ready · 14 steps buffered');
-    fastPanel.handleInput('\t');
-    expect(fastPanel.currentTab()).toBe('overview');
+    expect(fastOverview).not.toContain('tabs');
+    expect(fastOverview).toContain('↑↓ scroll · Esc close');
+
+    // 4. Thinker active + Advisor enabled with reviewCount === 0 keeps heading "Active Contexts"
+    const thinkerOnlyPanel = new TuiContextPagePanel({
+      maxRows: 40,
+      thinkerEnabled: true,
+      requestRender: vi.fn(),
+      onCancel: vi.fn(),
+    });
+    thinkerOnlyPanel.setSnapshot({
+      status: 'live',
+      model: { provider: 'minimax', id: 'DeepSeek-Flash', contextWindow: 400_000 },
+      advisor: {
+        enabled: true,
+        mode: 'tool',
+        model: 'minimax/MiniMax-M4',
+        reviewCount: 0,
+      },
+    });
+    const thinkerOnlyOverview = thinkerOnlyPanel.render(100).map(stripAnsi).join('\n');
+    expect(thinkerOnlyOverview).toContain('[1 Overview]   2 Thinker');
+    expect(thinkerOnlyOverview).toContain('Active Contexts');
+    expect(thinkerOnlyOverview).not.toContain('3-Layer Context Stack');
+    expect(thinkerOnlyOverview).toContain('◈ Thinker');
+    expect(thinkerOnlyOverview).not.toContain('◆ Advisor');
   });
 
-  it('filters /context argument completions and hint to active contexts only', () => {
+  it('omits /context subcommand hint and completions when Thinker is off', () => {
     const baseCtx = {
       hasSession: true,
       hasParentSession: false,
@@ -1395,7 +1447,7 @@ describe('context-structurer TUI surface', () => {
       canRetry: false,
     };
 
-    // Solo session (mini/fast): neither Thinker nor Advisor active.
+    // Solo session: neither Thinker nor Advisor active.
     const soloCatalog = createTuiCommandCatalog([], {}, () => ({
       ...baseCtx,
       thinkerAvailable: false,
@@ -1403,13 +1455,10 @@ describe('context-structurer TUI surface', () => {
       contextAdvisorActive: false,
     }));
     const soloCmd = soloCatalog.slashCommands.find((c) => c.name === 'context');
-    expect(soloCmd?.argumentHint).toBe('[overview|compaction]');
-    const soloCompletions = soloCmd?.getArgumentCompletions?.('') ?? [];
-    expect(soloCompletions.map((item) => item.value)).toEqual(['overview', 'compaction']);
-    expect(soloCompletions.find((i) => i.value === 'overview')?.description).not.toContain('3-layer');
-    expect(soloCompletions.find((i) => i.value === 'compaction')?.description).not.toContain('Per-role');
+    expect(soloCmd?.argumentHint).toBeUndefined();
+    expect(soloCmd?.getArgumentCompletions?.('') ?? []).toEqual([]);
 
-    // Build/default session: Advisor active, Thinker off.
+    // Advisor active, Thinker off: still no /context subcommand hint or completions.
     const advisorCatalog = createTuiCommandCatalog([], {}, () => ({
       ...baseCtx,
       thinkerAvailable: false,
@@ -1417,14 +1466,10 @@ describe('context-structurer TUI surface', () => {
       contextAdvisorActive: true,
     }));
     const advisorCmd = advisorCatalog.slashCommands.find((c) => c.name === 'context');
-    expect(advisorCmd?.argumentHint).toBe('[overview|compaction|advisor]');
-    expect((advisorCmd?.getArgumentCompletions?.('') ?? []).map((item) => item.value)).toEqual([
-      'overview',
-      'compaction',
-      'advisor',
-    ]);
+    expect(advisorCmd?.argumentHint).toBeUndefined();
+    expect(advisorCmd?.getArgumentCompletions?.('') ?? []).toEqual([]);
 
-    // Full 3-layer session: both Thinker and Advisor active.
+    // Thinker active: shows [overview|thinker] only (never compaction or advisor).
     const fullCatalog = createTuiCommandCatalog([], {}, () => ({
       ...baseCtx,
       thinkerAvailable: true,
@@ -1432,12 +1477,10 @@ describe('context-structurer TUI surface', () => {
       contextAdvisorActive: true,
     }));
     const fullCmd = fullCatalog.slashCommands.find((c) => c.name === 'context');
-    expect(fullCmd?.argumentHint).toBe('[overview|thinker|compaction|advisor]');
+    expect(fullCmd?.argumentHint).toBe('[overview|thinker]');
     expect((fullCmd?.getArgumentCompletions?.('') ?? []).map((item) => item.value)).toEqual([
       'overview',
       'thinker',
-      'compaction',
-      'advisor',
     ]);
   });
 });

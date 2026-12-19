@@ -529,7 +529,7 @@ function renderCompanionLegend(
         `${chalk.hex(category.color)(GRID_FILLED)} ${chalk.hex(colors.text)(category.label)}: ${chalk.hex(colors.dim)(`${formatCompact(category.tokens)} (${formatPercent(category.tokens, contextWindow)})`)}`,
     ),
     `${chalk.hex(colors.dim)(GRID_FREE)} ${chalk.hex(colors.text)('Headroom before rollover')}: ${chalk.hex(colors.dim)(`${formatCompact(freeBeforeRollover)} (${formatPercent(freeBeforeRollover, contextWindow)})`)}`,
-    `${chalk.hex(colors.warning)(GRID_COMPACTION)} ${chalk.hex(colors.muted)('Self-rollover reserve (15%)')}: ${chalk.hex(colors.dim)(`${formatCompact(rolloverReserve)} (${formatPercent(rolloverReserve, contextWindow)})`)}`,
+    `${chalk.hex(colors.muted)(GRID_COMPACTION)} ${chalk.hex(colors.muted)('Self-rollover reserve (15%)')}: ${chalk.hex(colors.dim)(`${formatCompact(rolloverReserve)} (${formatPercent(rolloverReserve, contextWindow)})`)}`,
   ];
 }
 
@@ -610,7 +610,7 @@ function planGridCells(
     cells.push({ glyph: GRID_FREE, color: colors.dim });
   }
   for (let index = 0; index < reserveCells; index += 1) {
-    cells.push({ glyph: GRID_COMPACTION, color: colors.warning });
+    cells.push({ glyph: GRID_COMPACTION, color: colors.muted });
   }
   return cells;
 }
@@ -676,7 +676,7 @@ function renderLegend(
   );
   if (reserveTokens > 0) {
     lines.push(
-      `${chalk.hex(colors.warning)(GRID_COMPACTION)} ${chalk.hex(colors.muted)(
+      `${chalk.hex(colors.muted)(GRID_COMPACTION)} ${chalk.hex(colors.muted)(
         'Auto-compact buffer',
       )}: ${chalk.hex(colors.dim)(
         `${formatCompact(reserveTokens)} tokens (${formatPercent(reserveTokens, contextWindow)})`,

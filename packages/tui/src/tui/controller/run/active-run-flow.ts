@@ -395,6 +395,19 @@ export class TuiActiveRunFlow {
     if (this.isStopped()) return;
     const session = this.options.requireSession();
     if (!session) return;
+    const normalizedTab = rawTab?.trim().toLowerCase();
+    if (normalizedTab === 'compaction' || normalizedTab === 'compact') {
+      if (this.options.onOpenAutoCompact) {
+        await this.options.onOpenAutoCompact();
+        return;
+      }
+    }
+    if (normalizedTab === 'advisor') {
+      if (this.options.onOpenAdvisorPicker) {
+        await this.options.onOpenAdvisorPicker();
+        return;
+      }
+    }
     const initialTab = parseTuiContextPageTab(rawTab) ?? 'overview';
     const currentExtras = () => {
       const ptcEnabled = this.options.ptcEnabled?.();
@@ -456,7 +469,6 @@ export class TuiActiveRunFlow {
     const panel = new TuiContextPagePanel({
       initialTab,
       thinkerEnabled: this.options.thinkerEnabled,
-      advisorAvailable: this.options.advisorAvailable,
       maxRows: () => {
         const rows = Number.isFinite(this.options.terminal.rows) ? this.options.terminal.rows : 24;
         return Math.max(4, rows - 4);
@@ -480,12 +492,6 @@ export class TuiActiveRunFlow {
         : {}),
       ...(this.options.onOpenThinkerPicker
         ? { onOpenThinkerPicker: this.options.onOpenThinkerPicker }
-        : {}),
-      ...(this.options.onOpenAdvisorPicker
-        ? { onOpenAdvisorPicker: this.options.onOpenAdvisorPicker }
-        : {}),
-      ...(this.options.onOpenAutoCompact
-        ? { onOpenAutoCompact: this.options.onOpenAutoCompact }
         : {}),
     });
     this.showContextPage(session.sessionId, panel);

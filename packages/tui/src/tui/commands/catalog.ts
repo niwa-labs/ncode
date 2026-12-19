@@ -428,17 +428,10 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     ...TUI_COMMAND_DESCRIPTORS.context,
     category: 'Runtime',
     discoverability: 'contextual',
-    argumentHint: '[overview|thinker|compaction|advisor]',
+    argumentHint: '[overview|thinker]',
     resolveArgumentHint: (ctx) => {
       const thinkerActive = ctx.contextThinkerActive ?? ctx.thinkerAvailable === true;
-      const advisorActive = ctx.contextAdvisorActive === true;
-      const tabs = [
-        'overview',
-        ...(thinkerActive ? ['thinker'] : []),
-        'compaction',
-        ...(advisorActive ? ['advisor'] : []),
-      ];
-      return `[${tabs.join('|')}]`;
+      return thinkerActive ? '[overview|thinker]' : undefined;
     },
     submitOnEnter: true,
     acceptsArgs: (args) => {
@@ -450,33 +443,15 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
         normalized === 'compact' ||
         normalized === 'advisor' ||
         normalized === '1' ||
-        normalized === '2' ||
-        normalized === '3' ||
-        normalized === '4'
+        normalized === '2'
       );
     },
     resolveArgumentCompletions: (prefix, ctx) => {
       const thinkerActive = ctx.contextThinkerActive ?? ctx.thinkerAvailable === true;
-      const advisorActive = ctx.contextAdvisorActive === true;
+      if (!thinkerActive) return [];
       const choices: (readonly [string, string])[] = [
-        [
-          'overview',
-          thinkerActive
-            ? 'Worker context map, message mix, and 3-layer stack'
-            : 'Context map, message mix, and active contexts',
-        ],
-        ...(thinkerActive
-          ? [['thinker', 'Companion Thinker strategy, stages, and context'] as const]
-          : []),
-        [
-          'compaction',
-          thinkerActive
-            ? 'Per-role compression policy and adaptive thresholds'
-            : 'Compression policy and adaptive thresholds',
-        ],
-        ...(advisorActive
-          ? [['advisor', 'Advisor layer mode, model, source, and cadence'] as const]
-          : []),
+        ['overview', 'Worker context map, message mix, and active contexts'],
+        ['thinker', 'Companion Thinker strategy, stages, and context'],
       ];
       return argumentCompleter(choices)(prefix);
     },
@@ -944,8 +919,9 @@ export function resolveTuiCommandVisibility(
       return mode === 'search' || command.discoverability !== 'search-only';
     })
     .map((command) => {
-      const resolvedHint = command.resolveArgumentHint?.(context);
-      if (resolvedHint === undefined || resolvedHint === command.argumentHint) return command;
+      if (!command.resolveArgumentHint) return command;
+      const resolvedHint = command.resolveArgumentHint(context);
+      if (resolvedHint === command.argumentHint) return command;
       return {
         ...command,
         argumentHint: resolvedHint,
