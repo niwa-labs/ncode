@@ -653,6 +653,8 @@ export interface LocalBackgroundBashExecutor {
   execute(input: {
     identity: LocalSandboxInvocationIdentity;
     workspaceRoot: string;
+    /** Optional validated working directory override; `workspaceRoot` stays the sandbox policy root. */
+    workdir?: string;
     /** Additional Project folders the sandbox exposes like the workspace root. */
     workspaceRoots?: readonly string[];
     command: string;

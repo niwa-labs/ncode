@@ -69,8 +69,9 @@ interface ManagedRun {
 export function createManagedForeground(options: ManagedForegroundOptions): RunManagedForeground {
   return async (ctx, input, softYieldMs, signal) => {
     const startedAt = Date.now();
+    const effectiveCwd = input.workdir ?? options.root;
     const started = await startOrFallback(options, input.command, {
-      cwd: options.root,
+      cwd: effectiveCwd,
       ...(input.timeout ? { timeoutMs: input.timeout * 1000 } : {}),
       turnId: ctx.turnId,
       ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}),
@@ -90,7 +91,7 @@ export function createManagedForeground(options: ManagedForegroundOptions): RunM
     if (!handle.promote) await options.markDelivered(handle.id);
     const run = { handle, command: input.command, startedAt };
     return foregroundResult(
-      options.root,
+      effectiveCwd,
       input.timeout ? { ...run, timeoutSeconds: input.timeout } : run,
       status,
       ctx,

@@ -305,7 +305,10 @@ function findNestedGitBashFinding(
 
 function collectWindowsPathSafetyScan(input: LocalPermissionCheckerInput): WindowsPathSafetyScan {
   const command = readPermissionCommand(input.input);
-  const directPath = input.input.path ?? input.input.filePath ?? input.input.file_path;
+  const directPath =
+    input.toolName === 'read' || input.toolName === 'write' || input.toolName === 'edit'
+      ? (input.input.file_path ?? input.input.path ?? input.input.filePath)
+      : (input.input.path ?? input.input.filePath ?? input.input.file_path);
   // Native-delete aware surface expansion: pass shellFamily and recoverableRm so
   // each surface carries enough metadata for the dynamic-POSIX checks below.
   const surfaces = command

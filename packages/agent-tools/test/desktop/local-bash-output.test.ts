@@ -95,7 +95,7 @@ describe('LocalBashTool — foreground output truncation', () => {
       max_bytes: DESKTOP_BASH_MAX_BYTES,
       continuation_hint: {
         tool: 'read',
-        preserve_args: ['path'],
+        preserve_args: ['file_path'],
       },
     });
     expect(result.details?.desktop_output_truncation).not.toHaveProperty('next_offset');
@@ -171,7 +171,7 @@ describe('LocalBashTool — foreground output truncation', () => {
       max_bytes: DESKTOP_BASH_MAX_BYTES,
       continuation_hint: {
         tool: 'read',
-        preserve_args: ['path'],
+        preserve_args: ['file_path'],
       },
     });
   });
@@ -199,7 +199,7 @@ describe('LocalBashTool — foreground output truncation', () => {
       max_bytes: DESKTOP_BASH_MAX_BYTES,
       continuation_hint: {
         tool: 'read',
-        preserve_args: ['path'],
+        preserve_args: ['file_path'],
       },
     });
 

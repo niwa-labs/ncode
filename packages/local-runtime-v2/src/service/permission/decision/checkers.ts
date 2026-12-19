@@ -69,9 +69,10 @@ function buildLocalBypassImmuneDenyReason(
   }
   if (toolName === 'bash') {
     const command = readPermissionCommand(input);
+    const effectiveWorkspaceDir = resolveBashPermissionWorkspaceDir(input, workspaceDir);
     // Heredoc bodies fed to cat/git as data (docs, commit messages) are not
     // shell. Bodies fed to a shell or an editor stay in the scan.
-    if (command && isRootRecursiveDelete(stripDataHeredocBodies(command), workspaceDir)) {
+    if (command && isRootRecursiveDelete(stripDataHeredocBodies(command), effectiveWorkspaceDir)) {
       return (
         `Local hard safety policy blocked ${toolName}: recursive deletion targets a root or home ` +
         `directory, which is unrecoverable. Target a specific sub-path instead of "/", a drive ` +
@@ -118,8 +119,21 @@ export function buildLocalPolicyDenyReason(
   return undefined;
 }
 
+function resolveBashPermissionWorkspaceDir(
+  input: Record<string, unknown>,
+  workspaceDir: string | undefined,
+): string | undefined {
+  if (typeof input.workdir !== 'string' || input.workdir.trim().length === 0) return workspaceDir;
+  const trimmed = input.workdir.trim();
+  if (path.isAbsolute(trimmed)) return path.resolve(trimmed);
+  return workspaceDir ? path.resolve(workspaceDir, trimmed) : trimmed;
+}
+
 function readFsToolPath(toolName: string, input: Record<string, unknown>): string | undefined {
-  const direct = input.path ?? input.filePath ?? input.file_path;
+  const direct =
+    toolName === 'read' || toolName === 'write' || toolName === 'edit'
+      ? (input.file_path ?? input.path ?? input.filePath)
+      : (input.path ?? input.filePath ?? input.file_path);
   if (typeof direct === 'string' && direct.trim()) return direct;
   if (toolName === 'glob' || toolName === 'grep' || toolName === 'list') {
     const pattern = input.pattern;
@@ -134,6 +148,10 @@ function findNetworkShareAccess(
   workspaceDir: string | undefined,
 ): string | undefined {
   if (toolName === 'bash') {
+    if (typeof input.workdir === 'string' && input.workdir.trim()) {
+      const workdir = input.workdir.trim();
+      if (isNetworkSharePath(workdir)) return workdir;
+    }
     return findCommandNetworkShare(readPermissionCommand(input), workspaceDir);
   }
 
@@ -224,6 +242,7 @@ function collectPermissionPathOrCommandStrings(
     input.file_path,
     toolName === 'grep' ? undefined : input.pattern,
     toolName.startsWith('space_') ? input.local_path : undefined,
+    toolName === 'bash' ? input.workdir : undefined,
   ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
   if (toolName === 'bash') {
     const command = readPermissionCommand(input);

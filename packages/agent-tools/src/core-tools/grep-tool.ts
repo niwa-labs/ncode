@@ -60,7 +60,7 @@ const MAX_GREP_ERROR_STDERR_BYTES = 4 * 1024;
 
 export type GrepArgsInput = Pick<
   LocalGrepToolInput,
-  'pattern' | 'glob' | 'ignoreCase' | 'literal' | 'context' | 'output_mode' | 'offset'
+  'pattern' | 'glob' | 'ignore_case' | 'literal' | 'context' | 'output_mode' | 'offset'
 >;
 
 export function buildGrepArgs(
@@ -84,7 +84,7 @@ export function buildGrepArgs(
     // parseGrepOutput detect "more available" beyond the requested page.
     args.push('--null', `--max-count=${offset + effectiveLimit + 1}`);
   }
-  if (input.ignoreCase) args.push('--ignore-case');
+  if (input.ignore_case) args.push('--ignore-case');
   if (input.literal) args.push('--fixed-strings');
   // Gitignore: grep always respects it (CC parity, no toggle). Callers can
   // narrow `path` to a specific artifact directory when it is genuinely needed.
@@ -279,7 +279,7 @@ export class CoreGrepTool<Ctx extends ToolExecutionContext = ToolExecutionContex
             'pattern',
             'path',
             'glob',
-            'ignoreCase',
+            'ignore_case',
             'literal',
             'output_mode',
             'limit',
@@ -418,7 +418,7 @@ export class CoreGrepTool<Ctx extends ToolExecutionContext = ToolExecutionContex
             'pattern',
             'path',
             'glob',
-            'ignoreCase',
+            'ignore_case',
             'literal',
             'context',
             'output_mode',

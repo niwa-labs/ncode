@@ -252,6 +252,7 @@ async function startAdmittedBackgroundLocalBash(
       parentSessionId: input.parentSession.sessionId,
       parentTurnId: input.toolCtx.turnId,
       command: input.bashInput.command,
+      ...(input.bashInput.workdir ? { workdir: input.bashInput.workdir } : {}),
       ...(input.bashInput.timeout ? { timeoutSeconds: input.bashInput.timeout } : {}),
       maxRunMs,
       timing,
@@ -265,6 +266,7 @@ async function startAdmittedBackgroundLocalBash(
     parentSession: input.parentSession,
     taskId,
     command: input.bashInput.command,
+    ...(input.bashInput.workdir ? { workdir: input.bashInput.workdir } : {}),
     permissionExecutionPlan: readPermissionExecutionPlan(input.bashInput),
     description,
     timeout: timing.commandTimeoutSeconds,
@@ -325,6 +327,7 @@ async function runBackgroundLocalBashCommand(input: {
   parentSession: LocalSessionRecord;
   taskId: string;
   command: string;
+  workdir?: string;
   permissionExecutionPlan?: LocalPermissionExecutionPlan;
   description: string;
   timeout?: number;
@@ -370,6 +373,7 @@ async function runBackgroundLocalBashCommand(input: {
         ...(input.toolCtx.forceReadOnlyFilesystem ? { forceReadOnlyFilesystem: true } : {}),
       },
       workspaceRoot: input.parentSession.workspaceDir || input.host.resolveDefaultWorkspaceDir(),
+      ...(input.workdir ? { workdir: input.workdir } : {}),
       command: input.command,
       ...(input.permissionExecutionPlan
         ? { permissionExecutionPlan: input.permissionExecutionPlan }

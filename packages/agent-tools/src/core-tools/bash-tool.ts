@@ -79,6 +79,7 @@ const SESSION_TOOL_ENV_RESERVED_PREFIXES = ['NCODE_', 'NCODED_', 'MCODE_', 'MCOD
 function overlaySessionToolEnv<T extends { cwd: string; env: NodeJS.ProcessEnv }>(
   ctx: T,
   toolEnv: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>> } | undefined,
+  explicitWorkdir = false,
 ): T {
   if (toolEnv === undefined) return ctx;
   const env: NodeJS.ProcessEnv = { ...ctx.env };
@@ -88,7 +89,7 @@ function overlaySessionToolEnv<T extends { cwd: string; env: NodeJS.ProcessEnv }
   }
   return {
     ...ctx,
-    ...(toolEnv.cwd !== undefined ? { cwd: toolEnv.cwd } : {}),
+    ...(!explicitWorkdir && toolEnv.cwd !== undefined ? { cwd: toolEnv.cwd } : {}),
     env,
   };
 }
@@ -172,6 +173,10 @@ export interface CoreBashToolOptions<Ctx> {
   readonly maxManagedTimeoutSeconds?: number;
   /** Optional sink for delegating truncated full output (e.g., CAS spill). */
   readonly toolOutputSpill?: ToolOutputSpill;
+  /** Optional directory stat hook for validating `workdir`; defaults to local physical fs. */
+  readonly statDir?: (targetPath: string) => Promise<{ isDirectory(): boolean }>;
+  /** Optional home directory lookup for expanding `~` in `workdir`. */
+  readonly homedir?: () => string | undefined;
 }
 
 export type CoreBashBackgroundCompletion = 'next_turn_reminder' | 'task_output';
@@ -211,9 +216,19 @@ export class CoreBashTool<Ctx extends CoreBashContext = CoreBashContext> impleme
     const input = localBashInput(args);
     let timing: LocalBashTiming;
     let description: string;
+    let resolvedWorkdir: string | undefined;
     try {
       description = resolveBashDescription(input.description, input.command);
       validateBashCommand(input.command);
+      resolvedWorkdir =
+        input.workdir === undefined
+          ? undefined
+          : await resolveBashWorkdir(
+              input.workdir,
+              this.workspaceRoot,
+              this.options.statDir ?? stat,
+              this.options.homedir,
+            );
       timing = resolveLocalBashTiming(
         input.timeout,
         input.run_in_background
@@ -238,14 +253,16 @@ export class CoreBashTool<Ctx extends CoreBashContext = CoreBashContext> impleme
       });
     }
     try {
+      const validatedInput: LocalBashToolInput = {
+        ...input,
+        description,
+        ...(resolvedWorkdir !== undefined ? { workdir: resolvedWorkdir } : {}),
+      };
       const result = await this.executeValidated(
         ctx,
         readPermissionExecutionPlan(input)
-          ? copyWithPermissionExecutionPlan(
-              { ...input, description },
-              readPermissionExecutionPlan(input),
-            )
-          : { ...input, description },
+          ? copyWithPermissionExecutionPlan(validatedInput, readPermissionExecutionPlan(input))
+          : validatedInput,
         timing,
         signal,
       );
@@ -374,8 +391,10 @@ export class CoreBashTool<Ctx extends CoreBashContext = CoreBashContext> impleme
       foregroundInput = withTimeout(foregroundTiming.commandTimeoutSeconds);
     }
     const { createOperations } = this.options;
+    const explicitWorkdir = foregroundInput.workdir !== undefined;
+    const effectiveCwd = foregroundInput.workdir ?? this.workspaceRoot;
     const completed = await runPiBash(
-      this.workspaceRoot,
+      effectiveCwd,
       foregroundInput,
       {
         ...(createOperations
@@ -386,7 +405,7 @@ export class CoreBashTool<Ctx extends CoreBashContext = CoreBashContext> impleme
         ...(envPolicy || ctx.toolEnv || isFlightRecorderEnabled()
           ? {
               spawnHook: (spawnContext) => {
-                const overlaid = overlaySessionToolEnv(spawnContext, ctx.toolEnv);
+                const overlaid = overlaySessionToolEnv(spawnContext, ctx.toolEnv, explicitWorkdir);
                 if (!envPolicy) {
                   recordBashSpawnFlightEvent({
                     background: false,
@@ -816,7 +835,7 @@ function limitDesktopBashOutput(
       : readableOutputPath
         ? {
             tool: 'read',
-            preserve_args: ['path'],
+            preserve_args: ['file_path'],
             instruction: `Read or grep the ${spillReference || fullOutputPath ? 'full' : 'saved partial'} output at ${readableOutputPath}; continue long reads with the returned next_offset.`,
           }
         : {
@@ -913,6 +932,42 @@ function ptcBashDeadline(
   }
   const extendTo = maxSeconds === undefined ? requested : Math.min(requested, maxSeconds);
   return deadline.extendForTimeout?.(extendTo) ?? deadline.atMs;
+}
+
+/** Resolve and validate an explicit bash `workdir` against `workspaceRoot`. */
+async function resolveBashWorkdir(
+  rawWorkdir: string,
+  workspaceRoot: string,
+  statDir: (targetPath: string) => Promise<{ isDirectory(): boolean }>,
+  homedir?: () => string | undefined,
+): Promise<string> {
+  const trimmed = rawWorkdir.trim();
+  if (trimmed.length === 0) {
+    throw new Error('workdir must be a non-empty directory path.');
+  }
+  let expanded = trimmed;
+  if (trimmed === '~' || trimmed.startsWith('~/') || (process.platform === 'win32' && trimmed.startsWith('~\\'))) {
+    const home = homedir?.();
+    if (home === undefined) {
+      throw new Error(
+        `Cannot expand "~" in workdir ${rawWorkdir}: this environment has no home directory. Use an absolute or workspace-relative path.`,
+      );
+    }
+    expanded = trimmed === '~' ? home : path.resolve(home, trimmed.slice(2));
+  }
+  const resolved = path.isAbsolute(expanded)
+    ? path.resolve(expanded)
+    : path.resolve(workspaceRoot, expanded);
+  let stats: { isDirectory(): boolean };
+  try {
+    stats = await statDir(resolved);
+  } catch {
+    throw new Error(`workdir does not exist: ${resolved}`);
+  }
+  if (!stats.isDirectory()) {
+    throw new Error(`workdir is not a directory: ${resolved}`);
+  }
+  return resolved;
 }
 
 /**

@@ -147,7 +147,7 @@ export function createComputeCoreTools(
   if (!env.process) return fileTools;
   return [
     ...fileTools,
-    createBashTool(env, invalidatingProcess(env.process, fsCache), options, fsCache),
+    createBashTool(env, invalidatingProcess(env.process, fsCache), options, fsCache, host),
     scopedTool(env, host, LocalGrepToolDef, (scopedHost, ctx, input, signal) =>
       new CoreGrepTool(root, scopedHost, { sortMode: 'name' }).execute(ctx, input, signal),
     ),
@@ -163,14 +163,14 @@ function createFileTools(env: ComputeEnvironment, host: ManagedToolHost): Runtim
     scopedTool(env, host, LocalReadToolDef, async (scopedHost, ctx, input, signal) =>
       new CoreReadTool(root, scopedHost).execute(
         ctx,
-        { ...input, path: expandHomePath(input.path, home) },
+        { ...input, file_path: expandHomePath(input.file_path, home) },
         signal,
       ),
     ),
     scopedTool(env, host, LocalWriteToolDef, async (scopedHost, ctx, input, signal) =>
       new CoreWriteTool(root, scopedHost).execute(
         ctx,
-        { ...input, path: expandHomePath(input.path, home) },
+        { ...input, file_path: expandHomePath(input.file_path, home) },
         signal,
       ),
     ),
@@ -209,6 +209,7 @@ function createBashTool(
   computeProcess: ComputeProcess,
   options: ComputeToolOptions,
   fsCache: InvocationFsController,
+  host: ManagedToolHost,
 ): RuntimeTool {
   const { backgroundBash, maxForegroundTimeoutSeconds } = options;
   const background = createBackgroundAdapter(env, computeProcess, backgroundBash);
@@ -239,6 +240,8 @@ function createBashTool(
     ...(managedTimeoutSeconds === undefined
       ? {}
       : { maxManagedTimeoutSeconds: managedTimeoutSeconds }),
+    statDir: (targetPath: string) => host.fs.stat(targetPath),
+    homedir: () => env.workspace.home,
   });
   // 没有托管前台时只提供显式后台，schema 不描述自动转后台。
   const def = {
@@ -300,7 +303,7 @@ function createBackgroundAdapter(
       const timeoutSeconds = backgroundTimeoutSeconds(input.timeout, limitSeconds);
       try {
         const handle = await spawnBackground(input.command, {
-          cwd,
+          cwd: input.workdir ?? cwd,
           timeoutMs: timeoutSeconds * 1000,
           turnId: ctx.turnId,
           ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}),

@@ -87,7 +87,8 @@ export function createLocalBackgroundBashExecutor(
           if (removed.length > 0) input.onDetails?.({ envSanitized: removed });
         },
       );
-      const tool = createBashTool(input.workspaceRoot, {
+      const effectiveCwd = input.workdir ?? input.workspaceRoot;
+      const tool = createBashTool(effectiveCwd, {
         output: {
           strategy: 'head_tail',
           maxBytes: DESKTOP_BASH_PREVIEW_BYTES,

@@ -342,7 +342,7 @@ describe('LocalEditTool read→edit retry on disk (real pi edit engine)', () => 
     await writeFile(target, 'const a = 1;\nconst RETRIES = 3;\nconst b = 2;', 'utf-8');
 
     const readTool = new LocalReadTool(workspace);
-    const readResult = await readTool.execute(SESSION_CTX, { path: target });
+    const readResult = await readTool.execute(SESSION_CTX, { file_path: target });
     const copiedLine = readResult.text.split('\n')[1];
     expect(copiedLine).toContain('→');
 

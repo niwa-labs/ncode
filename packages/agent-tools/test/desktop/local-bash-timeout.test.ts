@@ -1,11 +1,16 @@
+import { mkdtemp, realpath, rm, writeFile, mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { validateRuntimeToolInput } from '@mavis/agent-core/tools';
 import {
   LocalBashToolDef,
   LocalEditToolDef,
+  LocalGrepToolDef,
   LocalReadToolDef,
   LocalWriteToolDef,
 } from '../../src/desktop/builtin-defs.js';
+import { buildGrepArgs } from '../../src/core-tools/grep-tool.js';
 import { createLocalBashToolDefinition } from '../../src/desktop/local-bash-contract.js';
 import { LocalBashTool } from '../../src/desktop/local-pi-tools.js';
 import {
@@ -16,6 +21,7 @@ import {
   DEFAULT_BACKGROUND_BASH_MAX_RUN_MS,
   resolveBackgroundBashMaxRunMs,
 } from '../../../local-runtime/src/background-task/bash-runner-limits.js';
+import { createLocalBackgroundBashExecutor } from '../../../local-runtime-v2/src/service/background-bash/executor.js';
 
 const context = { sessionId: 'test-session', turnId: 'test-turn', canConsumeBackgroundBashOutput: true };
 
@@ -123,10 +129,15 @@ describe('managed Bash timeout_ms admission', () => {
   });
 
   it('maps safe path/file_path aliases on read/write/edit without aliasing timeout to timeout_ms', () => {
-    expect(LocalReadToolDef.prepareArguments({ file_path: 'a.ts' })).toEqual({ path: 'a.ts' });
-    expect(LocalWriteToolDef.prepareArguments({ file_path: 'a.ts', content: 'x' })).toEqual({
-      path: 'a.ts',
+    expect(LocalReadToolDef.prepareArguments({ path: 'a.ts' })).toEqual({ file_path: 'a.ts' });
+    expect(LocalWriteToolDef.prepareArguments({ path: 'a.ts', content: 'x' })).toEqual({
+      file_path: 'a.ts',
       content: 'x',
+    });
+    // Conflicting keys stay untouched on read/write/edit.
+    expect(LocalReadToolDef.prepareArguments({ path: 'a.ts', file_path: 'b.ts' })).toEqual({
+      path: 'a.ts',
+      file_path: 'b.ts',
     });
     expect(
       LocalEditToolDef.prepareArguments({ path: '/w/a.ts', old_string: 'a', new_string: 'b' }),
@@ -153,5 +164,134 @@ describe('managed Bash timeout_ms admission', () => {
     const bashPrepared = LocalBashToolDef.prepareArguments({ command: 'ls', timeout: 5 });
     expect(bashPrepared).toEqual({ command: 'ls', timeout: 5 });
     expect(bashPrepared).not.toHaveProperty('timeout_ms');
+  });
+
+  it('standardizes grep ignoreCase -> ignore_case with backward-compatible alias', () => {
+    expect(LocalGrepToolDef.schema.properties).toHaveProperty('ignore_case');
+    expect(LocalGrepToolDef.schema.properties).not.toHaveProperty('ignoreCase');
+    expect(LocalGrepToolDef.prepareArguments({ pattern: 'abc', ignoreCase: true })).toEqual({
+      pattern: 'abc',
+      ignore_case: true,
+    });
+    expect(
+      LocalGrepToolDef.prepareArguments({ pattern: 'abc', ignore_case: false, ignoreCase: true }),
+    ).toEqual({
+      pattern: 'abc',
+      ignore_case: false,
+      ignoreCase: true,
+    });
+    expect(buildGrepArgs({ pattern: 'abc', ignore_case: true }, 10)).toContain('--ignore-case');
+    expect(buildGrepArgs({ pattern: 'abc', ignore_case: false }, 10)).not.toContain(
+      '--ignore-case',
+    );
+  });
+
+  it('drops string "false" for run_in_background on foreground-only bash turns', () => {
+    const { schema } = createLocalBashToolDefinition({ background: false, shell: 'bash' });
+    const prepared = LocalBashToolDef.prepareArguments({
+      command: 'echo ok',
+      run_in_background: 'false',
+    });
+    expect(prepared).toEqual({ command: 'echo ok' });
+    expect(validateRuntimeToolInput(schema, prepared)).toEqual({ valid: true });
+  });
+
+  it('preserves optional workdir in foreground-only and background bash schemas and executes in workdir', async () => {
+    for (const background of [true, false]) {
+      const { schema } = createLocalBashToolDefinition({ background, shell: 'bash' });
+      expect(schema.properties).toHaveProperty('workdir');
+      expect(validateRuntimeToolInput(schema, { command: 'pwd', workdir: 'sub' })).toEqual({
+        valid: true,
+      });
+    }
+
+    const root = await mkdtemp(join(tmpdir(), 'bash-workdir-'));
+    try {
+      const sub = join(root, 'nested');
+      const other = await mkdtemp(join(tmpdir(), 'bash-workdir-abs-'));
+      const file = join(root, 'not-a-dir.txt');
+      await mkdir(sub);
+      await writeFile(file, 'hi');
+      try {
+        const tool = new LocalBashTool(root, undefined, { mode: 'off' });
+
+        // Relative workdir resolves against workspace root.
+        const relRes = await tool.execute(context, { command: 'pwd', workdir: 'nested' });
+        expect(relRes.isError).toBeFalsy();
+        expect(relRes.text.trim()).toBe(await realpath(sub));
+
+        // Absolute workdir executes there and overrides toolEnv.cwd.
+        const absRes = await tool.execute(
+          { ...context, toolEnv: { cwd: root } },
+          { command: 'pwd', workdir: other },
+        );
+        expect(absRes.isError).toBeFalsy();
+        expect(absRes.text.trim()).toBe(await realpath(other));
+
+        // Missing workdir returns a clear tool error.
+        const missingRes = await tool.execute(context, { command: 'pwd', workdir: 'missing-dir' });
+        expect(missingRes.isError).toBe(true);
+        expect(missingRes.text).toContain('workdir does not exist');
+
+        // Non-directory workdir returns a clear tool error.
+        const fileRes = await tool.execute(context, { command: 'pwd', workdir: 'not-a-dir.txt' });
+        expect(fileRes.isError).toBe(true);
+        expect(fileRes.text).toContain('workdir is not a directory');
+
+        // Explicit background forwards resolved workdir.
+        const startBackground = vi.fn(async () => ({
+          status: 'started' as const,
+          taskId: 'bg-workdir',
+        }));
+        const bgTool = new LocalBashTool(root, { startBackground }, { mode: 'off' });
+        await bgTool.execute(context, {
+          command: 'pwd',
+          workdir: 'nested',
+          run_in_background: true,
+        });
+        expect(startBackground).toHaveBeenCalledWith(
+          context,
+          expect.objectContaining({ command: 'pwd', workdir: sub, run_in_background: true }),
+          undefined,
+        );
+
+        // Background executor keeps workspaceRoot for sandbox policy while passing workdir as cwd.
+        let createdWorkspaceRoot: string | undefined;
+        let execCwd: string | undefined;
+        const executor = createLocalBackgroundBashExecutor(
+          {
+            create: (createInput) => {
+              createdWorkspaceRoot = createInput.workspaceRoot;
+              return {
+                separatesOutputStreams: false,
+                exec: async (_command, cwd) => {
+                  execCwd = cwd;
+                  return { exitCode: 0 };
+                },
+              };
+            },
+          },
+          { mode: 'off' },
+        );
+        await executor.execute({
+          identity: {
+            operationClass: 'explicit_background',
+            invocationId: 'inv-1',
+            sessionId: 's-1',
+            turnId: 't-1',
+          },
+          workspaceRoot: root,
+          workdir: sub,
+          command: 'pwd',
+          signal: new AbortController().signal,
+        });
+        expect(createdWorkspaceRoot).toBe(root);
+        expect(execCwd).toBe(sub);
+      } finally {
+        await rm(other, { recursive: true, force: true });
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

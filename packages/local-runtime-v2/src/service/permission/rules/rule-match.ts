@@ -103,7 +103,13 @@ function permissionInputTarget(
   toolName: string,
   input: Record<string, unknown>,
 ): string | undefined {
-  const direct = input.command ?? input.path ?? input.filePath ?? input.file_path ?? input.pattern;
+  const prefersFilePath = toolName === 'read' || toolName === 'write' || toolName === 'edit';
+  const direct =
+    input.command ??
+    (prefersFilePath
+      ? (input.file_path ?? input.path ?? input.filePath)
+      : (input.path ?? input.filePath ?? input.file_path)) ??
+    input.pattern;
   if (typeof direct === 'string') return direct;
   // URL field: extract host for matching against domain-level rules.
   if (typeof input.url === 'string') {

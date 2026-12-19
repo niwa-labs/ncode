@@ -96,7 +96,7 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
       return await this.read(ctx, input, signal);
     } catch (error) {
       // Pi keeps only the message; PTC data still says what kind of read failed.
-      attachProgrammaticErrorData(error, { kind: readKind(input.path) });
+      attachProgrammaticErrorData(error, { kind: readKind(input.file_path) });
       throw error;
     }
   }
@@ -107,7 +107,7 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
     signal?: AbortSignal,
   ): Promise<ToolResult> {
     if (signal?.aborted) throw new Error('Operation aborted');
-    const readAbs = await resolveReadPath(input.path, this.workspaceRoot, this.host);
+    const readAbs = await resolveReadPath(input.file_path, this.workspaceRoot, this.host);
 
     // Guard order (design doc §3): the device check comes first because
     // every later step that opens the file (binary sampling, PDF/notebook
@@ -184,8 +184,10 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
     }
 
     // Strip `pages` before delegating: pi's read schema does not know the
-    // parameter, and models occasionally send it for non-PDF files.
-    const { pages: _pages, ...piInput } = input;
+    // parameter, and models occasionally send it for non-PDF files. Map
+    // canonical `file_path` to pi's internal `path`.
+    const { pages: _pages, file_path: filePath, ...rest } = input;
+    const piInput = { ...rest, path: filePath };
     // A run_code child reads the whole file, or exactly offset/limit: Pi's
     // 2000-line / 50 KB head limit, the 2000-character line cap and the
     // Desktop 24 KiB cap are for the model (see isPtcChildCall). Over
@@ -199,7 +201,7 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
       const result = piReadResultToToolResult(LocalReadToolDef.name, res, {
         offset: input.offset,
         maxLineChars: Number.POSITIVE_INFINITY,
-        path: input.path,
+        path: filePath,
       });
       if (!textOverPtcReadBudget(result)) {
         return withReadProgrammaticResult(result, input.limit, readCapSkipped(result));
@@ -208,7 +210,7 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
     const res = await this.tool.execute('', piInput, signal);
     const result = piReadResultToToolResult(LocalReadToolDef.name, res, {
       offset: input.offset,
-      path: input.path,
+      path: filePath,
     });
     return withReadProgrammaticResult(
       limitDesktopReadTextResult(result, input.offset),
@@ -418,7 +420,7 @@ function limitDesktopReadTextResult(result: ToolResult, requestedOffset?: number
       const nextOffset = nextOffsetFor(retainedLines);
       return (
         `[desktop read output truncated: original_bytes=${originalBytes}; ` +
-        `if the omitted remainder is needed, continue with read using offset=${nextOffset} and the same path.]`
+        `if the omitted remainder is needed, continue with read using offset=${nextOffset} and the same file_path.]`
       );
     },
   });
@@ -433,10 +435,10 @@ function limitDesktopReadTextResult(result: ToolResult, requestedOffset?: number
       offset_unit: 'line',
       continuation_hint: {
         tool: 'read',
-        preserve_args: ['path'],
+        preserve_args: ['file_path'],
         instruction:
           `If the omitted remainder is needed, call read again with offset=${nextOffset}; ` +
-          'preserve the same path.',
+          'preserve the same file_path.',
       },
     });
   }

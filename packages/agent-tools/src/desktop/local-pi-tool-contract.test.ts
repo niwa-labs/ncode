@@ -79,7 +79,7 @@ describe('per-tool pi→ToolResult contract preservation', () => {
         usage,
       });
 
-    const result = await tool.execute(context, { path: 'subject.txt' });
+    const result = await tool.execute(context, { file_path: 'subject.txt' });
 
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toEqual({ kind: 'text', value: 'hello' });
@@ -114,7 +114,7 @@ describe('per-tool pi→ToolResult contract preservation', () => {
         structuredContent: { error: 'boom' },
         usage,
       });
-    const result = await tool.execute(context, { path: 'other.txt' });
+    const result = await tool.execute(context, { file_path: 'other.txt' });
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toEqual({ error: 'boom' });
     expect(result.usage).toEqual(usage);

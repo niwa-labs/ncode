@@ -213,7 +213,7 @@ export class LocalReadTool implements ToolImpl<
       this.workspaceRoot,
       observedReadHost(seen),
     );
-    const readAbs = await resolveLocalReadPath(input.path, this.workspaceRoot).catch(
+    const readAbs = await resolveLocalReadPath(input.file_path, this.workspaceRoot).catch(
       () => undefined,
     );
     // The core tool reports these. Nothing here may open a device or FIFO: the
@@ -354,14 +354,14 @@ export class LocalWriteTool implements ToolImpl<
       logger.warn(
         {
           sessionId: ctx.sessionId,
-          path: writeGuardLogPath(input.path, this.workspaceRoot),
+          path: writeGuardLogPath(input.file_path, this.workspaceRoot),
           reason: err.code,
           recordedVersion: err.recorded ?? null,
           currentVersion: err.current,
         },
         'write guard refused to overwrite file',
       );
-      return writeGuardRejectedResult(LocalWriteToolDef.name, input.path, err.code);
+      return writeGuardRejectedResult(LocalWriteToolDef.name, input.file_path, err.code);
     }
   }
 }

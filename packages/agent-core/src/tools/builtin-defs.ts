@@ -127,7 +127,7 @@ export const GrepToolDef = {
     glob: Type.Optional(
       Type.String({ description: "File-glob filter, e.g. '*.ts' or '**/*.spec.ts'." }),
     ),
-    ignoreCase: Type.Optional(Type.Boolean({ description: 'Case-insensitive search.' })),
+    ignore_case: Type.Optional(Type.Boolean({ description: 'Case-insensitive search.' })),
     literal: Type.Optional(
       Type.Boolean({ description: 'Treat pattern as literal string instead of regex.' }),
     ),
@@ -136,6 +136,13 @@ export const GrepToolDef = {
     ),
     limit: Type.Optional(Type.Number({ description: 'Maximum number of matches to return.' })),
   }),
+  prepareArguments: (args: unknown) => {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+    const record = args as Record<string, unknown>;
+    if (record.ignore_case !== undefined || record.ignoreCase === undefined) return args;
+    const { ignoreCase: aliased, ...rest } = record;
+    return { ...rest, ignore_case: aliased };
+  },
 } as const satisfies ToolDefinition;
 export type GrepToolInput = Static<typeof GrepToolDef.schema>;
 

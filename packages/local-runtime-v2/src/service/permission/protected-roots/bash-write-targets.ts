@@ -29,8 +29,9 @@ export function bashWritesInside(
   if (!command?.trim()) return false;
   const windowsPosix = process.platform === 'win32';
   const home = homedir();
+  const effectiveBases = resolveWorkdirBases(toolInput.workdir, sessionBases, home);
   for (const script of unwrapBashCommandWrappers(command)) {
-    const bases = [...sessionBases, ...literalCdTargets(script, sessionBases, home)];
+    const bases = [...effectiveBases, ...literalCdTargets(script, effectiveBases, home)];
     const targets = extractBashPathIntents(script, windowsPosix, {
       retainDynamicTargets: true,
     }).filter((intent) => intent.action === 'write' || intent.action === 'delete');
@@ -39,6 +40,16 @@ export function bashWritesInside(
     }
   }
   return false;
+}
+
+function resolveWorkdirBases(
+  rawWorkdir: unknown,
+  sessionBases: readonly string[],
+  home: string,
+): readonly string[] {
+  if (typeof rawWorkdir !== 'string' || rawWorkdir.trim().length === 0) return sessionBases;
+  const resolved = resolveBashPath(rawWorkdir.trim(), sessionBases, home, undefined);
+  return resolved && resolved.length > 0 ? [...sessionBases, ...resolved] : sessionBases;
 }
 
 type BashPathIntent = ReturnType<typeof extractBashPathIntents>[number];

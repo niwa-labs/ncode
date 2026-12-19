@@ -18,7 +18,12 @@ export function extractFilePath(
   toolName: string,
   input: Record<string, unknown>,
 ): string | undefined {
-  if (toolName === 'edit' && typeof input.file_path === 'string') return input.file_path;
+  if (
+    (toolName === 'read' || toolName === 'write' || toolName === 'edit') &&
+    typeof input.file_path === 'string'
+  ) {
+    return input.file_path;
+  }
   if (typeof input.path === 'string') return input.path;
   if (typeof input.file_path === 'string') return input.file_path;
   if (typeof input.filePath === 'string') return input.filePath;

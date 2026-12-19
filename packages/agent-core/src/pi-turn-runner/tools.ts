@@ -20,7 +20,9 @@ import { createBashEnvSpawnHook, resolveBashEnvPolicy } from '../bash-subprocess
 import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 import type { TSchema } from '@sinclair/typebox';
 import {
+  coerceRuntimeToolScalars,
   createToolArgumentValidationError,
+  findInvalidRuntimeToolScalars,
   formatToolValidationError,
 } from '../tools/input-validation.js';
 import { isTurnTerminatingToolResultDetails } from '../tools/turn-termination.js';
@@ -251,6 +253,17 @@ export function newRuntimeTool<TCtx extends ToolExecutionContext>(
     parameters: b.def.schema as AgentTool['parameters'],
     prepareArguments: ((args: unknown) => {
       const prepared = b.def.prepareArguments ? b.def.prepareArguments(args) : args;
+      const coerced = coerceRuntimeToolScalars(b.def.schema, prepared);
+      const invalidScalars = findInvalidRuntimeToolScalars(b.def.schema, coerced);
+      if (invalidScalars.length > 0) {
+        const baseMessage =
+          `Validation failed for tool "${b.def.name}":\n` +
+          `${invalidScalars.map((issue) => `  - ${issue}`).join('\n')}\n\n` +
+          `Received arguments:\n${JSON.stringify(coerced, null, 2)}`;
+        throw createToolArgumentValidationError(
+          formatToolValidationError(b.def.name, b.def.schema, coerced, baseMessage),
+        );
+      }
       try {
         validateToolArguments(
           {
@@ -262,19 +275,19 @@ export function newRuntimeTool<TCtx extends ToolExecutionContext>(
             type: 'toolCall',
             id: '',
             name: b.def.name,
-            arguments: prepared as ToolCall['arguments'],
+            arguments: coerced as ToolCall['arguments'],
           },
         );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (message.startsWith('Validation failed for tool ')) {
           throw createToolArgumentValidationError(
-            formatToolValidationError(b.def.name, b.def.schema, prepared, message),
+            formatToolValidationError(b.def.name, b.def.schema, coerced, message),
           );
         }
         throw error;
       }
-      return prepared;
+      return coerced;
     }) as AgentTool['prepareArguments'],
     executionMode: b.def.executionMode ?? 'sequential',
     // W04 pin tool contract: expose the programmatic result schema.

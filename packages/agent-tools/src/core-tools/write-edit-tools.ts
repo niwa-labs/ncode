@@ -59,11 +59,16 @@ export class CoreWriteTool<Ctx extends ToolExecutionContext = ToolExecutionConte
     // encoding — see write-capture.ts / design doc.
     const { operations, takeCapture } = createCapturingWriteOperations(this.host.fs);
     const tool = createWriteTool(this.workspaceRoot, { operations });
-    const res = await executeWithFailurePath(input.path, () => tool.execute('', input, signal));
-    const capture = takeCapture(resolveCandidatePath(input.path, this.workspaceRoot, this.host));
+    const piInput = { path: input.file_path, content: input.content };
+    const res = await executeWithFailurePath(input.file_path, () =>
+      tool.execute('', piInput, signal),
+    );
+    const capture = takeCapture(
+      resolveCandidatePath(input.file_path, this.workspaceRoot, this.host),
+    );
     const result = buildWriteToolResult(
       LocalWriteToolDef.name,
-      input.path,
+      input.file_path,
       input.content,
       capture,
       toToolResult(LocalWriteToolDef.name, res).text,
@@ -72,7 +77,7 @@ export class CoreWriteTool<Ctx extends ToolExecutionContext = ToolExecutionConte
     const bytesWritten = result.details?.bytes_written;
     return withDesktopCompletenessReport(LocalWriteToolDef.name, result, {
       data: {
-        path: input.path,
+        path: input.file_path,
         ...(typeof created === 'boolean' ? { created } : {}),
         ...(typeof bytesWritten === 'number' ? { bytesWritten } : {}),
       },

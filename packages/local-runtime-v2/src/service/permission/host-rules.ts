@@ -26,11 +26,12 @@ function resolveToolInputIdentifier(
   toolName: string,
   input: Record<string, unknown>,
 ): string | undefined {
+  const prefersFilePath = toolName === 'read' || toolName === 'write' || toolName === 'edit';
   const direct = [
     input.command,
-    input.path,
-    input.filePath,
-    input.file_path,
+    ...(prefersFilePath
+      ? [input.file_path, input.path, input.filePath]
+      : [input.path, input.filePath, input.file_path]),
     input.url,
     toolName === 'grep' ? undefined : input.pattern,
   ].find((value) => value !== null && value !== undefined);

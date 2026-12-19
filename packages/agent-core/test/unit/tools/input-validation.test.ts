@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { newRuntimeTool } from '../../../src/pi-turn-runner/tools.js';
 import { defineRuntimeTool } from '../../../src/tools/define.js';
 import {
+  coerceRuntimeToolScalars,
   expandedSchemaCost,
   formatExpectedToolParameters,
   formatToolValidationError,
@@ -1436,5 +1437,148 @@ describe('formatToolValidationError and newRuntimeTool validation wrapper', () =
     const text = caught instanceof Error ? caught.message : String(caught);
     expect(text).toContain('Unexpected parameter(s): timeout.');
     expect(text).toContain('Expected parameters: command (string, required), timeout_ms (number).');
+  });
+});
+
+describe('coerceRuntimeToolScalars and newRuntimeTool scalar coercion', () => {
+  const scalarSchema = Type.Object(
+    {
+      command: Type.String(),
+      timeout_ms: Type.Optional(Type.Number()),
+      limit: Type.Optional(Type.Integer()),
+      run_in_background: Type.Optional(Type.Boolean()),
+      ignore_case: Type.Optional(Type.Boolean()),
+      label: Type.Optional(Type.String()),
+    },
+    { additionalProperties: false },
+  );
+
+  it('coerces safe numeric and boolean strings without widening schema or mutating input', () => {
+    const raw = {
+      command: 'echo 123',
+      timeout_ms: ' 30000 ',
+      limit: '10',
+      run_in_background: 'TRUE',
+      ignore_case: ' False ',
+      label: 'true',
+    };
+    const coerced = coerceRuntimeToolScalars(scalarSchema, raw);
+    expect(coerced).toEqual({
+      command: 'echo 123',
+      timeout_ms: 30000,
+      limit: 10,
+      run_in_background: true,
+      ignore_case: false,
+      label: 'true',
+    });
+    expect(raw.timeout_ms).toBe(' 30000 ');
+    expect(scalarSchema.properties.timeout_ms.type).toBe('number');
+    expect(scalarSchema.properties.run_in_background.type).toBe('boolean');
+  });
+
+  it('coerces negative, decimal, scientific numbers and integer-valued floats', () => {
+    expect(
+      coerceRuntimeToolScalars(scalarSchema, {
+        command: 'x',
+        timeout_ms: '-1.5',
+        limit: '2.0',
+      }),
+    ).toEqual({ command: 'x', timeout_ms: -1.5, limit: 2 });
+    expect(
+      coerceRuntimeToolScalars(scalarSchema, {
+        command: 'x',
+        timeout_ms: '1e3',
+      }),
+    ).toEqual({ command: 'x', timeout_ms: 1000 });
+  });
+
+  it('leaves malformed numeric/boolean strings untouched so validation fails loudly', () => {
+    const malformedCases = [
+      { timeout_ms: '' },
+      { timeout_ms: '   ' },
+      { timeout_ms: 'NaN' },
+      { timeout_ms: 'Infinity' },
+      { timeout_ms: '-Infinity' },
+      { timeout_ms: '0x10' },
+      { timeout_ms: '10px' },
+      { timeout_ms: 'abc' },
+      { limit: '1.5' },
+      { limit: '9007199254740993' },
+      { run_in_background: 'yes' },
+      { run_in_background: 'no' },
+      { run_in_background: '1' },
+      { run_in_background: '0' },
+      { run_in_background: '' },
+    ];
+    const tool = defineRuntimeTool({
+      name: 'bash',
+      description: 'run shell',
+      schema: scalarSchema,
+      async execute() {
+        return { tool_name: 'bash', text: 'ok', content: [] };
+      },
+    });
+    const agentTool = newRuntimeTool(tool, { sessionId: 's', turnId: 't' });
+    for (const patch of malformedCases) {
+      const input = { command: 'echo ok', ...patch };
+      expect(coerceRuntimeToolScalars(scalarSchema, input)).toBe(input);
+      let caught: unknown;
+      try {
+        agentTool.prepareArguments?.(input);
+      } catch (error) {
+        caught = error;
+      }
+      expect(isToolArgumentValidationError(caught)).toBe(true);
+      const message = caught instanceof Error ? caught.message : String(caught);
+      expect(message).toContain('Expected parameters:');
+    }
+  });
+
+  it('coerces string scalars before validation inside newRuntimeTool.prepareArguments', () => {
+    const tool = defineRuntimeTool({
+      name: 'grep',
+      description: 'search',
+      schema: Type.Object({
+        pattern: Type.String(),
+        limit: Type.Optional(Type.Number()),
+        offset: Type.Optional(Type.Number()),
+        ignore_case: Type.Optional(Type.Boolean()),
+        literal: Type.Optional(Type.Boolean()),
+      }),
+      prepareArguments: (args: unknown) => {
+        if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+        const record = args as Record<string, unknown>;
+        if (record.ignore_case !== undefined || record.ignoreCase === undefined) return args;
+        const { ignoreCase: aliased, ...rest } = record;
+        return { ...rest, ignore_case: aliased };
+      },
+      async execute() {
+        return { tool_name: 'grep', text: 'ok', content: [] };
+      },
+    });
+    const agentTool = newRuntimeTool(tool, { sessionId: 's', turnId: 't' });
+    expect(
+      agentTool.prepareArguments?.({
+        pattern: 'foo',
+        limit: '25',
+        offset: '5',
+        ignoreCase: 'true',
+        literal: 'false',
+      }),
+    ).toEqual({
+      pattern: 'foo',
+      limit: 25,
+      offset: 5,
+      ignore_case: true,
+      literal: false,
+    });
+  });
+
+  it('never coerces properties that allow strings', () => {
+    const unionSchema = Type.Object({
+      value: Type.Union([Type.String(), Type.Number()]),
+    });
+    const input = { value: '42' };
+    expect(coerceRuntimeToolScalars(unionSchema, input)).toBe(input);
   });
 });

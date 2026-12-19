@@ -1348,6 +1348,121 @@ function isCompilableSchema(root: Schema.XSchema): boolean {
   return visit(root, root);
 }
 
+const SCALAR_NUMBER_PATTERN = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+/**
+ * Coerce safe string-encoded scalars (`"30000"`, `"10"`, `"true"`, `"false"`)
+ * for top-level object properties whose JSON Schema expects `number`,
+ * `integer`, or `boolean` (and never `string`). Malformed strings (`""`,
+ * `"NaN"`, `"Infinity"`, `"abc"`, `"yes"`, `"1"` for booleans, or non-integer
+ * strings for `integer`) are left untouched so schema validation fails loudly.
+ * Never mutates `value`; returns the original reference when nothing changes.
+ */
+export function coerceRuntimeToolScalars(schema: unknown, value: unknown): unknown {
+  if (!isPlainRecord(schema) || !isPlainRecord(schema.properties) || !isPlainRecord(value)) {
+    return value;
+  }
+  let copy: Record<string, unknown> | undefined;
+  for (const [key, raw] of Object.entries(value)) {
+    if (typeof raw !== 'string' || !Object.hasOwn(schema.properties, key)) continue;
+    const propSchema = schema.properties[key];
+    const coerced = coerceScalarForProperty(propSchema, raw);
+    if (coerced === raw) continue;
+    copy ??= { ...value };
+    Object.defineProperty(copy, key, {
+      value: coerced,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return copy ?? value;
+}
+
+/**
+ * Reports top-level string values that could not be safely coerced for a
+ * `number`, `integer`, or `boolean` property. Checked before
+ * `validateToolArguments` because Pi's underlying coercer otherwise accepts
+ * values like `""`, `"   "`, or `"0x10"` as numbers.
+ */
+export function findInvalidRuntimeToolScalars(schema: unknown, value: unknown): string[] {
+  if (!isPlainRecord(schema) || !isPlainRecord(schema.properties) || !isPlainRecord(value)) {
+    return [];
+  }
+  const issues: string[] = [];
+  for (const [key, raw] of Object.entries(value)) {
+    if (typeof raw !== 'string' || !Object.hasOwn(schema.properties, key)) continue;
+    const types = resolveCoercibleScalarTypes(schema.properties[key]);
+    if (!types || types.has('string')) continue;
+    if (types.has('integer') && !types.has('number')) {
+      issues.push(`${key}: must be a valid integer`);
+    } else if (types.has('number')) {
+      issues.push(`${key}: must be a valid number`);
+    } else if (types.has('boolean')) {
+      issues.push(`${key}: must be a boolean ("true" or "false")`);
+    }
+  }
+  return issues;
+}
+
+function coerceScalarForProperty(propSchema: unknown, raw: string): unknown {
+  const types = resolveCoercibleScalarTypes(propSchema);
+  if (!types || types.has('string')) return raw;
+
+  if (types.has('number') || types.has('integer')) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || !SCALAR_NUMBER_PATTERN.test(trimmed)) return raw;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return raw;
+    if (types.has('number') || Number.isSafeInteger(parsed)) return parsed;
+    return raw;
+  }
+
+  if (types.has('boolean')) {
+    const lowered = raw.trim().toLowerCase();
+    if (lowered === 'true') return true;
+    if (lowered === 'false') return false;
+    return raw;
+  }
+
+  return raw;
+}
+
+function resolveCoercibleScalarTypes(schema: unknown): ReadonlySet<string> | undefined {
+  if (!isPlainRecord(schema)) return undefined;
+  // Never coerce properties that expect literal string values.
+  if (typeof schema.const === 'string') return undefined;
+  if (Array.isArray(schema.enum) && schema.enum.some((entry) => typeof entry === 'string')) {
+    return undefined;
+  }
+  const types = new Set<string>();
+  const collect = (node: unknown): boolean => {
+    if (!isPlainRecord(node)) return false;
+    if (typeof node.const === 'string') return false;
+    if (Array.isArray(node.enum) && node.enum.some((entry) => typeof entry === 'string')) {
+      return false;
+    }
+    if (typeof node.type === 'string') {
+      types.add(node.type);
+    } else if (Array.isArray(node.type)) {
+      for (const entry of node.type) {
+        if (typeof entry === 'string') types.add(entry);
+      }
+    }
+    for (const combinator of ['anyOf', 'oneOf'] as const) {
+      const branches = node[combinator];
+      if (Array.isArray(branches)) {
+        for (const branch of branches) {
+          if (!collect(branch)) return false;
+        }
+      }
+    }
+    return true;
+  };
+  if (!collect(schema) || types.size === 0) return undefined;
+  return types;
+}
+
 const TOOL_ARGUMENT_VALIDATION_ERROR = Symbol.for('mavis.tools.argumentValidationError');
 
 export function createToolArgumentValidationError(message: string): Error {

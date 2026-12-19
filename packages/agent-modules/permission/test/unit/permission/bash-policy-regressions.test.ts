@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { applyPermissionUpdate, createToolPermissionContext } from '../../../src/context.js';
 import { BashToolPermissionChecker } from '../../../src/tools/bash-checker.js';
+import { extractFilePath } from '../../../src/tools/fs-input.js';
 import { evaluateBashStatic } from '../../../src/tools/bash-permission.js';
 import type { PermissionBehavior, PermissionRule } from '../../../src/types.js';
 
@@ -151,5 +152,54 @@ describe('bypass mode quote-aware delete-verb guard', () => {
   ])('still denies real delete verbs in executable positions under bypass: %s', (command) => {
     const result = evaluateBashStatic(command, [], undefined, 'bypass');
     expect(result.verdict).toBe('deny');
+  });
+});
+
+describe('tool schema conventions in permission checks', () => {
+  it('prefers canonical file_path on read/write/edit and path on grep/glob', () => {
+    expect(extractFilePath('read', { file_path: '/secret', path: '/safe' })).toBe('/secret');
+    expect(extractFilePath('write', { file_path: '/secret', path: '/safe' })).toBe('/secret');
+    expect(extractFilePath('edit', { file_path: '/secret', path: '/safe' })).toBe('/secret');
+    expect(extractFilePath('read', { path: '/legacy' })).toBe('/legacy');
+    expect(extractFilePath('write', { path: '/legacy' })).toBe('/legacy');
+    expect(extractFilePath('grep', { path: '/root', file_path: '/other' })).toBe('/root');
+    expect(extractFilePath('glob', { path: '/root', file_path: '/other' })).toBe('/root');
+  });
+
+  it('reviews bash workdir against the session workspace boundary and resolves relative operands from workdir', () => {
+    const checker = new BashToolPermissionChecker();
+    const ctx = createToolPermissionContext({
+      workingDirectory: '/workspace',
+      mode: 'default',
+    });
+
+    const inside = checker.checkPermissions(
+      'bash',
+      { command: 'cat note.txt', workdir: 'sub' },
+      ctx,
+    );
+    expect(inside?.behavior).not.toBe('ask');
+    expect(inside?.behavior).not.toBe('deny');
+
+    const outside = checker.checkPermissions(
+      'bash',
+      { command: 'echo ok', workdir: '/etc' },
+      ctx,
+    );
+    expect(outside?.behavior).toBe('ask');
+
+    const escapedRelative = checker.checkPermissions(
+      'bash',
+      { command: 'cat ../../secret.txt', workdir: 'sub' },
+      ctx,
+    );
+    expect(escapedRelative?.behavior).toBe('ask');
+
+    const sensitiveRelative = checker.checkPermissions(
+      'bash',
+      { command: 'cat ../.env', workdir: 'sub' },
+      ctx,
+    );
+    expect(sensitiveRelative?.behavior).toBe('ask');
   });
 });

@@ -17,7 +17,7 @@ import {
 } from '../desktop/local-bash-timing.js';
 
 const LocalReadToolSchema = Type.Object({
-  path: Type.String({ description: 'Workspace-relative or absolute local file path.' }),
+  file_path: Type.String({ description: 'Workspace-relative or absolute local file path.' }),
   offset: Type.Optional(
     Type.Number({
       description: 'Starting line for text files (1-indexed).',
@@ -38,7 +38,7 @@ const LocalReadToolSchema = Type.Object({
 export type LocalReadToolInput = Static<typeof LocalReadToolSchema>;
 
 const LocalWriteToolSchema = Type.Object({
-  path: Type.String({ description: 'Workspace-relative or absolute local file path.' }),
+  file_path: Type.String({ description: 'Workspace-relative or absolute local file path.' }),
   content: Type.String({ description: 'Full file content to write.' }),
 });
 export type LocalWriteToolInput = Static<typeof LocalWriteToolSchema>;
@@ -73,19 +73,31 @@ function mapStringAlias(
   return { ...rest, [to]: aliased };
 }
 
-/**
- * Safe same-semantics alias: map `file_path` -> `path` when `path` is omitted.
- */
-function preparePathToolArguments<T>(args: unknown): T {
-  return mapStringAlias(args, 'file_path', 'path') as T;
+function mapAlias(
+  args: unknown,
+  from: string,
+  to: string,
+): unknown {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const record = args as Record<string, unknown>;
+  if (record[to] !== undefined || record[from] === undefined) return args;
+  const { [from]: aliased, ...rest } = record;
+  return { ...rest, [to]: aliased };
 }
 
 /**
  * Safe same-semantics alias: map `path` -> `file_path` when `file_path` is omitted.
  * When both keys are supplied, keep both so strict validation flags the extra key.
  */
-function prepareLocalEditArguments(args: unknown): LocalEditToolInput {
-  return mapStringAlias(args, 'path', 'file_path') as LocalEditToolInput;
+function prepareFilePathArguments<T>(args: unknown): T {
+  return mapStringAlias(args, 'path', 'file_path') as T;
+}
+
+/**
+ * Safe same-semantics alias: map `ignoreCase` -> `ignore_case` when `ignore_case` is omitted.
+ */
+function prepareGrepArguments(args: unknown): LocalGrepToolInput {
+  return mapAlias(args, 'ignoreCase', 'ignore_case') as LocalGrepToolInput;
 }
 
 export const LocalReadToolDef = {
@@ -95,17 +107,17 @@ export const LocalReadToolDef = {
   // only the filesystem scope differs. read-defs-contract tests enforce parity.
   description:
     'Reads a file from the local filesystem.\n\n' +
-    '- `path` can be workspace-relative or absolute; the desktop permission gate reviews it.\n' +
+    '- `file_path` can be workspace-relative or absolute; the desktop permission gate reviews it.\n' +
     '- Text reads return up to 2000 lines, subject to byte limits. Use `offset` and `limit` to read only the part you need.\n' +
     '- Text results include line numbers starting at 1.\n' +
-    "- Follow a truncated result's continuation instructions only if you need the omitted text. When `next_offset` is provided, use that exact value with the same `path`.\n" +
+    "- Follow a truncated result's continuation instructions only if you need the omitted text. When `next_offset` is provided, use that exact value with the same `file_path`.\n" +
     '- Reads images (jpg, png, gif, webp) and presents them visually.\n' +
     '- Reads PDFs via `pages` (required for PDFs over 10 pages; max 20 pages/request), and Jupyter notebooks (.ipynb) as cells with outputs.\n' +
     '- Reads videos (mp4, avi, mov, mkv) when the active model supports video.\n' +
     '- Directories, missing files, unsupported binary files, and empty files return an error or system reminder.\n' +
     '- Reuse current file content already in context. Re-read when it may be stale or to resolve uncertain content or failed matches; do not re-read solely to confirm a successful edit/write.',
   schema: LocalReadToolSchema,
-  prepareArguments: preparePathToolArguments<LocalReadToolInput>,
+  prepareArguments: prepareFilePathArguments<LocalReadToolInput>,
 } as const satisfies ToolDefinition;
 
 export const LocalWriteToolDef = {
@@ -114,14 +126,14 @@ export const LocalWriteToolDef = {
   // Usage guidance stays aligned with CloudWriteToolDef; path scopes differ.
   description:
     'Writes a file to the local filesystem, overwriting if it exists and creating parent directories as needed.\n\n' +
-    '- `path` can be workspace-relative or absolute; the desktop permission gate reviews it.\n' +
+    '- `file_path` can be workspace-relative or absolute; the desktop permission gate reviews it.\n' +
     '- Use for new files or complete rewrites; use `edit` for partial changes.\n' +
     '- Read existing content before overwriting it. Provide the complete replacement content.\n' +
     '- Content is written literally, including line endings.\n' +
     '- On success, reports the number of bytes written and whether an existing file was overwritten.\n' +
     '- Do not proactively create documentation files unless explicitly requested.',
   schema: LocalWriteToolSchema,
-  prepareArguments: preparePathToolArguments<LocalWriteToolInput>,
+  prepareArguments: prepareFilePathArguments<LocalWriteToolInput>,
 } as const satisfies ToolDefinition;
 
 export const LocalEditToolDef = {
@@ -135,7 +147,7 @@ export const LocalEditToolDef = {
     '- `old_string` must be non-empty and match the file exactly, including whitespace and indentation. It must be unique unless `replace_all` is true; otherwise the edit fails.\n' +
     '- `replace_all: true` replaces every occurrence instead.',
   schema: LocalEditToolSchema,
-  prepareArguments: prepareLocalEditArguments,
+  prepareArguments: prepareFilePathArguments<LocalEditToolInput>,
 } as const satisfies ToolDefinition;
 
 const LocalApplyPatchToolSchema = Type.Object(
@@ -187,6 +199,12 @@ const LocalBashToolSchema = Type.Object(
           'Start in the background and return a task id immediately. Foreground commands may also return a task id after 60s without restarting the process.',
       }),
     ),
+    workdir: Type.Optional(
+      Type.String({
+        description:
+          'Working directory for the command (workspace-relative or absolute). Defaults to the session workspace.',
+      }),
+    ),
   },
   { additionalProperties: false },
 );
@@ -201,7 +219,10 @@ export type LocalBashToolArgs = Static<typeof LocalBashToolSchema>;
 function prepareBashArguments(args: unknown): LocalBashToolArgs {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args as LocalBashToolArgs;
   const { run_in_background: runInBackground, ...rest } = args as Record<string, unknown>;
-  return (runInBackground === false ? rest : args) as LocalBashToolArgs;
+  const isExplicitFalse =
+    runInBackground === false ||
+    (typeof runInBackground === 'string' && runInBackground.trim().toLowerCase() === 'false');
+  return (isExplicitFalse ? rest : args) as LocalBashToolArgs;
 }
 
 export const LocalBashToolDef = {
@@ -210,7 +231,7 @@ export const LocalBashToolDef = {
   description: [
     'Executes a shell command and returns its output.',
     '',
-    '- Each call starts in the session workspace. Changes to the working directory and shell state (variables and functions) do not persist between calls. If a command requires a different working directory, change directories within the same call.',
+    '- Each call starts in the session workspace unless `workdir` is provided. Changes to the working directory and shell state (variables and functions) do not persist between calls.',
     '- Use dedicated `read`, `write`, `edit`, `grep`, and `glob` tools for file operations. Do not use shell commands for file reading, searching, or modification unless the user explicitly requests it or you have verified that the dedicated tools cannot perform the required operation. Use `bash` for processes, git, package managers, builds, tests, and pipelines.',
     '- The shell is non-interactive: no TTY or stdin prompts. For commands that require interaction, check `--help` for non-interactive options before asking the user to run them. Leave physical authorization (OAuth consent, MFA, hardware keys) to the user.',
     '',
@@ -231,56 +252,60 @@ export type LocalBashToolInput = {
   description?: string;
   timeout?: number;
   run_in_background?: boolean;
+  workdir?: string;
 };
+
+const LocalGrepToolSchema = Type.Object({
+  pattern: Type.String({
+    description:
+      'Pattern is a raw ripgrep regular expression by default: `|`, `(`, `[`, `{`, `.`, `?`, `*`, and `+` are operators and literal uses must be escaped. For example, search for the literal code `functionCall(` with `functionCall\\(`. For one exact code or text string, set `literal=true`; then `|` is literal text, not alternation. Do not add surrounding quotes.',
+  }),
+  path: Type.Optional(
+    Type.String({ description: 'Directory or file to search. Defaults to the workspace.' }),
+  ),
+  glob: Type.Optional(
+    Type.String({ description: "File-glob filter, e.g. '*.ts' or '**/*.spec.ts'." }),
+  ),
+  output_mode: Type.Optional(
+    Type.Union(
+      [Type.Literal('files_with_matches'), Type.Literal('content'), Type.Literal('count')],
+      {
+        description:
+          'Output shape: "files_with_matches" (default) lists matching file paths only; "content" shows matching lines with line numbers; "count" shows per-file match counts.',
+      },
+    ),
+  ),
+  ignore_case: Type.Optional(Type.Boolean({ description: 'Case-insensitive search.' })),
+  literal: Type.Optional(
+    Type.Boolean({
+      description:
+        'Treat the entire pattern as one literal string instead of regex. Use for exact code or text; regex operators such as `|` are disabled.',
+    }),
+  ),
+  context: Type.Optional(
+    Type.Number({
+      description:
+        'Lines of context before and after each match. Only applies to output_mode="content".',
+    }),
+  ),
+  limit: Type.Optional(Type.Number({ description: 'Maximum number of results to return.' })),
+  offset: Type.Optional(
+    Type.Number({
+      description:
+        'Skip the first N results (matches in content mode, files/entries otherwise). Use with `limit` to page.',
+    }),
+  ),
+});
+export type LocalGrepToolInput = Static<typeof LocalGrepToolSchema>;
 
 export const LocalGrepToolDef = {
   name: 'grep',
   executionMode: 'parallel',
   description:
     'Search local file contents using ripgrep. ALWAYS use this tool for content search — NEVER invoke `grep`/`rg` via bash (that would bypass filtering and permission review). `pattern` is a raw ripgrep regular expression by default; use `literal=true` for exact code or text. Returns only the paths of matching files by default (`output_mode="files_with_matches"`) — use it to locate relevant files, then use `read` to view their contents and `edit` to change them. Set `output_mode="content"` to get matching lines (supports `context` and paging) or `"count"` for per-file match counts. Project ignore rules and common dependency, environment, build, and cache directories are excluded by default; use a narrow `path` when explicitly inspecting an artifact directory. Sensitive files (.env, keys, ssh configs) remain excluded. `path` may be workspace-relative or absolute and is reviewed by the desktop permission gate. Results are truncated at `limit`. When a result provides `next_offset` and the omitted remainder is needed, continue with that exact value and preserve the same search arguments and `output_mode`.',
-  schema: Type.Object({
-    pattern: Type.String({
-      description:
-        'Pattern is a raw ripgrep regular expression by default: `|`, `(`, `[`, `{`, `.`, `?`, `*`, and `+` are operators and literal uses must be escaped. For example, search for the literal code `functionCall(` with `functionCall\\(`. For one exact code or text string, set `literal=true`; then `|` is literal text, not alternation. Do not add surrounding quotes.',
-    }),
-    path: Type.Optional(
-      Type.String({ description: 'Directory or file to search. Defaults to the workspace.' }),
-    ),
-    glob: Type.Optional(
-      Type.String({ description: "File-glob filter, e.g. '*.ts' or '**/*.spec.ts'." }),
-    ),
-    output_mode: Type.Optional(
-      Type.Union(
-        [Type.Literal('files_with_matches'), Type.Literal('content'), Type.Literal('count')],
-        {
-          description:
-            'Output shape: "files_with_matches" (default) lists matching file paths only; "content" shows matching lines with line numbers; "count" shows per-file match counts.',
-        },
-      ),
-    ),
-    ignoreCase: Type.Optional(Type.Boolean({ description: 'Case-insensitive search.' })),
-    literal: Type.Optional(
-      Type.Boolean({
-        description:
-          'Treat the entire pattern as one literal string instead of regex. Use for exact code or text; regex operators such as `|` are disabled.',
-      }),
-    ),
-    context: Type.Optional(
-      Type.Number({
-        description:
-          'Lines of context before and after each match. Only applies to output_mode="content".',
-      }),
-    ),
-    limit: Type.Optional(Type.Number({ description: 'Maximum number of results to return.' })),
-    offset: Type.Optional(
-      Type.Number({
-        description:
-          'Skip the first N results (matches in content mode, files/entries otherwise). Use with `limit` to page.',
-      }),
-    ),
-  }),
+  schema: LocalGrepToolSchema,
+  prepareArguments: prepareGrepArguments,
 } as const satisfies ToolDefinition;
-export type LocalGrepToolInput = Static<typeof LocalGrepToolDef.schema>;
 
 export const LocalGlobToolDef = {
   name: 'glob',
