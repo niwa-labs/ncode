@@ -969,6 +969,7 @@ describe('assembly context, tool catalog, and input preparation in mini, core, a
       makeTool('ExitPlanMode'),
       makeTool('skill'),
       makeTool('web_fetch'),
+      makeTool('web_search'),
       makeTool('advisor'),
       makeTool('expand_evidence'),
     ];
@@ -1079,6 +1080,54 @@ describe('assembly context, tool catalog, and input preparation in mini, core, a
       'task_output',
       'todowrite',
     ]);
+
+    const deepDirect = buildLocalTurnToolCatalog({
+      sessionId: 'sess-deep-direct',
+      rootContextMode: 'deep',
+      llmModel: { provider: 'minimax', id: 'MiniMax-M2.5', contextWindow: 128_000 },
+      sources: {
+        nativeTools,
+        mcpEntries: [{ serverName: 'github', tool: mcpTool }],
+        threadGoalTools: [makeTool('create_goal')],
+        cuRuntimeAvailable: false,
+        catalog: { delegationAuthority: true },
+      },
+      advisorBound: false,
+    });
+    expect(deepDirect.tools.map((t) => t.def.name)).toEqual(
+      coreDirect.tools.map((t) => t.def.name),
+    );
+    expect(deepDirect.userPromptPrefix).toBe('');
+
+    const deepPtc = buildLocalTurnToolCatalog({
+      sessionId: 'sess-deep-ptc',
+      rootContextMode: 'deep',
+      ptcEnabled: true,
+      llmModel: { provider: 'minimax', id: 'MiniMax-M2.5', contextWindow: 128_000 },
+      sources: {
+        nativeTools,
+        mcpEntries: [{ serverName: 'github', tool: mcpTool }],
+        threadGoalTools: [makeTool('create_goal')],
+        cuRuntimeAvailable: false,
+        catalog: { delegationAuthority: true },
+      },
+      advisorBound: true,
+    });
+    expect(deepPtc.tools.map((t) => t.def.name)).toEqual(corePtc.tools.map((t) => t.def.name));
+    expect(readPtcChildTools(deepPtc.tools)?.map((t) => t.def.name)).toEqual([
+      'read',
+      'write',
+      'edit',
+      'bash',
+      'grep',
+      'glob',
+      'task_output',
+      'todowrite',
+    ]);
+    expect(deepPtc.tools.map((t) => t.def.name)).not.toContain('web_fetch');
+    expect(deepPtc.tools.map((t) => t.def.name)).not.toContain('web_search');
+    expect(readPtcChildTools(deepPtc.tools)?.map((t) => t.def.name)).not.toContain('web_fetch');
+    expect(readPtcChildTools(deepPtc.tools)?.map((t) => t.def.name)).not.toContain('web_search');
   });
 
   it('omits <agent-context> system reminders in mini and core during input preparation', async () => {

@@ -611,7 +611,8 @@ export function buildLocalTurnToolCatalog(
   rawInput: BuildLocalTurnToolCatalogInput,
 ): LocalTurnToolCatalog {
   const rootContextMode = rawInput.rootContextMode ?? 'full';
-  const leanCodingMode = rootContextMode === 'mini' || rootContextMode === 'core';
+  const leanCodingMode =
+    rootContextMode === 'mini' || rootContextMode === 'core' || rootContextMode === 'deep';
   const input: BuildLocalTurnToolCatalogInput = leanCodingMode
     ? {
         ...rawInput,

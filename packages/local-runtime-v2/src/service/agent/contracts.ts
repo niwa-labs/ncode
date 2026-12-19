@@ -514,6 +514,8 @@ export interface AgentProfileRequest {
   /** Optional caller-facing alias for logs and response echo only. */
   readonly requestRef?: string;
   readonly surface?: AgentPromptSurface;
+  /** False when the current turn runs on a non-interactive surface (exec/ACP). */
+  readonly interactiveSurface?: boolean;
   /** Product-owned Prompt family. TUI uses only package-local assets. */
   readonly promptProfile?: AgentPromptProfile;
   readonly promptVersion?: string;

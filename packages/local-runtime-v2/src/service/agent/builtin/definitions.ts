@@ -20,6 +20,8 @@ export type BuiltinPromptReadScope = PromptReadContext | PromptReadScope;
 export interface BuiltinRenderInput {
   readonly agentName: string;
   readonly surface: AgentPromptSurface;
+  /** False when the current turn runs on a non-interactive surface (exec/ACP). */
+  readonly interactiveSurface?: boolean;
   readonly promptProfile?: AgentPromptProfile;
   readonly promptVersion?: string;
   readonly appMode: AgentAppMode;
@@ -82,6 +84,8 @@ export interface BuiltinPtcRender {
 export interface BuiltinSurfaceRenderInput {
   readonly agentName: string;
   readonly surface: AgentPromptSurface;
+  /** False when the current turn runs on a non-interactive surface (exec/ACP). */
+  readonly interactiveSurface?: boolean;
   readonly promptProfile?: AgentPromptProfile;
   readonly promptVersion?: string;
   readonly appMode: AgentAppMode;
@@ -154,6 +158,9 @@ export function toSurfaceRenderInput(input: BuiltinSurfaceRenderInput): BuiltinR
   return {
     agentName: input.agentName,
     surface: input.surface,
+    ...(input.interactiveSurface === undefined
+      ? {}
+      : { interactiveSurface: input.interactiveSurface }),
     ...(input.promptProfile === undefined ? {} : { promptProfile: input.promptProfile }),
     promptVersion: input.promptVersion,
     appMode: input.appMode,

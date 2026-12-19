@@ -79,6 +79,8 @@ export interface LocalAgentProfileSource {
      * only when it is true.
      */
     readonly ptcStoreRequested?: boolean;
+    /** False when the current turn runs on a non-interactive surface (exec/ACP). */
+    readonly interactiveSurface?: boolean;
   }): Promise<LocalAgentExecutionProfile>;
 }
 

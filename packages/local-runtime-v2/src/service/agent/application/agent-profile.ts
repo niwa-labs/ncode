@@ -302,6 +302,9 @@ function frozenProfileRenderInput(
     {
       agentName: canonicalViewName,
       surface,
+      ...(input.interactiveSurface === undefined
+        ? {}
+        : { interactiveSurface: input.interactiveSurface }),
       ...(input.promptProfile === undefined ? {} : { promptProfile: input.promptProfile }),
       promptVersion: input.promptVersion,
       appMode: input.appMode ?? 'coding',
@@ -579,6 +582,9 @@ async function renderCustomProfile(
     dependencies.catalog.renderSurfacePrompt({
       agentName: context.exactOwnerName,
       surface: context.surface,
+      ...(context.input.interactiveSurface === undefined
+        ? {}
+        : { interactiveSurface: context.input.interactiveSurface }),
       ...(context.input.promptProfile === undefined
         ? {}
         : { promptProfile: context.input.promptProfile }),

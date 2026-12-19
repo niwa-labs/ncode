@@ -293,7 +293,7 @@ function formatExtrasPlain(mode: TaskModeDefinition): string {
 function renderPromptStyled(prompt: TaskModeDefinition['prompt'], width: number): string {
   const text = truncateToWidth(prompt, width, '…');
   if (prompt === 'full') return chalk.hex(colors.orbit)(text);
-  if (prompt === 'core') {
+  if (prompt === 'core' || prompt === 'deep') {
     const isLight = getTuiThemeSnapshot().appearance === 'light';
     return chalk.hex(isLight ? '#2563eb' : '#60a5fa')(text);
   }

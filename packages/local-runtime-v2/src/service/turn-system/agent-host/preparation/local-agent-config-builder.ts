@@ -721,6 +721,8 @@ type AgentConfigBuildInput = {
   readonly turnId?: string;
   readonly model?: LocalAgentModelOverride;
   readonly isSessionFirstTurn: boolean;
+  /** False when the current turn runs on a non-interactive surface (exec/ACP). */
+  readonly interactiveSurface?: boolean;
   readonly desktopCapabilities?: AgentHostTurnCapabilityView;
   readonly clientIntent?: string;
   /** Internal Greeting scope captured before its content was rendered. */

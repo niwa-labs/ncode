@@ -1684,6 +1684,30 @@ describe('BuiltinAgentCatalog prompt modes', () => {
     );
     expect(resumed.systemPrompt).not.toContain('# Memory');
 
+    const interactiveCli = await catalog.render({
+      ...common,
+      surface: 'cli',
+      interactiveSurface: true,
+      capabilities: resolveAgentCapabilities(),
+    });
+    expect(interactiveCli.corePrompt).toContain(
+      "You are the user's active MiniMax Code terminal conversation.",
+    );
+    expect(interactiveCli.corePrompt).not.toContain('No one will answer questions:');
+
+    const nonInteractiveCli = await catalog.render({
+      ...common,
+      surface: 'cli',
+      interactiveSurface: false,
+      capabilities: resolveAgentCapabilities(),
+    });
+    expect(nonInteractiveCli.corePrompt).toContain(
+      'No one will answer questions: complete the task end-to-end, verify the result, and reply with a concise self-contained summary.',
+    );
+    expect(nonInteractiveCli.corePrompt).not.toContain(
+      "You are the user's active MiniMax Code terminal conversation.",
+    );
+
     const nonInteractive = await catalog.render({
       ...common,
       surface: 'task-child',

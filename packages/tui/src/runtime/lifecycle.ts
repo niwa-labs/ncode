@@ -227,7 +227,7 @@ export interface CreatedTuiRuntime {
     | { readonly enabled: boolean; readonly launchOverride: boolean }
     | Promise<{ readonly enabled: boolean; readonly launchOverride: boolean }>;
   setPtcMode?: (enabled: boolean, sessionId?: string) => boolean | Promise<boolean>;
-  /** Current default prompt tier (`full` / `core` / `mini`), optionally applied to an active Session. */
+  /** Current default prompt tier (`full` / `deep` / `core` / `mini`), optionally applied to an active Session. */
   getContextMode?: () => McodeContextMode;
   setContextMode?: (mode: McodeContextMode, sessionId?: string) => void | Promise<void>;
   synchronizeAuthContext(authState: 'authenticated' | 'logged_out'): Promise<void>;

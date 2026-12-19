@@ -47,6 +47,7 @@ export function createV2AgentProfileSource(
       promptRead,
       ptcRequested,
       ptcStoreRequested,
+      interactiveSurface,
     }) => {
       const definition = requireCurrentDefinition(
         session,
@@ -79,7 +80,7 @@ export function createV2AgentProfileSource(
         ...bunnyPromptSwitches(config),
         ...(supportsInlineActions(session, runtimeOwnerKind) ? { inlineActions: true } : {}),
         dataDirToken: config.dataDir,
-        ...turnScopedRequest(promptRead, ptcRequested, ptcStoreRequested),
+        ...turnScopedRequest(promptRead, ptcRequested, ptcStoreRequested, interactiveSurface),
       } as const;
       const profile = await renderProfile(agentService, request, definition);
       return toLocalAgentExecutionProfile(applySourcePromptPolicy(profile, runtimeOwnerKind));
@@ -112,14 +113,16 @@ function turnScopedRequest(
   promptRead: Parameters<LocalAgentProfileSource['render']>[0]['promptRead'],
   ptcRequested: boolean | undefined,
   ptcStoreRequested: boolean | undefined,
+  interactiveSurface: boolean | undefined,
 ): Pick<
   Parameters<LocalAgentService['renderProfile']>[0],
-  'promptReadContext' | 'ptcRequested' | 'ptcStoreRequested'
+  'promptReadContext' | 'ptcRequested' | 'ptcStoreRequested' | 'interactiveSurface'
 > {
   return {
     ...(promptRead ? { promptReadContext: promptRead } : {}),
     ...(ptcRequested ? { ptcRequested: true } : {}),
     ...(ptcStoreRequested ? { ptcStoreRequested: true } : {}),
+    ...(interactiveSurface === undefined ? {} : { interactiveSurface }),
   };
 }
 

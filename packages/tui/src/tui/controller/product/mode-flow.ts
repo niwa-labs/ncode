@@ -217,7 +217,7 @@ export class TuiModeFlow {
         return;
       }
 
-      // 2. Apply prompt tier (`full` | `core` | `mini`) to future sessions and the active session.
+      // 2. Apply prompt tier (`full` | `deep` | `core` | `mini`) to future sessions and the active session.
       if (activeSessionId) {
         await this.options.setContextMode?.(mode.prompt, activeSessionId);
       } else {

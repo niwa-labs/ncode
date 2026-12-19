@@ -27,8 +27,7 @@ export interface ToolSearchWiringInput {
   /**
    * False: the build reuses the Session's window but leaves it, and what the
    * model was told, as they are. For catalogs that never reach a user message,
-   * such as the model context of a standalone compaction, or a model, such as
-   * those of a lightweight root Session.
+   * such as the model context of a standalone compaction.
    */
   readonly commitWindow?: boolean;
 }
