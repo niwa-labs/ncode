@@ -13,6 +13,8 @@ import {
 } from '@mavis/goal';
 import { randomUUID } from 'node:crypto';
 import {
+  composeStreamFn,
+  deriveIsolatedRequest,
   isLLMContextOverflowMessage,
   LLM_RETRY_CALL_IDENTITY,
   type LLMCallLifecycle,
@@ -137,15 +139,17 @@ async function resolveEvaluatorModelPort(
       agentConfig,
     });
     return evaluatorDispatchOwner(llm.callLifecycle, attempt, (lease, identity) => {
+      const composed = composeStreamFn(llm);
       const ownedLlm = lease
-        ? { ...llm, streamFn: lease.wrapAttempt(llm.streamFn ?? streamSimple) }
-        : llm;
+        ? { ...llm, streamFn: lease.wrapAttempt(composed) }
+        : { ...llm, streamFn: composed };
       return {
         workerRoute,
         evaluatorRoute,
         call: (input) =>
           callEvaluatorModel({
             input,
+            sessionId: attempt.sessionId,
             agentConfig: { ...agentConfig },
             nowMs: options.nowMs,
             llm: ownedLlm,
@@ -240,6 +244,7 @@ function resolveEvaluatorModelSelection(config: LocalConversationRuntimeConfig) 
 
 async function callEvaluatorModel(input: {
   readonly input: EvaluatorModelCallInput;
+  readonly sessionId: string;
   readonly agentConfig: Readonly<Record<string, unknown>>;
   readonly llm: LocalResolvedModelConfig;
   readonly callIdentity?: object;
@@ -296,40 +301,43 @@ async function requestEvaluatorModel(
   requestPayloadTransform: ReturnType<typeof buildLocalTurnPayloadTransform>,
   onResponse: (response: NonNullable<LLMCallFailure['response']>) => void,
 ): Promise<AssistantMessage> {
-  const response = await (input.llm.streamFn ?? streamSimple)(
-    input.llm.model,
-    // pi 48c8f322: `normalizeContext` produces the branded TranscriptContext —
-    // assignable both to the pi StreamFn and to compat `streamSimple` (whose
-    // re-normalization is idempotent on a normalized transcript).
-    normalizeContext({
-      systemPrompt: input.input.systemPrompt,
-      messages: [
-        {
-          role: 'user',
-          content: input.input.images?.length
-            ? [
-                { type: 'text', text: input.input.userPrompt },
-                ...input.input.images.map((image) => ({ type: 'image' as const, ...image })),
-              ]
-            : input.input.userPrompt,
-          timestamp: (input.nowMs ?? Date.now)(),
-        },
-      ],
-      tools: [...input.input.tools],
-    }),
+  const derived = deriveIsolatedRequest(
     {
-      ...(input.callIdentity ? { [LLM_RETRY_CALL_IDENTITY]: input.callIdentity } : {}),
-      ...(input.llm.apiKey ? { apiKey: input.llm.apiKey } : {}),
-      ...(input.llm.headers ? { headers: { ...input.llm.headers } } : {}),
-      ...(input.llm.fetch ? { fetch: input.llm.fetch } : {}),
+      ...input.llm,
+      payloadTransform: requestPayloadTransform,
+    },
+    {
+      purpose: 'verifier',
+      cacheRetention: 'none',
+      forbiddenSessionId: input.sessionId,
+      streamFn: input.llm.streamFn ?? streamSimple,
       maxTokens: input.input.maxTokens,
       timeoutMs: input.input.timeoutMs,
       maxRetries: 0,
       signal: input.input.signal,
-      onPayload: requestPayloadTransform,
       onResponse,
+      ...(input.callIdentity
+        ? { extraOptions: { [LLM_RETRY_CALL_IDENTITY]: input.callIdentity } }
+        : {}),
+      context: normalizeContext({
+        systemPrompt: input.input.systemPrompt,
+        messages: [
+          {
+            role: 'user',
+            content: input.input.images?.length
+              ? [
+                  { type: 'text', text: input.input.userPrompt },
+                  ...input.input.images.map((image) => ({ type: 'image' as const, ...image })),
+                ]
+              : input.input.userPrompt,
+            timestamp: (input.nowMs ?? Date.now)(),
+          },
+        ],
+        tools: [...input.input.tools],
+      }),
     },
   );
+  const response = await derived.streamFn(derived.model, derived.context!, derived.options);
   return response.result();
 }
 

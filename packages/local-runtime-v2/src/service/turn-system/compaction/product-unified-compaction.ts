@@ -6,6 +6,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createLogger } from '@mavis/logging';
 import {
   createRequestFork,
+  deriveIsolatedRequest,
+  isLLMContextOverflowMessage,
+  isLLMImageLimitMessage,
+  isLLMRequestTooLargeMessage,
   RequestForkIneligibleError,
   withLLMRetry,
   type ContextWireProjection,
@@ -134,6 +138,8 @@ export interface WireSeedModelContext {
   readonly maxOutputTokens?: number;
   /** Thinking level offered to the summary model when it supports reasoning. */
   readonly thinkingLevel?: string;
+  /** Resolved cache retention inherited by prefix-sharing fork calls. */
+  readonly cacheRetention?: 'none' | 'short' | 'long';
   /** The model the request named for the turn, when it named one; absent when the request named none. */
   readonly selection?: {
     readonly providerId?: string;
@@ -370,6 +376,8 @@ export function createProductUnifiedCompaction<
           modelId: seed.modelId,
         },
         contextWindowTokens: seed.contextWindowTokens,
+        sessionId,
+        ...(seed.cacheRetention !== undefined ? { cacheRetention: seed.cacheRetention } : {}),
         ...(seed.maxOutputTokens !== undefined || thinking !== undefined
           ? { summaryModel: {
               provider: seed.provider,
@@ -1178,27 +1186,34 @@ function createPreparationSummaryTransport(
           const message = await stream.result();
           sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
           const usage = mapUsage(message.usage);
-          if (usage) {
-            options.onCompactionUsage?.({
-              sessionId,
-              model: candidate.modelKey,
-              usage,
-              path: 'request_fork',
+          const forkFallbackReason = classifyForkFallback(message);
+          if (forkFallbackReason) {
+            log.info('compaction request fork fell back to isolated cold request', {
+              session_id: sessionId,
+              reason: forkFallbackReason,
             });
+          } else {
+            if (usage) {
+              options.onCompactionUsage?.({
+                sessionId,
+                model: candidate.modelKey,
+                usage,
+                path: 'request_fork',
+              });
+            }
+            log.info('compaction request fork completed', {
+              session_id: sessionId, prefix_messages: prefixLength, covered_prefix_messages: prefixLength,
+              cache_read_tokens: message.usage.cacheRead,
+            });
+            return {
+              text: assistantText(message), stopReason: message.stopReason,
+              errorMessage: message.errorMessage, hasToolCall: hasToolCall(message), usage,
+            };
           }
-          log.info('compaction request fork completed', {
-            session_id: sessionId, prefix_messages: prefixLength, covered_prefix_messages: prefixLength,
-            cache_read_tokens: message.usage.cacheRead,
-          });
-          return {
-            text: assistantText(message), stopReason: message.stopReason,
-            errorMessage: message.errorMessage, hasToolCall: hasToolCall(message), usage,
-          };
         } catch (error) {
-          // Never retry a failed provider request through a cold route. Only
-          // local prefix eligibility failures may use the serialized path.
-          if (!(error instanceof RequestForkIneligibleError)) throw error;
-          log.info('compaction request fork ineligible', { session_id: sessionId, reason: error.message });
+          // Only local prefix eligibility / overflow / image-limit failures may fall back.
+          if (!isForkFallbackError(error)) throw error;
+          log.info('compaction request fork ineligible', { session_id: sessionId, reason: error instanceof Error ? error.message : String(error) });
         }
       }
     }
@@ -1229,24 +1244,49 @@ function createPreparationSummaryTransport(
             },
           }),
     });
-    const turnId = `unified-compaction:${request.sessionId}`;
+    const coldTurnId = `unified-compaction:${request.sessionId}`;
     const resolved = await options.preparation.resolveModel({
       sessionId,
-      turnId,
+      turnId: coldTurnId,
       agentConfig,
     });
     const baseStreamFn = resolved.streamFn;
     if (!baseStreamFn) {
       throw new Error(`Unified compaction transport: session ${sessionId} resolved no streamFn`);
     }
-    const streamFn = resolved.callLifecycle
+    const retriedStreamFn = resolved.callLifecycle
       ? withLLMRetry(baseStreamFn, {
           sessionId,
-          turnId,
+          turnId: coldTurnId,
           scope: 'compaction',
           lifecycle: resolved.callLifecycle,
         })
       : baseStreamFn;
+    const coldRequest = deriveIsolatedRequest(
+      {
+        ...resolved,
+        streamFn: retriedStreamFn,
+      },
+      {
+        purpose: 'compaction',
+        cacheRetention: 'none',
+        forbiddenSessionId: sessionId,
+        thinkingLevel: (request.reasoning === 'off' ? 'off' : request.reasoning) as never,
+        maxTokens: request.maxOutputTokens,
+        signal: request.signal ?? sessionLog.summarySignal,
+        streamFn: retriedStreamFn,
+        turnPhase: 'compaction',
+        context: normalizeContext({
+          messages: [
+            {
+              role: 'user',
+              content: request.prompt,
+              timestamp: nowMs(),
+            },
+          ],
+        }),
+      },
+    );
     // The model and the thinking the request goes out with. The daemon log
     // names them: on 2026-11-28 the attempt key named the turn's model while
     // the request itself went to another one, visible only in the provider's
@@ -1257,32 +1297,16 @@ function createPreparationSummaryTransport(
       reasoning: request.reasoning,
       max_output_tokens: request.maxOutputTokens,
     });
-    const streamOptions: Record<string, unknown> = {
-      maxTokens: request.maxOutputTokens,
-      ...(request.reasoning !== 'off' ? { reasoning: request.reasoning } : {}),
-      // В1: the request's own signal wins; otherwise the CURRENT turn's
-      // registered abort signal (the exec streamFn has no idle timeout, so a
-      // hung summary provider call is otherwise unstoppable). Read at request
-      // time — a background job may outlive the turn that registered it, and
-      // an aborted registration clears itself.
-      ...(request.signal !== undefined || sessionLog.summarySignal !== undefined
-        ? { signal: request.signal ?? sessionLog.summarySignal }
-        : {}),
-      ...(resolved.apiKey !== undefined ? { apiKey: resolved.apiKey } : {}),
-      ...(resolved.headers !== undefined ? { headers: { ...resolved.headers } } : {}),
-    };
-    const stream = await withRequestReceipts(streamFn, options.operations, sessionId, `unified-compaction:${sessionId}`, 'compaction')(
-      resolved.model,
-      normalizeContext({
-        messages: [
-          {
-            role: 'user',
-            content: request.prompt,
-            timestamp: nowMs(),
-          },
-        ],
-      }),
-      streamOptions as never,
+    const stream = await withRequestReceipts(
+      coldRequest.streamFn,
+      options.operations,
+      sessionId,
+      `unified-compaction:${sessionId}`,
+      'compaction',
+    )(
+      coldRequest.model,
+      coldRequest.context!,
+      coldRequest.options,
     );
     const message = await stream.result();
     sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
@@ -1305,6 +1329,31 @@ function createPreparationSummaryTransport(
       usage,
     };
   };
+}
+
+function classifyForkFallback(
+  message: unknown,
+): 'tool_call' | 'input_overflow' | 'image_rejected' | undefined {
+  if (hasToolCall(message)) return 'tool_call';
+  const stopReason = typeof message === 'object' && message !== null ? readText(Reflect.get(message, 'stopReason')) : '';
+  const errorMessage = typeof message === 'object' && message !== null ? readText(Reflect.get(message, 'errorMessage')) : '';
+  if (stopReason === 'error' && errorMessage) {
+    if (isLLMImageLimitMessage(errorMessage)) return 'image_rejected';
+    if (isLLMContextOverflowMessage(errorMessage) || isLLMRequestTooLargeMessage(errorMessage)) {
+      return 'input_overflow';
+    }
+  }
+  return undefined;
+}
+
+function isForkFallbackError(error: unknown): boolean {
+  if (error instanceof RequestForkIneligibleError) return true;
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return (
+    isLLMContextOverflowMessage(message) ||
+    isLLMRequestTooLargeMessage(message) ||
+    isLLMImageLimitMessage(message)
+  );
 }
 
 /** Text of a pi AssistantMessage (its text blocks joined). */

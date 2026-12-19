@@ -56,6 +56,9 @@ export interface LLMModelConfig {
   /** Host-owned binding/transport lifetime spanning all attempts of a logical call. */
   callLifecycle?: import('./llm-call-lifecycle.js').LLMCallLifecycle;
   thinkingLevel?: ThinkingLevel;
+  thinkingBudgets?: SimpleStreamOptions['thinkingBudgets'];
+  thinkingRequestPatch?: Readonly<Record<string, unknown>>;
+  samplingParams?: SimpleStreamOptions['samplingParams'];
   cacheRetention?: CacheRetention;
   maxTokens?: number;
   /** Host-owned serialized request cap used by before-LLM context admission. */

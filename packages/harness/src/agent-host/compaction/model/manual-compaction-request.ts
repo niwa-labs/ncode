@@ -3,7 +3,11 @@ import type { PiBeforeLlmCallHookInput } from '@mavis/agent-core/pi-turn-runner'
 import type { CompactionCheckpointModel } from '../../../compaction/host-contracts.js';
 import type { CredentialedTurnPreparation } from '../../preparation/contracts.js';
 import type { copyCanonicalHistoryForPiCompatibility } from '../../history/canonical-history-validation.js';
-import { effectiveCheckpointModel, smallerRequestBodyBytes } from './compaction-model-plan.js';
+import {
+  effectiveCheckpointModel,
+  modelKey,
+  smallerRequestBodyBytes,
+} from './compaction-model-plan.js';
 import type {
   AgentCompactionInput,
   CheckpointRequestShape,
@@ -40,7 +44,15 @@ export type ManualBaseRequestPlan = Omit<
 /** The call facts a dedicated model replaces, and the Turn's own values without one. */
 type ManualCallOverrides = Pick<
   ManualContextCompactionInput,
-  'apiKey' | 'headers' | 'cacheRetention' | 'payloadTransform' | 'streamFn'
+  | 'apiKey'
+  | 'headers'
+  | 'cacheRetention'
+  | 'thinkingBudgets'
+  | 'thinkingRequestPatch'
+  | 'samplingParams'
+  | 'turnPhaseHeader'
+  | 'payloadTransform'
+  | 'streamFn'
 > & { readonly thinkingLevel: ManualContextCompactionInput['thinkingLevel'] };
 
 export function manualBaseRequestPlan(input: {
@@ -71,8 +83,8 @@ export function manualBaseRequestPlan(input: {
 
 /**
  * The two manual request plans of one compaction: the conversation model's, and the dedicated
- * model's when the decision picked one. Both keep the shape the Host resolved for this Turn,
- * and the dedicated plan takes the smaller of the two routes' byte caps.
+ * model's when the decision picked one. A dedicated model on a different model key always uses
+ * the isolated shape and never inherits the Turn's system prompt or tools.
  */
 export function manualRequestPlans(input: {
   readonly base: ManualBaseRequestPlan;
@@ -92,11 +104,13 @@ export function manualRequestPlans(input: {
     input.turnMaxRequestBodyBytes,
     input.binding.maxRequestBodyBytes,
   );
+  const sameModel = modelKey(input.binding.model) === modelKey(input.base.preparation.llm.model);
   return {
     turnRequestPlan,
     dedicatedRequestPlan: {
       ...input.base,
-      checkpointRequestShape: input.turnRequestShape,
+      ...(sameModel ? {} : { systemPrompt: undefined, tools: undefined }),
+      checkpointRequestShape: sameModel ? input.turnRequestShape : 'isolated',
       dedicated: input.binding,
       ...(checkpointBytes === undefined
         ? {}
@@ -115,6 +129,9 @@ export function createManualCompactionRequest(
   plan: ManualCompactionRequestPlan,
 ): ManualContextCompactionInput {
   const { input, messages, preparation } = plan;
+  const dedicated = plan.dedicated;
+  const sameModel =
+    !dedicated || modelKey(dedicated.model) === modelKey(preparation.llm.model);
   return {
     sessionId: input.lease.sessionId,
     messages,
@@ -122,16 +139,16 @@ export function createManualCompactionRequest(
     ...(preparation.llm.maxTokens === undefined ? {} : { maxTokens: preparation.llm.maxTokens }),
     maxSerializedInputBytes: preparation.llm.maxRequestBodyBytes,
     signal: input.lease.signal,
-    systemPrompt: plan.systemPrompt,
-    tools: plan.tools,
+    ...(sameModel && plan.systemPrompt !== undefined ? { systemPrompt: plan.systemPrompt } : {}),
+    ...(sameModel && plan.tools !== undefined ? { tools: plan.tools } : {}),
     ...manualCallOverrides(plan),
     ...(input.customInstructions ? { customInstructions: input.customInstructions } : {}),
     ...(plan.contextUsagePromptRanges === undefined
       ? {}
       : { contextUsagePromptRanges: plan.contextUsagePromptRanges }),
-    ...(plan.checkpointRequestShape === 'isolated'
-      ? {}
-      : { checkpointRequestShape: plan.checkpointRequestShape }),
+    ...(sameModel && plan.checkpointRequestShape !== 'isolated'
+      ? { checkpointRequestShape: plan.checkpointRequestShape }
+      : {}),
     ...manualCheckpointModel(plan),
   };
 }
@@ -141,13 +158,20 @@ function manualCallOverrides(plan: ManualCompactionRequestPlan): ManualCallOverr
   const dedicated = plan.dedicated;
   if (dedicated) return dedicatedCallOverrides(dedicated);
   const llm = plan.preparation.llm;
+  const transform = llm.auxiliaryPayloadTransform ?? plan.payloadTransform;
   return {
     streamFn: plan.streamFn,
     thinkingLevel: plan.thinkingLevel,
     ...(llm.apiKey === undefined ? {} : { apiKey: llm.apiKey }),
     ...(llm.headers === undefined ? {} : { headers: llm.headers }),
     ...(llm.cacheRetention === undefined ? {} : { cacheRetention: llm.cacheRetention }),
-    ...(plan.payloadTransform === undefined ? {} : { payloadTransform: plan.payloadTransform }),
+    ...(llm.thinkingBudgets === undefined ? {} : { thinkingBudgets: llm.thinkingBudgets }),
+    ...(llm.thinkingRequestPatch === undefined
+      ? {}
+      : { thinkingRequestPatch: llm.thinkingRequestPatch }),
+    ...(llm.samplingParams === undefined ? {} : { samplingParams: llm.samplingParams }),
+    ...(llm.turnPhaseHeader === undefined ? {} : { turnPhaseHeader: llm.turnPhaseHeader }),
+    ...(transform === undefined ? {} : { payloadTransform: transform }),
   };
 }
 

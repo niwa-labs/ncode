@@ -84,8 +84,11 @@ export interface SummaryRequest {
    * host cap. NEVER derived from `reserveTokens`.
    */
   readonly maxOutputTokens: number;
-  /** Cold-route retention; a prepared fork inherits its main request's retention. */
-  readonly cacheRetention: 'none';
+  /**
+   * Cache retention policy. A prepared fork inherits its main request's
+   * retention when provided; cold isolated summaries default to `'none'`.
+   */
+  readonly cacheRetention: 'none' | 'short' | 'long';
   /**
    * Routing id: the caller's explicit id when supplied, otherwise a FRESH id
    * for this summary (never shared with the session route by accident).
@@ -103,6 +106,8 @@ export type SummaryTransport = (request: SummaryRequest) => Promise<SummaryRespo
 export interface ModelSummarizerOptions {
   /** Routing id forwarded when present; otherwise each call gets a fresh one. */
   readonly sessionId?: string;
+  /** Cache retention inherited by prefix-sharing fork calls; cold calls always use `'none'`. */
+  readonly cacheRetention?: 'none' | 'short' | 'long';
   /** Thinking level offered to the summarizer; `undefined` = `'off'`. */
   readonly thinkingLevel?: 'off' | string;
   /** Explicit host cap; default {@link DEFAULT_SUMMARY_OUTPUT_HOST_CAP}. */
@@ -235,11 +240,12 @@ export function createModelSummarizer(
   const maxOutputTokens = resolveSummaryMaxOutputTokens(model, hostCap);
   const reasoning = resolveSummaryReasoning(model, options.thinkingLevel);
   return async (prompt: string, fork?: SummaryForkTask): Promise<SummaryResult> => {
+    const useForkRetention = fork !== undefined && options.cacheRetention !== undefined;
     const request: SummaryRequest = {
       prompt,
       ...(fork ? { fork } : {}),
       maxOutputTokens,
-      cacheRetention: 'none',
+      cacheRetention: useForkRetention ? options.cacheRetention! : 'none',
       sessionId: options.sessionId ?? `summary-${randomUUID()}`,
       reasoning,
       ...(options.signal !== undefined ? { signal: options.signal } : {}),

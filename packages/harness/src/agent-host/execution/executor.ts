@@ -1046,6 +1046,7 @@ export class LocalRuntimeTurnExecutor<
         input.preparation.llm.model,
         input.preparation.llm.thinkingLevel,
         input.request.input.model,
+        input.preparation.llm.cacheRetention,
       ),
     });
     const contextWireProjection = this.options.contextWire?.projection(input.lease.sessionId);
@@ -1596,6 +1597,7 @@ function turnWireModelContext(
   model: LLMModelConfig['model'],
   thinkingLevel: string | undefined,
   requestSelection: AgentHostUserInput['model'],
+  cacheRetention?: LLMModelConfig['cacheRetention'],
 ): { readonly model?: TurnWireModelContext } {
   const selection = requestedModelSelection(requestSelection);
   const contextWindowTokens = model.contextWindow;
@@ -1615,6 +1617,7 @@ function turnWireModelContext(
         ? { maxOutputTokens: model.maxTokens }
         : {}),
       ...(thinkingLevel !== undefined && thinkingLevel !== 'off' ? { thinkingLevel } : {}),
+      ...(cacheRetention !== undefined ? { cacheRetention } : {}),
       ...(selection === undefined ? {} : { selection }),
     },
   };

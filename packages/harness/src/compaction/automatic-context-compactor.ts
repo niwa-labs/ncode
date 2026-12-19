@@ -396,10 +396,18 @@ async function openAutomaticCheckpoint(
   }
   const checkpoint = checkpointFactsFromCompactionInput(input, providerInputLimit);
   const session = await createCheckpointSession({
+    sessionId: input.sessionId,
     projectRequestMessages: context.projectRequestMessages,
     model: checkpoint.model,
     streamFn: input.streamFn,
     thinkingLevel: input.thinkingLevel,
+    ...(input.thinkingBudgets === undefined ? {} : { thinkingBudgets: input.thinkingBudgets }),
+    ...(input.thinkingRequestPatch === undefined
+      ? {}
+      : { thinkingRequestPatch: input.thinkingRequestPatch }),
+    ...(input.samplingParams === undefined ? {} : { samplingParams: input.samplingParams }),
+    ...(input.cacheRetention === undefined ? {} : { cacheRetention: input.cacheRetention }),
+    ...(input.turnPhaseHeader === undefined ? {} : { turnPhaseHeader: input.turnPhaseHeader }),
     providerInputLimit: checkpoint.providerInputLimit,
     maxOutputTokens: checkpoint.maxOutputTokens,
     ...(checkpoint.maxSerializedInputBytes === undefined
@@ -411,7 +419,7 @@ async function openAutomaticCheckpoint(
     ...(hooks?.onProviderRequestSettled
       ? { onRequestSettled: hooks.onProviderRequestSettled }
       : {}),
-    ...sharedPrefixOption(input, context.mainRequestMessages),
+    ...sharedPrefixOption(input, checkpoint.model, context.mainRequestMessages),
     ...checkpointGenerationObservers(hooks),
     ...(context.promptSnapshots ? { promptSnapshots: context.promptSnapshots } : {}),
   });
@@ -420,9 +428,16 @@ async function openAutomaticCheckpoint(
 
 function sharedPrefixOption(
   input: AutomaticContextCompactionInput,
+  targetModel: AutomaticContextCompactionInput['model'],
   mainRequestMessages: MainRequestProjection['project'] | undefined,
 ) {
-  const sharedPrefix = resolveCheckpointSharedPrefix(input, mainRequestMessages);
+  const sharedPrefix = resolveCheckpointSharedPrefix(
+    {
+      ...input,
+      targetModelKey: `${targetModel.provider}/${targetModel.id}`,
+    },
+    mainRequestMessages,
+  );
   return sharedPrefix ? { sharedPrefix } : {};
 }
 

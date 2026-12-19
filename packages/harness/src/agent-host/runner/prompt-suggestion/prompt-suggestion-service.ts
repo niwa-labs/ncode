@@ -750,7 +750,12 @@ async function generatePromptSuggestion(
     ],
   };
   return capturedCompletion(
-    { ...capture, model: capture.prepared.model, thinkingLevel: capture.prepared.thinkingLevel },
+    {
+      ...capture,
+      model: capture.prepared.model,
+      thinkingLevel: capture.prepared.thinkingLevel,
+      sessionId: capture.prepared.sessionId,
+    },
     context,
     signal,
   );

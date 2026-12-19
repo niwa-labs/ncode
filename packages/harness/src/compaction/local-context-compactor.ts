@@ -262,6 +262,14 @@ function manualCheckpoint({
         ...(checkpoint.maxSerializedInputBytes === undefined
           ? {}
           : { maxSerializedInputBytes: checkpoint.maxSerializedInputBytes }),
+        sessionId: input.sessionId,
+        ...(input.thinkingBudgets === undefined ? {} : { thinkingBudgets: input.thinkingBudgets }),
+        ...(input.thinkingRequestPatch === undefined
+          ? {}
+          : { thinkingRequestPatch: input.thinkingRequestPatch }),
+        ...(input.samplingParams === undefined ? {} : { samplingParams: input.samplingParams }),
+        ...(input.cacheRetention === undefined ? {} : { cacheRetention: input.cacheRetention }),
+        ...(input.turnPhaseHeader === undefined ? {} : { turnPhaseHeader: input.turnPhaseHeader }),
         ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
         ...(input.headers === undefined ? {} : { headers: input.headers }),
         ...(input.payloadTransform === undefined
@@ -270,7 +278,7 @@ function manualCheckpoint({
         ...(hooks?.onProviderRequestSettled
           ? { onRequestSettled: hooks.onProviderRequestSettled }
           : {}),
-        ...manualSharedPrefixOption(input, mainRequestMessages),
+        ...manualSharedPrefixOption(input, checkpoint.model, mainRequestMessages),
         ...checkpointGenerationObservers(hooks),
         ...(promptSnapshots ? { promptSnapshots } : {}),
       });
@@ -280,9 +288,16 @@ function manualCheckpoint({
 
 function manualSharedPrefixOption(
   input: ManualContextCompactionInput,
+  targetModel: ManualContextCompactionInput['model'],
   mainRequestMessages: MainRequestProjection['project'] | undefined,
 ) {
-  const sharedPrefix = resolveCheckpointSharedPrefix(input, mainRequestMessages);
+  const sharedPrefix = resolveCheckpointSharedPrefix(
+    {
+      ...input,
+      targetModelKey: `${targetModel.provider}/${targetModel.id}`,
+    },
+    mainRequestMessages,
+  );
   return sharedPrefix ? { sharedPrefix } : {};
 }
 

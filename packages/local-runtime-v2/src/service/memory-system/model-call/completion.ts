@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { withLLMRetry, type LLMRetryOptions } from '@mavis/agent-core/pi-turn-runner';
-import { normalizeContext, streamSimple, type Tool } from '@earendil-works/pi-ai/compat';
+import {
+  composeStreamFn,
+  withLLMRetry,
+  type LLMRetryOptions,
+} from '@mavis/agent-core/pi-turn-runner';
+import { normalizeContext, type Tool } from '@earendil-works/pi-ai/compat';
 import { ThinkingLevel, type IAgentConfig } from '@mavis/protocol';
 import type { LocalModelResolverLike } from '../../model-system/index.js';
 import { parseMemoryModelOverride } from './model-override.js';
@@ -77,7 +81,7 @@ export function createGlobalMemoryModelCompletion(input: {
       turnId,
       agentConfig,
     });
-    const base = resolved.streamFn ?? streamSimple;
+    const base = composeStreamFn(resolved);
     // 与普通会话一致，传输层失败（过载、5xx、网络、限流）按框架策略退避重发；额度用尽、认证失败等
     // 终止类错误不重试。单 key 的 BYOK 等没有 callLifecycle 的模型以前完全不重试，一次瞬时失败就会
     // 让耗时数十分钟的整理整轮作废。

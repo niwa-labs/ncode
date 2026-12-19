@@ -299,6 +299,14 @@ async function runBeforeLLM(
           ? {}
           : { maxSerializedInputBytes: turn.llm.maxSerializedInputBytes }),
         ...(turn.llm.cacheRetention ? { cacheRetention: turn.llm.cacheRetention } : {}),
+        ...(turn.llm.thinkingBudgets ? { thinkingBudgets: { ...turn.llm.thinkingBudgets } } : {}),
+        ...(turn.llm.thinkingRequestPatch
+          ? { thinkingRequestPatch: { ...turn.llm.thinkingRequestPatch } }
+          : {}),
+        ...(turn.llm.samplingParams
+          ? { samplingParams: structuredClone(turn.llm.samplingParams) }
+          : {}),
+        ...(turn.llm.turnPhaseHeader ? { turnPhaseHeader: turn.llm.turnPhaseHeader } : {}),
         ...(turn.auxiliaryStreamFn ? { streamFn: turn.auxiliaryStreamFn } : {}),
         ...(turn.llm.payloadTransform ? { payloadTransform: turn.llm.payloadTransform } : {}),
         ...(turn.llm.auxiliaryPayloadTransform

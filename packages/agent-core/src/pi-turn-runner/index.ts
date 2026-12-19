@@ -321,6 +321,28 @@ export type {
 } from './hooks.js';
 
 export { createRequestFork, RequestForkIneligibleError } from './request-fork.js';
+export {
+  LLM_REQUEST_PURPOSE,
+  createSessionRequestTemplate,
+  deriveForkedRequest,
+  deriveIsolatedRequest,
+  enforceThinkingBudgetMaxTokens,
+  readRequestPurpose,
+  requestModelKey,
+  resolveExplicitCacheRetention,
+  rewriteSessionIdHeader,
+  stampRequestPurpose,
+  stripCacheControlFromAppendedMessages,
+  templateFromBeforeLlmCall,
+  type DeriveForkedRequestOptions,
+  type DeriveIsolatedRequestOptions,
+  type DerivedLLMRequest,
+  type DerivedRequestPurpose,
+  type IsolatedRequestTarget,
+  type RequestPurpose,
+  type SessionRequestTemplate,
+  type SessionRequestTemplateInput,
+} from './session-request-template.js';
 export { hasThinkingPrefixBinding as keepsRequestImages } from './thinking-prefix-binding.js';
 export {
   fingerprintAssembly,

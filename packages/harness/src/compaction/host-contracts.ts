@@ -88,6 +88,10 @@ export interface ManualContextCompactionInput {
   readonly streamFn?: LLMModelConfig['streamFn'];
   readonly maxTokens?: PiBeforeLlmCallHookInput['maxTokens'];
   readonly cacheRetention?: PiBeforeLlmCallHookInput['cacheRetention'];
+  readonly thinkingBudgets?: PiBeforeLlmCallHookInput['thinkingBudgets'];
+  readonly thinkingRequestPatch?: PiBeforeLlmCallHookInput['thinkingRequestPatch'];
+  readonly samplingParams?: PiBeforeLlmCallHookInput['samplingParams'];
+  readonly turnPhaseHeader?: PiBeforeLlmCallHookInput['turnPhaseHeader'];
   readonly payloadTransform?: PiBeforeLlmCallHookInput['payloadTransform'];
   readonly systemPrompt?: PiBeforeLlmCallHookInput['systemPrompt'];
   readonly tools?: PiBeforeLlmCallHookInput['tools'];
@@ -225,6 +229,10 @@ export type AutomaticContextCompactionInput = Readonly<
     | 'headers'
     | 'maxTokens'
     | 'cacheRetention'
+    | 'thinkingBudgets'
+    | 'thinkingRequestPatch'
+    | 'samplingParams'
+    | 'turnPhaseHeader'
     | 'payloadTransform'
     | 'systemPrompt'
     | 'tools'

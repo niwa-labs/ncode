@@ -3,10 +3,15 @@ import {
   isContextOverflow,
   normalizeContext,
   type AssistantMessage,
+  type CacheRetention,
   type Context,
+  type SimpleStreamOptions,
   type UserMessage,
 } from '@earendil-works/pi-ai';
 import {
+  createSessionRequestTemplate,
+  deriveForkedRequest,
+  deriveIsolatedRequest,
   hasThinkingPrefixBinding,
   isLLMContextOverflowMessage,
   isLLMImageLimitMessage,
@@ -17,9 +22,11 @@ import {
   omitUnsampleableVideosForModel,
   parseLLMMediaCountLimitMessage,
   projectAgentMessagesForModel,
+  requestModelKey,
   type LLMCallOutcome,
   type LLMCallUsage,
   type LLMRequestSettledEvent,
+  type SessionRequestTemplate,
 } from '@mavis/agent-core/pi-turn-runner';
 import {
   countMessagesWithVisualPricing,
@@ -73,10 +80,6 @@ export type CheckpointRequestProjection = (
   messages: readonly AgentMessage[],
 ) => readonly AgentMessage[];
 type CheckpointProviderContext = Context;
-
-type CheckpointStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  [LLM_RETRY_REQUEST_SETTLED_OBSERVER]?: (event: LLMRequestSettledEvent) => void;
-};
 
 interface CheckpointSessionOptions extends CheckpointProviderOptions {
   readonly maxOutputTokens: number;
@@ -133,34 +136,43 @@ export async function createCheckpointSession(
 }
 
 interface CheckpointProviderOptions {
+  readonly sessionId?: string;
   readonly projectRequestMessages?: CheckpointRequestProjection;
   readonly model: Parameters<StreamFn>[0];
   readonly providerInputLimit: number;
   /** Already bound to Provider routing, transport retry, and scoped metrics. */
   readonly streamFn: StreamFn;
   readonly thinkingLevel: ThinkingLevel;
+  readonly thinkingBudgets?: SimpleStreamOptions['thinkingBudgets'];
+  readonly thinkingRequestPatch?: Readonly<Record<string, unknown>>;
+  readonly samplingParams?: SimpleStreamOptions['samplingParams'];
+  readonly cacheRetention?: CacheRetention;
+  readonly turnPhaseHeader?: string;
   readonly maxSerializedInputBytes?: number;
   readonly apiKey?: NonNullable<Parameters<StreamFn>[2]>['apiKey'];
   readonly headers?: Readonly<Record<string, string>>;
   readonly payloadTransform?: NonNullable<Parameters<StreamFn>[2]>['onPayload'];
   readonly promptSnapshots?: PromptSnapshotSource;
   readonly onRequestSettled?: (event: LLMRequestSettledEvent) => void;
+  /** Optional frozen canonical request template for the live session. */
+  readonly template?: SessionRequestTemplate;
   /** Absent: every request uses the isolated checkpoint shape. */
   readonly sharedPrefix?: CheckpointSharedPrefix;
 }
 
 /**
- * One logical checkpoint attempt. With a shared prefix it first sends the
- * cache-sharing request; a tool call or a Provider input overflow there is a
- * property of that shape, so the same candidate is re-sent once in the
- * isolated shape. Nothing is remembered across attempts.
+ * One logical checkpoint attempt. With a shared prefix on the SAME model it
+ * first sends the cache-sharing request via `deriveForkedRequest`; a tool call
+ * or a Provider input overflow there is a property of that shape, so the same
+ * candidate is re-sent once via `deriveIsolatedRequest`. Nothing is remembered
+ * across attempts.
  */
 async function generateCheckpoint(
   options: CheckpointSessionOptions,
   input: CheckpointProviderInput,
   protocol: string,
 ): Promise<CheckpointGeneration> {
-  const prefix = options.sharedPrefix;
+  const prefix = canSharePrefix(options) ? options.sharedPrefix : undefined;
   if (prefix) {
     const context = buildSharedPrefixCheckpointRequest(options, prefix, input, protocol);
     if (fitsCheckpointRequest(options, input, context)) {
@@ -175,6 +187,15 @@ async function generateCheckpoint(
     buildIsolatedCheckpointRequest(options, input, protocol),
   );
   return settleCheckpointResponse(options, final, prefix ? 'isolated' : undefined);
+}
+
+function canSharePrefix(options: CheckpointProviderOptions): boolean {
+  const prefix = options.sharedPrefix;
+  if (!prefix) return false;
+  const targetKey = requestModelKey(options.model);
+  if (prefix.modelKey !== undefined && prefix.modelKey !== targetKey) return false;
+  if (options.template && options.template.modelKey !== targetKey) return false;
+  return true;
 }
 
 async function trySharedPrefixCheckpoint(
@@ -289,16 +310,12 @@ async function requestCheckpoint(
     : undefined;
   let final: AssistantMessage;
   try {
-    const streamOptions = createCheckpointStreamOptions(
-      options,
-      input,
-      onRequestSettled,
-      sessionId,
-    );
+    const normalized = normalizeContext(request);
+    const derived = buildCheckpointDerivedRequest(options, input, normalized, onRequestSettled, sessionId);
     // pi 48c8f322: streamFns take the normalized TranscriptContext — the system
     // prompt folds into the leading system message exactly once (idempotent on
     // an already-normalized transcript).
-    const stream = await options.streamFn(options.model, normalizeContext(request), streamOptions);
+    const stream = await derived.streamFn(derived.model, derived.context ?? normalized, derived.options);
     // Pi providers drive the stream producer; result() does not require draining the iterator.
     final = await stream.result();
     reportUnobservedCheckpointSettlement(
@@ -366,33 +383,80 @@ function mediaRejectionReason(
   return undefined;
 }
 
-function createCheckpointStreamOptions(
+function buildCheckpointDerivedRequest(
   options: CheckpointProviderOptions,
   input: CheckpointProviderInput,
+  context: ReturnType<typeof normalizeContext>,
   onRequestSettled: ((event: LLMRequestSettledEvent) => void) | undefined,
   sessionId: string | undefined,
-): CheckpointStreamOptions {
-  const streamOptions = {
-    ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
-    ...(options.headers === undefined ? {} : { headers: { ...options.headers } }),
-    reasoning:
-      options.model.reasoning && options.thinkingLevel !== 'off'
-        ? options.thinkingLevel
-        : undefined,
-    maxTokens: input.maxOutputTokens,
-    // Only the shared-prefix request carries the session: Providers key their
-    // prompt cache and session affinity on it, which the isolated shape cannot use.
-    ...(sessionId === undefined ? {} : { sessionId }),
-    ...(options.payloadTransform === undefined ? {} : { onPayload: options.payloadTransform }),
-    ...(input.signal === undefined ? {} : { signal: input.signal }),
-  } as CheckpointStreamOptions;
+) {
+  const extraOptions: Record<PropertyKey, unknown> = {};
   if (onRequestSettled) {
-    Object.defineProperty(streamOptions, LLM_RETRY_REQUEST_SETTLED_OBSERVER, {
+    Object.defineProperty(extraOptions, LLM_RETRY_REQUEST_SETTLED_OBSERVER, {
       value: onRequestSettled,
       enumerable: true,
     });
   }
-  return streamOptions;
+  const prefix = options.sharedPrefix;
+  if (sessionId !== undefined && prefix && canSharePrefix(options)) {
+    const template =
+      options.template && options.template.modelKey === requestModelKey(options.model)
+        ? options.template
+        : prefix.template && prefix.template.modelKey === requestModelKey(options.model)
+          ? prefix.template
+          : createSessionRequestTemplate({
+              model: options.model,
+              sessionId,
+              cacheRetention: options.cacheRetention ?? prefix.cacheRetention,
+              thinkingLevel: options.thinkingLevel ?? prefix.thinkingLevel,
+              thinkingBudgets: options.thinkingBudgets ?? prefix.thinkingBudgets,
+              thinkingRequestPatch: options.thinkingRequestPatch ?? prefix.thinkingRequestPatch,
+              systemPrompt: prefix.systemPrompt,
+              tools: prefix.tools,
+              headers: options.headers ?? prefix.headers,
+              apiKey: options.apiKey ?? prefix.apiKey,
+              maxTokens: input.maxOutputTokens,
+              samplingParams: options.samplingParams ?? prefix.samplingParams,
+              payloadTransform: options.payloadTransform ?? prefix.payloadTransform,
+              turnPhaseHeader: options.turnPhaseHeader,
+              streamFn: options.streamFn,
+            });
+    return deriveForkedRequest(template, {
+      purpose: 'compaction',
+      context,
+      maxTokens: input.maxOutputTokens,
+      signal: input.signal,
+      extraOptions,
+    });
+  }
+  return deriveIsolatedRequest(
+    {
+      model: options.model,
+      streamFn: options.streamFn,
+      thinkingLevel: options.thinkingLevel,
+      ...(options.thinkingBudgets === undefined ? {} : { thinkingBudgets: options.thinkingBudgets }),
+      ...(options.thinkingRequestPatch === undefined
+        ? {}
+        : { thinkingRequestPatch: options.thinkingRequestPatch }),
+      ...(options.samplingParams === undefined ? {} : { samplingParams: options.samplingParams }),
+      ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
+      ...(options.headers === undefined ? {} : { headers: { ...options.headers } }),
+      ...(options.payloadTransform === undefined ? {} : { payloadTransform: options.payloadTransform }),
+      ...(options.turnPhaseHeader === undefined ? {} : { turnPhaseHeader: options.turnPhaseHeader }),
+    },
+    {
+      purpose: 'compaction',
+      cacheRetention: options.cacheRetention === 'none' || !prefix ? options.cacheRetention ?? 'none' : 'none',
+      ...(prefix?.sessionId ?? options.sessionId
+        ? { forbiddenSessionId: prefix?.sessionId ?? options.sessionId }
+        : {}),
+      context,
+      maxTokens: input.maxOutputTokens,
+      signal: input.signal,
+      streamFn: options.streamFn,
+      extraOptions,
+    },
+  );
 }
 
 function reportUnobservedCheckpointSettlement(

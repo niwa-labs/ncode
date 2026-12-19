@@ -133,4 +133,27 @@ describe('withCacheWarming: the warm-intention seam on our wire', () => {
     expect(started).toHaveLength(0);
     expect(seen).toHaveLength(3);
   });
+
+  it('non-agent forked requests sharing sessionId never refresh or clobber warmer state', async () => {
+    const { warmer, started, seen, inner } = harness();
+    const wrapped = withCacheWarming(inner, {
+      warmer,
+      sessionId: 'session-1',
+      isCurrent: () => () => true,
+    });
+    const purposeSym = Symbol.for('mavis.llm.requestPurpose');
+    for (const purpose of ['compaction', 'suggestion', 'advisor', 'title', 'verifier', 'memory']) {
+      const opts: SimpleStreamOptions = { sessionId: 'session-1', cacheRetention: 'long' };
+      Object.defineProperty(opts, purposeSym, { value: purpose, enumerable: true });
+      await resultOf(wrapped(model, context, opts));
+    }
+    expect(started).toHaveLength(0);
+    expect(seen).toHaveLength(6);
+
+    const agentOpts: SimpleStreamOptions = { sessionId: 'session-1', cacheRetention: 'long' };
+    Object.defineProperty(agentOpts, purposeSym, { value: 'agent', enumerable: true });
+    await resultOf(wrapped(model, context, agentOpts));
+    expect(started).toHaveLength(1);
+    expect(seen).toHaveLength(7);
+  });
 });

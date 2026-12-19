@@ -1,5 +1,10 @@
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { normalizeContext } from '@earendil-works/pi-ai';
+import {
+  enforceThinkingBudgetMaxTokens,
+  stampRequestPurpose,
+  type DerivedRequestPurpose,
+} from './session-request-template.js';
 
 export class RequestForkIneligibleError extends Error {
   override readonly name = 'RequestForkIneligibleError';
@@ -65,7 +70,13 @@ export function createRequestFork(
       }).catch(() => undefined);
       return stream;
     },
-    stream(prefixLength: number, instruction: string, signal?: AbortSignal, maxOutputTokens?: number) {
+    stream(
+      prefixLength: number,
+      instruction: string,
+      signal?: AbortSignal,
+      maxOutputTokens?: number,
+      purpose: DerivedRequestPurpose = 'compaction',
+    ) {
       const prefix = messages.slice(0, prefixLength);
       if (prefix.length !== prefixLength || prefixLength <= 0) {
         throw new RequestForkIneligibleError('Request fork requires a complete image-free prefix');
@@ -80,22 +91,30 @@ export function createRequestFork(
         }
       }
       if (pending.size) throw new RequestForkIneligibleError('Request fork ends inside a tool round');
-      return inner(frozenModel, normalizeContext({ messages: [
-        ...structuredClone(prefix), { role: 'user', content: instruction, timestamp: 0 },
-      ] }), {
+      const requestedMaxTokens = maxOutputTokens !== undefined
+        ? Math.min(maxOutputTokens, inherited.maxTokens ?? (frozenModel.maxTokens > 0 ? frozenModel.maxTokens : maxOutputTokens))
+        : inherited.maxTokens;
+      const guardedMaxTokens = enforceThinkingBudgetMaxTokens(
+        requestedMaxTokens,
+        inherited.reasoning ?? 'off',
+        inherited.thinkingBudgets,
+      );
+      const forkOptions = {
         ...inherited,
-        ...(maxOutputTokens !== undefined ? {
-          maxTokens: Math.min(maxOutputTokens, inherited.maxTokens ?? (frozenModel.maxTokens > 0 ? frozenModel.maxTokens : maxOutputTokens)),
-        } : {}),
+        ...(guardedMaxTokens !== undefined ? { maxTokens: guardedMaxTokens } : {}),
         // Cancellation belongs to this call, not the already-settled main call.
         signal,
-        onPayload: async (value, requestModel) => {
+        onPayload: async (value: unknown, requestModel: typeof model) => {
           const prepared = await transform(value, requestModel);
           preserveEncodedPrefix(payload, prepared);
           if (containsImage(prepared)) throw new RequestForkIneligibleError('Request fork payload contains an image');
           return prepared;
         },
-      });
+      };
+      stampRequestPurpose(forkOptions, purpose);
+      return inner(frozenModel, normalizeContext({ messages: [
+        ...structuredClone(prefix), { role: 'user', content: instruction, timestamp: 0 },
+      ] }), forkOptions);
     },
   };
 }
@@ -138,6 +157,17 @@ function preserveEncodedPrefix(main: unknown, fork: unknown): void {
   // Read the existing anchor; the summary directive needs no new checkpoint.
   // This also stays within Anthropic's four-breakpoint limit.
   forkMessages[length] = withoutCacheControl(forkMessages[length]);
+  // Guard Anthropic budget-thinking max_tokens so a capped summary output
+  // limit never falls below thinking.budget_tokens + 1.
+  const thinking = Reflect.get(fork, 'thinking');
+  if (thinking && typeof thinking === 'object' && Reflect.get(thinking, 'type') === 'enabled') {
+    const budget = Reflect.get(thinking, 'budget_tokens');
+    const current = Reflect.get(fork, 'max_tokens');
+    if (typeof budget === 'number' && Number.isFinite(budget) && budget > 0 &&
+        typeof current === 'number' && current < Math.floor(budget) + 1) {
+      Reflect.set(fork, 'max_tokens', Math.floor(budget) + 1);
+    }
+  }
 }
 
 function withoutCacheControl(value: unknown): unknown {

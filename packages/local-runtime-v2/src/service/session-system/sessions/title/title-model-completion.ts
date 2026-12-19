@@ -1,4 +1,10 @@
-import type { ModelThinkingLevel, SimpleStreamOptions, Tool } from '@earendil-works/pi-ai';
+import type { StreamFn } from '@earendil-works/pi-agent-core';
+import type { Api, CacheRetention, Model, ModelThinkingLevel, SimpleStreamOptions, Tool } from '@earendil-works/pi-ai';
+import {
+  deriveIsolatedRequest,
+  rewriteSessionIdHeader,
+  stampRequestPurpose,
+} from '@mavis/agent-core/pi-turn-runner';
 
 import type { SessionRecord } from '../repo/contract.js';
 import { TitleGenerationBudget } from './title-generation-budget.js';
@@ -8,6 +14,7 @@ export interface TitleResolvedModel<TModel> {
   readonly apiKey?: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly fetch?: SimpleStreamOptions['fetch'];
+  readonly cacheRetention?: CacheRetention;
   readonly thinkingLevel?: ModelThinkingLevel;
   readonly stream?: TitleModelStream<TModel>;
   /** 只有明确为 false 才跳过标题安审（BYOK 模型生成的标题不送 MiniMax 审核）；不传照常审核。 */
@@ -113,25 +120,15 @@ export async function completeTitleModelResponse<TAgentConfig, TModel>(
       agentConfig,
     });
     budget.assertActive();
-    const response = await (resolved.stream ?? options.stream)(
-      resolved.model,
-      {
-        systemPrompt: input.systemPrompt,
-        messages: [{ role: 'user', content: input.userPrompt, timestamp: options.nowMs() }],
-        ...(input.tools ? { tools: input.tools } : {}),
-      },
-      {
-        ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
-        ...(resolved.headers ? { headers: resolved.headers } : {}),
-        fetch: resolved.fetch,
-        ...(resolved.thinkingLevel && resolved.thinkingLevel !== 'off'
-          ? { reasoning: resolved.thinkingLevel }
-          : {}),
-        maxTokens: input.maxTokens,
-        timeoutMs: budget.remainingMs,
-        signal: budget.signal,
-      },
-    );
+    const rawStream = resolved.stream ?? options.stream;
+    const context = {
+      systemPrompt: input.systemPrompt,
+      messages: [{ role: 'user' as const, content: input.userPrompt, timestamp: options.nowMs() }],
+      ...(input.tools ? { tools: input.tools } : {}),
+    };
+    const response = isModelObject(resolved.model)
+      ? await callIsolatedTitleStream(resolved, rawStream, context, input, budget)
+      : await callGenericTitleStream(resolved, rawStream, context, input, budget);
     const result = await response.result();
     budget.assertActive();
     if (['error', 'aborted'].includes(result.stopReason)) {
@@ -141,4 +138,76 @@ export async function completeTitleModelResponse<TAgentConfig, TModel>(
   } finally {
     budget.dispose();
   }
+}
+
+function isModelObject(value: unknown): value is Model<Api> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof Reflect.get(value, 'provider') === 'string' &&
+    typeof Reflect.get(value, 'id') === 'string' &&
+    typeof Reflect.get(value, 'api') === 'string'
+  );
+}
+
+async function callIsolatedTitleStream<TModel>(
+  resolved: TitleResolvedModel<TModel>,
+  stream: TitleModelStream<TModel>,
+  context: Parameters<TitleModelStream<TModel>>[1],
+  input: {
+    readonly session: SessionRecord;
+    readonly maxTokens: number;
+  },
+  budget: TitleGenerationBudget,
+): Promise<{ result(): Promise<TitleModelResponse> }> {
+  const derived = deriveIsolatedRequest(
+    {
+      model: resolved.model as Model<Api>,
+      ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
+      ...(resolved.headers ? { headers: { ...resolved.headers } } : {}),
+      ...(resolved.fetch ? { fetch: resolved.fetch } : {}),
+      cacheRetention: 'none',
+      thinkingLevel: resolved.thinkingLevel ?? 'off',
+      streamFn: stream as unknown as StreamFn,
+    },
+    {
+      purpose: 'title',
+      cacheRetention: 'none',
+      forbiddenSessionId: input.session.sessionId,
+      maxTokens: input.maxTokens,
+      timeoutMs: budget.remainingMs,
+      signal: budget.signal,
+    },
+  );
+  return (await derived.streamFn(
+    derived.model,
+    context as never,
+    derived.options,
+  )) as unknown as { result(): Promise<TitleModelResponse> };
+}
+
+async function callGenericTitleStream<TModel>(
+  resolved: TitleResolvedModel<TModel>,
+  stream: TitleModelStream<TModel>,
+  context: Parameters<TitleModelStream<TModel>>[1],
+  input: {
+    readonly maxTokens: number;
+  },
+  budget: TitleGenerationBudget,
+): Promise<{ result(): Promise<TitleModelResponse> }> {
+  const headers = rewriteSessionIdHeader(resolved.headers, undefined);
+  const requestOptions = {
+    ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    fetch: resolved.fetch,
+    cacheRetention: 'none' as const,
+    ...(resolved.thinkingLevel && resolved.thinkingLevel !== 'off'
+      ? { reasoning: resolved.thinkingLevel }
+      : {}),
+    maxTokens: input.maxTokens,
+    timeoutMs: budget.remainingMs,
+    signal: budget.signal,
+  };
+  stampRequestPurpose(requestOptions, 'title');
+  return stream(resolved.model, context, requestOptions);
 }

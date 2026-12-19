@@ -47,6 +47,10 @@ export interface SessionModelContext {
   readonly summaryModel?: Pick<SummaryModel, 'provider' | 'modelId' | 'maxTokens' | 'reasoning' | 'thinking'>;
   /** Thinking level offered to the summary model when it supports reasoning. */
   readonly summaryThinkingLevel?: string;
+  /** Session ID forwarded to prefix-sharing fork calls when available. */
+  readonly sessionId?: string;
+  /** Resolved cache retention inherited by prefix-sharing fork calls. */
+  readonly cacheRetention?: 'none' | 'short' | 'long';
 }
 
 /** The session's durable log binding (compaction dialect, writer-gated). */
@@ -182,9 +186,13 @@ export function createUnifiedCompactionComposition(
           maxTokens: model.contextWindowTokens,
         },
         options.summaryTransport(sessionId),
-        model.summaryThinkingLevel !== undefined
-          ? { thinkingLevel: model.summaryThinkingLevel }
-          : {},
+        {
+          ...(model.summaryThinkingLevel !== undefined
+            ? { thinkingLevel: model.summaryThinkingLevel }
+            : {}),
+          ...(model.sessionId !== undefined ? { sessionId: model.sessionId } : {}),
+          ...(model.cacheRetention !== undefined ? { cacheRetention: model.cacheRetention } : {}),
+        },
       );
       const keepRecent = options.keepRecentTokens?.(sessionId);
       return {

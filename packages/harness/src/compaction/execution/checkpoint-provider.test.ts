@@ -462,14 +462,18 @@ describe('checkpoint Provider prompt selection and delivery', () => {
     expect(context).not.toHaveProperty('tools');
     expect(context?.messages[0]).not.toHaveProperty('genuineUserQueryText');
     expect(context?.messages[0]).not.toHaveProperty('canonicalTextRange');
-    expect(options).toEqual({
+    expect(options).toMatchObject({
       apiKey: 'provider-key',
       headers: { 'x-provider-route': 'route-a' },
-      reasoning: undefined,
+      cacheRetention: 'none',
       maxTokens: 321,
       signal: controller.signal,
-      onPayload: payloadTransform,
     });
+    expect((options as { reasoning?: unknown }).reasoning).toBeUndefined();
+    expect(Reflect.get(options as object, Symbol.for('mavis.llm.requestPurpose'))).toBe('compaction');
+    expect((options as { onPayload?: unknown }).onPayload).toBeTypeOf('function');
+    await (options as { onPayload: (p: unknown, m: unknown) => unknown }).onPayload({ ok: true }, model);
+    expect(payloadTransform).toHaveBeenCalledOnce();
   });
 
   it('returns bounded deduplicated kinds for thinking, tool-call, and unknown output', async () => {

@@ -102,6 +102,28 @@ describe('createModelSummarizer (routing + rejection, V-K04)', () => {
     });
   });
 
+  it('forwards inherited cacheRetention and sessionId when a fork task is present', async () => {
+    const { requests, transport } = transportReturning({ text: 's', stopReason: 'stop' });
+    const summarizer = createModelSummarizer(
+      { provider: 'p', modelId: 'm', maxTokens: 4096 },
+      transport,
+      { sessionId: 'session-fork', cacheRetention: 'long' },
+    );
+    await summarizer('cold prompt', { coveredEntryIds: ['e1'], instruction: 'summarize' });
+    expect(requests[0]).toMatchObject({
+      cacheRetention: 'long',
+      sessionId: 'session-fork',
+      maxOutputTokens: 4096,
+    });
+
+    // Without a fork task, cold summaries remain pinned to cacheRetention: 'none'
+    await summarizer('cold prompt');
+    expect(requests[1]).toMatchObject({
+      cacheRetention: 'none',
+      sessionId: 'session-fork',
+    });
+  });
+
   it('mints a FRESH routing id when no explicit one is given', async () => {
     const { requests, transport } = transportReturning({ text: 's', stopReason: 'stop' });
     const summarizer = createModelSummarizer({ provider: 'p', modelId: 'm' }, transport);

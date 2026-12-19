@@ -60,6 +60,10 @@ export interface PiBeforeLlmCallHookInput {
   /** Host-owned serialized request cap used by final context admission. */
   maxSerializedInputBytes?: number;
   cacheRetention?: CacheRetention;
+  thinkingBudgets?: SimpleStreamOptions['thinkingBudgets'];
+  thinkingRequestPatch?: Readonly<Record<string, unknown>>;
+  samplingParams?: SimpleStreamOptions['samplingParams'];
+  turnPhaseHeader?: string;
   /** Host-composed auxiliary provider stream (for example auto compaction). */
   streamFn?: StreamFn;
   /**

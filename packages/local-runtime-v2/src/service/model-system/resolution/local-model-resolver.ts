@@ -9,6 +9,7 @@ import type { StreamFn, ThinkingLevel as PiThinkingLevel } from '@earendil-works
 import {
   knownMaxImagesPerRequestForBaseUrl,
   normalizeMaxImagesPerRequest,
+  resolveExplicitCacheRetention,
   type ModelAudioInput,
   type ModelRequestImageLimit,
   type ModelRequestMediaSupport,
@@ -272,6 +273,11 @@ export class LocalModelResolver implements LocalModelResolverLike {
       baseUrl,
     });
     const model = buildResolvedModel({ input, contextWindow, maxTokens, baseUrl, thinking });
+    const cacheRetention = resolveExplicitCacheRetention({
+      explicit: this.options.cacheRetention,
+      env: this.options.env ?? process.env,
+      model,
+    });
     const streamFn = resolveModelStream(input, this.options.streamFn);
     const fileApiGatewayAuth = input.managedProvider
       ? resolveLocalFileApiGatewayAuth(input.authContext, input.routingContext)
@@ -287,6 +293,7 @@ export class LocalModelResolver implements LocalModelResolverLike {
         managed: input.managedProvider,
         contextWindow,
         maxTokens,
+        cacheRetention,
         reasoning: thinking.enabled,
       },
       'Resolved local conversation model',
@@ -296,6 +303,7 @@ export class LocalModelResolver implements LocalModelResolverLike {
       managedProvider: input.managedProvider,
       supportsJsonObjectOutput: supportsJsonObjectOutput(input.modelRef),
       apiKey: input.apiKey,
+      cacheRetention,
       maxTokens,
       maxRequestBodyBytes,
       headers: buildLocalProviderHeaders({

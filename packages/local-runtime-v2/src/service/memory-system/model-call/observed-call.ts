@@ -1,6 +1,7 @@
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import {
+  deriveIsolatedRequest,
   LLM_RETRY_BEFORE_REQUEST,
   LLM_RETRY_REQUEST_SETTLED_OBSERVER,
   type LLMRequestSettledEvent,
@@ -131,17 +132,22 @@ export async function callMemoryModel(input: {
       signal: input.signal,
     },
     async (retryOptions) => {
-      const stream = await input.stream(resolved.model, input.context, {
-        ...input.options,
-        ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
-        ...(resolved.headers ? { headers: resolved.headers } : {}),
-        ...(resolved.fetch ? { fetch: resolved.fetch } : {}),
-        ...(retryOptions ?? {}),
+      const derived = deriveIsolatedRequest(resolved, {
+        purpose: 'memory',
+        cacheRetention: resolved.cacheRetention ?? 'none',
+        sessionId: 'memory-v2:global-model-anchor',
+        streamFn: input.stream,
         // 推理强度来自记忆配置（设计 §2.3），覆盖会话侧 thinkingLevel。
-        reasoning: input.reasoningEffort,
+        thinkingLevel: input.reasoningEffort,
         maxTokens: input.maxTokens,
         signal: input.signal,
+        context: input.context,
+        extraOptions: {
+          ...input.options,
+          ...(retryOptions ?? {}),
+        },
       });
+      const stream = await derived.streamFn(derived.model, derived.context!, derived.options);
       return input.consume ? input.consume(stream) : stream.result();
     },
   );

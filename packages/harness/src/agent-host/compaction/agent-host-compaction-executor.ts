@@ -718,12 +718,14 @@ export class AgentHostCompactionExecutor<
         metricsClient: compactionDependencies.metricsClient,
         ...(compactionDependencies.llmRetry ? { llmRetry: compactionDependencies.llmRetry } : {}),
       });
-      const payloadTransform = this.dependencies.buildRequestPayloadTransform?.({
-        agentConfig: preparation.agentConfig,
-        llm: preparation.llm,
-        sessionId: input.lease.sessionId,
-        signal: input.lease.signal,
-      });
+      const payloadTransform =
+        preparation.llm.auxiliaryPayloadTransform ??
+        this.dependencies.buildRequestPayloadTransform?.({
+          agentConfig: preparation.agentConfig,
+          llm: preparation.llm,
+          sessionId: input.lease.sessionId,
+          signal: input.lease.signal,
+        });
       const baseSystemPrompt = readPreparedSystemPrompt(preparation.agentConfig);
       const providerContext = resolveProviderContextMode(
         session,

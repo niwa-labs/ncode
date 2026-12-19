@@ -22,6 +22,8 @@ export interface TurnWireModelContext {
   readonly maxOutputTokens?: number;
   /** Thinking level offered to the summary model when it supports reasoning. */
   readonly thinkingLevel?: string;
+  /** Resolved cache retention inherited by prefix-sharing fork calls. */
+  readonly cacheRetention?: 'none' | 'short' | 'long';
   /**
    * The model the request named for this turn, when it named one (an explicit
    * `--model`, a client's selection).

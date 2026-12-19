@@ -59,12 +59,22 @@ export interface CacheWarmingWireOptions {
   readonly source?: WarmIntentionSource;
 }
 
+const REQUEST_PURPOSE_SYMBOL = Symbol.for('mavis.llm.requestPurpose');
+
+function isWarmablePurpose(streamOptions: unknown): boolean {
+  if (!streamOptions || typeof streamOptions !== 'object') return true;
+  const purpose: unknown = Reflect.get(streamOptions, REQUEST_PURPOSE_SYMBOL);
+  return purpose === undefined || purpose === 'agent';
+}
+
 /**
  * Compose cache warming over a stream fn: session requests start the ONE
  * warmer, every call still delegates VERBATIM to `inner` (identity of
  * model/context/options objects preserved — the request bytes are untouched
- * by observation). `inner === undefined` falls back to the pinned
- * `streamSimple` exactly like the agent-core wrappers do.
+ * by observation). Non-agent derived requests (e.g. forked compaction or
+ * suggestion calls sharing `sessionId`) never refresh or clobber warmer state.
+ * `inner === undefined` falls back to the pinned `streamSimple` exactly like
+ * the agent-core wrappers do.
  */
 export function withCacheWarming(
   inner: StreamFn | undefined,
@@ -72,7 +82,10 @@ export function withCacheWarming(
 ): StreamFn {
   const base = inner ?? streamSimple;
   return ((model, context, streamOptions) => {
-    if (streamOptions?.sessionId === options.sessionId) {
+    if (
+      streamOptions?.sessionId === options.sessionId &&
+      isWarmablePurpose(streamOptions)
+    ) {
       const observed: ObservedWarmRequest = { model, context, options: streamOptions };
       options.warmer.start(
         {

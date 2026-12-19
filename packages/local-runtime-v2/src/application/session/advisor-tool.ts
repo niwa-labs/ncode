@@ -9,6 +9,7 @@ import {
 } from '@earendil-works/pi-ai';
 import {
   composeStreamFn,
+  deriveIsolatedRequest,
   parseContentReviewError,
   resolveRequestMediaSupport,
   withLLMRetry,
@@ -830,7 +831,6 @@ async function requestAdvice(input: {
     ...(llm.callLifecycle ? { lifecycle: llm.callLifecycle } : {}),
     ...(usageRecorder ? { usageRecorder } : {}),
   });
-  const thinkingLevel = llm.thinkingLevel;
   const localTransform = dependencies.buildPayloadTransform({
     agentConfig: resolved.agentConfig,
     llm,
@@ -839,23 +839,28 @@ async function requestAdvice(input: {
   });
   const onPayload: NonNullable<SimpleStreamOptions['onPayload']> = async (params, model) =>
     markTranscriptCachePrefix((await localTransform?.(params, model)) ?? params);
-  const response = await stream(
-    llm.model,
-    normalizeContext({
-      systemPrompt,
-      messages: [{ role: 'user', content, timestamp: (dependencies.nowMs ?? Date.now)() }],
-    }),
+  const derived = deriveIsolatedRequest(
     {
-      ...(thinkingLevel && thinkingLevel !== 'off' ? { reasoning: thinkingLevel } : {}),
-      ...(llm.apiKey ? { apiKey: llm.apiKey } : {}),
-      ...(llm.headers ? { headers: { ...llm.headers } } : {}),
+      ...llm,
+      payloadTransform: onPayload,
+    },
+    {
+      purpose: 'advisor',
+      baseSessionId: ctx.sessionId,
       // Its own cache key: the advisor's requests share a prefix with each other, not with the
-      // main model's (OpenAI `prompt_cache_key`, session affinity where a provider supports it).
-      sessionId: `${ctx.sessionId}:advisor`,
+      // main model's (OpenAI `prompt_cache_key`, session affinity, and X-Mavis-Session-Id header).
+      cacheKeySuffix: 'advisor',
+      forbiddenSessionId: ctx.sessionId,
+      streamFn: stream,
+      turnPhase: 'iteration',
       signal,
-      onPayload,
+      context: normalizeContext({
+        systemPrompt,
+        messages: [{ role: 'user', content, timestamp: (dependencies.nowMs ?? Date.now)() }],
+      }),
     },
   );
+  const response = await derived.streamFn(derived.model, derived.context!, derived.options);
   return response.result();
 }
 

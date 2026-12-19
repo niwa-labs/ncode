@@ -1398,6 +1398,9 @@ function createHostCompactionBinding<TAgent extends AgentExecutionSnapshot>(
                       ...(prepared.llm.thinkingLevel && prepared.llm.thinkingLevel !== 'off'
                         ? { thinkingLevel: prepared.llm.thinkingLevel }
                         : {}),
+                      ...(prepared.llm.cacheRetention !== undefined
+                        ? { cacheRetention: prepared.llm.cacheRetention }
+                        : {}),
                     },
                   }
                 : {}),

@@ -105,6 +105,7 @@ function setup(input: {
   readonly modelInput?: readonly ('text' | 'image')[];
   readonly contextWindow?: number;
   readonly timeoutMs?: number;
+  readonly llm?: Partial<LocalResolvedModelConfig>;
   readonly resolveModel?: AdvisorToolDependencies['resolveModel'];
   readonly usageRecorder?: AdvisorToolDependencies['usageRecorder'];
 }) {
@@ -114,6 +115,7 @@ function setup(input: {
     apiKey: 'advisor-key',
     thinkingLevel: 'high',
     streamFn: provider.streamFn,
+    ...input.llm,
   };
   const logger = { info: vi.fn() };
   const resolveModel = vi.fn(
@@ -362,15 +364,25 @@ describe('advisor tool execution', () => {
   });
 
   it('asks with its own cache key and a breakpoint at the end of the conversation', async () => {
-    const { tool, ctx, provider } = setup({});
+    const { tool, ctx, provider } = setup({
+      llm: {
+        cacheRetention: 'long',
+        headers: { 'X-Mavis-Session-Id': 'session-main', 'X-Trace': 'trace-1' },
+      },
+    });
 
     await tool.impl.execute(ctx, {});
 
     const options = provider.requests[0]?.options as {
       sessionId?: string;
+      cacheRetention?: string;
+      headers?: Record<string, string>;
       onPayload?: (params: unknown, model: unknown) => unknown;
     };
     expect(options.sessionId).toBe('session-main:advisor');
+    expect(options.headers?.['X-Mavis-Session-Id']).toBe('session-main:advisor');
+    expect(options.headers?.['X-Trace']).toBe('trace-1');
+    expect(options.cacheRetention).toBe('long');
     const content = provider.requests[0]?.context.messages.find((m) => m.role === 'user')
       ?.content as { text: string }[];
     const payload = {

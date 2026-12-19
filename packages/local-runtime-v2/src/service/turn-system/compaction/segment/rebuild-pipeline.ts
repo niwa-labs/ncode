@@ -117,9 +117,25 @@ export async function generateRebuild(input: {
     settle(() => ports.spaces.listSpaces(), []),
   ]);
   const response = await requestSegmentCheckpoint({
+    sessionId,
     model: input.route.model,
     streamFn: input.route.streamFn,
     thinkingLevel: input.route.thinkingLevel,
+    ...(input.route.thinkingBudgets === undefined
+      ? {}
+      : { thinkingBudgets: input.route.thinkingBudgets }),
+    ...(input.route.thinkingRequestPatch === undefined
+      ? {}
+      : { thinkingRequestPatch: input.route.thinkingRequestPatch }),
+    ...(input.route.samplingParams === undefined
+      ? {}
+      : { samplingParams: input.route.samplingParams }),
+    ...(input.route.cacheRetention === undefined
+      ? {}
+      : { cacheRetention: input.route.cacheRetention }),
+    ...(input.route.turnPhaseHeader === undefined
+      ? {}
+      : { turnPhaseHeader: input.route.turnPhaseHeader }),
     maxOutputTokens: input.maxOutputTokens,
     ...(input.route.apiKey === undefined ? {} : { apiKey: input.route.apiKey }),
     ...(input.route.headers === undefined ? {} : { headers: input.route.headers }),
@@ -432,9 +448,16 @@ export function routeFromHook(
     model: input.model,
     streamFn: input.streamFn,
     thinkingLevel: input.thinkingLevel,
+    ...(input.thinkingBudgets === undefined ? {} : { thinkingBudgets: input.thinkingBudgets }),
+    ...(input.thinkingRequestPatch === undefined
+      ? {}
+      : { thinkingRequestPatch: input.thinkingRequestPatch }),
+    ...(input.samplingParams === undefined ? {} : { samplingParams: input.samplingParams }),
+    ...(input.cacheRetention === undefined ? {} : { cacheRetention: input.cacheRetention }),
     ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
     ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
     ...(input.headers === undefined ? {} : { headers: input.headers }),
+    ...(input.turnPhaseHeader === undefined ? {} : { turnPhaseHeader: input.turnPhaseHeader }),
     ...((input.auxiliaryPayloadTransform ?? input.payloadTransform)
       ? { payloadTransform: input.auxiliaryPayloadTransform ?? input.payloadTransform }
       : {}),

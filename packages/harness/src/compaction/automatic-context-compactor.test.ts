@@ -972,14 +972,19 @@ describe('AutomaticContextCompactor checkpoint transport', () => {
     expect(JSON.stringify(context)).toContain('past');
     expect(promptSnapshots.capture).toHaveBeenCalledOnce();
     expect(promptSnapshots.read).toHaveBeenCalledOnce();
-    expect(options).toEqual({
+    expect(options).toMatchObject({
       apiKey: 'provider-key',
       headers,
+      cacheRetention: 'none',
       reasoning: 'medium',
       maxTokens: checkpointMaxOutputTokens(16_384, model.maxTokens, model.contextWindow),
-      onPayload: payloadTransform,
       signal: controller.signal,
     });
+    expect(Reflect.get(options as object, Symbol.for('mavis.llm.requestPurpose'))).toBe('compaction');
+    expect((options as { onPayload?: unknown }).onPayload).toBeTypeOf('function');
+    // Isolated payload transform still invokes the caller's payloadTransform verbatim.
+    await (options as { onPayload: (p: unknown, m: unknown) => unknown }).onPayload({ ok: true }, model);
+    expect(payloadTransform).toHaveBeenCalledOnce();
     expect({ messages, systemPrompt, tools, headers }).toEqual(snapshot);
 
     await expectBuiltinCheckpointPrompt(

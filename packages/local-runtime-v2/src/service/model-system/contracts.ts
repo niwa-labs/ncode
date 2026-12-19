@@ -1,5 +1,5 @@
 import type { LocalRuntimeAuthContext } from '../../infra/config/auth-context.js';
-import type { Api } from '@earendil-works/pi-ai';
+import type { Api, CacheRetention } from '@earendil-works/pi-ai';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import type { LLMModelConfig } from '@mavis/agent-core/pi-turn-runner';
 import type { ModelCallRoute } from '@mavis/config';
@@ -310,6 +310,10 @@ export interface LocalModelResolverOptions {
   readonly byokKeyPool?: ByokKeyPool;
   /** Enables metadata-free custom-provider thinking only for the new TUI product. */
   readonly implicitCustomProviderThinking?: boolean;
+  /** Optional explicit cache-retention override before falling back to PI_CACHE_RETENTION -> 'short'. */
+  readonly cacheRetention?: CacheRetention;
+  /** Optional env view for resolving PI_CACHE_RETENTION (defaults to process.env). */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 export interface LocalModelResolveInput {

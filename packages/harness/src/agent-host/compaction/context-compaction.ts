@@ -729,6 +729,12 @@ function automaticContextCompactionInput(
     headers: input.headers,
     maxTokens: input.maxTokens,
     cacheRetention: input.cacheRetention,
+    ...(input.thinkingBudgets === undefined ? {} : { thinkingBudgets: input.thinkingBudgets }),
+    ...(input.thinkingRequestPatch === undefined
+      ? {}
+      : { thinkingRequestPatch: input.thinkingRequestPatch }),
+    ...(input.samplingParams === undefined ? {} : { samplingParams: input.samplingParams }),
+    ...(input.turnPhaseHeader === undefined ? {} : { turnPhaseHeader: input.turnPhaseHeader }),
     payloadTransform: input.auxiliaryPayloadTransform ?? input.payloadTransform,
     systemPrompt: input.systemPrompt,
     tools: input.tools,

@@ -1,8 +1,23 @@
 import type { StreamFn, ThinkingLevel } from '@earendil-works/pi-agent-core';
-import { normalizeContext, type Api, type AssistantMessage, type UserMessage } from '@earendil-works/pi-ai';
 import {
+  normalizeContext,
+  type AssistantMessage,
+  type CacheRetention,
+  type SimpleStreamOptions,
+  type UserMessage,
+} from '@earendil-works/pi-ai';
+import {
+  createSessionRequestTemplate,
+  deriveForkedRequest,
+  deriveIsolatedRequest,
+  isLLMContextOverflowMessage,
+  isLLMImageLimitMessage,
+  isLLMRequestTooLargeMessage,
   omitUnsampleableVideosForModel,
   projectAgentMessagesForModel,
+  RequestForkIneligibleError,
+  type DerivedLLMRequest,
+  type SessionRequestTemplate,
 } from '@mavis/agent-core/pi-turn-runner';
 
 import type { CheckpointSharedPrefix } from '@mavis/harness/compaction';
@@ -28,15 +43,6 @@ import {
  */
 const SEGMENT_CHECKPOINT_TIMEOUT_MS = 300_000;
 
-/**
- * The checkpoint is a strict-format rewrite, not a reasoning task. At the
- * session's effort a model whose thinking cannot be turned off drafts the whole
- * handoff inside thinking until the output budget or the timeout runs out
- * and no text block arrives (`empty`); at `low` it writes the text directly.
- */
-const SEGMENT_CHECKPOINT_EFFORT = 'low';
-const AT_OR_BELOW_CHECKPOINT_EFFORT = new Set(['none', 'minimal', SEGMENT_CHECKPOINT_EFFORT]);
-
 type SegmentCheckpointShape = 'shared_prefix' | 'isolated';
 
 class SegmentCheckpointRequestError extends Error {
@@ -52,16 +58,26 @@ class SegmentCheckpointRequestError extends Error {
 }
 
 export interface SegmentCheckpointRequestInput {
+  readonly sessionId?: string;
   readonly model: Parameters<StreamFn>[0];
   /** Already wrapped with transport retry; carries the Host's auth refresh. */
   readonly streamFn: StreamFn;
   readonly thinkingLevel: ThinkingLevel;
+  readonly thinkingBudgets?: SimpleStreamOptions['thinkingBudgets'];
+  readonly thinkingRequestPatch?: Readonly<Record<string, unknown>>;
+  readonly samplingParams?: SimpleStreamOptions['samplingParams'];
+  readonly cacheRetention?: CacheRetention;
+  readonly turnPhaseHeader?: string;
   readonly maxOutputTokens: number;
   readonly apiKey?: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly payloadTransform?: NonNullable<Parameters<StreamFn>[2]>['onPayload'];
   /** Present only when the route may share the main request prefix (11.2). */
   readonly sharedPrefix?: CheckpointSharedPrefix;
+  /** Explicit request shape override; `'isolated'` skips the shared-prefix attempt. */
+  readonly requestShape?: SegmentCheckpointShape;
+  /** Optional pre-built frozen request template for the live session. */
+  readonly template?: SessionRequestTemplate;
   /** The last main request as sent, to find where this request first differs from it. */
   readonly mainRequest?: RequestFingerprint;
   readonly records: readonly SegmentRecord[];
@@ -93,31 +109,105 @@ interface SentRequest {
 }
 
 /**
- * One Bunny compaction model call. With a main-request snapshot it first sends
- * the shared-prefix shape (system prompt and tools byte-identical to the last
- * main request, the protocol in the final control message); a tool call there
- * re-sends the same input once in the isolated shape. A route whose effort the
- * checkpoint lowers sends the isolated shape directly: the lowered effort
- * already breaks the cached prefix on routes that cache it implicitly, so the
- * shared shape would pay for the whole history uncached.
+ * One Bunny compaction model call. With a main-request snapshot it sends a
+ * prefix-sharing request via `deriveForkedRequest` preserving the exact session
+ * effort, thinking config, cache retention, session ID, system prompt, tools,
+ * headers, and payload transform. A tool call or fork-ineligibility error
+ * falls back cleanly once to `deriveIsolatedRequest`.
  */
 export async function requestSegmentCheckpoint(
   input: SegmentCheckpointRequestInput,
 ): Promise<SegmentCheckpointResponse> {
   const timeout = AbortSignal.timeout(input.timeoutMs ?? SEGMENT_CHECKPOINT_TIMEOUT_MS);
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
-  if (input.sharedPrefix && !checkpointLowersEffort(input)) {
-    const shared = await send(input, buildSharedContext(input, input.sharedPrefix), signal, {
-      sessionId: input.sharedPrefix.sessionId,
-      timeout,
-    });
-    if (!hasToolCall(shared.final)) return toResponse(input, shared, 'shared_prefix');
+  const allowShared = input.requestShape !== 'isolated' && Boolean(input.sharedPrefix);
+  if (allowShared && input.sharedPrefix) {
+    try {
+      const template = buildTemplate(input, input.sharedPrefix);
+      const context = buildSharedContext(input, input.sharedPrefix);
+      let sent: RequestFingerprint | undefined;
+      const derived = deriveForkedRequest(template, {
+        purpose: 'compaction',
+        context,
+        maxTokens: input.maxOutputTokens,
+        signal,
+        turnPhase: 'compaction',
+        onPayload: (payload) => {
+          sent = fingerprintRequest(payload);
+          return undefined;
+        },
+      });
+      const shared = await sendDerived(derived, signal, timeout, () => sent);
+      if (!hasToolCall(shared.final)) return toResponse(input, shared, 'shared_prefix');
+    } catch (error) {
+      if (!shouldFallbackToIsolated(error)) throw error;
+    }
   }
+  const isolatedContext = buildIsolatedContext(input);
+  let sent: RequestFingerprint | undefined;
+  const isolated = deriveIsolatedRequest(
+    {
+      model: input.model,
+      streamFn: input.streamFn,
+      thinkingLevel: input.thinkingLevel,
+      ...(input.thinkingBudgets === undefined ? {} : { thinkingBudgets: input.thinkingBudgets }),
+      ...(input.thinkingRequestPatch === undefined
+        ? {}
+        : { thinkingRequestPatch: input.thinkingRequestPatch }),
+      ...(input.samplingParams === undefined ? {} : { samplingParams: input.samplingParams }),
+      ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
+      ...(input.headers === undefined ? {} : { headers: { ...input.headers } }),
+      ...(input.payloadTransform === undefined ? {} : { payloadTransform: input.payloadTransform }),
+      ...(input.turnPhaseHeader === undefined ? {} : { turnPhaseHeader: input.turnPhaseHeader }),
+    },
+    {
+      purpose: 'compaction',
+      cacheRetention: 'none',
+      ...(input.sharedPrefix?.sessionId ?? input.sessionId
+        ? { forbiddenSessionId: input.sharedPrefix?.sessionId ?? input.sessionId }
+        : {}),
+      context: isolatedContext,
+      maxTokens: input.maxOutputTokens,
+      signal,
+      streamFn: input.streamFn,
+      turnPhase: 'compaction',
+      onPayload: (payload) => {
+        sent = fingerprintRequest(payload);
+        return undefined;
+      },
+    },
+  );
   return toResponse(
     input,
-    await send(input, buildIsolatedContext(input), signal, { timeout }),
+    await sendDerived(isolated, signal, timeout, () => sent),
     'isolated',
   );
+}
+
+function buildTemplate(
+  input: SegmentCheckpointRequestInput,
+  prefix: CheckpointSharedPrefix,
+): SessionRequestTemplate {
+  if (input.template && input.template.sessionId === prefix.sessionId) {
+    return input.template;
+  }
+  return createSessionRequestTemplate({
+    model: input.model,
+    sessionId: prefix.sessionId,
+    cacheRetention: input.cacheRetention,
+    thinkingLevel: input.thinkingLevel,
+    thinkingBudgets: input.thinkingBudgets,
+    thinkingRequestPatch: input.thinkingRequestPatch,
+    systemPrompt: prefix.systemPrompt,
+    tools: prefix.tools,
+    headers: input.headers,
+    apiKey: input.apiKey,
+    maxTokens: input.maxOutputTokens,
+    samplingParams: input.samplingParams,
+    payloadTransform: input.payloadTransform,
+    turnPhaseHeader: input.turnPhaseHeader,
+    streamFn: input.streamFn,
+  });
 }
 
 function buildSharedContext(
@@ -162,29 +252,23 @@ function controlMessage(
   };
 }
 
-async function send(
-  input: SegmentCheckpointRequestInput,
-  context: Parameters<StreamFn>[1],
+async function sendDerived(
+  derived: DerivedLLMRequest,
   signal: AbortSignal,
-  options: { readonly sessionId?: string; readonly timeout: AbortSignal },
+  timeout: AbortSignal,
+  readSent: () => RequestFingerprint | undefined,
 ): Promise<SentRequest> {
   let final: AssistantMessage;
-  let sent: RequestFingerprint | undefined;
-  const request = await withSampleableVideos(context, input.model);
+  const request = await withSampleableVideos(derived.context!, derived.model);
   try {
-    const stream = await input.streamFn(
-      input.model,
-      request,
-      streamOptions(input, signal, options.sessionId, (payload) => {
-        sent = fingerprintRequest(payload);
-      }),
-    );
+    const stream = await derived.streamFn(derived.model, request, derived.options);
     final = await stream.result();
   } catch (error) {
-    throw requestError(error, signal, options.timeout);
+    if (error instanceof RequestForkIneligibleError) throw error;
+    throw requestError(error, signal, timeout);
   }
   if (final.stopReason === 'aborted' || signal.aborted) {
-    throw requestError(final.errorMessage, signal, options.timeout);
+    throw requestError(final.errorMessage, signal, timeout);
   }
   if (final.stopReason === 'error') {
     throw new SegmentCheckpointRequestError(
@@ -192,7 +276,7 @@ async function send(
       final.errorMessage ?? 'provider error',
     );
   }
-  return { final, sent };
+  return { final, sent: readSent() };
 }
 
 /**
@@ -209,76 +293,17 @@ async function withSampleableVideos(
   return { ...context, messages: sampled.messages };
 }
 
-function streamOptions(
-  input: SegmentCheckpointRequestInput,
-  signal: AbortSignal,
-  sessionId: string | undefined,
-  sent: (payload: unknown) => void,
-): NonNullable<Parameters<StreamFn>[2]> {
-  return {
-    ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
-    ...(input.headers === undefined ? {} : { headers: { ...input.headers } }),
-    reasoning:
-      input.model.reasoning && input.thinkingLevel !== 'off' ? input.thinkingLevel : undefined,
-    maxTokens: input.maxOutputTokens,
-    ...(sessionId === undefined ? {} : { sessionId }),
-    onPayload: checkpointPayload(input.payloadTransform, sent),
-    signal,
-  } as NonNullable<Parameters<StreamFn>[2]>;
-}
-
-/**
- * The route's own transform decides thinking and effort for the session; the
- * checkpoint then lowers an effort level the request carries. A request
- * without one keeps whatever the route sent.
- */
-function checkpointPayload(
-  transform: SegmentCheckpointRequestInput['payloadTransform'],
-  sent: (payload: unknown) => void,
-): NonNullable<SegmentCheckpointRequestInput['payloadTransform']> {
-  return async (payload, model) => {
-    const transformed = (await transform?.(payload, model)) ?? payload;
-    const lowered = lowerEffort(transformed, model.api);
-    sent(transformed);
-    if (lowered) return transformed;
-    return transformed === payload ? undefined : transformed;
-  };
-}
-
-function lowerEffort(payload: unknown, api: Api): boolean {
-  if (!isRecord(payload)) return false;
-  if (api === 'openai-completions') {
-    if (!aboveCheckpointEffort(payload.reasoning_effort)) return false;
-    payload.reasoning_effort = SEGMENT_CHECKPOINT_EFFORT;
-    return true;
+function shouldFallbackToIsolated(error: unknown): boolean {
+  if (error instanceof RequestForkIneligibleError) return true;
+  if (error instanceof SegmentCheckpointRequestError && error.reason === 'provider_error') {
+    const message = error.message;
+    return (
+      isLLMContextOverflowMessage(message) ||
+      isLLMRequestTooLargeMessage(message) ||
+      isLLMImageLimitMessage(message)
+    );
   }
-  const holder = api === 'anthropic-messages' ? payload.output_config : payload.reasoning;
-  if (!isRecord(holder) || !aboveCheckpointEffort(holder.effort)) return false;
-  holder.effort = SEGMENT_CHECKPOINT_EFFORT;
-  return true;
-}
-
-/**
- * Whether the request carries an effort above the checkpoint's, which
- * `lowerEffort` then rewrites. The route sends the Turn's thinking level as its
- * effort whenever the model reasons and thinking is on.
- */
-function checkpointLowersEffort(
-  input: Pick<SegmentCheckpointRequestInput, 'model' | 'thinkingLevel'>,
-): boolean {
-  return (
-    input.model.reasoning === true &&
-    input.thinkingLevel !== 'off' &&
-    aboveCheckpointEffort(input.thinkingLevel)
-  );
-}
-
-function aboveCheckpointEffort(effort: unknown): boolean {
-  return typeof effort === 'string' && !AT_OR_BELOW_CHECKPOINT_EFFORT.has(effort);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return false;
 }
 
 function requestError(

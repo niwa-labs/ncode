@@ -11,6 +11,7 @@ import type {
 } from '../contracts.js';
 import {
   effectiveCheckpointModel,
+  modelKey,
   resolveCompactionModelBinding,
   selectCompactionModelPlan,
   smallerRequestBodyBytes,
@@ -125,8 +126,9 @@ async function prepareDedicatedAutomaticInput(input: {
  * The trigger already ran on the Turn's own input, and `model`, `maxTokens` and
  * `maxSerializedInputBytes` stay the Turn's so the reported footprint and the final
  * admission keep describing the next main request. Everything the checkpoint request itself
- * needs comes from the binding, and the request keeps the shape this Turn already resolved:
- * a dedicated model follows the shared-prefix switch exactly as the Turn's model does.
+ * needs comes from the binding. When the dedicated model differs from the Turn's model, it
+ * ALWAYS uses the isolated shape — never leaking the Turn's `sessionId`, `systemPrompt`,
+ * `tools`, or `shared_prefix` to a different model.
  */
 function dedicatedAutomaticInput(
   turn: AutomaticContextCompactionInput,
@@ -136,6 +138,7 @@ function dedicatedAutomaticInput(
     turn.maxSerializedInputBytes,
     binding.maxRequestBodyBytes,
   );
+  const sameModel = modelKey(binding.model) === modelKey(turn.model);
   return {
     sessionId: turn.sessionId,
     phase: turn.phase,
@@ -150,9 +153,10 @@ function dedicatedAutomaticInput(
     ...(binding.payloadTransform === undefined
       ? {}
       : { payloadTransform: binding.payloadTransform }),
-    systemPrompt: turn.systemPrompt,
-    tools: turn.tools,
-    ...dedicatedCheckpointRequestShape(turn),
+    ...(sameModel ? { systemPrompt: turn.systemPrompt, tools: turn.tools } : {}),
+    ...(sameModel
+      ? dedicatedCheckpointRequestShape(turn)
+      : { checkpointRequestShape: 'isolated' as const }),
     thinkingLevel: binding.thinkingLevel,
     ...(turn.signal === undefined ? {} : { signal: turn.signal }),
     checkpointModel: {

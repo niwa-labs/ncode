@@ -1,6 +1,7 @@
 import {
   composeStreamFn,
   recordPiLLMCallMetrics,
+  resolveExplicitCacheRetention,
   withLLMRetry,
   withSessionIdentity,
   withTurnRequestPhase,
@@ -263,13 +264,24 @@ export function segmentCompactionRoute(input: {
     () => 'compaction',
     llm.turnPhaseHeader,
   );
+  const cacheRetention = resolveExplicitCacheRetention({
+    explicit: llm.cacheRetention,
+    model: llm.model,
+  });
   return {
     model: llm.model,
     streamFn,
     thinkingLevel: llm.thinkingLevel ?? 'off',
+    cacheRetention,
+    ...(llm.thinkingBudgets === undefined ? {} : { thinkingBudgets: llm.thinkingBudgets }),
+    ...(llm.thinkingRequestPatch === undefined
+      ? {}
+      : { thinkingRequestPatch: llm.thinkingRequestPatch }),
+    ...(llm.samplingParams === undefined ? {} : { samplingParams: llm.samplingParams }),
     ...(llm.maxTokens === undefined ? {} : { maxTokens: llm.maxTokens }),
     ...(llm.apiKey === undefined ? {} : { apiKey: llm.apiKey }),
     ...(llm.headers === undefined ? {} : { headers: llm.headers }),
+    ...(llm.turnPhaseHeader === undefined ? {} : { turnPhaseHeader: llm.turnPhaseHeader }),
     ...(input.payloadTransform ? { payloadTransform: input.payloadTransform } : {}),
     sharedPrefixAllowed:
       resolveCheckpointRequestShape(llm, input.compaction?.checkpointSharedPrefixEnabled) ===

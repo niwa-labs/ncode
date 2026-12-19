@@ -2523,8 +2523,11 @@ describe('dedicated compaction model', () => {
       expect.objectContaining({ modelKey: COMPACTION_KEY, sessionId: context.sessionId }),
     );
     const input = compactBeforeLlm.mock.calls[0]?.[0] as AutomaticContextCompactionInput;
-    // A dedicated model follows the same shared-prefix switch the Turn's model does.
-    expect(input.checkpointRequestShape).toBe('shared_prefix');
+    // A dedicated model on a different model key is ALWAYS isolated — never leaks the Turn's
+    // systemPrompt, tools, or shared_prefix.
+    expect(input.checkpointRequestShape).toBe('isolated');
+    expect(input.systemPrompt).toBeUndefined();
+    expect(input.tools).toBeUndefined();
     expect(input.checkpointModel?.model.id).toBe('compaction');
     expect(input.checkpointModel?.maxTokens).toBe(512);
     expect(input.checkpointModel?.maxSerializedInputBytes).toBe(1_000);
@@ -2558,8 +2561,8 @@ describe('dedicated compaction model', () => {
 
     const input = compactBeforeLlm.mock.calls[0]?.[0] as AutomaticContextCompactionInput;
     expect(input.checkpointModel?.model.id).toBe('compaction');
-    // Absent is the isolated shape, exactly the request an install without a dedicated model sends.
-    expect(input.checkpointRequestShape).toBeUndefined();
+    // Dedicated models on a different model key explicitly mark the isolated shape.
+    expect(input.checkpointRequestShape).toBe('isolated');
     const selected = logger.info.mock.calls
       .map((call) => call[0] as Record<string, unknown>)
       .find((payload) => payload.event === 'context_compaction_model_selected');

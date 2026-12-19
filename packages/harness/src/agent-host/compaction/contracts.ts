@@ -306,10 +306,15 @@ export interface SegmentCompactionRoute {
   /** `withLLMRetry(composeStreamFn(llm))` with the `compaction` scope. */
   readonly streamFn: NonNullable<LLMModelConfig['streamFn']>;
   readonly thinkingLevel: NonNullable<LLMModelConfig['thinkingLevel']>;
+  readonly thinkingBudgets?: LLMModelConfig['thinkingBudgets'];
+  readonly thinkingRequestPatch?: LLMModelConfig['thinkingRequestPatch'];
+  readonly samplingParams?: LLMModelConfig['samplingParams'];
+  readonly cacheRetention?: LLMModelConfig['cacheRetention'];
   readonly maxTokens?: number;
   readonly apiKey?: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly payloadTransform?: PiBeforeLlmCallHookInput['payloadTransform'];
+  readonly turnPhaseHeader?: string;
   /** False on managed-login routes and when the remote shared-prefix switch is off. */
   readonly sharedPrefixAllowed: boolean;
 }

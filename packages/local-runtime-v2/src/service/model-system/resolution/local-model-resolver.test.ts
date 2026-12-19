@@ -1751,6 +1751,50 @@ describe('LocalModelResolver custom provider session affinity', () => {
 
     expect(headers['x-session-affinity']).toBeUndefined();
   });
+
+  it('explicitly resolves cacheRetention and clamps long to short when unsupported', async () => {
+    const makeResolver = (options: {
+      cacheRetention?: 'none' | 'short' | 'long';
+      env?: Record<string, string | undefined>;
+      supportsLongCacheRetention?: boolean;
+    }) =>
+      new LocalModelResolver({
+        cacheRetention: options.cacheRetention,
+        env: options.env ?? {},
+        byokConfigGetter: () => ({
+          custom_provider: {
+            relay: {
+              api: 'anthropic-messages',
+              options: { apiKey: 'relay-key', baseURL: 'https://relay.example' },
+              models: {
+                'MiniMax-M2':
+                  options.supportsLongCacheRetention === undefined
+                    ? {}
+                    : { compat: { supportsLongCacheRetention: options.supportsLongCacheRetention } },
+              },
+            },
+          },
+        }),
+      });
+    const resolve = (resolver: LocalModelResolver) =>
+      resolver.resolveModel({
+        sessionId: 'session-ret',
+        turnId: 'turn-ret',
+        agentConfig: {
+          ...AGENT_CONFIG,
+          model: modelRefForModel('custom_provider:relay', 'MiniMax-M2', {}),
+        },
+      });
+
+    expect((await resolve(makeResolver({}))).cacheRetention).toBe('short');
+    expect((await resolve(makeResolver({ env: { PI_CACHE_RETENTION: 'long' } }))).cacheRetention).toBe('long');
+    expect(
+      (await resolve(makeResolver({ env: { PI_CACHE_RETENTION: 'long' }, supportsLongCacheRetention: false })))
+        .cacheRetention,
+    ).toBe('short');
+    expect((await resolve(makeResolver({ cacheRetention: 'long' }))).cacheRetention).toBe('long');
+    expect((await resolve(makeResolver({ cacheRetention: 'none' }))).cacheRetention).toBe('none');
+  });
 });
 
 describe('LocalModelResolver request image ceiling (#425)', () => {
