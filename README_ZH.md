@@ -20,7 +20,7 @@
   <a href="#runtime-and-safety">运行时</a> ·
   <a href="#niwa-and-ncode">ACP</a> ·
   <a href="#文档">文档</a> ·
-  <a href="packages/tui/CHANGELOG.zh-CN.md">v0.5.10</a>
+  <a href="packages/tui/CHANGELOG.zh-CN.md">v0.5.11</a>
 </p>
 
 ![Ncode-chan、学者狐和太空兔身旁，金色星盘环绕着 Pi 核心](docs/assets/ncode-hero.jpg)
@@ -47,8 +47,8 @@ npm install -g @niwa-labs/ncode
 | 模式 | 提示词档位 | 适用场景 |
 | --- | --- | --- |
 | `default` | `full` | 日常开发，由快速模型执行、M4 顾问复核，可使用完整工具集、MCP 服务器和技能。 |
-| `build` | `core` | 实现改动并编写测试，保留 M4 顾问，省去 MCP 和技能。 |
-| `deep` | `core` | 以最高推理强度的 Flash 配合 M4 强制交付前复核，攻克疑难故障或架构决策。 |
+| `build` | `core` | 使用 400K 窗口下的独立 DeepSeek-Flash `xhigh` 高效完成编码与验证，省去顾问、MCP 与技能开销。 |
+| `deep` | `deep` | 以最高推理强度的 Flash 搭配深度验证规则与 M4 强制交付前复核，攻克疑难故障或架构决策。 |
 | `explore` | `mini` | 直接调用工具，追踪代码路径或审查仓库。 |
 | `fast` | `mini` | 以较低推理强度配合 PTC，筛查日志或批量执行小型检查。 |
 
@@ -57,20 +57,19 @@ npm install -g @niwa-labs/ncode
 ### 调整提示词、顾问和工具
 
 - **提示词档位** — `--prompt full|deep|core|mini` 分别对应完整工具集、深度验证、专注编码（`full`/`deep`/`core` 均提供 `edit` 与原子化多文件 `apply_patch`）以及精简高效的极简探索。
-- **顾问路由** — 通过 `/advisor` 为日常使用的模型搭配一个复核模型。用 `tool`、`verify`（交付前强制复核）、`proactive`、`guarded` 或 `adaptive` 控制何时征询顾问意见。
+- **顾问路由** — 通过 `/advisor` 为日常使用的模型搭配一个复核模型。用 `tool`、`verify`（交付前强制复核）或 `proactive` 控制何时征询顾问意见。
 - **并发只读与原子补丁** — 相邻的只读工具调用（`read`、`glob`、`grep`、`web_search`、`tool_search`）围绕串行写入与 Shell 屏障以最高 10 并发成波执行；`apply_patch` 会先全量校验多文件补丁（校验失败时零字节写入）再提交改动。
 - **稳健的智能 PTC** — 程序化工具调用（Programmatic Tool Calling）通过 `run_code` 在 QuickJS-WASM 沙箱中批量执行操作，中间结果无需写入提示词，并支持带类型的 `ToolCallError` 捕获恢复与失败时的干净兄弟调用取消。高推理强度下优先直接调用工具，也可用 `--ptc` 或 `--no-ptc` 手动开关。
 
 ### 跨回合保留上下文
 
-**KV 缓存保护。** 如果切换会导致提示词缓存失效，`/model` 和 `/mode` 会先请求确认。确定性序列化让提示词前缀保持稳定，以 `fork: true` 启动的子代理会完整继承这一前缀，便于复用缓存。
+**KV 缓存保护。** 统一的会话请求模板让主回合与压缩检查点完整共享系统提示词、工具列表、推理强度、缓存保留策略与路由请求头；顾问、专用压缩模型等隔离调用则严格隔离会话标识，不泄漏主会话前缀。如果切换会导致提示词缓存失效，`/model` 和 `/mode` 会先请求确认，以 `fork: true` 启动的子代理也会复用热缓存前缀。
 
-**长会话。** 在 `/context` 中查看活跃上下文与压缩阈值，或在 `/autocompact` 中实时调整压缩模式、阈值与保留策略。后台压缩会在摘要前原样保留开头和最近的用户指令。完整对话仍保存在磁盘上，上下文溢出时可逐步恢复。
+**长会话。** 在 `/context` 中单屏查看上下文占用、活跃上下文与压缩阈值，或在 `/autocompact` 中实时调整模式、阈值与保留策略。自动压缩在交互式 TUI 中默认后台预压缩以实现零等待切换，在 ACP / `exec` 中则按切换时机同步压缩以消除空跑，同时在摘要前原样保留开头和最近的用户指令。完整对话始终保存在磁盘上，上下文溢出时可逐步恢复。
 
 <details>
-<summary>压缩策略、工具输出与循环防护</summary>
+<summary>工具输出与循环防护</summary>
 
-- `--context-mode raw|graph|fold|tail` 选择历史记录的压缩方式。
 - `--tool-output-mode raw|stub|filter` 控制进入上下文的输出量。可以保留原始输出、替换为按内容寻址的引用，或按语义过滤结果。
 - `--context-preset guarded|distilled` 为上下文和工具输出应用预设。运行时会根据调用结构检测重复调用和来回振荡。
 

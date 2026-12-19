@@ -20,7 +20,7 @@
   <a href="#runtime-and-safety">Runtime</a> ·
   <a href="#niwa-and-ncode">ACP</a> ·
   <a href="#documentation">Docs</a> ·
-  <a href="packages/tui/CHANGELOG.md">v0.5.10</a>
+  <a href="packages/tui/CHANGELOG.md">v0.5.11</a>
 </p>
 
 ![Ncode-chan, the Scholar Fox and Space Bunny beside a golden astrolabe framing the Pi core](docs/assets/ncode-hero.jpg)
@@ -47,8 +47,8 @@ Type `/mode` or press `Alt+P` to compare models, reasoning effort and context wi
 | Mode | Prompt | When to use it |
 | --- | --- | --- |
 | `default` | `full` | Work across tools, MCP servers and skills with a fast worker and an M4 advisor. |
-| `build` | `core` | Implement a change and test it with the same advisor, without MCP or skills. |
-| `deep` | `core` | Tackle hard bugs or architecture decisions with max-effort Flash and mandatory pre-finish M4 verification. |
+| `build` | `core` | Implement a change and test it solo with DeepSeek-Flash xhigh on a 400K window, without MCP or skills. |
+| `deep` | `deep` | Tackle hard bugs or architecture decisions with max-effort Flash, deep verification rules, and mandatory pre-finish M4 verification. |
 | `explore` | `mini` | Trace a code path or audit a repository with direct tool calls. |
 | `fast` | `mini` | Triage logs or batch small checks with low reasoning effort and PTC. |
 
@@ -57,21 +57,20 @@ These five built-in modes require a MiniMax subscription. For any provider, defi
 ### Tune the prompt, advisor and tools
 
 - **Prompt tiers** — `--prompt full|deep|core|mini` selects the full toolset, deep verification, a focused coding prompt (`core`/`deep` and `full` provide `edit` and atomic multi-file `apply_patch`), or a minimal prompt for lean exploration.
-- **Advisor routing** — Pair your everyday model with a second reviewer via `/advisor`. Choose when to consult it with `tool`, `verify` (mandatory pre-finish check), `proactive`, `guarded` or `adaptive`.
+- **Advisor routing** — Pair your everyday model with a second reviewer via `/advisor`. Choose when to consult it with `tool`, `verify` (mandatory pre-finish check), or `proactive`.
 - **Parallel reads & atomic patches** — Contiguous read-only tool calls (`read`, `glob`, `grep`, `web_search`, `tool_search`) run concurrently up to 10-wide around sequential write/shell barriers, while `apply_patch` validates multi-file diffs up front (zero partial writes on failure) before committing.
 - **Resilient Smart PTC** — Programmatic Tool Calling batches operations inside a QuickJS-WASM sandbox with `run_code`, keeping intermediate results out of the prompt with typed `ToolCallError` recovery and clean sibling cancellation on failure. High-effort runs favor direct calls; override with `--ptc` or `--no-ptc`.
 
 ### Keep context across turns
 
-**KV-cache protection.** Before a switch breaks the prompt cache, `/model` and `/mode` ask for confirmation. Deterministic serialization keeps the prefix stable, and subagents launched with `fork: true` inherit the exact prefix to reuse a warm cache.
+**KV-cache protection.** A single frozen session request template keeps system prompts, tools, reasoning effort, cache retention, and routing headers aligned across main turns and compaction checkpoints, while isolated callers (advisor, dedicated compaction models, helpers) never leak the main turn's session identity. Before a switch breaks the prompt cache, `/model` and `/mode` ask for confirmation, and subagents launched with `fork: true` reuse the exact warm prefix.
 
-**Long sessions.** Open `/context` to inspect active contexts and thresholds, or tune modes, thresholds and retention live in `/autocompact`. Background compaction keeps the first and most recent user instructions verbatim ahead of the summary. The full transcript stays on disk, with progressive recovery if context overflows.
+**Long sessions.** Open `/context` for a clean single-view breakdown of usage, active contexts, and compaction thresholds, or tune modes, thresholds, and retention live in `/autocompact`. Auto-compaction runs background pre-compaction in interactive TUI for instant swaps and on-swap compaction in ACP/exec with zero wasted runs, keeping the first and most recent user instructions verbatim ahead of the summary. The full transcript stays on disk, with progressive recovery if context overflows.
 
 <details>
-<summary>Compression, tool output and loop protection</summary>
+<summary>Tool output and loop protection</summary>
 
-- `--context-mode raw|graph|fold|tail` selects how to compress history.
-- `--tool-output-mode raw|stub|filter` controls how much output enters context. Keep raw results, substitute content-addressed references or filter by meaning.
+- `--tool-output-mode raw|stub|filter` controls how much output enters context. Keep raw results, substitute content-addressed references, or filter by meaning.
 - `--context-preset guarded|distilled` applies a preset for context and tool output. Structural guards detect repeated and oscillating calls.
 
 </details>
