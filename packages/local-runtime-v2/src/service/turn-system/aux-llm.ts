@@ -8,6 +8,7 @@ import {
 } from '@earendil-works/pi-ai/compat';
 import {
   composeStreamFn,
+  rewriteSessionIdHeader,
   withLLMRetry,
   type LLMUsageRecorder,
 } from '@mavis/agent-core/pi-turn-runner';
@@ -365,6 +366,8 @@ export async function runIsolatedAuxTextCall(
         ...(usageRecorder ? { usageRecorder } : {}),
       });
 
+      const auxSessionId = `${input.sessionId}:${input.reason}`;
+      const auxHeaders = rewriteSessionIdHeader(resolved.headers, auxSessionId);
       const response = await stream(
         resolved.model,
         normalizeContext({
@@ -384,8 +387,8 @@ export async function runIsolatedAuxTextCall(
             ? { reasoning: resolved.thinkingLevel as SimpleStreamOptions['reasoning'] }
             : {}),
           ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
-          ...(resolved.headers ? { headers: { ...resolved.headers } } : {}),
-          sessionId: `${input.sessionId}:${input.reason}`,
+          headers: auxHeaders,
+          sessionId: auxSessionId,
           signal: callSignal,
           ...(resolved.onPayload ? { onPayload: resolved.onPayload } : {}),
         },

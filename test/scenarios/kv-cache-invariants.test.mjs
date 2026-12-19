@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createWorld } from './lib/world.mjs';
 import { runCli } from './lib/clients.mjs';
 import { assertNoStaleDivergences, isBackgroundTitlePrompt, llmRequests } from './lib/oracles.mjs';
-import { assertCacheHit, assertCacheIsolated } from './lib/kv-cache-oracle.mjs';
+import { assertCacheHit, assertCacheIsolated, assertPrefixMatch } from './lib/kv-cache-oracle.mjs';
 
 after(() => {
   assertNoStaleDivergences();
@@ -43,9 +43,30 @@ function isAdvisorWireRequest(req, advisorModelId = 'advisor-model') {
   return req?.body?.model === advisorModelId;
 }
 
+function getSystemPromptText(req) {
+  if (typeof req?.body?.system === 'string') return req.body.system;
+  if (Array.isArray(req?.body?.system)) {
+    return req.body.system.map((c) => (typeof c?.text === 'string' ? c.text : '')).join('\n');
+  }
+  const sys = Array.isArray(req?.body?.messages)
+    ? req.body.messages.find((m) => m.role === 'system')
+    : undefined;
+  if (!sys) return '';
+  if (typeof sys.content === 'string') return sys.content;
+  if (Array.isArray(sys.content)) {
+    return sys.content.map((c) => (typeof c?.text === 'string' ? c.text : '')).join('\n');
+  }
+  return '';
+}
+
+function isSharedPrefixCompactionRequest(req) {
+  return /Summarize only the first \d+ conversation messages/i.test(getLastMessageText(req));
+}
+
 function isCompactionWireRequest(req, compactModelId) {
   if (compactModelId && req?.body?.model === compactModelId) return true;
   if (req?.headers?.['x-mavis-turn-phase'] === 'compaction') return true;
+  if (/loss-aware checkpoint of a coding-agent conversation/i.test(getSystemPromptText(req))) return true;
   const text = getLastMessageText(req);
   return isCompactionPromptText(text);
 }
@@ -53,6 +74,9 @@ function isCompactionWireRequest(req, compactModelId) {
 test('KV-CACHE-1a: multi-call Advisor reuses :advisor KV-cache bucket without colliding with worker (OpenAI wire)', async (t) => {
   const world = await createWorld(t, {
     serverMode: 'auto',
+    env: {
+      PI_CACHE_RETENTION: 'long',
+    },
     extraProviders: {
       adv: {
         name: 'AdvisorProvider',
@@ -60,6 +84,7 @@ test('KV-CACHE-1a: multi-call Advisor reuses :advisor KV-cache bucket without co
         models: {
           'advisor-model': {
             limit: { context: 65536, output: 4096 },
+            compat: { supportsLongCacheRetention: true },
           },
         },
       },
@@ -145,6 +170,11 @@ test('KV-CACHE-1a: multi-call Advisor reuses :advisor KV-cache bucket without co
       advEnv.sessionHeader,
       `${mainSessionHeader}:advisor`,
       `Advisor call ${i + 1} must use x-mavis-session-id="${mainSessionHeader}:advisor", got "${advEnv.sessionHeader}"`,
+    );
+    assert.equal(
+      advEnv.promptCacheKey,
+      `${mainSessionHeader}:advisor`,
+      `Advisor call ${i + 1} must emit prompt_cache_key="${mainSessionHeader}:advisor", got "${advEnv.promptCacheKey}"`,
     );
     assert.notEqual(
       advEnv.cacheRetention,
@@ -288,11 +318,15 @@ test('KV-CACHE-1b: multi-call Advisor reuses :advisor bucket and places prefix b
 test('KV-CACHE-2a: main turn -> compaction shares exact KV-cache prefix at xhigh effort (OpenAI wire)', async (t) => {
   const world = await createWorld(t, {
     serverMode: 'auto',
+    env: {
+      PI_CACHE_RETENTION: 'long',
+    },
     models: [
       {
         id: 'fixture-model',
         reasoning: true,
         limit: { context: 16384, output: 2048 },
+        compat: { supportsLongCacheRetention: true },
         thinking: {
           effortOptions: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
           defaultEffort: 'medium',
@@ -387,35 +421,56 @@ test('KV-CACHE-2a: main turn -> compaction shares exact KV-cache prefix at xhigh
   assert.equal(res2.code, 0, `KV-CACHE-2a turn 2 failed: ${res2.stderr}`);
 
   const allReqs = llmRequests(world.server);
-  const compIdx = allReqs.findIndex((r) => isCompactionWireRequest(r));
+  const compIndices = allReqs
+    .map((r, idx) => (isCompactionWireRequest(r) ? idx : -1))
+    .filter((idx) => idx > 0);
   assert.ok(
-    compIdx > 0,
+    compIndices.length >= 1,
     `Expected a real compaction HTTP request after a main turn (compactionHandled=${compactionHandled}, saw ${allReqs.length} LLM requests: ${allReqs.map((r) => `${r.index}:${getLastMessageText(r).slice(0, 40)}`).join(' | ')})`,
   );
 
-  const compReq = allReqs[compIdx];
-  const prevMainReq = allReqs[compIdx - 1];
-  const prevEnv = world.server.kvCache.getEnvelope(prevMainReq);
-  const compEnv = world.server.kvCache.getEnvelope(compReq);
+  let sharedPrefixCount = 0;
+  for (const compIdx of compIndices) {
+    const compReq = allReqs[compIdx];
+    const prevMainReq = allReqs[compIdx - 1];
+    const prevEnv = world.server.kvCache.getEnvelope(prevMainReq);
+    const compEnv = world.server.kvCache.getEnvelope(compReq);
+    const isCold = !isSharedPrefixCompactionRequest(compReq);
+    if (isCold) {
+      assertCacheIsolated(world.server.kvCache, prevMainReq, compReq, {
+        label: `Cold fallback compaction req #${compReq.index} (OpenAI)`,
+        forbidTools: true,
+      });
+      continue;
+    }
+    sharedPrefixCount += 1;
+    assert.equal(compEnv.sessionHeader, prevEnv.sessionHeader, 'Compaction must share main session header');
+    assert.equal(compEnv.promptCacheKey, prevEnv.promptCacheKey, 'Compaction must share main prompt_cache_key');
+    assert.equal(compEnv.model, prevEnv.model, 'Compaction must share main model');
+    assert.equal(
+      prevEnv.thinkingConfig?.reasoning_effort,
+      'xhigh',
+      `Expected main turn to carry reasoning_effort="xhigh", got ${JSON.stringify(prevEnv.thinkingConfig)}`,
+    );
+    assert.equal(
+      compEnv.thinkingConfig?.reasoning_effort,
+      'xhigh',
+      `Expected compaction to preserve reasoning_effort="xhigh", got ${JSON.stringify(compEnv.thinkingConfig)}`,
+    );
+    assert.deepEqual(
+      compEnv.thinkingConfig,
+      prevEnv.thinkingConfig,
+      `Compaction must preserve exact main thinkingConfig (no silent downgrade to low): main=${JSON.stringify(prevEnv.thinkingConfig)} comp=${JSON.stringify(compEnv.thinkingConfig)}`,
+    );
 
-  assert.equal(compEnv.sessionHeader, prevEnv.sessionHeader, 'Compaction must share main session header');
-  assert.equal(compEnv.model, prevEnv.model, 'Compaction must share main model');
-  assert.deepEqual(
-    compEnv.thinkingConfig,
-    prevEnv.thinkingConfig,
-    `Compaction must preserve exact main thinkingConfig (no silent downgrade to low): main=${JSON.stringify(prevEnv.thinkingConfig)} comp=${JSON.stringify(compEnv.thinkingConfig)}`,
-  );
-  assert.notEqual(
-    compEnv.thinkingConfig?.reasoning_effort,
-    'low',
-    `Compaction downgraded effort to low: ${JSON.stringify(compEnv.thinkingConfig)}`,
-  );
-
-  assertCacheHit(world.server.kvCache, prevMainReq, compReq, {
-    label: 'Main Turn -> Compaction (OpenAI xhigh)',
-    minMatchedPrefixMessages: Math.max(1, prevEnv.messages.length - 1),
-    minHitRatio: 0.7,
-  });
+    // Zero tolerance: EVERY preceding message [0..prevEnv.messages.length - 1] must match byte-for-byte.
+    assertPrefixMatch(world.server.kvCache, prevMainReq, compReq, {
+      label: `Main Turn -> Compaction #${compReq.index} (OpenAI xhigh)`,
+      expectedPrefixMessages: prevEnv.messages.length,
+      minHitRatio: 0.7,
+    });
+  }
+  assert.ok(sharedPrefixCount >= 1, 'Expected at least one shared_prefix compaction request');
 });
 
 test('KV-CACHE-2b: main turn -> compaction shares prefix and strips trailing cache_control (Anthropic wire)', async (t) => {
@@ -524,45 +579,69 @@ test('KV-CACHE-2b: main turn -> compaction shares prefix and strips trailing cac
   assert.equal(res2.code, 0, `KV-CACHE-2b turn 2 failed: ${res2.stderr}`);
 
   const allReqs = llmRequests(world.server);
-  const compIdx = allReqs.findIndex((r) => isCompactionWireRequest(r));
+  const compIndices = allReqs
+    .map((r, idx) => (isCompactionWireRequest(r) ? idx : -1))
+    .filter((idx) => idx > 0);
   assert.ok(
-    compIdx > 0,
+    compIndices.length >= 1,
     `Expected a real Anthropic compaction HTTP request (saw ${allReqs.length} LLM requests)`,
   );
 
-  const compReq = allReqs[compIdx];
-  const prevMainReq = allReqs[compIdx - 1];
-  const prevEnv = world.server.kvCache.getEnvelope(prevMainReq);
-  const compEnv = world.server.kvCache.getEnvelope(compReq);
-
-  assert.equal(compEnv.apiFormat, 'anthropic-messages');
-  assert.equal(
-    prevEnv.cacheControl.lastMessageHasCacheControl,
-    true,
-    `Preceding main Anthropic request should have cache_control on last message: ${JSON.stringify(prevEnv.cacheControl)}`,
-  );
-  assert.equal(
-    compEnv.cacheControl.lastMessageHasCacheControl,
-    false,
-    `Compaction user instruction must strip cache_control (skipCacheWrite): ${JSON.stringify(compEnv.cacheControl)}`,
-  );
-  assert.equal(
-    compEnv.cacheControl.prefixEndMessageHasCacheControl,
-    true,
-    `Compaction must keep cache_control breakpoint on prefix-end message: ${JSON.stringify(compEnv.cacheControl)}`,
-  );
-
-  assert.equal(compEnv.sessionHeader, prevEnv.sessionHeader, 'Anthropic compaction must share main session header');
-  assert.deepEqual(
-    compEnv.thinkingConfig,
-    prevEnv.thinkingConfig,
-    `Anthropic compaction must preserve exact main thinkingConfig: main=${JSON.stringify(prevEnv.thinkingConfig)} comp=${JSON.stringify(compEnv.thinkingConfig)}`,
-  );
-  assertCacheHit(world.server.kvCache, prevMainReq, compReq, {
-    label: 'Main Turn -> Compaction (Anthropic xhigh)',
-    minMatchedPrefixMessages: Math.max(1, prevEnv.messages.length - 1),
-    minHitRatio: 0.7,
-  });
+  let sharedPrefixCount = 0;
+  for (const compIdx of compIndices) {
+    const compReq = allReqs[compIdx];
+    const prevMainReq = allReqs[compIdx - 1];
+    const prevEnv = world.server.kvCache.getEnvelope(prevMainReq);
+    const compEnv = world.server.kvCache.getEnvelope(compReq);
+    const isCold = !isSharedPrefixCompactionRequest(compReq);
+    if (isCold) {
+      assertCacheIsolated(world.server.kvCache, prevMainReq, compReq, {
+        label: `Cold fallback compaction req #${compReq.index} (Anthropic)`,
+        forbidTools: true,
+      });
+      continue;
+    }
+    sharedPrefixCount += 1;
+    assert.equal(compEnv.apiFormat, 'anthropic-messages');
+    assert.equal(
+      prevEnv.cacheControl.lastMessageHasCacheControl,
+      true,
+      `Preceding main Anthropic request should have cache_control on last message: ${JSON.stringify(prevEnv.cacheControl)}`,
+    );
+    assert.equal(
+      compEnv.cacheControl.lastMessageHasCacheControl,
+      false,
+      `Compaction user instruction must strip cache_control (skipCacheWrite): ${JSON.stringify(compEnv.cacheControl)}`,
+    );
+    assert.equal(
+      compEnv.cacheControl.prefixEndMessageHasCacheControl,
+      true,
+      `Compaction must keep cache_control breakpoint on prefix-end message: ${JSON.stringify(compEnv.cacheControl)}`,
+    );
+    assert.equal(compEnv.sessionHeader, prevEnv.sessionHeader, 'Anthropic compaction must share main session header');
+    assert.equal(
+      prevEnv.thinkingConfig?.output_config?.effort,
+      'xhigh',
+      `Expected main Anthropic turn to carry output_config.effort="xhigh", got ${JSON.stringify(prevEnv.thinkingConfig)}`,
+    );
+    assert.equal(
+      compEnv.thinkingConfig?.output_config?.effort,
+      'xhigh',
+      `Expected Anthropic compaction to preserve output_config.effort="xhigh", got ${JSON.stringify(compEnv.thinkingConfig)}`,
+    );
+    assert.deepEqual(
+      compEnv.thinkingConfig,
+      prevEnv.thinkingConfig,
+      `Anthropic compaction must preserve exact main thinkingConfig: main=${JSON.stringify(prevEnv.thinkingConfig)} comp=${JSON.stringify(compEnv.thinkingConfig)}`,
+    );
+    // Zero tolerance: EVERY preceding message [0..prevEnv.messages.length - 1] must match byte-for-byte.
+    assertPrefixMatch(world.server.kvCache, prevMainReq, compReq, {
+      label: `Main Turn -> Compaction #${compReq.index} (Anthropic xhigh)`,
+      expectedPrefixMessages: prevEnv.messages.length,
+      minHitRatio: 0.7,
+    });
+  }
+  assert.ok(sharedPrefixCount >= 1, 'Expected at least one shared_prefix Anthropic compaction request');
 });
 
 test('KV-CACHE-3: dedicated compaction model request is isolated (no bare session header, no tools)', async (t) => {
@@ -697,4 +776,101 @@ test('KV-CACHE-3: dedicated compaction model request is isolated (no bare sessio
     'compact-model',
     `Expected dedicated compaction model "compact-model", got "${compEnv.model}"`,
   );
+});
+
+test('KV-CACHE-4: same-model isolated compaction leaks zero bare session header or tools (OpenAI wire)', async (t) => {
+  const world = await createWorld(t, {
+    serverMode: 'auto',
+    models: [
+      {
+        id: 'fixture-model',
+        reasoning: true,
+        limit: { context: 65536, output: 4096 },
+      },
+    ],
+    config: {
+      contextManagement: {
+        compactionTriggerAt: 0.3,
+      },
+      compaction: {
+        autoCompact: true,
+        proactive: false,
+        requestShape: 'isolated',
+        backgroundPercent: 40,
+        blockingPercent: 50,
+        keepRecentTokens: 4000,
+      },
+    },
+    env: {
+      MCODE_CONTEXT_WIRE: '0',
+    },
+  });
+  world.server.kvCache.enable(true);
+
+  let step = 0;
+  world.server.llm.onPrompt(/.*/, (ctx) => {
+    if (isBackgroundTitlePrompt(ctx.systemPrompt)) return { text: 'Same-Model Isolated Compaction' };
+    if (isCompactionWireRequest(ctx.req)) {
+      return { text: '## Goal\nTest\n## Summary\nSame-model isolated compaction completed.' };
+    }
+    step += 1;
+    if (step === 1) {
+      return {
+        toolCalls: [
+          {
+            id: 'bash-sm-iso-1',
+            name: 'bash',
+            args: { command: 'node -e "console.log(\'DELTA_LINE \'.repeat(6000))"' },
+          },
+        ],
+      };
+    }
+    if (step === 2) {
+      return {
+        usage: {
+          prompt_tokens: 30000,
+          completion_tokens: 60,
+          total_tokens: 30060,
+        },
+        toolCalls: [
+          {
+            id: 'bash-sm-iso-2',
+            name: 'bash',
+            args: { command: 'echo TRIGGER_SAME_MODEL_ISOLATED' },
+          },
+        ],
+      };
+    }
+    return { text: 'SAME_MODEL_ISOLATED_OK' };
+  });
+
+  const res = await runCli(
+    world,
+    [
+      'exec',
+      '--no-ptc',
+      '--permission',
+      'full',
+      '--output-format',
+      'json',
+      '--max-steps',
+      '6',
+      'Load payload for same-model isolated compaction',
+    ],
+    { timeoutMs: 30000 },
+  );
+  assert.equal(res.code, 0, `KV-CACHE-4 failed: ${res.stderr}`);
+
+  const allReqs = llmRequests(world.server);
+  const compReqs = allReqs.filter((r) => isCompactionWireRequest(r));
+  const mainReq = allReqs.find((r) => !isCompactionWireRequest(r));
+  assert.ok(mainReq, 'Expected at least one main fixture-model request');
+  assert.ok(compReqs.length >= 1, `Expected at least one isolated compaction request (saw ${allReqs.length} reqs)`);
+
+  for (const compReq of compReqs) {
+    assertCacheIsolated(world.server.kvCache, mainReq, compReq, {
+      label: `Same-model isolated compaction #${compReq.index}`,
+      forbidTools: true,
+    });
+  }
 });

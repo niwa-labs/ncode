@@ -27,7 +27,7 @@ import {
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 
-import { composeStreamFn } from './llm.js';
+import { composeStreamFn, LLM_STRIP_HEADERS } from './llm.js';
 import { withTurnRequestPhase, type TurnRequestPhase } from './turn-timing.js';
 import type { LLMModelConfig } from './types.js';
 import type { PiBeforeLlmCallHookInput } from './hooks.js';
@@ -493,6 +493,9 @@ export function deriveIsolatedRequest(
     ...(onPayload !== undefined ? { onPayload } : {}),
   };
   stampRequestPurpose(streamOptions, options.purpose);
+  if (effectiveSessionId === undefined) {
+    stampStrippedHeaders(streamOptions, ['x-mavis-session-id']);
+  }
 
   const composed =
     options.streamFn ??
@@ -577,6 +580,22 @@ export function rewriteSessionIdHeader(
     result['X-Mavis-Session-Id'] = sessionId;
   }
   return result;
+}
+
+function stampStrippedHeaders<T extends object>(options: T, names: readonly string[]): T {
+  const existing: unknown = Reflect.get(options, LLM_STRIP_HEADERS);
+  const merged = new Set<string>(
+    Array.isArray(existing)
+      ? existing.filter((item): item is string => typeof item === 'string' && item.length > 0)
+      : [],
+  );
+  for (const name of names) merged.add(name.toLowerCase());
+  Object.defineProperty(options, LLM_STRIP_HEADERS, {
+    value: [...merged],
+    enumerable: true,
+    configurable: true,
+  });
+  return options;
 }
 
 /**

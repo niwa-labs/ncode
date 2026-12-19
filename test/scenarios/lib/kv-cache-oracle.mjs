@@ -194,12 +194,17 @@ export function extractCacheEnvelope(recorded) {
   const explicitPromptCacheRetention =
     typeof body.prompt_cache_retention === 'string' ? body.prompt_cache_retention : null;
 
+  const hasExplicitCacheSignal =
+    Boolean(promptCacheKey) ||
+    (explicitPromptCacheRetention !== null && explicitPromptCacheRetention !== 'none') ||
+    totalBreakpoints > 0;
+
   let cacheRetention = explicitPromptCacheRetention;
   if (!cacheRetention) {
     if (totalBreakpoints > 0) {
       cacheRetention = cacheControl.ttls.some((t) => t.startsWith('1h') || t === '24h') ? 'long' : 'short';
-    } else if (apiFormat === 'openai-completions' && (promptCacheKey || sessionHeader)) {
-      cacheRetention = 'implicit';
+    } else if (promptCacheKey) {
+      cacheRetention = 'short';
     } else {
       cacheRetention = 'none';
     }
@@ -208,10 +213,7 @@ export function extractCacheEnvelope(recorded) {
   const cacheRoutingKey = promptCacheKey ?? sessionHeader ?? null;
   const hasActiveCaching =
     cacheRetention !== 'none' &&
-    Boolean(cacheRoutingKey || totalBreakpoints > 0) &&
-    (apiFormat === 'anthropic-messages'
-      ? totalBreakpoints > 0
-      : Boolean(cacheRoutingKey || totalBreakpoints > 0));
+    (apiFormat === 'anthropic-messages' ? totalBreakpoints > 0 : hasExplicitCacheSignal);
 
   const bucketKey = hasActiveCaching && model && cacheRoutingKey
     ? `${model}::${cacheRoutingKey}`
@@ -373,12 +375,15 @@ export function compareCacheEnvelopes(reference, candidate, opts = {}) {
     // Check if the first diverging message is a block-extended user message
     // (the Advisor transcript pattern: same blocks [0..k-1] plus new blocks & trailer).
     const boundaryIdx = matchedPrefixMessages;
+    const allowBlockExtension = opts.expectedPrefixMessages === undefined || opts.allowBlockExtension === true;
     const isExtendedBoundaryMessage =
+      allowBlockExtension &&
       boundaryIdx < refMsgs.length &&
       boundaryIdx < candMsgs.length &&
       boundaryIdx === refMsgs.length - 1 &&
       refMsgs[boundaryIdx]?.role === 'user' &&
-      candMsgs[boundaryIdx]?.role === 'user';
+      candMsgs[boundaryIdx]?.role === 'user' &&
+      messageContentBlocks(refMsgs[boundaryIdx]).length > 1;
 
     if (isExtendedBoundaryMessage) {
       const refBlocks = messageContentBlocks(refMsgs[boundaryIdx]).map(stripCacheControl);
@@ -386,19 +391,12 @@ export function compareCacheEnvelopes(reference, candidate, opts = {}) {
       const blockCmp = countMatchedPrefixBlocks(refMsgs[boundaryIdx], candMsgs[boundaryIdx]);
       matchedPrefixBlocks = blockCmp.matched;
       const expectedRefBlocks = Math.max(0, refBlocks.length - 1);
-      if (refBlocks.length > 1 && matchedPrefixBlocks >= expectedRefBlocks) {
+      if (matchedPrefixBlocks >= expectedRefBlocks && matchedPrefixBlocks > 0) {
         blockLevelHit = true;
         for (let b = 0; b < matchedPrefixBlocks; b += 1) {
           matchedTokens += estimateTokens(candBlocks[b]);
         }
-      } else if (refBlocks.length > 1 && matchedPrefixBlocks === 0) {
-        missReasons.push(`prefix_message_diverged_at_index_${boundaryIdx}`);
-      } else if (refBlocks.length > 1 && matchedPrefixBlocks < expectedRefBlocks) {
-        missReasons.push(`prefix_message_diverged_at_index_${boundaryIdx}`);
-      } else if (candBlocks.length < refBlocks.length) {
-        missReasons.push(`prefix_message_diverged_at_index_${boundaryIdx}`);
       } else {
-        // Single-block message that didn't match at all.
         missReasons.push(`prefix_message_diverged_at_index_${boundaryIdx}`);
       }
     } else if (opts.expectedPrefixMessages !== undefined) {
@@ -406,12 +404,9 @@ export function compareCacheEnvelopes(reference, candidate, opts = {}) {
         missReasons.push(`prefix_message_diverged_at_index_${matchedPrefixMessages}`);
       }
     } else if (matchedPrefixMessages < refMsgs.length) {
-      // Standard multi-message prefix divergence (e.g., message 0 changed or truncated).
-      // Allow trailing assistant reply / tool tail difference only when explicitly checking
-      // block extension above; here a mismatch inside the prior prefix is a real divergence.
-      if (matchedPrefixMessages < Math.max(0, refMsgs.length - 1) || matchedPrefixMessages === 0) {
-        missReasons.push(`prefix_message_diverged_at_index_${matchedPrefixMessages}`);
-      }
+      // Zero tolerance: EVERY preceding message in the cached prefix must match
+      // byte-for-byte (unless block-level extension above matched the Advisor transcript).
+      missReasons.push(`prefix_message_diverged_at_index_${matchedPrefixMessages}`);
     }
 
     // If reference was Anthropic and had cache_control on system/tools/prefix, verify
@@ -545,6 +540,11 @@ function normalizeToEnvelope(input, byRequestIndex) {
   const existing = byRequestIndex.get(input?.index);
   if (existing) return existing.envelope;
   return extractCacheEnvelope(input);
+}
+
+/** Assert exact prefix match + KV-cache hit with zero miss reasons. */
+export function assertPrefixMatch(oracle, reference, candidate, opts = {}) {
+  return assertCacheHit(oracle, reference, candidate, opts);
 }
 
 /** Assert that two wire requests share a real KV-cache hit with zero miss reasons. */
