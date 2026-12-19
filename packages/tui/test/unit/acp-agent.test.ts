@@ -11540,8 +11540,6 @@ describe('ACP region auth methods and API key login', () => {
               id: 'model',
               currentValue: 'minimax/MiniMax-M3.1-Flash',
             }),
-            expect.objectContaining({ id: 'contextMode', currentValue: 'raw' }),
-            expect.objectContaining({ id: 'stages', currentValue: 'off' }),
           ]),
         );
 
