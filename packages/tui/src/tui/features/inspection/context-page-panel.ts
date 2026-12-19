@@ -27,7 +27,6 @@ import { panelLayout } from '../../widgets/panel-frame.js';
 import {
   createTuiContextInspection,
   formatTuiContextSnapshot,
-  formatTuiStagesInspection,
 } from './product-inspection.js';
 
 export type TuiContextPageTab = 'overview' | 'thinker';
@@ -944,14 +943,6 @@ export class TuiContextPagePanel implements Component, Focusable {
         ),
       );
     }
-
-    lines.push('', chalk.bold.hex(colors.text)('Stage Plan & Progress'));
-    const stagesText = formatTuiStagesInspection({
-      structurer: s,
-      todos: this.extras.todos,
-      width,
-    });
-    lines.push(...stagesText.split('\n'));
 
     return lines.map((line) => truncateToWidth(line, width, chalk.hex(colors.dim)('…')));
   }

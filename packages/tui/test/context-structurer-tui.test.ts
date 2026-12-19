@@ -995,8 +995,9 @@ describe('context-structurer TUI surface', () => {
     expect(thinkerText).toContain('Thinker Advisor');
     expect(thinkerText).toContain('minimax/MiniMax-M4 (medium)');
     expect(thinkerText).toContain('sess-structurer-9988');
-    expect(thinkerText).toContain('Patch auth retry');
-    expect(thinkerText).toContain('Stage 1 done — move to Stage 2 patch.');
+    expect(thinkerText).not.toContain('Stage Plan & Progress');
+    expect(thinkerText).not.toContain('Patch auth retry');
+    expect(thinkerText).not.toContain('Stage 1 done — move to Stage 2 patch.');
 
     // Right arrow on row 0 (Context mode) cycles raw -> graph and updates live explanation
     panel.handleInput('\x1b[C');
