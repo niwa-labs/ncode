@@ -43,6 +43,7 @@ type EditCaptureOptions =
 export function createCapturingEditOperations(options: EditCaptureOptions = {}): {
   readonly operations: EditOperations;
   takeCapture(absoluteHint: string): EditCapture | undefined;
+  getLastReadContent(absoluteHint: string): string | undefined;
 } {
   const { tracking } = options;
   const fs = 'writeFile' in options ? options : physicalToolFs;
@@ -78,6 +79,13 @@ export function createCapturingEditOperations(options: EditCaptureOptions = {}):
       if (exact) return exact;
       if (captures.size !== 1) return undefined;
       return captures.values().next().value as EditCapture | undefined;
+    },
+    getLastReadContent(absoluteHint) {
+      const exact = pendingReads.get(absoluteHint);
+      if (exact) return exact.toString('utf8');
+      if (pendingReads.size !== 1) return undefined;
+      const only = pendingReads.values().next().value as Buffer | undefined;
+      return only ? only.toString('utf8') : undefined;
     },
   };
 }

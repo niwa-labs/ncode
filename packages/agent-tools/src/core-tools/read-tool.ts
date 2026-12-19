@@ -24,6 +24,13 @@ import {
   type ReadVideoCapabilities,
 } from '../shared/read-video.js';
 import {
+  checkDirectoryRead,
+  enrichReadNotFoundError,
+  formatDirectoryReadError,
+  isDirectoryReadError,
+  isNotFoundReadError,
+} from '../shared/read-error-hints.js';
+import {
   checkBlockedDeviceRead,
   checkNonRegularFileRead,
   detectBinaryRead,
@@ -95,6 +102,24 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
     try {
       return await this.read(ctx, input, signal);
     } catch (error) {
+      if (isDirectoryReadError(error)) {
+        return withReadKind(
+          readErrorResult(LocalReadToolDef.name, formatDirectoryReadError(input.file_path)),
+          'text',
+        );
+      }
+      if (isNotFoundReadError(error)) {
+        const readAbs = resolveReadCandidatePath(input.file_path, this.workspaceRoot, this.host);
+        const enriched = await enrichReadNotFoundError(
+          error,
+          input.file_path,
+          readAbs,
+          this.workspaceRoot,
+          this.host.fs,
+        );
+        attachProgrammaticErrorData(enriched, { kind: readKind(input.file_path) });
+        throw enriched;
+      }
       // Pi keeps only the message; PTC data still says what kind of read failed.
       attachProgrammaticErrorData(error, { kind: readKind(input.file_path) });
       throw error;
@@ -122,6 +147,12 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
     const irregularError = await checkNonRegularFileRead(readAbs, this.host.fs);
     if (irregularError) {
       return withReadKind(readErrorResult(LocalReadToolDef.name, irregularError), 'text');
+    }
+
+    // Directories fail cleanly without auto-listing entries.
+    const directoryError = await checkDirectoryRead(readAbs, input.file_path, this.host.fs);
+    if (directoryError) {
+      return withReadKind(readErrorResult(LocalReadToolDef.name, directoryError), 'text');
     }
 
     // pi natively inlines images (jpg/png/gif/webp). Video is not part of

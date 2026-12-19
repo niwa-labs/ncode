@@ -18,6 +18,7 @@
  *      (handled by PermissionService, not here).
  */
 
+import path from 'node:path';
 import type { ToolPermissionChecker, ToolCheckResult } from '../engine.js';
 import type { ToolPermissionContext } from '../context.js';
 import { recordWrite } from '../written-files-registry.js';
@@ -36,7 +37,16 @@ export class FsToolPermissionChecker implements ToolPermissionChecker {
     if (toolName === 'glob') {
       const pattern = typeof input.pattern === 'string' ? input.pattern : undefined;
       if (pattern) {
-        const validation = validateGlobPattern(pattern);
+        const rawBase = extractFilePath(toolName, input);
+        const baseDir = rawBase
+          ? path.isAbsolute(rawBase)
+            ? rawBase
+            : path.resolve(context.workingDirectory, rawBase)
+          : context.workingDirectory;
+        const validation = validateGlobPattern(pattern, {
+          baseDir,
+          workspaceRoot: context.workingDirectory,
+        });
         if (!validation.valid) {
           return {
             behavior: 'deny',

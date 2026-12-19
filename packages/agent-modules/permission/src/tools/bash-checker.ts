@@ -49,6 +49,8 @@ import {
   evaluatePathCapability,
   extractBashPathIntents,
   isRelativeTraversalOperand,
+  resolveTrackedBashPathIntents,
+  type TrackedBashPathIntent,
   READ_PATH_COMMANDS,
   SEARCH_PATH_COMMANDS,
 } from './path-capability.js';
@@ -747,24 +749,37 @@ export class BashToolPermissionChecker implements ToolPermissionChecker {
                 : path.resolve(context.workingDirectory, rawWorkdir)),
           }
         : context;
-      const allPathIntents = rawWorkdir
-        ? [{ path: rawWorkdir, action: 'execute' as const }, ...pathIntents]
-        : pathIntents;
-      for (const intent of allPathIntents) {
-        const isWorkdirIntent = rawWorkdir !== undefined && intent === allPathIntents[0];
+      const trackedIntents: TrackedBashPathIntent[] = changesDirectory
+        ? resolveTrackedBashPathIntents(
+            command,
+            workdirResolutionContext.workingDirectory,
+            context.workingDirectory,
+            context.platform === 'win32' && context.shellFamily === 'posix',
+          )
+        : pathIntents.map((intent) => ({ intent }));
+      const allTrackedIntents: TrackedBashPathIntent[] = rawWorkdir
+        ? [{ intent: { path: rawWorkdir, action: 'execute' as const } }, ...trackedIntents]
+        : trackedIntents;
+      for (const entry of allTrackedIntents) {
+        const { intent } = entry;
+        const isWorkdirIntent = rawWorkdir !== undefined && entry === allTrackedIntents[0];
         // Only shell operands use MSYS mounts; native filesystem tool paths do not.
         const resolveCtx = isWorkdirIntent ? context : workdirResolutionContext;
+        const operandPath = entry.resolvedTraversalPath ?? intent.path;
         const capabilityPath =
           isWorkdirIntent || (context.platform === 'win32' && context.shellFamily === 'posix')
-            ? (resolvePermissionPath(intent.path, resolveCtx, 'posix').resolved ?? intent.path)
-            : rawWorkdir !== undefined && !path.isAbsolute(intent.path)
-              ? path.resolve(workdirResolutionContext.workingDirectory, intent.path)
-              : intent.path;
-        // After `cd` / `pushd` a relative `..` operand no longer resolves against
-        // the session working directory, so its target cannot be judged here.
+            ? (resolvePermissionPath(operandPath, resolveCtx, 'posix').resolved ?? operandPath)
+            : rawWorkdir !== undefined && !path.isAbsolute(operandPath)
+              ? path.resolve(workdirResolutionContext.workingDirectory, operandPath)
+              : operandPath;
+        // After `cd` / `pushd` a relative `..` operand that could not be
+        // provably resolved inside the workspace cannot be judged here.
         // Ask (auto mode routes this to the classifier) instead of guessing.
         const pathDecision: ToolCheckResult =
-          !isWorkdirIntent && changesDirectory && isRelativeTraversalOperand(intent.path)
+          !isWorkdirIntent &&
+          changesDirectory &&
+          (entry.unresolvedTraversal ||
+            (!entry.resolvedTraversalPath && isRelativeTraversalOperand(intent.path)))
             ? {
                 behavior: 'ask',
                 reason: {

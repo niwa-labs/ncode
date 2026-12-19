@@ -255,10 +255,75 @@ export function containsPathTraversal(inputPath: string): boolean {
   return inputPath.split(/[\\/]/).some((seg) => seg === '..');
 }
 
+export interface ValidateGlobPatternOptions {
+  /** Base directory the pattern is evaluated relative to. */
+  baseDir?: string;
+  /** Workspace root boundary the resolved pattern must stay strictly inside. */
+  workspaceRoot?: string;
+}
+
+const MAGIC_TRAVERSAL_SEGMENT_RE = /(?:^|[\\/{,])\.\.(?:$|[\\/},])/;
+
+function isGlobTraversalWithinWorkspace(
+  pattern: string,
+  options: ValidateGlobPatternOptions | undefined,
+): boolean {
+  if (!options?.baseDir || !options?.workspaceRoot) return false;
+  // Reject backslash traversal on POSIX so `..\\..\\etc` cannot slip past slash splits.
+  if (process.platform !== 'win32' && pattern.includes('\\')) return false;
+
+  const firstMagic = pattern.search(/[*?[{]/);
+  let staticPrefix = pattern;
+  if (firstMagic !== -1) {
+    const suffix = pattern.slice(firstMagic);
+    if (MAGIC_TRAVERSAL_SEGMENT_RE.test(suffix)) return false;
+    const beforeMagic = pattern.slice(0, firstMagic);
+    const lastSep = Math.max(beforeMagic.lastIndexOf('/'), beforeMagic.lastIndexOf('\\'));
+    staticPrefix = lastSep === -1 ? '' : beforeMagic.slice(0, lastSep);
+  }
+  if (!staticPrefix || !containsPathTraversal(staticPrefix)) return false;
+
+  const rootLexical = path.resolve(options.workspaceRoot);
+  const rootCanonical = resolveCanonicalPath(rootLexical);
+  if (!rootCanonical) return false;
+
+  const baseLexical = path.isAbsolute(options.baseDir)
+    ? path.resolve(options.baseDir)
+    : path.resolve(rootLexical, options.baseDir);
+  const baseCanonical = resolveCanonicalPath(baseLexical);
+  if (!baseCanonical) return false;
+  if (
+    !(isPathWithin(baseLexical, rootLexical) || isPathWithin(baseLexical, rootCanonical)) ||
+    !isPathWithin(baseCanonical, rootCanonical)
+  ) {
+    return false;
+  }
+
+  const normalizedPrefix =
+    process.platform === 'win32' ? staticPrefix.replaceAll('/', '\\') : staticPrefix;
+  const targetLexical = path.resolve(baseLexical, normalizedPrefix);
+  const targetCanonical = resolveCanonicalPath(targetLexical);
+  const unfolded = `${baseLexical}${path.sep}${normalizedPrefix}`;
+  const targetPhysical = resolvePhysicalPath(unfolded);
+  if (!targetCanonical || !targetPhysical) return false;
+
+  return (
+    (isPathWithin(targetLexical, rootLexical) || isPathWithin(targetLexical, rootCanonical)) &&
+    isPathWithin(targetCanonical, rootCanonical) &&
+    isPathWithin(targetPhysical, rootCanonical)
+  );
+}
+
 /**
- * Validate a glob pattern for dangerous constructs.
+ * Validate a glob pattern for dangerous constructs. When `baseDir` and
+ * `workspaceRoot` are supplied, harmless relative `..` segments in the static
+ * prefix are allowed as long as the lexical, canonical, and physical target
+ * stay strictly inside `workspaceRoot`.
  */
-export function validateGlobPattern(pattern: string): { valid: boolean; error?: string } {
+export function validateGlobPattern(
+  pattern: string,
+  options?: ValidateGlobPatternOptions,
+): { valid: boolean; error?: string } {
   if (pattern.includes('\0')) {
     return { valid: false, error: 'Null byte in glob pattern is not allowed' };
   }
@@ -269,16 +334,21 @@ export function validateGlobPattern(pattern: string): { valid: boolean; error?: 
     }
   }
 
-  if (containsPathTraversal(pattern)) {
-    return { valid: false, error: 'Path traversal in glob pattern' };
-  }
-
   // Block absolute glob patterns. The glob/grep tools accept workspace-relative
   // patterns; absolute globs like `/etc/**/*` are broad system scans and can
   // bypass the normal file-path boundary checks because the glob pattern itself
   // is the primary input.
   if (path.isAbsolute(pattern) || /^[A-Za-z]:[\\/]/.test(pattern)) {
     return { valid: false, error: 'Absolute glob patterns are not allowed' };
+  }
+
+  const firstMagic = pattern.search(/[*?[{]/);
+  if (firstMagic !== -1 && MAGIC_TRAVERSAL_SEGMENT_RE.test(pattern.slice(firstMagic))) {
+    return { valid: false, error: 'Path traversal in glob pattern' };
+  }
+
+  if (containsPathTraversal(pattern) && !isGlobTraversalWithinWorkspace(pattern, options)) {
+    return { valid: false, error: 'Path traversal in glob pattern' };
   }
 
   return { valid: true };

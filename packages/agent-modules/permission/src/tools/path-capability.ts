@@ -27,8 +27,14 @@ import {
   isPathAllowed,
   isTempDirectory,
   matchPathRule,
+  pathInWorkingPath,
 } from './fs-permission.js';
-import { resolveOperationIdentities, unfoldedAbsolutePath } from './path-identity.js';
+import {
+  resolveCanonicalPath,
+  resolveOperationIdentities,
+  resolvePhysicalPath,
+  unfoldedAbsolutePath,
+} from './path-identity.js';
 
 export type PathCapabilityAction = 'read' | 'write' | 'delete' | 'execute';
 
@@ -946,6 +952,245 @@ export function isRelativeTraversalOperand(operand: string): boolean {
   if (!containsPathTraversal(operand)) return false;
   if (operand === '~' || operand.startsWith('~/')) return false;
   return !path.isAbsolute(operand) && !path.win32.isAbsolute(operand);
+}
+
+const DISALLOWED_TRACKED_CHAIN_HEADS = new Set([
+  'if',
+  'then',
+  'else',
+  'elif',
+  'while',
+  'until',
+  'do',
+  'for',
+  'case',
+  'select',
+  'fi',
+  'done',
+  'esac',
+  '!',
+  'eval',
+  'source',
+  '.',
+]);
+
+/**
+ * True only when `command` is a flat sequential `&&` chain with no `;`, `||`,
+ * pipes, background `&`, newlines, subshells, brace groups, backticks, or
+ * command substitutions outside quotes.
+ */
+function isProvablySimpleAndChain(command: string): boolean {
+  const masked = maskHeredocBodies(command);
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < masked.length; i += 1) {
+    const ch = masked[i]!;
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"') {
+        inDouble = false;
+      } else if (ch === '`' || (ch === '$' && masked[i + 1] === '(')) {
+        return false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === '&') {
+      if (masked[i + 1] === '&') {
+        i += 1;
+      } else {
+        return false;
+      }
+    } else if (
+      ch === ';' ||
+      ch === '|' ||
+      ch === '\n' ||
+      ch === '\r' ||
+      ch === '(' ||
+      ch === ')' ||
+      ch === '{' ||
+      ch === '}' ||
+      ch === '`' ||
+      (ch === '$' && masked[i + 1] === '(')
+    ) {
+      return false;
+    }
+  }
+  return !inSingle && !inDouble;
+}
+
+/**
+ * Resolve a literal static path strictly inside `workspaceRoot`, checking
+ * lexical, canonical, and physical (symlink-unfolded) locations.
+ */
+function resolveStrictPathInWorkspace(
+  target: string,
+  baseDir: string,
+  workspaceRoot: string,
+): string | undefined {
+  if (!target || target === '-' || target === '~' || target.startsWith('~/')) return undefined;
+  if (!isStaticPathToken(target)) return undefined;
+  if (target.includes('$') || target.includes('`') || /[*?[{]/.test(target)) return undefined;
+  if (process.platform !== 'win32' && target.includes('\\') && target.includes('..')) {
+    return undefined;
+  }
+
+  const rootLexical = path.resolve(workspaceRoot);
+  const rootCanonical = resolveCanonicalPath(rootLexical);
+  if (!rootCanonical) return undefined;
+
+  const baseLexical = path.resolve(baseDir);
+  const baseCanonical = resolveCanonicalPath(baseLexical);
+  if (!baseCanonical) return undefined;
+
+  const normalizedTarget =
+    process.platform === 'win32' ? target.replaceAll('/', '\\') : target;
+  const targetLexical = path.isAbsolute(normalizedTarget)
+    ? path.resolve(normalizedTarget)
+    : path.resolve(baseLexical, normalizedTarget);
+  const targetCanonical = resolveCanonicalPath(targetLexical);
+  const unfolded = path.isAbsolute(normalizedTarget)
+    ? normalizedTarget
+    : `${baseLexical}${path.sep}${normalizedTarget}`;
+  const targetPhysical = resolvePhysicalPath(unfolded);
+  if (!targetCanonical || !targetPhysical) return undefined;
+
+  const inside =
+    (pathInWorkingPath(targetLexical, rootLexical) ||
+      pathInWorkingPath(targetLexical, rootCanonical)) &&
+    pathInWorkingPath(targetCanonical, rootCanonical) &&
+    pathInWorkingPath(targetPhysical, rootCanonical);
+  return inside ? targetLexical : undefined;
+}
+
+function extractDirChangeTargetArg(
+  head: string,
+  args: readonly string[],
+): string | undefined {
+  let pastDoubleDash = false;
+  const positional: string[] = [];
+  for (const arg of args) {
+    if (!pastDoubleDash && arg === '--') {
+      pastDoubleDash = true;
+      continue;
+    }
+    if (!pastDoubleDash && head === 'cd' && (arg === '-L' || arg === '-P')) {
+      continue;
+    }
+    if (!pastDoubleDash && arg.startsWith('-') && arg !== '-') {
+      return undefined;
+    }
+    if (!pastDoubleDash && head === 'pushd' && arg.startsWith('+')) {
+      return undefined;
+    }
+    positional.push(arg);
+  }
+  if (positional.length !== 1) return undefined;
+  return positional[0];
+}
+
+export interface TrackedBashPathIntent {
+  readonly intent: PathCapabilityIntent;
+  readonly resolvedTraversalPath?: string;
+  readonly unresolvedTraversal?: boolean;
+}
+
+/**
+ * Per-segment cwd tracker for bash commands that contain `cd` / `pushd` /
+ * `popd`. Only trusts deterministic literal `&&` chains whose intermediate
+ * directories and relative `..` operands remain provably inside
+ * `workspaceRoot` (lexical, canonical, and physical). Everything else keeps
+ * `unresolvedTraversal: true` so the caller falls back to `ask`.
+ */
+export function resolveTrackedBashPathIntents(
+  command: string,
+  initialCwd: string,
+  workspaceRoot: string,
+  windowsPosix = false,
+): TrackedBashPathIntent[] {
+  const simple = isProvablySimpleAndChain(command);
+  const segments = splitCommand(command);
+  if (simple) {
+    for (const rawSegment of segments) {
+      const tokens = shellTokenize(maskHeredocBodies(rawSegment).trim());
+      const head = normalizeCommandToken(tokens[skipEnvPrefixes(tokens)]);
+      if (head && DISALLOWED_TRACKED_CHAIN_HEADS.has(head)) {
+        return extractBashPathIntents(command, windowsPosix).map((intent) => ({
+          intent,
+          ...(isRelativeTraversalOperand(intent.path) ? { unresolvedTraversal: true } : {}),
+        }));
+      }
+    }
+  } else {
+    return extractBashPathIntents(command, windowsPosix).map((intent) => ({
+      intent,
+      ...(isRelativeTraversalOperand(intent.path) ? { unresolvedTraversal: true } : {}),
+    }));
+  }
+
+  let currentCwd: string | undefined = path.resolve(initialCwd);
+  const dirStack: string[] = [];
+  const results: TrackedBashPathIntent[] = [];
+
+  for (const rawSegment of segments) {
+    const masked = maskHeredocBodies(rawSegment).trim();
+    const tokens = shellTokenize(masked);
+    const commandIndex = skipEnvPrefixes(tokens);
+    const head = normalizeCommandToken(tokens[commandIndex]);
+    const segmentIntents = extractBashPathIntents(rawSegment, windowsPosix);
+
+    for (const intent of segmentIntents) {
+      if (!isRelativeTraversalOperand(intent.path)) {
+        results.push({ intent });
+        continue;
+      }
+      const resolved =
+        currentCwd !== undefined
+          ? resolveStrictPathInWorkspace(intent.path, currentCwd, workspaceRoot)
+          : undefined;
+      if (resolved !== undefined) {
+        results.push({ intent, resolvedTraversalPath: resolved });
+      } else {
+        results.push({ intent, unresolvedTraversal: true });
+      }
+    }
+
+    if (head && DIRECTORY_CHANGE_COMMANDS.has(head)) {
+      const args = tokens.slice(commandIndex + 1);
+      if (head === 'popd') {
+        if (args.length > 0 || dirStack.length === 0) {
+          currentCwd = undefined;
+        } else {
+          currentCwd = dirStack.pop();
+        }
+        continue;
+      }
+      const targetArg = extractDirChangeTargetArg(head, args);
+      if (!targetArg || currentCwd === undefined) {
+        currentCwd = undefined;
+        continue;
+      }
+      const nextCwd = resolveStrictPathInWorkspace(targetArg, currentCwd, workspaceRoot);
+      if (nextCwd === undefined) {
+        currentCwd = undefined;
+        continue;
+      }
+      if (head === 'pushd') dirStack.push(currentCwd);
+      currentCwd = nextCwd;
+    }
+  }
+
+  return results;
 }
 
 export function extractBashPathIntents(

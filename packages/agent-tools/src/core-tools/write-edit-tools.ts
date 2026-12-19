@@ -25,6 +25,7 @@ import {
   normalizeEditsForLineNumberRetry,
 } from '../shared/edit-line-number-retry.js';
 import { createCapturingEditOperations } from '../shared/edit-capture.js';
+import { enrichEditFailureError } from '../shared/edit-failure-diagnostics.js';
 import { withCompatibleEditToolResponse } from '../plugin-hooks/vendor-tool-response.js';
 import { buildWriteToolResult, createCapturingWriteOperations } from '../shared/write-capture.js';
 import { withDesktopCompletenessReport } from '../desktop/ptc-result-projection.js';
@@ -454,13 +455,24 @@ export class CoreEditTool<Ctx extends ToolExecutionContext = ToolExecutionContex
     // through the line-number-retry wrapper so a model that pasted read's
     // `N→` prefixes into old_string still recovers (CR !4027 P1).
     const capture = createCapturingEditOperations(this.host.fs);
+    const absoluteHint = resolveCandidatePath(input.file_path, this.workspaceRoot, this.host);
     const { piInput, piResult } = await executeWithFailurePath(input.file_path, async () => {
       const prepared = await buildPiEditInput(input, this.workspaceRoot, this.host);
       const tool = createEditTool(this.workspaceRoot, { operations: capture.operations });
-      return {
-        piInput: prepared,
-        piResult: await executeEditWithLineNumberRetry(tool, prepared, signal),
-      };
+      try {
+        return {
+          piInput: prepared,
+          piResult: await executeEditWithLineNumberRetry(tool, prepared, signal),
+        };
+      } catch (error) {
+        if (input.replace_all === true) throw error;
+        throw enrichEditFailureError(error, {
+          displayPath: prepared.path,
+          oldString: input.old_string,
+          newString: input.new_string,
+          rawContent: capture.getLastReadContent(absoluteHint),
+        });
+      }
     });
     const res =
       piInput.replacedCount === undefined
@@ -469,9 +481,7 @@ export class CoreEditTool<Ctx extends ToolExecutionContext = ToolExecutionContex
     const result = withCompactEditSummary(toToolResult(LocalEditToolDef.name, res), {
       replaceAll: input.replace_all === true,
     });
-    const editCapture = capture.takeCapture(
-      resolveCandidatePath(input.file_path, this.workspaceRoot, this.host),
-    );
+    const editCapture = capture.takeCapture(absoluteHint);
     // replace_all counts every occurrence it replaced; a single edit replaces one.
     const data = {
       path: input.file_path,
