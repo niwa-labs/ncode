@@ -26,11 +26,9 @@ import {
 	USAGE_KIND,
 	asCompactionPayload,
 	asContextEditPayload,
-	asContextRewritePayload,
 	asUsagePayload,
 	isControlKind,
 	type CompactionRetainedUserMessages,
-	type ContextRewritePayload,
 } from './kinds.js';
 import {
 	EMPTY_USAGE,
@@ -145,11 +143,6 @@ export type Watermark = LogPosition;
 /** Watermark of a projection over an empty log: before the first commit (`SEQ_AT_START`, no ordinal). */
 export const WATERMARK_AT_START: Watermark = { seq: SEQ_AT_LOG_START, ordinal: -1 };
 
-/** Structured context rewrite mark recorded in the manifest (`mcode.context_rewrite`). */
-export interface ContextRewriteMark extends ContextRewritePayload {
-	readonly entryId: string;
-}
-
 /** The full derived context view; equal by construction to any incremental application. */
 export interface ContextManifest {
 	/**
@@ -171,8 +164,6 @@ export interface ContextManifest {
 	readonly windowBytes: number;
 	/** Last compaction applied to the context, if any; later compactions replace earlier ones. */
 	readonly compaction?: CompactionMark;
-	/** Last structured context rewrite applied to the context (`mcode.context_rewrite`), if newer than compaction. */
-	readonly contextRewrite?: ContextRewriteMark;
 	/**
 	 * `entryId` of the last applied LLM-visible entry — the anchor usage
 	 * accounting resumes from. Never regresses, even when a compaction cuts the
@@ -214,7 +205,6 @@ export interface ProjectionState {
 	/** Σ effective `byteLen` over the visible slots (`segments`); maintained incrementally by {@link foldEntry}. */
 	readonly windowBytes: number;
 	readonly compaction: CompactionMark | null;
-	readonly contextRewrite: ContextRewriteMark | null;
 	readonly usageAnchor: string | null;
 	/** Persisted usage fold (per `provider/model` and per category). */
 	readonly usage: UsageFold;
@@ -234,7 +224,6 @@ export const EMPTY_STATE: ProjectionState = {
 	slots: ChunkedView.empty(),
 	windowBytes: 0,
 	compaction: null,
-	contextRewrite: null,
 	usageAnchor: null,
 	usage: EMPTY_USAGE,
 	editCount: 0,
@@ -339,7 +328,6 @@ export function foldEntry(state: ProjectionState, entry: Entry): ProjectionState
 		slots: state.slots,
 		windowBytes: state.windowBytes,
 		compaction: state.compaction,
-		contextRewrite: state.contextRewrite,
 		usageAnchor: state.usageAnchor,
 		usage: state.usage,
 		editCount: state.editCount,
@@ -420,37 +408,12 @@ export function foldEntry(state: ProjectionState, entry: Entry): ProjectionState
 					...(systemMessage !== undefined && systemMessage !== null ? { systemMessage } : {}),
 					...(retainedUserMessages !== undefined ? { retainedUserMessages } : {}),
 				},
-				// Newer emergency/manual compaction supersedes any older rewrite boundary.
-				contextRewrite: null,
 			};
 		}
 		case CONTEXT_REWRITE_KIND: {
-			const rewrite = asContextRewritePayload(entry.payload, entry.id);
-			const keptIds = new Set(rewrite.keptEntryIds);
-			const allSlots = state.slots.toArray();
-			let cursorIndex = -1;
-			if (rewrite.cursorEntryId !== null) {
-				cursorIndex = allSlots.findIndex((slot) => slot.segment.entryId === rewrite.cursorEntryId);
-			}
-			const keptSlotsArr = allSlots.filter((slot, idx) => {
-				if (keptIds.has(slot.segment.entryId)) return true;
-				// Everything strictly after cursorEntryId survives untouched as the live tail.
-				if (cursorIndex >= 0 && idx > cursorIndex) return true;
-				return false;
-			});
-			const keptSlots = ChunkedView.from(keptSlotsArr);
-			const { segments, windowBytes } = projectSlots(keptSlots);
-			return {
-				...base,
-				segments,
-				slots: keptSlots,
-				windowBytes,
-				compaction: null,
-				contextRewrite: {
-					entryId: entry.id,
-					...rewrite,
-				},
-			};
+			// Legacy Companion Thinker rewrite entries from older saved sessions are
+			// ignored safely without altering visible segments or throwing.
+			return base;
 		}
 		case CONTEXT_EDIT_KIND: {
 			const payload = asContextEditPayload(entry.payload, entry.id);
@@ -553,9 +516,6 @@ export function toManifest(state: ProjectionState): ContextManifest {
 	};
 	if (state.compaction !== null) {
 		manifest.compaction = { ...state.compaction };
-	}
-	if (state.contextRewrite !== null) {
-		manifest.contextRewrite = { ...state.contextRewrite };
 	}
 	if (state.editCount > 0) {
 		// Winning edit per edited target, in slot (log) order — deterministic,

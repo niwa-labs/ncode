@@ -10,8 +10,6 @@ import {
   ADVISOR_PLAN_STYLES,
   ADVISOR_SESSION_MODES,
   ADVISOR_STREAM_SOURCES,
-  STAGE_TRACKING_MODES,
-  THINKER_COMPACTION_STRATEGIES,
   TOOL_OUTPUT_ADMISSION_MODES,
   WORKER_COMPACTION_STRATEGIES,
   type AdvisorPlanStyle,
@@ -75,8 +73,6 @@ export function resolveCliTaskMode(rawMode: string): TaskModeDefinition {
 
 const CONTEXT_PRESETS = ['standard', 'guarded', 'distilled'] as const;
 type ContextPreset = (typeof CONTEXT_PRESETS)[number];
-export type ContextStrategyCliValue = 'raw' | 'graph' | 'fold' | 'tail';
-export type StageTrackingCliValue = 'off' | 'track' | 'steer';
 type StrategyEffortCliValue = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 const STRATEGY_EFFORT_CLI_VALUES: readonly StrategyEffortCliValue[] = [
@@ -94,13 +90,7 @@ const MIN_TOOL_OUTPUT_MIN_BYTES = 256;
 const MAX_TOOL_OUTPUT_MIN_BYTES = 1_048_576;
 
 const CONTEXT_PRESET_OPTION_DESCRIPTION =
-  'context & runtime preset: standard (raw history, raw tool outputs, guards off), guarded (stub tool outputs + structural guards), or distilled (semantic tool-output filter + structural guards); explicit flags override preset defaults';
-
-const CONTEXT_MODE_OPTION_DESCRIPTION =
-  'context compression strategy: raw (default, no structured rewrite), graph (living nested_graph), fold (fast tree_fold), or tail (append-only structured state tail, zero history rewrites)';
-
-const STAGES_OPTION_DESCRIPTION =
-  'companion stage progress & steering: off (default), track (read-only progress bar), or steer (progress bar + stage nudges)';
+  'context & runtime preset: standard (raw tool outputs, guards off), guarded (stub tool outputs + structural guards), or distilled (semantic tool-output filter + structural guards); explicit flags override preset defaults';
 
 const TOOL_OUTPUT_MODE_OPTION_DESCRIPTION =
   'tool-result admission policy: raw (default), stub (immutable CAS stubs + expand_evidence), or filter (cheap-model semantic squeezer with stub fallback + expand_evidence)';
@@ -121,7 +111,7 @@ const NO_STRUCTURAL_GUARDS_OPTION_DESCRIPTION =
   'disable structural guards (overrides --context-preset)';
 
 const COMPACTION_OPTION_DESCRIPTION =
-  'worker context compaction strategy: wire_verbatim, structured_graph, structured_fold, structured_tail, or off';
+  'worker context compaction strategy: wire_verbatim or off';
 
 const PROACTIVE_COMPACTION_OPTION_DESCRIPTION =
   'enable proactive background compaction ahead of the hard threshold (default: on in interactive TUI, off in ACP/exec)';
@@ -129,29 +119,14 @@ const PROACTIVE_COMPACTION_OPTION_DESCRIPTION =
 const NO_PROACTIVE_COMPACTION_OPTION_DESCRIPTION =
   'disable proactive background compaction (still compacts at the hard blocking threshold)';
 
-const THINKER_COMPACTION_OPTION_DESCRIPTION =
-  'companion Thinker self-compaction strategy: wire_verbatim, hybrid_rollover, or off';
-
-const THINKER_MODEL_OPTION_DESCRIPTION =
-  'model for the companion Thinker in this Session (provider/model or same)';
-
-const THINKER_EFFORT_OPTION_DESCRIPTION =
-  'reasoning effort for the companion Thinker (minimal, low, medium, high, xhigh, or max)';
-
-const THINKER_ADVISOR_OPTION_DESCRIPTION =
-  'optional advisor model reviewing companion Thinker plans and turn folds (provider/model or off)';
-
-const THINKER_ADVISOR_EFFORT_OPTION_DESCRIPTION =
-  'reasoning effort for the Thinker Advisor (minimal, low, medium, high, xhigh, or max)';
-
 const ADVISOR_MODE_OPTION_DESCRIPTION =
-  'advisor mode for this Session: off, tool, proactive, guarded, or adaptive';
+  'advisor mode for this Session: off, tool, verify, or proactive';
 
 const ADVISOR_EFFORT_OPTION_DESCRIPTION =
   'reasoning effort for the Advisor (minimal, low, medium, high, xhigh, or max)';
 
 const ADVISOR_SOURCE_OPTION_DESCRIPTION =
-  'stream inspected by the Advisor: auto, worker, thinker_raw, or evidence';
+  'stream inspected by the Advisor: auto or worker';
 
 const ADVISOR_EVERY_STEPS_OPTION_DESCRIPTION =
   'proactive advisor review interval in assistant steps (1-1000)';
@@ -226,21 +201,8 @@ function parseProviderModelOption(
   return trimmed;
 }
 
-function parseContextStrategyCliOption(value: string): ContextStrategyCliValue {
-  const v = value.trim().toLowerCase();
-  if (v === 'raw' || v === 'default' || v === 'off') return 'raw';
-  if (v === 'graph' || v === 'structured' || v === 'living') return 'graph';
-  if (v === 'fold' || v === 'fast' || v === 'tree_fold') return 'fold';
-  if (v === 'tail' || v === 'structured_tail' || v === 'aosst') return 'tail';
-  throw new InvalidArgumentError('context-mode must be graph, fold, tail, or raw');
-}
-
 function parseContextPresetCliOption(value: string): ContextPreset {
   return parseEnumOption(value, 'context-preset', CONTEXT_PRESETS);
-}
-
-function parseStagesCliOption(value: string): StageTrackingCliValue {
-  return parseEnumOption(value, 'stages', STAGE_TRACKING_MODES);
 }
 
 function parseToolOutputModeCliOption(value: string): ToolOutputAdmissionMode {
@@ -249,10 +211,6 @@ function parseToolOutputModeCliOption(value: string): ToolOutputAdmissionMode {
 
 function parseWorkerCompactionCliOption(value: string): ContextCompressionStrategyId {
   return parseEnumOption(value, 'compaction', WORKER_COMPACTION_STRATEGIES);
-}
-
-function parseThinkerCompactionCliOption(value: string): ContextCompressionStrategyId {
-  return parseEnumOption(value, 'thinker-compaction', THINKER_COMPACTION_STRATEGIES);
 }
 
 function parseStrategyEffortCliOption(
@@ -295,15 +253,8 @@ function containsWhitespace(value: string): boolean {
 
 export interface RawContextStrategyCliOptions {
   readonly contextPreset?: ContextPreset | string;
-  readonly contextMode?: ContextStrategyCliValue;
-  readonly stages?: StageTrackingCliValue;
   readonly compaction?: ContextCompressionStrategyId | string;
-  readonly thinkerCompaction?: ContextCompressionStrategyId | string;
   readonly proactiveCompaction?: boolean;
-  readonly thinkerModel?: string;
-  readonly thinkerEffort?: string;
-  readonly thinkerAdvisor?: string;
-  readonly thinkerAdvisorEffort?: string;
   readonly advisor?: string;
   readonly advisorMode?: AdvisorSessionMode | string;
   readonly advisorEffort?: string;
@@ -322,15 +273,8 @@ export interface RawContextStrategyCliOptions {
 
 export const CONTEXT_STRATEGY_CLI_KEYS = [
   'contextPreset',
-  'contextMode',
-  'stages',
   'compaction',
-  'thinkerCompaction',
   'proactiveCompaction',
-  'thinkerModel',
-  'thinkerEffort',
-  'thinkerAdvisor',
-  'thinkerAdvisorEffort',
   'advisor',
   'advisorMode',
   'advisorEffort',
@@ -370,14 +314,6 @@ export function addContextStrategyCliOptions(
       new Option('--context-preset <preset>', CONTEXT_PRESET_OPTION_DESCRIPTION).argParser(
         parseContextPresetCliOption,
       ),
-    )
-    .addOption(
-      new Option('--context-mode <strategy>', CONTEXT_MODE_OPTION_DESCRIPTION).argParser(
-        parseContextStrategyCliOption,
-      ),
-    )
-    .addOption(
-      new Option('--stages <mode>', STAGES_OPTION_DESCRIPTION).argParser(parseStagesCliOption),
     )
     .addOption(
       new Option('--tool-output-mode <mode>', TOOL_OUTPUT_MODE_OPTION_DESCRIPTION).argParser(
@@ -423,41 +359,6 @@ export function addContextStrategyCliOptions(
     )
     .addOption(
       new Option('--no-proactive-compaction', NO_PROACTIVE_COMPACTION_OPTION_DESCRIPTION).hideHelp(),
-    )
-    .addOption(
-      new Option(
-        '--thinker-compaction <strategy>',
-        THINKER_COMPACTION_OPTION_DESCRIPTION,
-      ).argParser(parseThinkerCompactionCliOption),
-    )
-    .addOption(
-      new Option('--thinker-model <provider/model|same>', THINKER_MODEL_OPTION_DESCRIPTION).argParser(
-        (value) =>
-          parseProviderModelOption(value, '--thinker-model', {
-            allowKeywords: { same: 'same' },
-          }),
-      ),
-    )
-    .addOption(
-      new Option('--thinker-effort <level>', THINKER_EFFORT_OPTION_DESCRIPTION).argParser((value) =>
-        parseStrategyEffortCliOption(value, 'thinker-effort'),
-      ),
-    )
-    .addOption(
-      new Option(
-        '--thinker-advisor <provider/model|off>',
-        THINKER_ADVISOR_OPTION_DESCRIPTION,
-      ).argParser((value) =>
-        parseProviderModelOption(value, '--thinker-advisor', {
-          allowKeywords: { off: 'off', none: 'off' },
-        }),
-      ),
-    )
-    .addOption(
-      new Option(
-        '--thinker-advisor-effort <level>',
-        THINKER_ADVISOR_EFFORT_OPTION_DESCRIPTION,
-      ).argParser((value) => parseStrategyEffortCliOption(value, 'thinker-advisor-effort')),
     );
   if (options.includeAdvisor) {
     command.addOption(
@@ -530,7 +431,6 @@ export function buildContextStrategyPayloadFromCli(
   if (raw.contextPreset !== undefined) {
     const preset = parseContextPresetCliOption(String(raw.contextPreset));
     if (preset === 'standard') {
-      payload.contextMode = 'raw';
       payload.toolOutputMode = 'raw';
       payload.structuralGuards = false;
     } else if (preset === 'guarded') {
@@ -542,41 +442,11 @@ export function buildContextStrategyPayloadFromCli(
     }
   }
 
-  if (raw.contextMode !== undefined) {
-    payload.contextMode = parseContextStrategyCliOption(raw.contextMode);
-  }
-  if (raw.stages !== undefined) {
-    payload.stages = parseStagesCliOption(raw.stages);
-  }
   if (raw.compaction !== undefined) {
     payload.workerCompaction = parseWorkerCompactionCliOption(String(raw.compaction));
   }
-  if (raw.thinkerCompaction !== undefined) {
-    payload.thinkerCompaction = parseThinkerCompactionCliOption(String(raw.thinkerCompaction));
-  }
   if (raw.proactiveCompaction !== undefined) {
     payload.proactiveCompaction = raw.proactiveCompaction;
-  }
-  if (raw.thinkerModel !== undefined) {
-    payload.thinkerModel = parseProviderModelOption(raw.thinkerModel, '--thinker-model', {
-      allowKeywords: { same: 'same' },
-    });
-  }
-  if (raw.thinkerEffort !== undefined) {
-    payload.thinkerEffort = parseStrategyEffortCliOption(raw.thinkerEffort, 'thinker-effort');
-  }
-  if (raw.thinkerAdvisor !== undefined) {
-    payload.thinkerAdvisorModel = parseProviderModelOption(
-      raw.thinkerAdvisor,
-      '--thinker-advisor',
-      { allowKeywords: { off: 'off', none: 'off' } },
-    );
-  }
-  if (raw.thinkerAdvisorEffort !== undefined) {
-    payload.thinkerAdvisorEffort = parseStrategyEffortCliOption(
-      raw.thinkerAdvisorEffort,
-      'thinker-advisor-effort',
-    );
   }
   if (raw.advisor !== undefined) {
     const parsedAdvisor = parseAdvisorOverride(raw.advisor);
@@ -670,21 +540,7 @@ export function hasExtendedContextStrategyFields(
   payload: SessionContextStrategyPayload | undefined,
 ): payload is SessionContextStrategyPayload {
   if (!payload) return false;
-  return Object.entries(payload).some(
-    ([key, value]) => key !== 'contextMode' && key !== 'stages' && value !== undefined,
-  );
-}
-
-export function applyContextStrategyEnv(options: {
-  readonly contextMode?: string;
-  readonly stages?: string;
-}): void {
-  if (options.contextMode) {
-    process.env.NCODE_CONTEXT_MODE = options.contextMode;
-  }
-  if (options.stages) {
-    process.env.NCODE_STAGES = options.stages;
-  }
+  return Object.values(payload).some((value) => value !== undefined);
 }
 
 export interface TuiInteractiveLaunchRequest {
@@ -703,8 +559,6 @@ export interface TuiInteractiveLaunchRequest {
   readonly resumeDraftAfterLogin?: boolean;
   readonly tuiMode?: TuiMode;
   readonly contextMode?: McodeContextMode;
-  readonly contextStrategy?: ContextStrategyCliValue;
-  readonly stages?: StageTrackingCliValue;
   readonly contextStrategyPayload?: SessionContextStrategyPayload;
   /**
    * `--ptc` (true) or `--no-ptc` (false): Programmatic Tool Calling for new Sessions in this
@@ -919,10 +773,6 @@ export function resolveInteractiveLaunchRequest(
     isMcodeContextMode(requestedContextMode)
       ? { contextMode: requestedContextMode }
       : {}),
-    ...(contextStrategyPayload?.contextMode
-      ? { contextStrategy: contextStrategyPayload.contextMode }
-      : {}),
-    ...(contextStrategyPayload?.stages ? { stages: contextStrategyPayload.stages } : {}),
     ...(contextStrategyPayload ? { contextStrategyPayload } : {}),
     ...(typeof effectivePtc === 'boolean' ? { ptc: effectivePtc } : {}),
     ...(commandOptions.lane ? { lane: commandOptions.lane } : {}),

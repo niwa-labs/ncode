@@ -1,4 +1,3 @@
-import type { Message } from '@earendil-works/pi-ai/compat';
 import {
   BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS,
   DEFAULT_CONTEXT_COMPRESSION_POLICY,
@@ -15,10 +14,7 @@ import {
   type ContextCompressorRegistry,
 } from '@mavis/context-compaction';
 
-import type {
-  SessionContextStrategyEntry,
-  ThinkerSelfCompactionInput,
-} from '../context-structurer/index.js';
+import type { SessionContextStrategyEntry } from '../session-strategy.js';
 import type { WireCompactionBarrier } from './context-wire.js';
 
 export interface WorkerWireCompressionInput {
@@ -29,13 +25,6 @@ export interface WorkerWireCompressionInput {
   readonly tokensBefore?: number;
 }
 
-export interface StructuredWorkerCompressionInput {
-  readonly role: 'worker';
-  readonly sessionId: string;
-  readonly strategyId?: 'structured_graph' | 'structured_fold' | 'structured_tail';
-  readonly tokensBefore?: number;
-}
-
 export interface SegmentCompressionInput {
   readonly role: 'worker';
   readonly sessionId: string;
@@ -43,36 +32,15 @@ export interface SegmentCompressionInput {
   readonly run?: () => Promise<ContextCompressionResult>;
 }
 
-export type RuntimeWireVerbatimInput = ThinkerSelfCompactionInput | WorkerWireCompressionInput;
-
 export interface RuntimeContextCompressorAdapters {
   readonly wireVerbatimWorker?: (
     input: WorkerWireCompressionInput,
   ) => Promise<ContextCompressionResult>;
-  readonly wireVerbatimThinker?: (
-    input: ThinkerSelfCompactionInput,
-  ) => Promise<ContextCompressionResult<Message>>;
-  readonly structuredGraph?: (
-    input: StructuredWorkerCompressionInput,
-  ) => Promise<ContextCompressionResult>;
-  readonly structuredFold?: (
-    input: StructuredWorkerCompressionInput,
-  ) => Promise<ContextCompressionResult>;
-  readonly structuredTail?: (
-    input: StructuredWorkerCompressionInput,
-  ) => Promise<ContextCompressionResult>;
-  readonly hybridRolloverThinker?: (
-    input: ThinkerSelfCompactionInput,
-  ) => Promise<ContextCompressionResult<Message>>;
   readonly segment?: {
     readonly onProfile?: (sessionId: string) => boolean;
     readonly compress?: (input: SegmentCompressionInput) => Promise<ContextCompressionResult>;
   };
   readonly defaults?: ContextCompressionPolicy;
-}
-
-function isThinkerInput(input: RuntimeWireVerbatimInput): input is ThinkerSelfCompactionInput {
-  return input.role === 'thinker';
 }
 
 /**
@@ -108,34 +76,20 @@ export function isProactiveBackgroundCompactionEnabled(input: {
 }
 
 /**
- * Resolves the effective Worker / Thinker / Subagent compression strategies for a session
- * from its `SessionContextStrategyEntry`, honoring explicit `workerCompaction` /
- * `thinkerCompaction` overrides and backward-compatible `contextMode` presets.
+ * Resolves the effective Worker / Subagent compression strategies for a session
+ * from its `SessionContextStrategyEntry`. Legacy Thinker strategy strings are
+ * coerced to `'wire_verbatim'` by `parseContextCompressionStrategyId`.
  */
 export function resolveSessionCompressionPolicy(
   sessionStrategy?: SessionContextStrategyEntry,
   registry?: ContextCompressorRegistry,
 ): ContextCompressionPolicy {
-  let worker: ContextCompressionStrategyId | undefined;
-  if (sessionStrategy?.workerCompaction) {
-    worker = parseContextCompressionStrategyId(sessionStrategy.workerCompaction);
-  } else if (sessionStrategy?.contextMode === 'graph') {
-    worker = 'structured_graph';
-  } else if (sessionStrategy?.contextMode === 'fold') {
-    worker = 'structured_fold';
-  } else if (sessionStrategy?.contextMode === 'tail') {
-    worker = 'structured_tail';
-  } else if (sessionStrategy?.contextMode === 'raw') {
-    worker = 'wire_verbatim';
-  }
-
-  const thinker = sessionStrategy?.thinkerCompaction
-    ? parseContextCompressionStrategyId(sessionStrategy.thinkerCompaction)
+  const worker: ContextCompressionStrategyId | undefined = sessionStrategy?.workerCompaction
+    ? parseContextCompressionStrategyId(sessionStrategy.workerCompaction)
     : undefined;
 
   const overrides: Partial<ContextCompressionPolicy> = {
     ...(worker ? { worker } : {}),
-    ...(thinker ? { thinker } : {}),
   };
 
   if (registry) {
@@ -143,7 +97,6 @@ export function resolveSessionCompressionPolicy(
   }
   return {
     worker: overrides.worker ?? DEFAULT_CONTEXT_COMPRESSION_POLICY.worker,
-    thinker: overrides.thinker ?? DEFAULT_CONTEXT_COMPRESSION_POLICY.thinker,
     subagent: DEFAULT_CONTEXT_COMPRESSION_POLICY.subagent,
   };
 }
@@ -199,8 +152,8 @@ export function createWireBarrierCompressorAdapter(
 
 /**
  * Creates the runtime's universal `ContextCompressorRegistry`, registering concrete adapters
- * for all six built-in strategies (`wire_verbatim`, `structured_graph`, `structured_fold`,
- * `hybrid_rollover`, `segment`, `off`) behind `@mavis/context-compaction`'s shared interface.
+ * for the active built-in strategies (`wire_verbatim`, `segment`, `off`) behind
+ * `@mavis/context-compaction`'s shared interface.
  */
 export function createRuntimeContextCompressorRegistry(
   adapters: RuntimeContextCompressorAdapters = {},
@@ -210,22 +163,10 @@ export function createRuntimeContextCompressorRegistry(
     adapters.defaults ?? DEFAULT_CONTEXT_COMPRESSION_POLICY,
   );
 
-  registry.register<RuntimeWireVerbatimInput, unknown>({
+  registry.register<WorkerWireCompressionInput, unknown>({
     ...BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS.wire_verbatim,
     evaluate: evaluateAdaptiveCompressionTrigger,
     compress: async (input) => {
-      if (isThinkerInput(input)) {
-        if (adapters.wireVerbatimThinker) {
-          return adapters.wireVerbatimThinker(input);
-        }
-        return {
-          changed: false,
-          strategyId: 'wire_verbatim',
-          method: 'thinker_wire_verbatim_unbound',
-          tokensBefore: input.tokensBefore,
-          tokensAfter: input.tokensBefore,
-        };
-      }
       if (adapters.wireVerbatimWorker) {
         return adapters.wireVerbatimWorker(input);
       }
@@ -236,89 +177,6 @@ export function createRuntimeContextCompressorRegistry(
         method: 'worker_wire_verbatim_unbound',
         tokensBefore,
         tokensAfter: tokensBefore,
-      };
-    },
-  });
-
-  registry.register<StructuredWorkerCompressionInput, unknown>({
-    ...BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS.structured_graph,
-    evaluate: evaluateAdaptiveCompressionTrigger,
-    compress: async (input) => {
-      if (adapters.structuredGraph) {
-        return adapters.structuredGraph({ ...input, strategyId: 'structured_graph' });
-      }
-      const tokensBefore = input.tokensBefore ?? 0;
-      return {
-        changed: false,
-        strategyId: 'structured_graph',
-        method: 'structured_graph_extension_managed',
-        tokensBefore,
-        tokensAfter: tokensBefore,
-        metadata: {
-          sessionId: input.sessionId,
-          managedByExtension: 'context-structurer',
-        },
-      };
-    },
-  });
-
-  registry.register<StructuredWorkerCompressionInput, unknown>({
-    ...BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS.structured_fold,
-    evaluate: evaluateAdaptiveCompressionTrigger,
-    compress: async (input) => {
-      if (adapters.structuredFold) {
-        return adapters.structuredFold({ ...input, strategyId: 'structured_fold' });
-      }
-      const tokensBefore = input.tokensBefore ?? 0;
-      return {
-        changed: false,
-        strategyId: 'structured_fold',
-        method: 'structured_fold_extension_managed',
-        tokensBefore,
-        tokensAfter: tokensBefore,
-        metadata: {
-          sessionId: input.sessionId,
-          managedByExtension: 'context-structurer',
-        },
-      };
-    },
-  });
-
-  registry.register<StructuredWorkerCompressionInput, unknown>({
-    ...BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS.structured_tail,
-    evaluate: evaluateAdaptiveCompressionTrigger,
-    compress: async (input) => {
-      if (adapters.structuredTail) {
-        return adapters.structuredTail({ ...input, strategyId: 'structured_tail' });
-      }
-      const tokensBefore = input.tokensBefore ?? 0;
-      return {
-        changed: false,
-        strategyId: 'structured_tail',
-        method: 'structured_tail_append_only',
-        tokensBefore,
-        tokensAfter: tokensBefore,
-        metadata: {
-          sessionId: input.sessionId,
-          managedByExtension: 'context-structurer',
-        },
-      };
-    },
-  });
-
-  registry.register<ThinkerSelfCompactionInput, Message>({
-    ...BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS.hybrid_rollover,
-    evaluate: evaluateAdaptiveCompressionTrigger,
-    compress: async (input) => {
-      if (adapters.hybridRolloverThinker) {
-        return adapters.hybridRolloverThinker(input);
-      }
-      return {
-        changed: false,
-        strategyId: 'hybrid_rollover',
-        method: 'thinker_hybrid_rollover_unbound',
-        tokensBefore: input.tokensBefore,
-        tokensAfter: input.tokensBefore,
       };
     },
   });

@@ -16,10 +16,6 @@ export const TUI_COMMAND_DESCRIPTORS = {
     name: 'model',
     description: 'Choose a model',
   },
-  thinker: {
-    name: 'thinker',
-    description: 'Choose Thinker model and effort',
-  },
   advisor: {
     name: 'advisor',
     description: 'Choose an advisor model the agent can consult',
@@ -39,10 +35,6 @@ export const TUI_COMMAND_DESCRIPTORS = {
   context: {
     name: 'context',
     description: 'Show the Runtime-owned context snapshot',
-  },
-  stages: {
-    name: 'stages',
-    description: 'Show full stage plan, progress bars, and remaining steps',
   },
   skills: {
     name: 'skills',

@@ -400,17 +400,17 @@ export interface ResolvedAdvisorModel {
   readonly effort?: string;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
-  /** Advisor consultation mode (`tool`, `verify`, and `adaptive` expose the `advisor` tool; `verify` adds a mandatory pre-finish review; `guarded` and `adaptive` run the pre-mutation commit gate; `verify`, `proactive`, `guarded`, and `adaptive` use runtime review hooks). */
-  readonly mode?: 'tool' | 'verify' | 'proactive' | 'guarded' | 'adaptive';
+  /** Advisor consultation mode (`tool` and `verify` expose the `advisor` tool; `verify` adds a mandatory pre-finish review; `verify` and `proactive` use runtime review hooks). */
+  readonly mode?: 'tool' | 'verify' | 'proactive';
   /**
    * Proactive mode: assistant steps between two reviews the runtime asks the advisor for. The
    * main model is then not offered the `advisor` tool. Absent is tool mode (unless `mode` is set).
    */
   readonly reviewEverySteps?: number;
-  /** Minimum worker steps between advisor consultations in `guarded` and `adaptive` modes. */
+  /** Minimum worker steps between advisor consultations when cooldown is configured. */
   readonly cooldownSteps?: number;
-  /** Transcript source for the advisor (`auto` prefers Thinker's raw stream when available, or `evidence` in `guarded`/`adaptive`; `evidence` sends a structured cited-evidence packet). */
-  readonly source?: 'auto' | 'worker' | 'thinker_raw' | 'evidence';
+  /** Transcript source for the advisor (`auto` or `worker`). */
+  readonly source?: 'auto' | 'worker';
   /** Commit-horizon step threshold: fires an off-thread evidence advisor check if `steps >= horizonSteps` and zero workspace edits occurred (0 disables). */
   readonly horizonSteps?: number;
   /** Output style for evidence-mode advisor prompts (`standard` default, or `conditional` multi-branch decision tree). */

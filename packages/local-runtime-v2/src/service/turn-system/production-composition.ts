@@ -48,7 +48,6 @@ import {
   noBuiltinToolsFromEnv,
   parseRequestMediaConfig,
   parseToolResultCompactionConfig,
-  readDefaultThinkerFromDisk,
   readProfileEnv,
   resolveCasRootForDataDir,
   type RequestImageSettings,
@@ -173,24 +172,7 @@ import {
   type ProductUnifiedCompaction,
 } from './compaction/product-unified-compaction.js';
 import { TurnImageResidency } from './compaction/turn-image-residency.js';
-import {
-  ContextStructurerSessionManager,
-  STRUCTURER_SESSION_PURPOSE,
-  createContextStructurerExtension,
-  resolveContextStructurerConfig,
-  type EvidenceBriefPacketInput,
-  type EvidenceBriefPacketResult,
-  type EvidenceBriefPendingToolCall,
-  type EvidenceQuoteVerification,
-  type EvidenceRecord,
-  type SessionContextStrategyRegistry,
-  type StructurerCrystallizePlanResult,
-  type StructurerLlmCallEnv,
-  type ThinkerAdvisorRequestClearer,
-  type ThinkerAdvisorRequestConsumer,
-  type ThinkerAdvisorRequestPeeker,
-  type ThinkerRawStreamSnapshot,
-} from './context-structurer/index.js';
+import type { SessionContextStrategyRegistry } from './session-strategy.js';
 import {
   recordAssistantUsageToAuxLedger,
   resolveAuxModel,
@@ -203,7 +185,6 @@ import {
   ToolAdmissionController,
   appendExpandEvidenceToolIfEnabled,
   createToolOutputAdmissionExtension,
-  formatStructurerStageFocus,
   shouldRegisterExpandEvidenceTool,
   type SessionKind,
 } from './tool-output-admission/index.js';
@@ -386,42 +367,6 @@ export interface ProductionSessionTitleProductCapabilities<
   readonly preparation: ProductionAgentPreparation;
 }
 
-/**
- * Unified runtime bridge between the ContextStructurerSessionManager (Thinker) and
- * the Advisor product layer (`guarded`, `adaptive`).
- */
-export interface ThinkerAdvisorBridge {
-  readonly observeRawWorkerMessages: (
-    sessionId: string,
-    messages: readonly AgentMessage[],
-  ) => void;
-  readonly getRawStream: (sessionId: string) => ThinkerRawStreamSnapshot | undefined;
-  readonly getEvidenceStore: (sessionId: string) => readonly EvidenceRecord[];
-  readonly getMaxEvidenceOrdinal: (sessionId: string) => number;
-  readonly verifyEvidenceQuote: (
-    sessionId: string,
-    stepId: string,
-    quote: string,
-    mode?: 'exact' | 'tokens',
-  ) => EvidenceQuoteVerification;
-  readonly buildEvidenceBriefPacket: (
-    sessionId: string,
-    input: EvidenceBriefPacketInput,
-  ) => EvidenceBriefPacketResult;
-  readonly peekPendingAdvisorRequest: ThinkerAdvisorRequestPeeker;
-  readonly consumePendingAdvisorRequest: ThinkerAdvisorRequestConsumer;
-  readonly clearPendingAdvisorRequest: ThinkerAdvisorRequestClearer;
-  readonly runCrystallizePlan: (input: {
-    readonly sessionId: string;
-    readonly turnId: string;
-    readonly workspaceDir?: string;
-    readonly workerMessages?: readonly AgentMessage[];
-    readonly pendingToolCall: EvidenceBriefPendingToolCall;
-    readonly fallbackModel: Model<Api>;
-    readonly signal?: AbortSignal;
-  }) => Promise<StructurerCrystallizePlanResult | undefined>;
-}
-
 export interface CreateLocalAgentHostOptions<
   TAgent extends AgentExecutionSnapshot = AgentExecutionSnapshot,
 > extends HostPtcOptions {
@@ -463,21 +408,11 @@ export interface CreateLocalAgentHostOptions<
    * build. Absent in embeddings/tests: the legacy all-tools mode.
    */
   readonly sessionToolPolicy?: Pick<SessionToolPolicyRegistry, 'get'>;
-  /** Per-session context-strategy registry (`contextMode`, `stages`, compaction/thinker/advisor overrides). */
+  /** Per-session compaction, advisor, and tool-output strategy registry. */
   readonly sessionContextStrategies?: Pick<SessionContextStrategyRegistry, 'get'>;
-  /** Per-session auxiliary usage ledger for built-in agents (Thinker, Advisor, Compaction). */
+  /** Per-session auxiliary usage ledger for built-in agents (Advisor, Compaction). */
   readonly sessionAuxiliaryUsage?: SessionAuxiliaryUsageRegistry;
-  /** Exposes Thinker's raw un-rewritten Worker stream reader for Advisor (`A4`) once the host initializes. */
-  readonly onThinkerRawStreamReady?: (
-    reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
-  ) => void;
-  /** Exposes Thinker's pending advisor-request consumer (`guarded` / `adaptive` mode) once the host initializes. */
-  readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
-  /** Exposes Thinker's pending advisor-request clearer (`adaptive` mode) once the host initializes. */
-  readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
-  /** Exposes the unified Thinker <-> Advisor bridge (`E<n>` evidence store, forced Thinker tools, belief ledger requests). */
-  readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;
-  /** Optional structural-stall observer wiring Upgrade 2a repeat/oscillation detections into AdvisorCoordinationGuard. */
+  /** Optional structural-stall observer wiring repeat/oscillation detections into AdvisorCoordinationGuard. */
   readonly onStructuralStall?: (event: StructuralStallEvent) => void;
   /** Per-session PTC override registry overlaid onto `config().beta`. */
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
@@ -862,147 +797,15 @@ export async function createLocalAgentHost<
       return 'main';
     }
   };
-  const contextStructurerManager = new ContextStructurerSessionManager({
-    stateDir: path.join(
-      options.product.preparation.configBuilder.config().dataDir,
-      'context-structurer',
-    ),
-    ...(options.sessionAuxiliaryUsage
-      ? {
-          onUsage: (event) => {
-            const source = event.source ?? 'thinker';
-            const label = event.label ?? (source === 'advisor' ? 'thinker_advisor' : 'thinker');
-            options.sessionAuxiliaryUsage?.record({
-              sessionId: event.mainSessionId,
-              source,
-              label,
-              model: event.model,
-              ...(source === 'thinker' ? { childSessionId: event.structurerSessionId } : {}),
-              inputTokens: event.inputTokens,
-              outputTokens: event.outputTokens,
-              reasoningTokens: event.reasoningTokens,
-              cacheReadTokens: event.cacheReadTokens,
-              cacheWriteTokens: event.cacheWriteTokens,
-              ...(event.totalTokens !== undefined ? { totalTokens: event.totalTokens } : {}),
-              costUsd: event.costUsd,
-            });
-          },
-        }
-      : {}),
-    sessionLinkHost: {
-      ensureHiddenChildSession: async ({ parentSessionId, workspaceDir, modelId }) => {
-        const existingChildren = await options.sessions.repositories.sessions.list({
-          parentSessionId,
-          includeHidden: true,
-        });
-        const existing = existingChildren.find(
-          (child) => child.purpose === STRUCTURER_SESSION_PURPOSE,
-        );
-        if (existing) return existing.sessionId;
-        const parent = await options.sessions.repositories.sessions.get(parentSessionId);
-        if (!parent) return `structurer-${parentSessionId.slice(0, 12)}`;
-        const created = await options.sessions.sessions.records.createInternalSession({
-          agentName: parent.agentName,
-          workspaceDir: workspaceDir ?? parent.workspaceDir,
-          title: `Context structurer (${parent.title ?? parentSessionId.slice(0, 8)})`,
-          sessionType: 'branch',
-          sessionKind: 'conversation',
-          parentSessionId,
-          visibility: 'hidden',
-          purpose: STRUCTURER_SESSION_PURPOSE,
-          ...(modelId ? { effectiveModel: modelId } : {}),
-          origin: 'user',
-        });
-        return created.sessionId;
-      },
-    },
-  });
-  options.onThinkerRawStreamReady?.((sessionId) =>
-    contextStructurerManager.getRawStreamForAdvisor(sessionId),
-  );
-  options.onThinkerAdvisorRequestReady?.((sessionId) =>
-    contextStructurerManager.consumePendingAdvisorRequest(sessionId),
-  );
-  options.onThinkerAdvisorClearerReady?.((sessionId) =>
-    contextStructurerManager.clearPendingAdvisorRequest(sessionId),
-  );
-  if (options.onThinkerAdvisorBridgeReady) {
-    const resolveSessionThinkerConfig = (sessionId: string, fallbackModelId: string) => {
-      const saved = readDefaultThinkerFromDisk();
-      const savedThinker = saved
-        ? {
-            ...(saved.model ? { model: saved.model } : {}),
-            ...(saved.thinking?.effort ? { effort: saved.thinking.effort } : {}),
-          }
-        : undefined;
-      return resolveContextStructurerConfig(
-        fallbackModelId,
-        process.env,
-        savedThinker,
-        options.sessionContextStrategies?.get(sessionId),
-      );
-    };
-    const bridge: ThinkerAdvisorBridge = {
-      observeRawWorkerMessages: (sessionId, messages) =>
-        contextStructurerManager.observeRawWorkerMessages(sessionId, messages),
-      getRawStream: (sessionId) => contextStructurerManager.getRawStreamForAdvisor(sessionId),
-      getEvidenceStore: (sessionId) => contextStructurerManager.getEvidenceStore(sessionId),
-      getMaxEvidenceOrdinal: (sessionId) =>
-        contextStructurerManager.getMaxEvidenceOrdinal(sessionId),
-      verifyEvidenceQuote: (sessionId, stepId, quote, mode) =>
-        contextStructurerManager.verifyEvidenceQuote(sessionId, stepId, quote, mode),
-      buildEvidenceBriefPacket: (sessionId, input) =>
-        contextStructurerManager.buildEvidenceBriefPacket(sessionId, input),
-      peekPendingAdvisorRequest: (sessionId) =>
-        contextStructurerManager.peekPendingAdvisorRequest(sessionId),
-      consumePendingAdvisorRequest: (sessionId) =>
-        contextStructurerManager.consumePendingAdvisorRequest(sessionId),
-      clearPendingAdvisorRequest: (sessionId) =>
-        contextStructurerManager.clearPendingAdvisorRequest(sessionId),
-      runCrystallizePlan: async (input) => {
-        try {
-          const config = resolveSessionThinkerConfig(input.sessionId, input.fallbackModel.id);
-          const llm = await resolveBridgeThinkerLlm(auxModelDeps, {
-            sessionId: input.sessionId,
-            ...(config.helperModel ? { modelSpec: config.helperModel } : {}),
-            ...(input.signal ? { signal: input.signal } : {}),
-          });
-          if (!llm) return undefined;
-          return await contextStructurerManager.crystallizeCommitPlan({
-            mainSessionId: input.sessionId,
-            ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
-            config,
-            ...(input.workerMessages ? { workerMessages: input.workerMessages } : {}),
-            pendingToolCall: input.pendingToolCall,
-            llm,
-          });
-        } catch (error) {
-          options.product.runner.logger?.warn?.(
-            {
-              sessionId: input.sessionId,
-              turnId: input.turnId,
-              error: describeError(error),
-            },
-            'context-structurer crystallize_plan bridge call failed',
-          );
-          return undefined;
-        }
-      },
-    };
-    options.onThinkerAdvisorBridgeReady(bridge);
-  }
   let contextWireRef: TurnContextWire | undefined;
   const compressorRegistry = createRuntimeContextCompressorRegistry({
     wireVerbatimWorker: createWireBarrierCompressorAdapter((sessionId) =>
       contextWireRef?.compactionBarrier(sessionId),
     ),
-    wireVerbatimThinker: (input) => contextStructurerManager.compactThinkerWireVerbatim(input),
-    hybridRolloverThinker: (input) => contextStructurerManager.compactThinkerHybridRollover(input),
     segment: {
       onProfile: (sessionId) => segmentCompaction.segments.onProfile(sessionId),
     },
   });
-  contextStructurerManager.setCompressorRegistry(compressorRegistry);
   const sessionInteractiveSurfaces = new Map<string, boolean>();
   const isProactiveCompactionDisabled = (sessionId: string): boolean => {
     const strategy = options.sessionContextStrategies?.get(sessionId);
@@ -1161,7 +964,6 @@ export async function createLocalAgentHost<
         options,
         runs,
         toolOutputArtifacts,
-        contextStructurerManager,
         contextStubStore,
         toolAdmissionController,
         resolveAdmissionSessionKind,
@@ -1179,7 +981,6 @@ export async function createLocalAgentHost<
     },
     pools: {
       disposeSession: async (sessionId) => {
-        contextStructurerManager.clearSession(sessionId);
         contextStubStore.clearSession(sessionId);
         toolAdmissionController.clearSession(sessionId);
         admissionSessionKinds.delete(sessionId);
@@ -1450,11 +1251,7 @@ function createHostBinding<TAgent extends AgentExecutionSnapshot>(
       resolveTurnUsageRecorder: options.product.turnUsageRecorder,
       isCacheBreakTelemetryEnabled: (sessionId) => {
         const strategy = options.sessionContextStrategies?.get(sessionId);
-        if (
-          isStructuralGuardsEnabled(strategy) ||
-          strategy?.contextMode === 'tail' ||
-          isCacheBreakTelemetryEnvEnabled()
-        ) {
+        if (isStructuralGuardsEnabled(strategy) || isCacheBreakTelemetryEnvEnabled()) {
           return true;
         }
         return undefined;
@@ -1726,7 +1523,6 @@ function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
   options: CreateLocalAgentHostOptions<TAgent>,
   runs: HarnessActiveRuns<TAgent>,
   toolOutputArtifacts: ToolOutputArtifactRepository,
-  contextStructurerManager: ContextStructurerSessionManager,
   contextStubStore: ContextStubStore,
   toolAdmissionController: ToolAdmissionController,
   resolveAdmissionSessionKind: (sessionId: string) => Promise<SessionKind>,
@@ -1746,14 +1542,12 @@ function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
         contextStubStore,
         toolAdmissionController,
         resolveAdmissionSessionKind,
-        contextStructurerManager,
       ),
       createStructuralGuardsExtension({
         tracker: structuralGuardTracker,
         getSessionStrategyOverride: (sessionId) =>
           options.sessionContextStrategies?.get(sessionId),
       }),
-      createHostContextStructurerExtension(options, contextStructurerManager, auxModelDeps),
       // Revision 11 F1: an empty assistant response after a successful tool
       // batch gets one bounded retry; a second empty response fails the turn
       // with `terminal_empty` instead of reporting a blank success.
@@ -1798,15 +1592,12 @@ function createHostToolOutputAdmissionExtension<TAgent extends AgentExecutionSna
   contextStubStore: ContextStubStore,
   toolAdmissionController: ToolAdmissionController,
   resolveAdmissionSessionKind: (sessionId: string) => Promise<SessionKind>,
-  contextStructurerManager: ContextStructurerSessionManager,
 ): AgentExtension {
   return createToolOutputAdmissionExtension({
     store: contextStubStore,
     controller: toolAdmissionController,
     resolveSessionKind: resolveAdmissionSessionKind,
     getSessionStrategyOverride: (sessionId) => options.sessionContextStrategies?.get(sessionId),
-    getStageFocusSnapshot: (sessionId) =>
-      formatStructurerStageFocus(contextStructurerManager.getCached(sessionId)),
     ...(options.nowMs ? { nowMs: options.nowMs } : {}),
     usageRecorder: (turn) => options.product.turnUsageRecorder?.(turn),
     ...(options.sessionAuxiliaryUsage
@@ -1835,179 +1626,6 @@ function createHostToolOutputAdmissionExtension<TAgent extends AgentExecutionSna
         errorMessage: `${INPUT_FILTER_REASON} failed to resolve model; failing open`,
       }),
   });
-}
-
-function createHostContextStructurerExtension<TAgent extends AgentExecutionSnapshot>(
-  options: CreateLocalAgentHostOptions<TAgent>,
-  sessionManager: ContextStructurerSessionManager,
-  auxModelDeps: AuxModelResolutionDeps<TAgent>,
-): AgentExtension {
-  const resolveStructurerModel = async (
-    sessionId: string,
-    modelSpec: string,
-    purpose: 'context-structurer' | 'thinker-advisor',
-  ) => {
-    const resolved = await resolveAuxModel(auxModelDeps, {
-      sessionId,
-      turnId: `${sessionId}:${purpose}`,
-      modelSpec,
-      logContext: { purpose },
-      errorMessage:
-        purpose === 'thinker-advisor'
-          ? 'thinker-advisor failed to resolve model override; skipping review'
-          : 'context-structurer failed to resolve helper model override; falling back to main model',
-    });
-    if (!resolved) return undefined;
-    return {
-      model: resolved.model,
-      ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
-      ...(resolved.headers ? { headers: resolved.headers } : {}),
-      ...(resolved.rawStreamFn ? { streamFn: resolved.rawStreamFn } : {}),
-    };
-  };
-  return createContextStructurerExtension({
-    sessionManager,
-    getSavedThinkerConfig: () => {
-      const saved = readDefaultThinkerFromDisk();
-      return saved
-        ? {
-            ...(saved.model ? { model: saved.model } : {}),
-            ...(saved.thinking?.effort ? { effort: saved.thinking.effort } : {}),
-          }
-        : undefined;
-    },
-    getSessionStrategyOverride: (sessionId) =>
-      options.sessionContextStrategies?.get(sessionId),
-    resolveHelperModel: ({ sessionId, modelSpec }) =>
-      resolveStructurerModel(sessionId, modelSpec, 'context-structurer'),
-    resolveThinkerAdvisorModel: ({ sessionId, modelSpec }) =>
-      resolveStructurerModel(sessionId, modelSpec, 'thinker-advisor'),
-    onActivityChange: (event) => {
-      const timestamp = (options.nowMs ?? Date.now)();
-      options.sessions.stream.write({
-        identity: `context-structurer-status:${event.sessionId}:${event.phase}:${timestamp}`,
-        sessionId: event.sessionId,
-        turnId: event.turnId,
-        kind: 'runtime-event',
-        data: {
-          type: 'context_structurer_status',
-          phase: event.phase,
-        },
-      });
-    },
-    onRewriteCommitted: (event) => {
-      const timestamp = (options.nowMs ?? Date.now)();
-      const isFullRewrite = event.kind === 'context_rewrite';
-      const message = {
-        msg_id: isFullRewrite
-          ? `context-rewrite-${event.payload.flushCount}-${timestamp}`
-          : `context-structurer-${event.kind}-${timestamp}`,
-        role: isFullRewrite ? 'assistant' : 'system',
-        kind: isFullRewrite ? 'compaction' : 'context_structurer_state',
-        timestamp,
-        content: event.summary,
-        metadata: {
-          ...(isFullRewrite
-            ? {
-                compactionId: `context-rewrite-${event.payload.flushCount}`,
-                summary: event.summary,
-                messagesBefore: event.messagesBefore,
-                messagesAfter: event.messagesAfter,
-                tokensBefore: event.payload.tokensBefore,
-                tokensAfter: event.payload.tokensAfter,
-              }
-            : {
-                summary: event.summary,
-              }),
-          contextRewrite: event.payload,
-        },
-        ...(isFullRewrite
-          ? {
-              context_usage: {
-                contextWindowTokens: event.contextWindowTokens,
-                usedTokens: event.payload.tokensAfter ?? 0,
-                totalCountSource: 'LOCAL_ESTIMATE',
-                components: [{ kind: 'MESSAGES', tokens: event.payload.tokensAfter ?? 0 }],
-              },
-            }
-          : {}),
-      } as const;
-      void options.sessions.repositories.messages
-        .upsert({
-          sessionId: event.sessionId,
-          turnId: event.turnId,
-          message,
-          source: 'agent',
-        })
-        .catch((error) => {
-          options.product.runner.logger?.warn?.(
-            { sessionId: event.sessionId, error: describeError(error) },
-            'context-structurer failed to persist display rewrite record',
-          );
-        });
-      if (isFullRewrite) {
-        options.sessions.stream.write({
-          identity: `context-rewrite:${event.sessionId}:${event.payload.flushCount}:${timestamp}`,
-          sessionId: event.sessionId,
-          turnId: event.turnId,
-          kind: 'message-committed',
-          data: { messages: [message] },
-        });
-      }
-      options.sessions.stream.write({
-        identity: `context-rewrite-event:${event.sessionId}:${event.kind}:${event.payload.flushCount}:${timestamp}`,
-        sessionId: event.sessionId,
-        turnId: event.turnId,
-        kind: 'runtime-event',
-        data: {
-          type: 'context_rewrite',
-          kind: event.kind,
-          summary: event.summary,
-          contextRewrite: event.payload,
-        },
-      });
-    },
-  });
-}
-
-async function resolveBridgeThinkerLlm<TAgent extends AgentExecutionSnapshot>(
-  auxModelDeps: AuxModelResolutionDeps<TAgent>,
-  input: {
-    readonly sessionId: string;
-    readonly modelSpec?: string;
-    readonly signal?: AbortSignal;
-  },
-): Promise<StructurerLlmCallEnv | undefined> {
-  const toCallEnv = (resolved: NonNullable<Awaited<ReturnType<typeof resolveAuxModel>>>): StructurerLlmCallEnv => ({
-    model: resolved.model,
-    ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
-    ...(resolved.headers ? { headers: resolved.headers } : {}),
-    streamFn: resolved.streamFn,
-    ...(resolved.onPayload ? { auxiliaryPayloadTransform: resolved.onPayload } : {}),
-    ...(input.signal ? { signal: input.signal } : {}),
-  });
-
-  if (input.modelSpec && input.modelSpec.trim()) {
-    const resolvedHelper = await resolveAuxModel(auxModelDeps, {
-      sessionId: input.sessionId,
-      turnId: `${input.sessionId}:context-structurer`,
-      modelSpec: input.modelSpec,
-      includePayloadTransform: true,
-      ...(input.signal ? { signal: input.signal } : {}),
-      errorMessage:
-        'context-structurer failed to resolve helper model for advisor bridge; falling back to worker model',
-    });
-    if (resolvedHelper) return toCallEnv(resolvedHelper);
-  }
-
-  const resolvedDefault = await resolveAuxModel(auxModelDeps, {
-    sessionId: input.sessionId,
-    turnId: `${input.sessionId}:context-structurer`,
-    includePayloadTransform: true,
-    ...(input.signal ? { signal: input.signal } : {}),
-    errorMessage: 'context-structurer failed to resolve thinker model for advisor bridge',
-  });
-  return resolvedDefault ? toCallEnv(resolvedDefault) : undefined;
 }
 
 function createHostRunawayGuardExtension<TAgent extends AgentExecutionSnapshot>(

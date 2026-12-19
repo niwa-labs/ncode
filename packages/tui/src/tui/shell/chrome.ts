@@ -20,7 +20,6 @@ import {
 } from '../theme/runtime.js';
 import { getCapabilities, hyperlink } from '../engine/public.js';
 import type {
-  TuiContextStructurerSnapshot,
   TuiReviewStatus,
   TuiTokenPlanQuota,
   TuiTokenPlanQuotaWindow,
@@ -125,12 +124,6 @@ export class TuiStatusLine implements Component {
     }
 
     const block = this.customStatusConfig?.display === 'block' && items.includes('custom-command');
-    const hasThinkerTelemetry =
-      this.state.thinkerEnabled === true ||
-      (this.state.thinkerEnabled !== false &&
-        (this.state.contextStructurer !== undefined ||
-          (this.state.contextStructurerActivity !== undefined &&
-            this.state.contextStructurerActivity !== 'idle')));
     const explicitItems = this.state.statusLineItems !== undefined;
     const hasMeterItem = items.includes('context-meter');
     const hasRemainingItem = items.includes('context-remaining');
@@ -145,8 +138,8 @@ export class TuiStatusLine implements Component {
       (hasQuotaWindowData(this.state.tokenPlanQuota.fiveHour) ||
         hasQuotaWindowData(this.state.tokenPlanQuota.weekly));
     const wantsDashboardContext = !explicitItems
-      ? hasWorkerData || hasThinkerTelemetry
-      : (hasMeterItem || hasRemainingItem) && (hasWorkerData || hasThinkerTelemetry);
+      ? hasWorkerData
+      : (hasMeterItem || hasRemainingItem) && hasWorkerData;
     const wantsDashboardQuota = hasQuotaData && (!explicitItems || hasQuotaItem);
     const showTelemetry =
       !items.includes('build-mode') &&
@@ -154,7 +147,7 @@ export class TuiStatusLine implements Component {
       (wantsDashboardQuota || (wantsDashboardContext && (!explicitItems || items.length >= 4)));
 
     let baseLines: string[];
-    if (showTelemetry && !hasThinkerTelemetry) {
+    if (showTelemetry) {
       baseLines = renderTwoRowStatusDashboard(
         this.state,
         items,
@@ -163,26 +156,13 @@ export class TuiStatusLine implements Component {
         this.customStatusConfig,
       );
     } else {
-      const telemetryLines = showTelemetry
-        ? renderTelemetryBars(this.state, items, safeWidth, hasThinkerTelemetry)
-        : [];
-      const hideInlineTelemetry = telemetryLines.length > 0;
       const segments = items
         .filter((item) => !block || item !== 'custom-command')
-        .filter(
-          (item) =>
-            !hideInlineTelemetry ||
-            (item !== 'context-window' &&
-              item !== 'context-meter' &&
-              item !== 'context-remaining' &&
-              item !== 'token-quota'),
-        )
         .map((item) => buildStatusSegment(item, this.state, this.customStatusConfig))
         .filter((segment): segment is StatusSegment => segment !== undefined);
 
       const line = fitStatusSegments(segments, safeWidth);
-      const originalLines = stripAnsi(line).trim() ? [line] : [];
-      baseLines = [...originalLines, ...telemetryLines];
+      baseLines = stripAnsi(line).trim() ? [line] : [];
     }
 
     const customLines = block
@@ -700,11 +680,7 @@ function renderStatusAdvisor(
         : ` 🔎${chalk.bold.hex(accent)('verify')}`
       : mode === 'proactive'
         ? ` 🔄${state.advisorReviewEverySteps ? chalk.bold.hex(accent)(String(state.advisorReviewEverySteps)) : chalk.bold.hex(accent)('reg')}`
-        : mode === 'guarded'
-          ? density === 'full'
-            ? ` 🛡️ ${chalk.bold.hex(accent)('guarded')}`
-            : ' 🛡️'
-          : ` ${chalk.bold.hex(accent)(mode)}`;
+        : ` ${chalk.bold.hex(accent)(mode)}`;
   if (density === 'advisor-compact') {
     return `${chalk.bold.hex(accent)('◈')} ${chalk.hex(colors.text)(compactName)}${modeBadge}`;
   }
@@ -937,7 +913,7 @@ const TWO_ROW_BOTTOM_ITEMS: ReadonlySet<ResolvedStatusLineItem> = new Set([
 ]);
 
 /**
- * Balanced 2-row dual-rail status dashboard (standard non-Thinker sessions):
+ * Balanced 2-row dual-rail status dashboard:
  *   Row 1: [mode & prompt · workspace · branch · session · permissions]  <->  [5h quota pace bar]
  *   Row 2: [model · effort · advisor · segmented Context meter]          <->  [Wk quota pace bar]
  *
@@ -999,10 +975,10 @@ function renderTwoRowStatusDashboard(
   const buildContext = (density: BarDensity) => {
     if (showMeter) {
       if (hasWorker) {
-        return renderWorkerContextBar(state, density, false, showWindow);
+        return renderWorkerContextBar(state, density, showWindow);
       }
       if (hasContextStandby && showWindow) {
-        return renderWorkerStandbyBar(state, density, false);
+        return renderWorkerStandbyBar(state, density);
       }
       return '';
     }
@@ -1126,102 +1102,6 @@ function separatorColumnBefore(parts: readonly string[], index: number): number 
   return width;
 }
 
-/**
- * Dual-rail telemetry bars below the status line (Thinker 2nd-context mode):
- *   LEFT  = Worker segmented context (Row 1) + Thinker/Companion 2nd context (Row 2)
- *   RIGHT = 5-hour quota with time-pace tick (Row 1) + Weekly quota with time-pace tick (Row 2)
- */
-function renderTelemetryBars(
-  state: TuiShellState,
-  items: readonly ResolvedStatusLineItem[],
-  width: number,
-  thinkerActive = false,
-  nowMs = Date.now(),
-): string[] {
-  const explicit = state.statusLineItems !== undefined;
-  const showQuota = !explicit || items.includes('token-quota');
-  const showContext =
-    !explicit ||
-    items.includes('context-meter') ||
-    items.includes('context-remaining') ||
-    items.includes('context-window');
-  const showWindow = !explicit || items.includes('context-window');
-
-  const hasWorker =
-    showContext &&
-    state.contextUsage !== undefined &&
-    Number.isFinite(state.contextUsage.usedTokens) &&
-    contextWindowTokens(state) !== undefined;
-  const thinkerBusy =
-    showContext &&
-    thinkerActive &&
-    state.contextStructurerActivity !== undefined &&
-    state.contextStructurerActivity !== 'idle';
-  const hasThinker =
-    showContext &&
-    thinkerActive &&
-    ((state.contextStructurer !== undefined &&
-      state.contextStructurer.usedTokens !== undefined &&
-      Number.isFinite(state.contextStructurer.usedTokens)) ||
-      thinkerBusy);
-  const quota =
-    showQuota && state.tokenPlanQuotaState === 'available' ? state.tokenPlanQuota : undefined;
-  const hasFiveHour = quota !== undefined && hasQuotaWindowData(quota.fiveHour);
-  const hasWeekly = quota !== undefined && hasQuotaWindowData(quota.weekly);
-
-  if (!hasWorker && !hasThinker && !hasFiveHour && !hasWeekly) return [];
-
-  const buildLeft1 = (density: BarDensity) => {
-    if (!showContext) return '';
-    if (hasWorker) return renderWorkerContextBar(state, density, thinkerActive, showWindow);
-    if (thinkerActive || (showWindow && contextWindowTokens(state) !== undefined)) {
-      return renderWorkerStandbyBar(state, density, thinkerActive);
-    }
-    return '';
-  };
-  const buildRight1 = (density: BarDensity) =>
-    hasFiveHour && quota
-      ? renderQuotaPaceBar('5h', quota.fiveHour, FIVE_HOUR_WINDOW_MS, density, nowMs)
-      : '';
-  const buildLeft2 = (density: BarDensity) => {
-    if (!hasThinker) return '';
-    return state.contextStructurer &&
-      state.contextStructurer.usedTokens !== undefined &&
-      Number.isFinite(state.contextStructurer.usedTokens)
-      ? renderThinkerContextBar(
-          state.contextStructurer,
-          state,
-          density,
-          state.contextStructurerActivity,
-        )
-      : renderThinkerStandbyBar(state, density, state.contextStructurerActivity);
-  };
-  const buildRight2 = (density: BarDensity) =>
-    hasWeekly && quota
-      ? renderQuotaPaceBar('Wk', quota.weekly, WEEKLY_WINDOW_MS, density, nowMs)
-      : '';
-
-  const showRow1 = hasWorker || hasFiveHour || hasThinker;
-  const showRow2 = hasThinker || hasWeekly;
-
-  // Pick ONE shared density so Row 1 (Worker / 5h) and Row 2 (Thinker / Wk) always align column-for-column.
-  const density = pickSharedBarDensity(width, [
-    ...(showRow1 ? [{ left: buildLeft1, right: buildRight1 }] : []),
-    ...(showRow2 ? [{ left: buildLeft2, right: buildRight2 }] : []),
-  ]);
-
-  const rows: string[] = [];
-  if (showRow1) {
-    const row1 = formatLeftRightAtDensity(width, buildLeft1(density), buildRight1(density));
-    if (row1) rows.push(row1);
-  }
-  if (showRow2) {
-    const row2 = formatLeftRightAtDensity(width, buildLeft2(density), buildRight2(density));
-    if (row2) rows.push(row2);
-  }
-  return rows;
-}
-
 function pickSharedBarDensity(
   width: number,
   rowBuilders: readonly {
@@ -1292,17 +1172,9 @@ function renderModelEffortSuffix(
   }`;
 }
 
-function resolveThinkerEffort(
-  structurer: TuiContextStructurerSnapshot | undefined,
-  state: TuiShellState,
-): string {
-  return state.thinkerEffort?.trim() || structurer?.effort?.trim() || 'xhigh';
-}
-
 function renderWorkerContextBar(
   state: TuiShellState,
   density: BarDensity,
-  thinkerActive = false,
   includeWindow = true,
 ): string {
   const usage = state.contextUsage;
@@ -1317,21 +1189,9 @@ function renderWorkerContextBar(
   const thresholds = resolveStatusCompactionThresholds(state, window);
   const bufferActive =
     state.compactionBuffer?.status === 'preparing' || state.compactionBuffer?.status === 'ready';
-  const bar = thinkerActive
-    ? renderSegmentedBar(
-        buildWorkerBarSegments(usage, state.contextStructurer),
-        used,
-        window,
-        cells,
-      )
-    : renderThermalContextBar(usage, used, window, cells, thresholds, bufferActive);
-  const prefix = thinkerActive
-    ? density === 'full'
-      ? chalk.bold.hex(colors.text)('Worker ')
-      : density === 'compact'
-        ? chalk.bold.hex(colors.text)('W1')
-        : chalk.bold.hex(colors.text)('W')
-    : density === 'full'
+  const bar = renderThermalContextBar(usage, used, window, cells, thresholds, bufferActive);
+  const prefix =
+    density === 'full'
       ? `${chalk.hex(colors.accent)('⛁')} ${chalk.bold.hex(colors.text)('Context')}`
       : density === 'compact'
         ? `${chalk.hex(colors.accent)('⛁')} ${chalk.bold.hex(colors.text)('Ctx')}`
@@ -1351,55 +1211,25 @@ function renderWorkerContextBar(
       ? chalk.hex(pctColor)(tokenRatio)
       : `${chalk.hex(pctColor)(tokenRatio)} ${chalk.hex(colors.dim)(`(${pct}%)`)}`;
 
-  const modelSuffix = thinkerActive
-    ? renderModelEffortSuffix(
-        formatTelemetryModelName(state.model),
-        state.effort,
-        state.thinking,
-        density,
-      )
-    : '';
-  const modeLabel = state.contextStructurer?.mode === 'tree_fold' ? 'fold' : 'graph';
-  const structuredTokens = thinkerActive ? (state.contextStructurer?.structuredTokens ?? 0) : 0;
-  const reportedRawTokens =
-    (state.contextStructurer?.rawKeptTokens ?? 0) + (state.contextStructurer?.rawTailTokens ?? 0);
-  const rawTokens =
-    structuredTokens > 0 && used >= structuredTokens
-      ? Math.min(reportedRawTokens, Math.max(0, used - structuredTokens))
-      : reportedRawTokens;
-  const breakdown =
-    thinkerActive && density === 'full' && state.contextStructurer && structuredTokens > 0
-      ? `${statusDot()}${chalk.hex(COLOR_CTX_STRUCTURED)(`${formatCompactTokens(structuredTokens)} ${modeLabel}`)}${statusDot()}${chalk.hex(COLOR_CTX_TAIL)(`${formatCompactTokens(rawTokens)} raw`)}`
-      : '';
-  const compactionSuffix = !thinkerActive
-    ? renderCompactionBufferSuffix(state, ratio, thresholds, density)
-    : '';
-  return `${prefix} ${bar} ${numbers}${modelSuffix}${breakdown}${compactionSuffix}`;
+  const compactionSuffix = renderCompactionBufferSuffix(state, ratio, thresholds, density);
+  return `${prefix} ${bar} ${numbers}${compactionSuffix}`;
 }
 
 function renderWorkerStandbyBar(
   state: TuiShellState,
   density: BarDensity,
-  thinkerActive = false,
 ): string {
   const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
   const window = contextWindowTokens(state);
   const thresholds =
-    !thinkerActive && window !== undefined
-      ? resolveStatusCompactionThresholds(state, window)
-      : undefined;
+    window !== undefined ? resolveStatusCompactionThresholds(state, window) : undefined;
   const bufferActive =
     state.compactionBuffer?.status === 'preparing' || state.compactionBuffer?.status === 'ready';
   const bar = thresholds
     ? renderThermalEmptyTrack(cells, thresholds, bufferActive ? 'bg' : 'calm')
     : renderTrackBarCells(COLOR_TRACK, cells);
-  const prefix = thinkerActive
-    ? density === 'full'
-      ? chalk.bold.hex(colors.muted)('Worker ')
-      : density === 'compact'
-        ? chalk.bold.hex(colors.muted)('W1')
-        : chalk.bold.hex(colors.muted)('W')
-    : density === 'full'
+  const prefix =
+    density === 'full'
       ? `${chalk.hex(colors.muted)('⛁')} ${chalk.bold.hex(colors.muted)('Context')}`
       : density === 'compact'
         ? `${chalk.hex(colors.muted)('⛁')} ${chalk.bold.hex(colors.muted)('Ctx')}`
@@ -1410,18 +1240,10 @@ function renderWorkerStandbyBar(
         ? chalk.hex(colors.dim)(`0/${formatCompactTokens(window)}`)
         : chalk.hex(colors.dim)(`0/${formatCompactTokens(window)} (0%)`)
       : chalk.hex(colors.dim)('standby');
-  const modelSuffix = thinkerActive
-    ? renderModelEffortSuffix(
-        formatTelemetryModelName(state.model),
-        state.effort,
-        state.thinking,
-        density,
-      )
-    : '';
   const compactionSuffix = thresholds
     ? renderCompactionBufferSuffix(state, 0, thresholds, density)
     : '';
-  return `${prefix} ${bar} ${label}${modelSuffix}${compactionSuffix}`;
+  return `${prefix} ${bar} ${label}${compactionSuffix}`;
 }
 
 type RgbTuple = readonly [number, number, number];
@@ -1716,157 +1538,6 @@ function renderDashboardContextWindow(state: TuiShellState, density: BarDensity)
         ? `${chalk.hex(colors.muted)('⛁')} ${chalk.bold.hex(colors.muted)('Ctx')}`
         : chalk.hex(colors.muted)('⛁');
   return `${prefix} ${chalk.hex(colors.text)(formatContextWindow(window))}`;
-}
-
-function buildWorkerBarSegments(
-  usage: NonNullable<TuiShellState['contextUsage']>,
-  structurer: TuiContextStructurerSnapshot | undefined,
-): Array<{ readonly tokens: number; readonly color: string }> {
-  const components = usage.components ?? [];
-  let baseTokens = 0;
-  let messageTokens = 0;
-  for (const comp of components) {
-    if (!Number.isFinite(comp.tokens) || comp.tokens <= 0) continue;
-    if (comp.kind === 'MESSAGES') messageTokens += comp.tokens;
-    else baseTokens += comp.tokens;
-  }
-  if (baseTokens === 0 && messageTokens === 0) {
-    messageTokens = Math.max(0, usage.usedTokens);
-  }
-  const out: Array<{ readonly tokens: number; readonly color: string }> = [];
-  if (baseTokens > 0) {
-    out.push({ tokens: baseTokens, color: COLOR_CTX_BASE });
-  }
-  const structured = Math.max(0, structurer?.structuredTokens ?? 0);
-  const pinned = Math.max(0, structurer?.rawKeptTokens ?? 0);
-  const tail = Math.max(0, structurer?.rawTailTokens ?? 0);
-  const mixTotal = structured + pinned + tail;
-  if (messageTokens > 0 && mixTotal > 0 && structured > 0) {
-    const scale = messageTokens / mixTotal;
-    const sTok = Math.round(structured * scale);
-    const pTok = Math.round(pinned * scale);
-    const tTok = Math.max(0, messageTokens - sTok - pTok);
-    if (sTok > 0) out.push({ tokens: sTok, color: COLOR_CTX_STRUCTURED });
-    if (pTok > 0) out.push({ tokens: pTok, color: COLOR_CTX_PINNED });
-    if (tTok > 0) out.push({ tokens: tTok, color: COLOR_CTX_TAIL });
-  } else if (messageTokens > 0) {
-    out.push({ tokens: messageTokens, color: COLOR_CTX_TAIL });
-  }
-  return out;
-}
-
-function renderSegmentedBar(
-  segments: readonly { readonly tokens: number; readonly color: string }[],
-  usedTokens: number,
-  windowTokens: number,
-  cells: number,
-): string {
-  const usedRatio = Math.min(1, Math.max(0, usedTokens / windowTokens));
-  const usedCells = Math.min(cells, usedTokens > 0 ? Math.max(1, Math.round(usedRatio * cells)) : 0);
-  const totalSegTokens = segments.reduce((sum, seg) => sum + seg.tokens, 0);
-  let filledStr = '';
-  if (usedCells > 0 && totalSegTokens > 0) {
-    const exact = segments.map((s) => (s.tokens / totalSegTokens) * usedCells);
-    const counts = exact.map(Math.floor);
-    let rem = usedCells - counts.reduce((a, b) => a + b, 0);
-    const order = exact
-      .map((val, idx) => ({ idx, frac: val - Math.floor(val) }))
-      .sort((a, b) => b.frac - a.frac || a.idx - b.idx);
-    for (const item of order) {
-      if (rem <= 0) break;
-      counts[item.idx] = (counts[item.idx] ?? 0) + 1;
-      rem -= 1;
-    }
-    for (let i = 0; i < segments.length; i += 1) {
-      const c = counts[i] ?? 0;
-      if (c > 0) filledStr += renderFilledBarCells(segments[i]!.color, c);
-    }
-  }
-  const emptyCells = Math.max(0, cells - usedCells);
-  const emptyStr = renderTrackBarCells(COLOR_TRACK, emptyCells);
-  return `${filledStr}${emptyStr}`;
-}
-
-function formatThinkerActivityBadge(
-  activity: TuiShellState['contextStructurerActivity'],
-  density: BarDensity,
-): string {
-  if (!activity || activity === 'idle') return '';
-  const label =
-    density === 'minimal'
-      ? activity === 'planning'
-        ? 'plan…'
-        : activity === 'updating'
-          ? 'upd…'
-          : 'str…'
-      : activity === 'planning'
-        ? 'planning…'
-        : activity === 'updating'
-          ? 'updating…'
-          : 'structuring…';
-  return `${chalk.bold.hex(COLOR_CTX_STRUCTURED)('●')} ${chalk.hex(COLOR_CTX_STRUCTURED)(label)}`;
-}
-
-function renderThinkerContextBar(
-  structurer: TuiContextStructurerSnapshot,
-  state: TuiShellState,
-  density: BarDensity,
-  activity?: TuiShellState['contextStructurerActivity'],
-): string {
-  const used = Math.max(0, structurer.usedTokens ?? 0);
-  const window =
-    structurer.contextWindowTokens && structurer.contextWindowTokens > 0
-      ? structurer.contextWindowTokens
-      : 200_000;
-  const pct = Math.min(100, Math.round((used / window) * 100));
-  const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
-  const usedCells = Math.min(cells, used > 0 ? Math.max(1, Math.round((used / window) * cells)) : 0);
-  const fillColor = pct >= 45 ? COLOR_CTX_PINNED : COLOR_CTX_STRUCTURED;
-  const bar = `${renderFilledBarCells(fillColor, usedCells)}${renderTrackBarCells(COLOR_TRACK, Math.max(0, cells - usedCells))}`;
-  const prefix =
-    density === 'full'
-      ? chalk.bold.hex(COLOR_CTX_STRUCTURED)('Thinker')
-      : density === 'compact'
-        ? chalk.bold.hex(COLOR_CTX_STRUCTURED)('M2')
-        : chalk.bold.hex(COLOR_CTX_STRUCTURED)('M');
-  const numbers =
-    density === 'minimal'
-      ? chalk.hex(colors.muted)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)
-      : `${chalk.hex(colors.muted)(`${formatCompactTokens(used)}/${formatCompactTokens(window)}`)} ${chalk.hex(colors.dim)(`(${pct}%)`)}`;
-  const modelSuffix = renderModelEffortSuffix(
-    formatTelemetryModelName(state.thinkerModel ?? structurer.modelId, state.model),
-    resolveThinkerEffort(structurer, state),
-    undefined,
-    density,
-  );
-  const badge = formatThinkerActivityBadge(activity, density);
-  const extra = badge ? `${statusDot()}${badge}` : '';
-  return `${prefix} ${bar} ${numbers}${modelSuffix}${extra}`;
-}
-
-function renderThinkerStandbyBar(
-  state: TuiShellState,
-  density: BarDensity,
-  activity?: TuiShellState['contextStructurerActivity'],
-): string {
-  const cells = density === 'full' ? 16 : density === 'compact' ? 10 : 6;
-  const bar = renderTrackBarCells(COLOR_TRACK, cells);
-  const badge = formatThinkerActivityBadge(activity, density);
-  const isBusy = badge.length > 0;
-  const prefix =
-    density === 'full'
-      ? chalk.hex(isBusy ? COLOR_CTX_STRUCTURED : colors.muted)('Thinker')
-      : density === 'compact'
-        ? chalk.hex(isBusy ? COLOR_CTX_STRUCTURED : colors.muted)('M2')
-        : chalk.hex(isBusy ? COLOR_CTX_STRUCTURED : colors.muted)('M');
-  const modelSuffix = renderModelEffortSuffix(
-    formatTelemetryModelName(state.thinkerModel ?? state.contextStructurer?.modelId, state.model),
-    resolveThinkerEffort(state.contextStructurer, state),
-    undefined,
-    density,
-  );
-  const tail = badge || chalk.hex(colors.dim)(density === 'minimal' ? 'idle' : 'standby');
-  return `${prefix} ${bar} ${tail}${modelSuffix}`;
 }
 
 function hasQuotaWindowData(window: TuiTokenPlanQuotaWindow | undefined): boolean {

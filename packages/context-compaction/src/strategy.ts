@@ -3,25 +3,15 @@ import { resolveDefaultCompactionThresholds } from './thresholds.js';
 /**
  * Canonical identifiers for every context compression strategy available across Ncode.
  *
- * Each role (`worker`, `thinker`, `subagent`) selects its own strategy through the
+ * Each role (`worker`, `subagent`) selects its own strategy through the
  * shared `ContextCompressorRegistry` interface rather than hardwiring compaction per site:
  * - `wire_verbatim`: Deterministic verbatim-first user archive + adaptive window thresholds
  *   + 0-latency precomputed swap + progressive 3-pass overflow recovery.
- * - `structured_graph`: Unified 2-tool Thinker (`patch_work_state` + `fold_turn`) projecting
- *   per-turn folded blocks with explicit trust headers into Worker history (`living/nested_graph`).
- * - `structured_fold`: Unified 2-tool Thinker in hierarchical `tree_fold` mode.
- * - `structured_tail`: Append-Only Structured State Tail (AOSST) — Thinker observes Worker
- *   stream and emits compact RFC-7386 deltas at the tail without ever rewriting Worker history.
- * - `hybrid_rollover`: Legacy Thinker companion rollover (native checkpoint summary + blocks).
  * - `segment`: Segment-profile compaction adapter (e.g. Bunny multi-segment sessions).
  * - `off`: Pass-through (no proactive compaction; emergency overflow safety net only).
  */
 export const CONTEXT_COMPRESSION_STRATEGIES = [
   'wire_verbatim',
-  'structured_graph',
-  'structured_fold',
-  'structured_tail',
-  'hybrid_rollover',
   'segment',
   'off',
 ] as const;
@@ -30,34 +20,21 @@ export type ContextCompressionStrategyId = (typeof CONTEXT_COMPRESSION_STRATEGIE
 
 export const WORKER_COMPRESSION_STRATEGIES = [
   'wire_verbatim',
-  'structured_graph',
-  'structured_fold',
-  'structured_tail',
   'off',
 ] as const;
 
 export type WorkerCompressionStrategyId = (typeof WORKER_COMPRESSION_STRATEGIES)[number];
 
-export const THINKER_COMPRESSION_STRATEGIES = [
-  'wire_verbatim',
-  'hybrid_rollover',
-  'off',
-] as const;
-
-export type ThinkerCompressionStrategyId = (typeof THINKER_COMPRESSION_STRATEGIES)[number];
-
-export const CONTEXT_COMPRESSION_ROLES = ['worker', 'thinker', 'subagent'] as const;
+export const CONTEXT_COMPRESSION_ROLES = ['worker', 'subagent'] as const;
 export type ContextCompressionRole = (typeof CONTEXT_COMPRESSION_ROLES)[number];
 
 export interface ContextCompressionPolicy {
   readonly worker: ContextCompressionStrategyId;
-  readonly thinker: ContextCompressionStrategyId;
   readonly subagent: ContextCompressionStrategyId;
 }
 
 export const DEFAULT_CONTEXT_COMPRESSION_POLICY: ContextCompressionPolicy = {
   worker: 'wire_verbatim',
-  thinker: 'wire_verbatim',
   subagent: 'wire_verbatim',
 };
 
@@ -126,36 +103,8 @@ export const BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS: Readonly<
     name: 'Wire Verbatim',
     description:
       'Deterministic verbatim-first user archive + adaptive window thresholds + precomputed swap + 3-pass overflow recovery.',
-    supportedRoles: ['worker', 'thinker', 'subagent'],
-    defaultForRoles: ['worker', 'thinker', 'subagent'],
-  },
-  structured_graph: {
-    id: 'structured_graph',
-    name: 'Structured Graph',
-    description:
-      'Unified 2-tool Thinker (patch_work_state + fold_turn) with per-turn trust-header folded Worker blocks (living/nested_graph).',
-    supportedRoles: ['worker'],
-  },
-  structured_fold: {
-    id: 'structured_fold',
-    name: 'Structured Fold',
-    description:
-      'Unified 2-tool Thinker with hierarchical tree_fold Worker compression and per-turn trust headers.',
-    supportedRoles: ['worker'],
-  },
-  structured_tail: {
-    id: 'structured_tail',
-    name: 'Structured Tail',
-    description:
-      'Append-Only Structured State Tail (AOSST): Thinker observes Worker stream and appends compact state deltas without rewriting Worker history.',
-    supportedRoles: ['worker'],
-  },
-  hybrid_rollover: {
-    id: 'hybrid_rollover',
-    name: 'Hybrid Rollover',
-    description:
-      'Companion Thinker self-rollover combining native checkpoint summary with structured state blocks.',
-    supportedRoles: ['thinker'],
+    supportedRoles: ['worker', 'subagent'],
+    defaultForRoles: ['worker', 'subagent'],
   },
   segment: {
     id: 'segment',
@@ -167,9 +116,24 @@ export const BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS: Readonly<
     id: 'off',
     name: 'Off',
     description: 'Proactive compaction disabled; emergency overflow safety net only.',
-    supportedRoles: ['worker', 'thinker', 'subagent'],
+    supportedRoles: ['worker', 'subagent'],
   },
 };
+
+const LEGACY_THINKER_STRATEGY_ALIASES = new Set<string>([
+  'structured_graph',
+  'structured_fold',
+  'structured_tail',
+  'hybrid_rollover',
+  'graph',
+  'fold',
+  'tail',
+  'living',
+  'tree_fold',
+  'aosst',
+  'hybrid',
+  'rollover',
+]);
 
 export function isContextCompressionStrategyId(
   value: unknown,
@@ -180,25 +144,25 @@ export function isContextCompressionStrategyId(
   );
 }
 
+/**
+ * Parses CLI/ACP/config strategy strings into active strategy identifiers.
+ * Legacy companion Thinker strategy strings are coerced to `'wire_verbatim'`
+ * so older configs and saved sessions continue to load cleanly.
+ */
 export function parseContextCompressionStrategyId(
   raw: string | undefined,
 ): ContextCompressionStrategyId | undefined {
   if (!raw) return undefined;
   const v = raw.trim().toLowerCase().replace(/-/g, '_');
-  if (v === 'wire_verbatim' || v === 'wire' || v === 'verbatim' || v === 'default' || v === 'raw') {
+  if (
+    v === 'wire_verbatim' ||
+    v === 'wire' ||
+    v === 'verbatim' ||
+    v === 'default' ||
+    v === 'raw' ||
+    LEGACY_THINKER_STRATEGY_ALIASES.has(v)
+  ) {
     return 'wire_verbatim';
-  }
-  if (v === 'structured_graph' || v === 'graph' || v === 'living') {
-    return 'structured_graph';
-  }
-  if (v === 'structured_fold' || v === 'fold' || v === 'tree_fold') {
-    return 'structured_fold';
-  }
-  if (v === 'structured_tail' || v === 'tail' || v === 'aosst') {
-    return 'structured_tail';
-  }
-  if (v === 'hybrid_rollover' || v === 'hybrid' || v === 'rollover') {
-    return 'hybrid_rollover';
   }
   if (v === 'segment' || v === 'bunny') {
     return 'segment';
@@ -210,8 +174,20 @@ export function parseContextCompressionStrategyId(
 }
 
 /**
- * Shared adaptive window threshold evaluator used consistently by Worker wire compaction,
- * Thinker companion self-compaction, and TUI `/context` threshold visualization.
+ * Normalizes an arbitrary persisted strategy value into an active
+ * `ContextCompressionStrategyId`, coercing legacy Thinker strategies or
+ * unrecognized values to `'wire_verbatim'`.
+ */
+export function normalizeContextCompressionStrategyId(
+  raw: unknown,
+): ContextCompressionStrategyId {
+  if (typeof raw !== 'string') return 'wire_verbatim';
+  return parseContextCompressionStrategyId(raw) ?? 'wire_verbatim';
+}
+
+/**
+ * Shared adaptive window threshold evaluator used consistently by Worker wire compaction
+ * and TUI `/context` threshold visualization.
  */
 export function evaluateAdaptiveCompressionTrigger(
   input: ContextCompressionTriggerInput,
@@ -381,7 +357,6 @@ export function createContextCompressorRegistry(
       };
       return {
         worker: pick('worker', overrides.worker),
-        thinker: pick('thinker', overrides.thinker),
         subagent: pick('subagent', overrides.subagent),
       };
     },

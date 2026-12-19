@@ -8,19 +8,10 @@ const PERMISSIONS = ['smart', 'full', 'off'] as const;
 const PROMPT_TIERS = ['full', 'core', 'mini', 'lightweight'] as const;
 const PROMPT_MODES = ['tui', 'coding', 'work'] as const;
 const CONTEXT_PRESETS = ['standard', 'guarded', 'distilled'] as const;
-const CONTEXT_STRATEGY_MODES = ['raw', 'graph', 'fold', 'tail'] as const;
-const STAGE_MODES = ['off', 'track', 'steer'] as const;
-const WORKER_COMPACTION_STRATEGIES = [
-  'wire_verbatim',
-  'structured_graph',
-  'structured_fold',
-  'structured_tail',
-  'off',
-] as const;
-const THINKER_COMPACTION_STRATEGIES = ['wire_verbatim', 'hybrid_rollover', 'off'] as const;
+const WORKER_COMPACTION_STRATEGIES = ['wire_verbatim', 'off'] as const;
 const STRATEGY_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-const ADVISOR_MODES = ['off', 'tool', 'verify', 'proactive', 'guarded', 'adaptive'] as const;
-const ADVISOR_SOURCES = ['auto', 'worker', 'thinker_raw', 'evidence'] as const;
+const ADVISOR_MODES = ['off', 'tool', 'verify', 'proactive'] as const;
+const ADVISOR_SOURCES = ['auto', 'worker'] as const;
 const ADVISOR_PLAN_STYLES = ['standard', 'conditional'] as const;
 const TOOL_OUTPUT_MODES = ['raw', 'stub', 'filter'] as const;
 
@@ -66,14 +57,7 @@ export function buildExecArgs(input: ExecArgsInput): string[] {
   push('--permission', thread.permission);
   push('--prompt-mode', thread.promptMode);
   push('--context-preset', thread.contextPreset);
-  push('--context-mode', thread.contextMode);
-  push('--stages', thread.stages);
   push('--compaction', thread.compaction);
-  push('--thinker-compaction', thread.thinkerCompaction);
-  push('--thinker-model', thread.thinkerModel);
-  push('--thinker-effort', thread.thinkerEffort);
-  push('--thinker-advisor', thread.thinkerAdvisor);
-  push('--thinker-advisor-effort', thread.thinkerAdvisorEffort);
   push('--advisor', thread.advisor);
   push('--advisor-mode', thread.advisorMode);
   push('--advisor-effort', thread.advisorEffort);
@@ -129,12 +113,7 @@ export function validateThreadOptions(options: ThreadOptions, resuming: boolean)
   }
   assertEnum(options.promptMode, 'promptMode', PROMPT_MODES);
   assertEnum(options.contextPreset, 'contextPreset', CONTEXT_PRESETS);
-  assertEnum(options.contextMode, 'contextMode', CONTEXT_STRATEGY_MODES);
-  assertEnum(options.stages, 'stages', STAGE_MODES);
   assertEnum(options.compaction, 'compaction', WORKER_COMPACTION_STRATEGIES);
-  assertEnum(options.thinkerCompaction, 'thinkerCompaction', THINKER_COMPACTION_STRATEGIES);
-  assertEnum(options.thinkerEffort, 'thinkerEffort', STRATEGY_EFFORTS);
-  assertEnum(options.thinkerAdvisorEffort, 'thinkerAdvisorEffort', STRATEGY_EFFORTS);
   assertEnum(options.advisorMode, 'advisorMode', ADVISOR_MODES);
   assertEnum(options.advisorEffort, 'advisorEffort', STRATEGY_EFFORTS);
   assertEnum(options.advisorSource, 'advisorSource', ADVISOR_SOURCES);

@@ -15,8 +15,6 @@ interface HydrateTuiHistoryOptions {
   todoProjection: TuiTodoProjection;
   userProjection: TuiUserProjection;
   now: () => number;
-  /** When false, skip Thinker cards and stage overlays when replaying older sessions. */
-  thinkerEnabled?: boolean;
 }
 
 const DISPLAY_ONLY_SYSTEM_EVENTS: ReadonlySet<string> = new Set([
@@ -49,44 +47,6 @@ export function hydrateTuiHistory(options: HydrateTuiHistoryOptions): void {
         timestamp,
       });
       if (hookMessage) transcript.upsert(hookMessage);
-      return;
-    }
-    if (message.contextRewrite) {
-      if (options.thinkerEnabled === false) {
-        return;
-      }
-      const rw = message.contextRewrite;
-      const isRewrite =
-        message.kind === 'compaction' &&
-        typeof message.tokensBefore === 'number' &&
-        typeof message.tokensAfter === 'number' &&
-        message.tokensAfter < message.tokensBefore;
-      const hasSubtasks = Array.isArray(rw.subtasks) && rw.subtasks.length > 0;
-      if (isRewrite || hasSubtasks) {
-        const formatted = formatThinkerTranscriptEntry(rw, {
-          kind: isRewrite
-            ? 'context_rewrite'
-            : message.content?.startsWith('Stage plan ready')
-              ? 'stage_plan'
-              : 'stage_update',
-        });
-        transcript.upsert({
-          id: `history:thinker:${messageId}`,
-          kind: 'thinker',
-          status: 'succeeded',
-          title: formatted.title,
-          content: formatted.content,
-          ...(isRewrite
-            ? { tokensBefore: message.tokensBefore, tokensAfter: message.tokensAfter }
-            : {}),
-          turnId,
-          createdAtMs: timestamp,
-          updatedAtMs: timestamp,
-        });
-      }
-      if (Array.isArray(rw.subtasks)) {
-        todoProjection.applyContextSubtasks(turnId, rw.subtasks);
-      }
       return;
     }
     if (isCompactionMessage(message)) {
@@ -248,88 +208,4 @@ function isCompactionMessage(message: TuiMessage): boolean {
     message.kind === 'compaction' ||
     message.kind === 'compaction_failed'
   );
-}
-
-interface ThinkerSubtaskLike {
-  readonly title?: unknown;
-  readonly status?: unknown;
-  readonly isStage?: unknown;
-  readonly parentId?: unknown;
-  readonly progressPct?: unknown;
-  readonly done?: unknown;
-}
-
-export function formatThinkerTranscriptEntry(
-  raw: Readonly<Record<string, unknown>>,
-  options?: { readonly kind?: string },
-): { readonly title: string; readonly content: string } {
-  const kind = options?.kind;
-  const mode = typeof raw.mode === 'string' ? raw.mode : undefined;
-  const topology = typeof raw.topology === 'string' ? raw.topology : undefined;
-  const rawSubtasks = Array.isArray(raw.subtasks) ? (raw.subtasks as readonly ThinkerSubtaskLike[]) : [];
-  const stages = rawSubtasks.filter(
-    (s) => s && typeof s === 'object' && (s.isStage === true || !s.parentId),
-  );
-  const steps = rawSubtasks.filter(
-    (s) => s && typeof s === 'object' && s.isStage !== true && Boolean(s.parentId),
-  );
-  const stagesDone = stages.filter((s) => s.status === 'done' || s.done === true).length;
-  const stepsDone = steps.filter((s) => s.status === 'done' || s.done === true).length;
-
-  const heading =
-    kind === 'context_rewrite'
-      ? `Context structured (${mode ?? 'living'}/${topology ?? 'nested_graph'})`
-      : kind === 'stage_plan'
-        ? 'Stage plan ready'
-        : stages.length > 0 && stagesDone === stages.length
-          ? 'Plan completed'
-          : 'Progress updated';
-
-  const countParts: string[] = [];
-  if (stages.length > 0) countParts.push(`Stages ${stagesDone}/${stages.length}`);
-  if (steps.length > 0) countParts.push(`Steps ${stepsDone}/${steps.length} done`);
-  const title = countParts.length > 0 ? `${heading} · ${countParts.join(' · ')}` : heading;
-
-  const lines: string[] = [];
-  if (stages.length > 0) {
-    const stageSummary = stages
-      .map((s) => {
-        const icon =
-          s.status === 'done' || s.done === true
-            ? '✓'
-            : s.status === 'in_progress'
-              ? '●'
-              : s.status === 'blocked'
-                ? '!'
-                : '○';
-        const pct =
-          typeof s.progressPct === 'number' && Number.isFinite(s.progressPct)
-            ? ` ${Math.round(s.progressPct)}%`
-            : '';
-        const name = typeof s.title === 'string' ? s.title.trim() : '';
-        return name ? `${icon} ${name}${pct}` : '';
-      })
-      .filter(Boolean)
-      .join('  ·  ');
-    if (stageSummary) lines.push(stageSummary);
-  }
-
-  const guidance =
-    typeof raw.stageGuidance === 'string' && raw.stageGuidance.trim()
-      ? raw.stageGuidance.trim()
-      : undefined;
-  if (guidance) {
-    lines.push(`→ ${guidance}`);
-  }
-
-  if (kind === 'stage_plan' && Array.isArray(raw.outOfScope)) {
-    const avoid = raw.outOfScope
-      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      .slice(0, 4);
-    if (avoid.length > 0) {
-      lines.push(`Avoid: ${avoid.join(' · ')}`);
-    }
-  }
-
-  return { title, content: lines.join('\n') };
 }

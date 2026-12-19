@@ -89,25 +89,7 @@ export function adaptCanonicalHistory(
       : {}),
     replace: async (change) => {
       const required = requireHistoryOperation(change);
-      const hasContextRewrite =
-        required.replacementEntries === undefined &&
-        required.metadata !== undefined &&
-        typeof required.metadata === 'object' &&
-        required.metadata !== null &&
-        Reflect.get(required.metadata, 'contextRewrite') !== undefined;
-      const withEntries = hasContextRewrite
-        ? {
-            ...required,
-            replacementEntries: required.messages.map((message, index) => ({
-              message,
-              identity: {
-                kind: 'new' as const,
-                seed: `context-rewrite:${String(Reflect.get(required.metadata as object, 'replacementId') ?? required.operation.id)}:${String(index)}`,
-              },
-            })),
-          }
-        : required;
-      const committed = await provider.replace(withEntries);
+      const committed = await provider.replace(required);
       validateCanonicalHistoryMessages(committed.messages);
       return transformed
         ? (committed as CanonicalHistorySnapshot)

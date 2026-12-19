@@ -32,12 +32,6 @@ const GRID_FILLED = '⛁';
 const GRID_PARTIAL = '⛀';
 const GRID_FREE = '⛶';
 const GRID_COMPACTION = '⛝';
-const COLOR_STRUCTURED = '#2dd4bf';
-const COLOR_RAW_PINNED = '#f59e0b';
-const COLOR_RAW_TAIL = '#60a5fa';
-const STRUCTURED_GRADIENT_PALETTE = ['#14b8a6', '#2dd4bf', '#38bdf8'] as const;
-const RAW_PINNED_GRADIENT_PALETTE = ['#d97706', '#f59e0b', '#fbbf24'] as const;
-const RAW_TAIL_GRADIENT_PALETTE = ['#3b82f6', '#60a5fa', '#818cf8'] as const;
 
 interface ContextGridCategory {
   readonly label: string;
@@ -69,10 +63,6 @@ export class ContextVisualization implements Component {
       lines.push(...this.unavailableContext(components));
     }
     lines.push('', ...this.compactionRows());
-    const structurerLines = this.structurerRows(width);
-    if (structurerLines.length > 0) {
-      lines.push('', ...structurerLines);
-    }
     return lines.map((line) => truncateToWidth(line, width, chalk.hex(colors.dim)('…')));
   }
 
@@ -98,7 +88,7 @@ export class ContextVisualization implements Component {
       width >= WIDE_GRID_MIN_WIDTH ? 10 : Math.min(5, Math.max(1, Math.floor((width + 1) / 2)));
     const gridRows = width >= WIDE_GRID_MIN_WIDTH ? 10 : 5;
     const totalCells = gridColumns * gridRows;
-    const categories = gridCategories(components, this.data.usedTokens, this.data.structurer);
+    const categories = gridCategories(components, this.data.usedTokens);
     const reserveTokens = compactionReserveTokens(this.data);
     const cells = planGridCells(
       categories,
@@ -116,12 +106,8 @@ export class ContextVisualization implements Component {
       components.length > 0,
     );
 
-    const compositionBar = renderStructuredVsRawBar(this.data.structurer, width);
-
     if (width < SIDE_BY_SIDE_MIN_WIDTH) {
-      return compositionBar.length > 0
-        ? [...grid, '', ...legend, '', ...compositionBar]
-        : [...grid, '', ...legend];
+      return [...grid, '', ...legend];
     }
 
     const gridWidth = gridColumns * 2 - 1;
@@ -133,9 +119,6 @@ export class ContextVisualization implements Component {
       lines.push(
         legendLine.length > 0 ? `${gridLine}${' '.repeat(GRID_GUTTER)}${legendLine}` : gridLine,
       );
-    }
-    if (compositionBar.length > 0) {
-      lines.push('', ...compositionBar);
     }
     return lines;
   }
@@ -197,122 +180,6 @@ export class ContextVisualization implements Component {
       ? `Starts at ${formatCompact(background)} (${Math.round((background / window) * 100)}%) · Swap at ${formatCompact(threshold)} (${thresholdPercent}%) · ${distance} away`
       : `Starts at ${formatCompact(threshold)} · ${thresholdPercent}% of window · ${distance} away`;
     return [heading, paintCompaction(detail, this.data.compaction)];
-  }
-
-  private structurerRows(width: number): string[] {
-    const s = this.data.structurer;
-    if (!s) return [];
-    const lines: string[] = [];
-    const heading = `${chalk.bold.hex(colors.text)('Companion session (2nd context)')}${chalk.hex(colors.dim)(' · ')}${chalk.hex(COLOR_STRUCTURED)(`${s.mode}/${s.topology}`)}`;
-    lines.push(heading);
-
-    const metaParts: string[] = [
-      `session ${safeInline(s.sessionId.slice(0, 14))}`,
-      `${s.flushCount} flush${s.flushCount === 1 ? '' : 'es'}`,
-    ];
-    if (s.rolloverCount !== undefined && s.rolloverCount > 0) {
-      metaParts.push(`${s.rolloverCount} rollover${s.rolloverCount === 1 ? '' : 's'}`);
-    }
-    if (s.tokensBefore !== undefined && s.tokensAfter !== undefined && s.tokensAfter < s.tokensBefore) {
-      metaParts.push(`main ${formatCompact(s.tokensBefore)} → ${formatCompact(s.tokensAfter)}`);
-    }
-    lines.push(chalk.hex(colors.dim)(metaParts.join(' · ')));
-
-    // Render the embedded 2nd session's own context map in the exact same grid + legend style
-    // as the main session (marking the 15% self-rollover reserve above 85% with `⛝`).
-    if (s.usedTokens !== undefined && s.contextWindowTokens && s.contextWindowTokens > 0) {
-      const companionWindow = s.contextWindowTokens;
-      const companionUsed = Math.max(0, s.usedTokens);
-      const rolloverThreshold = Math.floor(companionWindow * 0.85);
-      const rolloverReserve = Math.min(
-        Math.max(0, companionWindow - Math.min(companionWindow, companionUsed)),
-        Math.max(0, companionWindow - rolloverThreshold),
-      );
-      const gridColumns =
-        width >= WIDE_GRID_MIN_WIDTH ? 10 : Math.min(5, Math.max(1, Math.floor((width + 1) / 2)));
-      const gridRows = width >= WIDE_GRID_MIN_WIDTH ? 5 : 5;
-      const totalCells = gridColumns * gridRows;
-      const companionCategories: ContextGridCategory[] = [];
-      const sysTok =
-        s.systemTokens !== undefined && s.systemTokens > 0
-          ? Math.min(companionUsed, Math.floor(s.systemTokens))
-          : 0;
-      const toolsTok =
-        s.toolsTokens !== undefined && s.toolsTokens > 0
-          ? Math.min(Math.max(0, companionUsed - sysTok), Math.floor(s.toolsTokens))
-          : 0;
-      if (sysTok > 0 || toolsTok > 0) {
-        const msgTok = Math.max(0, companionUsed - sysTok - toolsTok);
-        if (sysTok > 0) {
-          companionCategories.push({
-            label: COMPONENT_LABELS.SYSTEM_PROMPT,
-            tokens: sysTok,
-            color: componentColor('SYSTEM_PROMPT'),
-          });
-        }
-        if (toolsTok > 0) {
-          companionCategories.push({
-            label: COMPONENT_LABELS.TOOLS,
-            tokens: toolsTok,
-            color: componentColor('TOOLS'),
-          });
-        }
-        if (msgTok > 0) {
-          companionCategories.push({
-            label: COMPONENT_LABELS.MESSAGES,
-            tokens: msgTok,
-            color: componentColor('MESSAGES'),
-          });
-        }
-      } else if (companionUsed > 0) {
-        companionCategories.push({
-          label: 'Companion memory',
-          tokens: companionUsed,
-          color: COLOR_STRUCTURED,
-        });
-      }
-      const companionCells = planGridCells(
-        companionCategories,
-        companionUsed,
-        companionWindow,
-        rolloverReserve,
-        totalCells,
-      );
-      const companionGrid = renderGrid(companionCells, gridColumns, gridRows);
-      const companionLegend = renderCompanionLegend(
-        companionCategories,
-        companionUsed,
-        companionWindow,
-        rolloverReserve,
-      );
-      lines.push('');
-      if (width < SIDE_BY_SIDE_MIN_WIDTH) {
-        lines.push(...companionGrid, '', ...companionLegend);
-      } else {
-        const gridWidth = gridColumns * 2 - 1;
-        const lineCount = Math.max(companionGrid.length, companionLegend.length);
-        for (let index = 0; index < lineCount; index += 1) {
-          const gLine = companionGrid[index] ?? ' '.repeat(gridWidth);
-          const lLine = companionLegend[index] ?? '';
-          lines.push(lLine.length > 0 ? `${gLine}${' '.repeat(GRID_GUTTER)}${lLine}` : gLine);
-        }
-      }
-    } else if (s.usedTokens !== undefined) {
-      lines.push(chalk.hex(colors.dim)(`2nd ctx ${formatCompact(s.usedTokens)} tokens`));
-    }
-
-    if (s.outOfScope && s.outOfScope.length > 0) {
-      lines.push(
-        `${chalk.hex(colors.muted)('Scope guard: ')}${chalk.hex(colors.dim)(`avoid ${s.outOfScope.slice(0, 3).map(safeInline).join(' · ')}`)}`,
-      );
-    }
-
-    if (s.stageGuidance) {
-      lines.push(
-        `${chalk.hex(COLOR_STRUCTURED)('→ Guidance: ')}${chalk.hex(colors.text)(safeInline(s.stageGuidance))}`,
-      );
-    }
-    return lines;
   }
 }
 
@@ -403,45 +270,17 @@ function hasContextWindow(
   );
 }
 
-function splitStructuredRawCategories(
-  messageTokens: number,
-  structurer: TranscriptContextVisualization['structurer'],
-): ContextGridCategory[] | undefined {
-  if (!structurer || messageTokens <= 0) return undefined;
-  const structured = Math.max(0, structurer.structuredTokens ?? 0);
-  const pinned = Math.max(0, structurer.rawKeptTokens ?? 0);
-  const tail = Math.max(0, structurer.rawTailTokens ?? 0);
-  const sum = structured + pinned + tail;
-  if (sum <= 0 || structured <= 0) return undefined;
-  const scale = messageTokens / sum;
-  const out: ContextGridCategory[] = [];
-  const sTok = Math.round(structured * scale);
-  const pTok = Math.round(pinned * scale);
-  const tTok = Math.max(0, messageTokens - sTok - pTok);
-  if (sTok > 0) out.push({ label: 'Structured', tokens: sTok, color: COLOR_STRUCTURED });
-  if (pTok > 0) out.push({ label: 'Raw pinned', tokens: pTok, color: COLOR_RAW_PINNED });
-  if (tTok > 0) out.push({ label: 'Raw tail', tokens: tTok, color: COLOR_RAW_TAIL });
-  return out.length > 0 ? out : undefined;
-}
-
 function gridCategories(
   components: readonly TranscriptContextComponent[],
   usedTokens: number,
-  structurer?: TranscriptContextVisualization['structurer'],
 ): ContextGridCategory[] {
   if (components.length === 0) {
-    const split = splitStructuredRawCategories(usedTokens, structurer);
-    if (split) return split;
     return usedTokens > 0
       ? [{ label: 'Used context', tokens: usedTokens, color: colors.accent }]
       : [];
   }
   return components.flatMap((component) => {
     if (component.tokens <= 0) return [];
-    if (component.kind === 'MESSAGES') {
-      const split = splitStructuredRawCategories(component.tokens, structurer);
-      if (split) return split;
-    }
     return [
       {
         label: COMPONENT_LABELS[component.kind],
@@ -450,104 +289,6 @@ function gridCategories(
       },
     ];
   });
-}
-
-function renderGradientSegment(count: number, palette: readonly string[]): string {
-  if (count <= 0) return '';
-  let out = '';
-  for (let i = 0; i < count; i += 1) {
-    const idx = Math.min(
-      palette.length - 1,
-      Math.floor((i / Math.max(1, count)) * palette.length),
-    );
-    out += chalk.hex(palette[idx]!)('█');
-  }
-  return out;
-}
-
-function renderStructuredVsRawBar(
-  structurer: TranscriptContextVisualization['structurer'],
-  width: number,
-): string[] {
-  if (!structurer) return [];
-  const structured = Math.max(0, structurer.structuredTokens ?? 0);
-  const pinned = Math.max(0, structurer.rawKeptTokens ?? 0);
-  const tail = Math.max(0, structurer.rawTailTokens ?? 0);
-  const total = structured + pinned + tail;
-  if (total <= 0) return [];
-
-  const barWidth = Math.max(12, Math.min(36, width - 26));
-  const sCells = structured > 0 ? Math.max(1, Math.round((structured / total) * barWidth)) : 0;
-  const pCells = pinned > 0 ? Math.max(1, Math.round((pinned / total) * barWidth)) : 0;
-  let tCells = Math.max(0, barWidth - sCells - pCells);
-  if (tail > 0 && tCells === 0 && barWidth > 2) {
-    tCells = 1;
-  }
-  const sep = chalk.hex(colors.dim)('▏');
-  const segments: string[] = [];
-  if (sCells > 0) segments.push(renderGradientSegment(sCells, STRUCTURED_GRADIENT_PALETTE));
-  if (pCells > 0) segments.push(renderGradientSegment(pCells, RAW_PINNED_GRADIENT_PALETTE));
-  if (tCells > 0) segments.push(renderGradientSegment(tCells, RAW_TAIL_GRADIENT_PALETTE));
-
-  const legendParts: string[] = [];
-  if (structured > 0) {
-    legendParts.push(
-      `${chalk.hex(COLOR_STRUCTURED)('■ Structured')} ${chalk.hex(colors.dim)(`${formatCompact(structured)} (${formatPercent(structured, total)})`)}`,
-    );
-  }
-  if (pinned > 0) {
-    legendParts.push(
-      `${chalk.hex(COLOR_RAW_PINNED)('■ Pinned')} ${chalk.hex(colors.dim)(`${formatCompact(pinned)} (${formatPercent(pinned, total)})`)}`,
-    );
-  }
-  if (tail > 0) {
-    legendParts.push(
-      `${chalk.hex(COLOR_RAW_TAIL)('■ Raw tail')} ${chalk.hex(colors.dim)(`${formatCompact(tail)} (${formatPercent(tail, total)})`)}`,
-    );
-  }
-
-  return [
-    `${chalk.italic.hex(colors.muted)('Message mix')}  ${chalk.hex(colors.dim)('[')}${segments.join(sep)}${chalk.hex(colors.dim)(']')}`,
-    legendParts.join(chalk.hex(colors.dim)(' · ')),
-  ];
-}
-
-function renderCompanionLegend(
-  categories: readonly ContextGridCategory[],
-  usedTokens: number,
-  contextWindow: number,
-  rolloverReserve: number,
-): string[] {
-  const clampedUsed = Math.min(contextWindow, Math.max(0, usedTokens));
-  const freeBeforeRollover = Math.max(0, contextWindow - clampedUsed - rolloverReserve);
-  return [
-    `${chalk.bold.hex(colors.text)(formatCompact(clampedUsed))}${chalk.hex(colors.dim)(
-      `/${formatCompact(contextWindow)} tokens (${formatPercent(clampedUsed, contextWindow)} used)`,
-    )}`,
-    ...categories.map(
-      (category) =>
-        `${chalk.hex(category.color)(GRID_FILLED)} ${chalk.hex(colors.text)(category.label)}: ${chalk.hex(colors.dim)(`${formatCompact(category.tokens)} (${formatPercent(category.tokens, contextWindow)})`)}`,
-    ),
-    `${chalk.hex(colors.dim)(GRID_FREE)} ${chalk.hex(colors.text)('Headroom before rollover')}: ${chalk.hex(colors.dim)(`${formatCompact(freeBeforeRollover)} (${formatPercent(freeBeforeRollover, contextWindow)})`)}`,
-    `${chalk.hex(colors.muted)(GRID_COMPACTION)} ${chalk.hex(colors.muted)('Self-rollover reserve (15%)')}: ${chalk.hex(colors.dim)(`${formatCompact(rolloverReserve)} (${formatPercent(rolloverReserve, contextWindow)})`)}`,
-  ];
-}
-
-function renderInlineProgressBar(
-  progressPct: number,
-  status: 'done' | 'in_progress' | 'todo' | 'blocked',
-): string {
-  const pct = Math.round(Math.max(0, Math.min(100, progressPct)) / 5) * 5;
-  const cells = 8;
-  const filled = Math.round((pct / 100) * cells);
-  const empty = cells - filled;
-  const fillColor =
-    status === 'done' || pct >= 100
-      ? colors.success
-      : status === 'blocked'
-        ? colors.warning
-        : COLOR_STRUCTURED;
-  return `${chalk.hex(colors.dim)('[')}${chalk.hex(fillColor)('█'.repeat(filled))}${chalk.hex(colors.dim)('░'.repeat(empty))}${chalk.hex(colors.dim)(']')} ${chalk.hex(status === 'done' ? colors.success : colors.muted)(`${pct}%`)}`;
 }
 
 function componentColor(kind: TranscriptContextComponentKind): string {

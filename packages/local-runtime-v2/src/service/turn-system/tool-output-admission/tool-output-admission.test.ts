@@ -12,7 +12,7 @@ import {
   recordAssistantUsageToAuxLedger,
   runIsolatedAuxTextCall,
 } from '../aux-llm.js';
-import { createSessionContextStrategyRegistry } from '../context-structurer/session-strategy.js';
+import { createSessionContextStrategyRegistry } from '../session-strategy.js';
 import {
   CONTEXT_STUB_HEAD_MAX_BYTES,
   CONTEXT_STUB_JSON_MAX_BYTES,
@@ -45,7 +45,6 @@ import {
   formatFilteredInputAdmission,
   formatImmutableContextStub,
   formatNumberedRawToolOutput,
-  formatStructurerStageFocus,
   getFamilyBudget,
   isStructuralBlob,
   measureToolOutput,
@@ -434,21 +433,7 @@ describe('Unified Tool-Output Admission (raw | stub | filter) & ContextStubStore
       makeAssistantMessage({ text: 'Newest assistant step 4.' }),
     ];
 
-    const stageFocus = formatStructurerStageFocus({
-      subtasks: [
-        { id: 'S1', title: 'Reproduce WAL failure', status: 'done', progressPct: 100, isStage: true },
-        { id: 'S2', title: 'Fix checksum replay', status: 'in_progress', progressPct: 50, isStage: true },
-      ],
-      stageGuidance: 'Inspect failing test trace and patch src/storage/wal.ts.',
-      openNext: ['Run vitest on wal.test.ts'],
-      openQuestions: ['Does page 42 wrap around segment boundary?'],
-    } as never);
-    expect(stageFocus).toBeDefined();
-    expect(stageFocus).toContain('S2 Fix checksum replay (in_progress 50%)');
-    expect(Buffer.byteLength(stageFocus!, 'utf8')).toBeLessThanOrEqual(
-      INPUT_FILTER_STAGE_FOCUS_MAX_BYTES,
-    );
-    expect(formatStructurerStageFocus(undefined)).toBeUndefined();
+    const stageFocus = 'Stages: S2 Fix checksum replay (in_progress 50%)';
 
     const hugeRaw = makeLargeLog(2_500, 1_250);
     expect(Buffer.byteLength(hugeRaw, 'utf8')).toBeGreaterThan(INPUT_FILTER_RAW_OUTPUT_MAX_BYTES);

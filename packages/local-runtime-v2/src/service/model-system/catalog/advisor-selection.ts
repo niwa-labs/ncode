@@ -37,13 +37,13 @@ export interface ResolvedAdvisorModel {
   readonly effort?: string;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
-  /** Advisor consultation mode (`tool` and `adaptive` expose the tool; `guarded` and `adaptive` run the commit gate; `proactive`, `guarded`, and `adaptive` use runtime review hooks). */
+  /** Advisor consultation mode (`tool` and `verify` expose the tool; `verify` and `proactive` use runtime review hooks). */
   readonly mode?: AdvisorMode;
   /** Proactive mode only: assistant steps between two reviews; the Turn then offers no tool. */
   readonly reviewEverySteps?: number;
-  /** Minimum worker steps between advisor consultations in `guarded` and `adaptive` modes. */
+  /** Minimum worker steps between advisor consultations when cooldown is configured. */
   readonly cooldownSteps?: number;
-  /** Transcript stream fed into the advisor (`auto` | `worker` | `thinker_raw` | `evidence`). */
+  /** Transcript stream fed into the advisor (`auto` | `worker`). */
   readonly source?: AdvisorSource;
   /** Commit-horizon step threshold to fire an off-thread evidence advisor when zero repo edits occurred (0 disables). */
   readonly horizonSteps?: number;

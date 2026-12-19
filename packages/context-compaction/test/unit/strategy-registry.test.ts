@@ -4,6 +4,7 @@ import {
   BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS,
   createContextCompressorRegistry,
   evaluateAdaptiveCompressionTrigger,
+  normalizeContextCompressionStrategyId,
   parseContextCompressionStrategyId,
   type ContextCompressor,
 } from '../../src/index.js';
@@ -21,44 +22,31 @@ describe('universal context compressor registry & adaptive triggers', () => {
         tokensAfter: Math.floor(input.tokensBefore * 0.4),
       }),
     };
-    const workerGraph: ContextCompressor<{ tokensBefore: number }> = {
-      ...BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS.structured_graph,
+    const segment: ContextCompressor<{ tokensBefore: number }> = {
+      ...BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS.segment,
       compress: async (input) => ({
         changed: true,
-        strategyId: 'structured_graph',
-        method: 'fold_turn',
+        strategyId: 'segment',
+        method: 'segment_compact',
         tokensBefore: input.tokensBefore,
-        tokensAfter: Math.floor(input.tokensBefore * 0.3),
-      }),
-    };
-    const thinkerHybrid: ContextCompressor<{ tokensBefore: number }> = {
-      ...BUILTIN_CONTEXT_COMPRESSOR_DESCRIPTORS.hybrid_rollover,
-      compress: async (input) => ({
-        changed: true,
-        strategyId: 'hybrid_rollover',
-        method: 'hybrid_seed',
-        tokensBefore: input.tokensBefore,
-        tokensAfter: Math.floor(input.tokensBefore * 0.25),
+        tokensAfter: Math.floor(input.tokensBefore * 0.35),
       }),
     };
 
-    const registry = createContextCompressorRegistry([workerWire, workerGraph, thinkerHybrid]);
+    const registry = createContextCompressorRegistry([workerWire, segment]);
 
     expect(registry.resolveForRole('worker').id).toBe('wire_verbatim');
-    expect(registry.resolveForRole('worker', 'structured_graph').id).toBe('structured_graph');
-    // Requesting a worker-only strategy for thinker falls back to thinker default (`wire_verbatim`).
-    expect(registry.resolveForRole('thinker', 'structured_graph').id).toBe('wire_verbatim');
-    expect(registry.resolveForRole('thinker', 'hybrid_rollover').id).toBe('hybrid_rollover');
+    expect(registry.resolveForRole('worker', 'segment').id).toBe('segment');
+    // Requesting a worker-only strategy for subagent falls back to subagent default (`wire_verbatim`).
+    expect(registry.resolveForRole('subagent', 'segment').id).toBe('wire_verbatim');
     expect(registry.resolveForRole('subagent', 'off').id).toBe('off');
 
     const policy = registry.resolvePolicy({
-      worker: 'structured_graph',
-      thinker: 'wire_verbatim',
+      worker: 'segment',
       subagent: 'wire_verbatim',
     });
     expect(policy).toEqual({
-      worker: 'structured_graph',
-      thinker: 'wire_verbatim',
+      worker: 'segment',
       subagent: 'wire_verbatim',
     });
 
@@ -91,13 +79,32 @@ describe('universal context compressor registry & adaptive triggers', () => {
     expect(large1mBg.blockingThresholdTokens).toBe(850_000);
   });
 
-  it('parses CLI/ACP strategy aliases cleanly', () => {
+  it('parses active strategy aliases and coerces legacy Thinker strategies to wire_verbatim', () => {
     expect(parseContextCompressionStrategyId('wire-verbatim')).toBe('wire_verbatim');
-    expect(parseContextCompressionStrategyId('graph')).toBe('structured_graph');
-    expect(parseContextCompressionStrategyId('tree_fold')).toBe('structured_fold');
-    expect(parseContextCompressionStrategyId('hybrid')).toBe('hybrid_rollover');
+    expect(parseContextCompressionStrategyId('raw')).toBe('wire_verbatim');
     expect(parseContextCompressionStrategyId('segment')).toBe('segment');
     expect(parseContextCompressionStrategyId('disabled')).toBe('off');
     expect(parseContextCompressionStrategyId('bogus')).toBeUndefined();
+
+    for (const legacy of [
+      'structured_graph',
+      'structured_fold',
+      'structured_tail',
+      'hybrid_rollover',
+      'graph',
+      'fold',
+      'tail',
+      'living',
+      'tree_fold',
+      'aosst',
+      'hybrid',
+      'rollover',
+    ]) {
+      expect(parseContextCompressionStrategyId(legacy)).toBe('wire_verbatim');
+      expect(normalizeContextCompressionStrategyId(legacy)).toBe('wire_verbatim');
+    }
+    expect(normalizeContextCompressionStrategyId(undefined)).toBe('wire_verbatim');
+    expect(normalizeContextCompressionStrategyId('segment')).toBe('segment');
+    expect(normalizeContextCompressionStrategyId('off')).toBe('off');
   });
 });

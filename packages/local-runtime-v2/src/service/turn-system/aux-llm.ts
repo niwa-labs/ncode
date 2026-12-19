@@ -156,7 +156,7 @@ export interface ResolvedAuxModel {
 
 /**
  * Shared credential-bearing model resolver for auxiliary off-thread calls
- * (tool-output admission filter, context-structurer helper/advisor, Thinker commit-plan bridge).
+ * (e.g. tool-output admission filter).
  * Resolves through the standard `buildAgentConfig` + `resolveModel` pipeline with optional
  * context-window maximization and request payload transforms.
  */

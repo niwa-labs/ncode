@@ -267,10 +267,6 @@ import {
   isStructuralGuardsEnabled,
   type SessionPtcModeRegistry,
   type StructuralStallEvent,
-  type ThinkerAdvisorBridge,
-  type ThinkerAdvisorRequestClearer,
-  type ThinkerAdvisorRequestConsumer,
-  type ThinkerRawStreamSnapshot,
   contextResetSessions,
   normalizePtcScriptSpecifier,
   report,
@@ -308,7 +304,7 @@ import {
   createSessionContextStrategyFileStore,
   createSessionContextStrategyRegistry,
   type SessionContextStrategyRegistry,
-} from "./service/turn-system/context-structurer/index.js";
+} from "./service/turn-system/session-strategy.js";
 import { createSessionToolPolicyGuard } from "./application/agent/session-tool-policy-guard.js";
 import { resolvePromptSuggestionEnabled } from "@mavis/config";
 import { createLogger } from "@mavis/logging";
@@ -365,12 +361,12 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
    */
   readonly sessionToolPolicy: SessionToolPolicyRegistry;
   /**
-   * Per-session context-strategy registry (`contextMode` + `stages`):
-   * ONE instance per runtime process, shared by the context structurer,
+   * Per-session compaction, advisor, and tool-output strategy registry:
+   * ONE instance per runtime process, shared by AgentHost,
    * CliService createSession/sendMessage/set/get, and session deletion.
    */
   readonly sessionContextStrategies: SessionContextStrategyRegistry;
-  /** Per-session auxiliary usage ledger for built-in agents (Thinker, Advisor, Compaction). */
+  /** Per-session auxiliary usage ledger for built-in agents (Advisor, Compaction). */
   readonly sessionAuxiliaryUsage: SessionAuxiliaryUsageRegistry;
   /** Shared per-session anti-duplicate guard for Advisor consultations; cleared on session disposal. */
   readonly advisorCoordinationGuard: AdvisorCoordinationGuard;
@@ -378,17 +374,7 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
   readonly contextStubStore: ContextStubStore;
   /** Shared per-session adaptive tool-output admission controller (fork-inherited & cleared on disposal). */
   readonly toolAdmissionController: ToolAdmissionController;
-  /** Binds Thinker's raw Worker stream reader for Advisor (`A4`) once AgentHost creates the manager. */
-  readonly onThinkerRawStreamReady?: (
-    reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
-  ) => void;
-  /** Binds Thinker's pending advisor-request consumer (`guarded` / `adaptive` mode) once AgentHost creates the manager. */
-  readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
-  /** Binds Thinker's pending advisor-request clearer (`adaptive` mode) once AgentHost creates the manager. */
-  readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
-  /** Binds the unified Thinker <-> Advisor bridge once AgentHost creates the manager. */
-  readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;
-  /** Routes Upgrade 2a structural stall detections into the shared AdvisorCoordinationGuard. */
+  /** Routes repeat/oscillation structural stall detections into the shared AdvisorCoordinationGuard. */
   readonly onStructuralStall?: (event: StructuralStallEvent) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
@@ -686,16 +672,6 @@ export async function createRuntimeServices(
     store: createSessionAuxiliaryUsageFileStore(options.dataDir),
     nowMs,
   });
-  const thinkerRawStreamHolder: {
-    read?: (sessionId: string) => ThinkerRawStreamSnapshot | undefined;
-  } = {};
-  const thinkerAdvisorRequestHolder: {
-    consume?: ThinkerAdvisorRequestConsumer;
-    clear?: ThinkerAdvisorRequestClearer;
-  } = {};
-  const thinkerAdvisorBridgeHolder: {
-    bridge?: ThinkerAdvisorBridge;
-  } = {};
   const advisorCoordinationGuard = new AdvisorCoordinationGuard();
   const contextStubStore = new ContextStubStore({
     stateDir: path.join(options.dataDir, "v2", "context-stubs"),
@@ -830,12 +806,6 @@ export async function createRuntimeServices(
       sessionToolPolicy,
       sessionContextStrategies,
       sessionAuxiliaryUsage,
-      getThinkerRawStream: (sessionId) => thinkerRawStreamHolder.read?.(sessionId),
-      consumePendingAdvisorRequest: (sessionId) =>
-        thinkerAdvisorRequestHolder.consume?.(sessionId),
-      clearPendingAdvisorRequest: (sessionId) =>
-        thinkerAdvisorRequestHolder.clear?.(sessionId),
-      getThinkerAdvisorBridge: () => thinkerAdvisorBridgeHolder.bridge,
       advisorCoordinationGuard,
       sessionPtcModes,
       ...(durableHistory ? { durableHistory } : {}),
@@ -895,18 +865,6 @@ export async function createRuntimeServices(
     contextStubStore,
     toolAdmissionController,
     activeTurnPrefixes,
-    onThinkerRawStreamReady: (reader) => {
-      thinkerRawStreamHolder.read = reader;
-    },
-    onThinkerAdvisorRequestReady: (consumer) => {
-      thinkerAdvisorRequestHolder.consume = consumer;
-    },
-    onThinkerAdvisorClearerReady: (clearer) => {
-      thinkerAdvisorRequestHolder.clear = clearer;
-    },
-    onThinkerAdvisorBridgeReady: (bridge) => {
-      thinkerAdvisorBridgeHolder.bridge = bridge;
-    },
     onStructuralStall: (event) => {
       advisorCoordinationGuard.recordStructuralStall(event.sessionId, event);
     },
@@ -1094,18 +1052,6 @@ export async function createRuntimeServices(
     sessionToolPolicy,
     sessionContextStrategies,
     sessionAuxiliaryUsage,
-    onThinkerRawStreamReady: (reader) => {
-      thinkerRawStreamHolder.read = reader;
-    },
-    onThinkerAdvisorRequestReady: (consumer) => {
-      thinkerAdvisorRequestHolder.consume = consumer;
-    },
-    onThinkerAdvisorClearerReady: (clearer) => {
-      thinkerAdvisorRequestHolder.clear = clearer;
-    },
-    onThinkerAdvisorBridgeReady: (bridge) => {
-      thinkerAdvisorBridgeHolder.bridge = bridge;
-    },
     onStructuralStall: (event) => {
       advisorCoordinationGuard.recordStructuralStall(event.sessionId, event);
     },
@@ -1473,12 +1419,12 @@ interface RuntimeServiceOwnerInitializationInput
   /** Built-in tool policy registry — the runtime's ONE instance. */
   readonly sessionToolPolicy: SessionToolPolicyRegistry;
   /**
-   * Per-session context-strategy registry (`contextMode` + `stages`):
-   * ONE instance per runtime process, shared by the context structurer,
+   * Per-session compaction, advisor, and tool-output strategy registry:
+   * ONE instance per runtime process, shared by AgentHost,
    * CliService createSession/sendMessage/set/get, and session deletion.
    */
   readonly sessionContextStrategies: SessionContextStrategyRegistry;
-  /** Per-session auxiliary usage ledger for built-in agents (Thinker, Advisor, Compaction). */
+  /** Per-session auxiliary usage ledger for built-in agents (Advisor, Compaction). */
   readonly sessionAuxiliaryUsage: SessionAuxiliaryUsageRegistry;
   /** Shared per-session anti-duplicate guard for Advisor consultations; cleared on session disposal. */
   readonly advisorCoordinationGuard: AdvisorCoordinationGuard;
@@ -1486,17 +1432,7 @@ interface RuntimeServiceOwnerInitializationInput
   readonly contextStubStore: ContextStubStore;
   /** Shared per-session adaptive tool-output admission controller (fork-inherited & cleared on disposal). */
   readonly toolAdmissionController: ToolAdmissionController;
-  /** Binds Thinker's raw Worker stream reader for Advisor (`A4`) once AgentHost creates the manager. */
-  readonly onThinkerRawStreamReady?: (
-    reader: (sessionId: string) => ThinkerRawStreamSnapshot | undefined,
-  ) => void;
-  /** Binds Thinker's pending advisor-request consumer (`guarded` / `adaptive` mode) once AgentHost creates the manager. */
-  readonly onThinkerAdvisorRequestReady?: (consumer: ThinkerAdvisorRequestConsumer) => void;
-  /** Binds Thinker's pending advisor-request clearer (`adaptive` mode) once AgentHost creates the manager. */
-  readonly onThinkerAdvisorClearerReady?: (clearer: ThinkerAdvisorRequestClearer) => void;
-  /** Binds the unified Thinker <-> Advisor bridge once AgentHost creates the manager. */
-  readonly onThinkerAdvisorBridgeReady?: (bridge: ThinkerAdvisorBridge) => void;
-  /** Routes Upgrade 2a structural stall detections into the shared AdvisorCoordinationGuard. */
+  /** Routes repeat/oscillation structural stall detections into the shared AdvisorCoordinationGuard. */
   readonly onStructuralStall?: (event: StructuralStallEvent) => void;
   /**
    * Per-session PTC override registry (`--ptc` / `/ptc`):
@@ -1857,18 +1793,6 @@ async function initializeRuntimeTurnSystem(
         sessionToolPolicy: input.sessionToolPolicy,
         sessionContextStrategies: input.sessionContextStrategies,
         sessionAuxiliaryUsage: input.sessionAuxiliaryUsage,
-        ...(input.onThinkerRawStreamReady
-          ? { onThinkerRawStreamReady: input.onThinkerRawStreamReady }
-          : {}),
-        ...(input.onThinkerAdvisorRequestReady
-          ? { onThinkerAdvisorRequestReady: input.onThinkerAdvisorRequestReady }
-          : {}),
-        ...(input.onThinkerAdvisorClearerReady
-          ? { onThinkerAdvisorClearerReady: input.onThinkerAdvisorClearerReady }
-          : {}),
-        ...(input.onThinkerAdvisorBridgeReady
-          ? { onThinkerAdvisorBridgeReady: input.onThinkerAdvisorBridgeReady }
-          : {}),
         ...(input.onStructuralStall ? { onStructuralStall: input.onStructuralStall } : {}),
         sessionPtcModes: input.sessionPtcModes,
         contextStubStore: input.contextStubStore,

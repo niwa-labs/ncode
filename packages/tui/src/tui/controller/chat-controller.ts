@@ -42,10 +42,7 @@ import {
   resolveTuiSessionFailureState,
 } from './chat-controller-failure.js';
 import { toErrorMessage } from './support.js';
-import {
-  reconcileContextSnapshots,
-  stripContextStructurer,
-} from '../../runtime/projections/context-snapshot.js';
+import { reconcileContextSnapshots } from '../../runtime/projections/context-snapshot.js';
 import { formatTuiActionFailure } from '../../user-facing-failure.js';
 import type {
   CreateTuiChatControllerOptions,
@@ -104,8 +101,6 @@ export class TuiChatController {
   private notificationBatchDepth = 0;
   private notificationPending = false;
   private latestTodos: readonly TuiTodoItem[] = [];
-  private syncingFromLiveContextRewrite = false;
-  private readonly thinkerEnabled: boolean;
 
   constructor(private readonly options: CreateTuiChatControllerOptions) {
     this.runtime = options.runtime;
@@ -113,7 +108,6 @@ export class TuiChatController {
     this.workspaceDir = options.workspaceDir;
     this.version = options.version ?? 'development';
     this.defaultAgentName = options.defaultAgentName ?? MINIMAX_CODE_DEFAULT_AGENT_NAME;
-    this.thinkerEnabled = options.thinkerEnabled === true;
     this.createTurnId = options.createTurnId ?? createTuiTurnId;
     this.runCoordinator = options.runCoordinator ?? new TuiRunCoordinator(options.runtime);
     this.retirementWarningTimeoutMs = options.retirementWarningTimeoutMs ?? 5_000;
@@ -136,7 +130,6 @@ export class TuiChatController {
         this.latestTodos = items;
         options.onTodoChange?.(items);
       },
-      thinkerEnabled: this.thinkerEnabled,
       readLiveAdvisorContext: () => {
         const advisor = options.readSelectedAdvisor?.();
         const modelId = advisor?.enabled ? advisor.modelId?.trim() || undefined : undefined;
@@ -148,13 +141,6 @@ export class TuiChatController {
           ...(hasTokens ? { usedTokens } : {}),
         };
       },
-      ...(this.thinkerEnabled
-        ? {
-            onContextRewrite: (rw) => this.applyLiveContextRewrite(rw),
-            onContextStructurerActivity: (phase) =>
-              this.updateState({ contextStructurerActivity: phase }),
-          }
-        : {}),
     });
     this.runtimeTurnSettlement = new TuiRuntimeTurnSettlement({
       turnProjection: this.turnProjection,
@@ -1069,155 +1055,6 @@ export class TuiChatController {
     if (this.state.session?.sessionId !== sessionId) return;
     void this.statusMetrics.refreshSessionUsage(sessionId);
     void this.statusMetrics.refreshContext(sessionId);
-    if (!this.thinkerEnabled) return;
-    // Companion post-turn sync (`turn_end` push or initial bootstrap) settles a few seconds after
-    // the main turn finishes; refresh context so Thinker tokens, transcript card, drawer, and /stages catch up.
-    for (const delayMs of [3_500, 10_000, 22_000, 35_000, 60_000, 90_000]) {
-      const timer = setTimeout(() => {
-        if (this.state.session?.sessionId === sessionId && !this.activeTurn) {
-          void this.statusMetrics.refreshContext(sessionId);
-        }
-      }, delayMs);
-      timer.unref?.();
-    }
-  }
-
-  private applyLiveContextRewrite(rw: Readonly<Record<string, unknown>>): void {
-    if (!this.thinkerEnabled) return;
-    const prev = this.state.contextSnapshot;
-    const sessionId =
-      typeof rw.structurerSessionId === 'string' ? rw.structurerSessionId.trim() : '';
-    const mode: 'living' | 'shelf' | 'tree_fold' | undefined =
-      rw.mode === 'living' || rw.mode === 'shelf' || rw.mode === 'tree_fold' ? rw.mode : undefined;
-    const topology: 'flat_list' | 'tree' | 'dag' | 'nested_graph' | 'file_map' | undefined =
-      rw.topology === 'flat_list' ||
-      rw.topology === 'tree' ||
-      rw.topology === 'dag' ||
-      rw.topology === 'nested_graph' ||
-      rw.topology === 'file_map'
-        ? rw.topology
-        : undefined;
-    if (!sessionId || !mode || !topology) return;
-
-    const num = (v: unknown): number | undefined =>
-      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
-    const rawSubtasks = Array.isArray(rw.subtasks) ? rw.subtasks : [];
-    const subtasks = rawSubtasks.flatMap((entry) => {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
-      const rec = entry as Readonly<Record<string, unknown>>;
-      const id = typeof rec.id === 'string' ? rec.id.trim() : '';
-      const title = typeof rec.title === 'string' ? rec.title.trim() : '';
-      if (!id || !title) return [];
-      const status: 'done' | 'in_progress' | 'todo' | 'blocked' =
-        rec.status === 'done' ||
-        rec.status === 'in_progress' ||
-        rec.status === 'todo' ||
-        rec.status === 'blocked'
-          ? rec.status
-          : 'todo';
-      const parentId =
-        typeof rec.parentId === 'string' && rec.parentId.trim() ? rec.parentId.trim() : undefined;
-      const rawPct = num(rec.progressPct);
-      const progressPct =
-        rawPct !== undefined ? Math.round(Math.min(100, rawPct) / 5) * 5 : undefined;
-      const done = typeof rec.done === 'boolean' ? rec.done : undefined;
-      const isStage = typeof rec.isStage === 'boolean' ? rec.isStage : undefined;
-      return [
-        {
-          id,
-          title,
-          status,
-          ...(parentId ? { parentId } : {}),
-          ...(progressPct !== undefined ? { progressPct } : {}),
-          ...(done !== undefined ? { done } : {}),
-          ...(isStage !== undefined ? { isStage } : {}),
-        },
-      ];
-    });
-    const outOfScope = Array.isArray(rw.outOfScope)
-      ? rw.outOfScope.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      : undefined;
-    const stageGuidance =
-      typeof rw.stageGuidance === 'string' && rw.stageGuidance.trim()
-        ? rw.stageGuidance.trim()
-        : undefined;
-    const structurer = {
-      sessionId,
-      mode,
-      topology,
-      flushCount: num(rw.flushCount) ?? 0,
-      ...(num(rw.rolloverCount) !== undefined ? { rolloverCount: num(rw.rolloverCount) } : {}),
-      ...(num(rw.structurerUsedTokens) !== undefined
-        ? { usedTokens: num(rw.structurerUsedTokens) }
-        : {}),
-      ...(num(rw.structurerSystemTokens) !== undefined
-        ? { systemTokens: num(rw.structurerSystemTokens) }
-        : {}),
-      ...(num(rw.structurerToolsTokens) !== undefined
-        ? { toolsTokens: num(rw.structurerToolsTokens) }
-        : {}),
-      ...(num(rw.structurerContextWindowTokens) !== undefined
-        ? { contextWindowTokens: num(rw.structurerContextWindowTokens) }
-        : {}),
-      ...(typeof rw.structurerModelId === 'string' && rw.structurerModelId.trim()
-        ? { modelId: rw.structurerModelId.trim() }
-        : {}),
-      ...(typeof rw.structurerEffort === 'string' && rw.structurerEffort.trim()
-        ? { effort: rw.structurerEffort.trim() }
-        : {}),
-      ...(num(rw.tokensBefore) !== undefined ? { tokensBefore: num(rw.tokensBefore) } : {}),
-      ...(num(rw.tokensAfter) !== undefined ? { tokensAfter: num(rw.tokensAfter) } : {}),
-      ...(num(rw.structuredTokens) !== undefined
-        ? { structuredTokens: num(rw.structuredTokens) }
-        : {}),
-      ...(num(rw.rawKeptTokens) !== undefined ? { rawKeptTokens: num(rw.rawKeptTokens) } : {}),
-      ...(num(rw.rawTailTokens) !== undefined ? { rawTailTokens: num(rw.rawTailTokens) } : {}),
-      ...(stageGuidance ? { stageGuidance } : {}),
-      ...(outOfScope && outOfScope.length > 0 ? { outOfScope } : {}),
-      ...(num(rw.createdAtMs) !== undefined ? { lastRewrittenAtMs: num(rw.createdAtMs) } : {}),
-      ...(typeof rw.toolProtocol === 'string' && rw.toolProtocol.trim()
-        ? { toolProtocol: rw.toolProtocol.trim() }
-        : {}),
-      subtasks,
-    };
-
-    const nextUsed = num(rw.tokensAfter);
-    const prevUsage = prev?.contextUsage;
-    const contextWindowTokens =
-      prevUsage?.contextWindowTokens ??
-      prev?.model?.contextWindow ??
-      structurer.contextWindowTokens ??
-      200_000;
-    const contextUsage =
-      prevUsage && nextUsed !== undefined
-        ? { ...prevUsage, usedTokens: nextUsed }
-        : prevUsage ??
-          (nextUsed !== undefined
-            ? {
-                contextWindowTokens,
-                usedTokens: nextUsed,
-                totalCountSource: 'LOCAL_ESTIMATE' as const,
-                components: [{ kind: 'MESSAGES' as const, tokens: nextUsed }],
-              }
-            : undefined);
-
-    this.syncingFromLiveContextRewrite = true;
-    try {
-      this.updateState({
-        contextStructurerActivity: 'idle',
-        contextSnapshot: {
-          status: prev?.status ?? 'live',
-          ...(prev?.model ? { model: prev.model } : {}),
-          ...(prev?.compaction ? { compaction: prev.compaction } : {}),
-          ...(prev?.strategy ? { strategy: prev.strategy } : {}),
-          ...(prev?.advisor ? { advisor: prev.advisor } : {}),
-          ...(contextUsage ? { contextUsage } : {}),
-          structurer,
-        },
-      });
-    } finally {
-      this.syncingFromLiveContextRewrite = false;
-    }
   }
 
   async requireLoginForAgentAction(): Promise<void> {
@@ -1343,75 +1180,29 @@ export class TuiChatController {
           ? patch.account
           : this.state.account;
 
-    let mergedContextSnapshot =
+    const mergedContextSnapshot =
       'contextSnapshot' in patch
         ? patch.contextSnapshot
         : sameSession
           ? this.state.contextSnapshot
           : undefined;
-    if (!this.thinkerEnabled) {
-      if (mergedContextSnapshot) {
-        mergedContextSnapshot = stripContextStructurer(mergedContextSnapshot);
-      }
-    } else if (sameSession && mergedContextSnapshot && this.state.contextSnapshot) {
-      const prevSnap = this.state.contextSnapshot;
-      const nextSnap = mergedContextSnapshot;
-      const prevStruct = prevSnap.structurer;
-      mergedContextSnapshot = reconcileContextSnapshots(prevSnap, nextSnap);
-      const mergedStructurer = mergedContextSnapshot.structurer;
-      const keepPrevStruct = prevStruct !== undefined && mergedStructurer === prevStruct;
-      if (!keepPrevStruct && mergedStructurer && mergedStructurer !== prevStruct) {
-        this.turnProjection.applyContextSubtasksSnapshot(mergedStructurer.subtasks);
-        if (
-          mergedStructurer.subtasks.length > 0 &&
-          !this.syncingFromLiveContextRewrite &&
-          !this.activeTurn &&
-          'contextSnapshot' in patch &&
-          (mergedStructurer.lastRewrittenAtMs ?? 0) > (prevStruct?.lastRewrittenAtMs ?? 0)
-        ) {
-          this.turnProjection.upsertThinkerSnapshotCell(
-            mergedStructurer,
-            this.state.lastSettledTurn?.turnId ?? 'thinker',
-          );
-        }
-      }
-    } else if (
-      mergedContextSnapshot?.structurer &&
-      mergedContextSnapshot.structurer !== this.state.contextSnapshot?.structurer
-    ) {
-      this.turnProjection.applyContextSubtasksSnapshot(mergedContextSnapshot.structurer.subtasks);
-      if (
-        mergedContextSnapshot.structurer.subtasks.length > 0 &&
-        !this.syncingFromLiveContextRewrite &&
-        !this.activeTurn &&
-        'contextSnapshot' in patch
-      ) {
-        this.turnProjection.upsertThinkerSnapshotCell(
-          mergedContextSnapshot.structurer,
-          this.state.lastSettledTurn?.turnId ?? 'thinker',
-        );
-      }
-    }
+    const reconciledContextSnapshot =
+      sameSession && mergedContextSnapshot && this.state.contextSnapshot
+        ? reconcileContextSnapshots(this.state.contextSnapshot, mergedContextSnapshot)
+        : mergedContextSnapshot;
 
     this.state = {
       ...this.state,
       ...patch,
       account: mergedAccount,
-      contextSnapshot: mergedContextSnapshot,
-      ...(this.thinkerEnabled
-        ? !sameSession && !('contextStructurerActivity' in patch)
-          ? { contextStructurerActivity: 'idle' as const }
-          : patch.status === 'idle' && !('contextStructurerActivity' in patch)
-            ? { contextStructurerActivity: 'idle' as const }
-            : {}
-        : { contextStructurerActivity: undefined }),
+      contextSnapshot: reconciledContextSnapshot,
       ...(!sameSession && !('sessionUsage' in patch) ? { sessionUsage: undefined } : {}),
       ...(!sameSession && !('compactionBuffer' in patch)
-        ? { compactionBuffer: mergedContextSnapshot?.compactionBuffer }
+        ? { compactionBuffer: reconciledContextSnapshot?.compactionBuffer }
         : !('compactionBuffer' in patch) &&
             'contextSnapshot' in patch &&
-            mergedContextSnapshot?.compactionBuffer !== undefined
-          ? { compactionBuffer: mergedContextSnapshot.compactionBuffer }
+            reconciledContextSnapshot?.compactionBuffer !== undefined
+          ? { compactionBuffer: reconciledContextSnapshot.compactionBuffer }
           : {}),
     };
     this.notify();

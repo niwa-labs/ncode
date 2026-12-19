@@ -74,10 +74,6 @@ export interface ResolveTuiVisiblePresentationInput {
   readonly pendingAdvisorEverySteps?: number;
   /** Profile/local default auto-compaction settings used when the session has no override yet. */
   readonly autoCompactSettings?: TuiAutoCompactSettings;
-  /** True only when Thinker / structured-context mode is explicitly enabled. */
-  readonly thinkerEnabled?: boolean;
-  /** Selected Thinker (2nd context) model and effort override, when known. */
-  readonly selectedThinker?: { readonly model?: string; readonly effort?: string };
   readonly permissionMode?: TuiPermissionModeSnapshot;
   readonly planMode?: TuiPlanModeSnapshot;
   /**
@@ -488,15 +484,6 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
           : {}),
       };
     })(),
-    ...(input.thinkerEnabled === true
-      ? {
-          thinkerEnabled: true,
-          contextStructurer: input.snapshot.contextSnapshot?.structurer,
-          contextStructurerActivity: input.snapshot.contextStructurerActivity,
-          ...(input.selectedThinker?.model ? { thinkerModel: input.selectedThinker.model } : {}),
-          ...(input.selectedThinker?.effort ? { thinkerEffort: input.selectedThinker.effort } : {}),
-        }
-      : {}),
     contextWindowTokens: input.snapshot.session
       ? input.snapshot.contextSnapshot?.model?.contextWindow
       : (input.snapshot.contextSnapshot?.model?.contextWindow ?? input.selectedModel?.contextLimit),

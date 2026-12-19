@@ -10,15 +10,13 @@ import {
   COMPACTION_KEEP_RECENT_TOKENS_MIN,
   isAdvisorCooldownSteps,
   isAdvisorReviewEverySteps,
-  isAdvisorSource,
+  normalizeAdvisorMode,
+  normalizeAdvisorSource,
 } from '@mavis/config';
-import { isContextCompressionStrategyId } from '@mavis/context-compaction';
+import { parseContextCompressionStrategyId } from '@mavis/context-compaction';
 import type {
   AdvisorPlanStyle,
-  AdvisorSessionMode,
-  ContextStrategyPreset,
   SessionContextStrategyPayload,
-  StageTrackingMode,
   ToolOutputAdmissionMode,
 } from '@mavis/protocol/local';
 
@@ -44,10 +42,6 @@ export interface SessionContextStrategyRegistry {
   release(sessionId: string): void;
 }
 
-function isContextStrategyPreset(value: unknown): value is ContextStrategyPreset {
-  return value === 'raw' || value === 'graph' || value === 'fold' || value === 'tail';
-}
-
 function isAdvisorPlanStyle(value: unknown): value is AdvisorPlanStyle {
   return value === 'standard' || value === 'conditional';
 }
@@ -68,32 +62,22 @@ function isBoundedInt(value: unknown, min: number, max: number): value is number
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 }
 
-function isStageTrackingMode(value: unknown): value is StageTrackingMode {
-  return value === 'off' || value === 'track' || value === 'steer';
-}
-
-function isAdvisorSessionMode(value: unknown): value is AdvisorSessionMode {
-  return (
-    value === 'off' ||
-    value === 'tool' ||
-    value === 'verify' ||
-    value === 'proactive' ||
-    value === 'guarded' ||
-    value === 'adaptive'
-  );
-}
-
 function nonEmptyTrimmed(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/**
+ * Normalizes a persisted or incoming per-session strategy payload.
+ * Legacy Companion Thinker fields (`contextMode`, `stages`, `thinkerModel`,
+ * `thinkerEffort`, `thinkerAdvisorModel`, `thinkerAdvisorEffort`,
+ * `thinkerCompaction`) are silently dropped, legacy Thinker compaction strategy
+ * strings are coerced to `'wire_verbatim'`, legacy advisor modes (`guarded`,
+ * `adaptive`) are coerced to `'verify'`, and legacy advisor sources
+ * (`thinker_raw`, `evidence`) are coerced to `'auto'`.
+ */
 function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrategyEntry {
-  const thinkerModel = nonEmptyTrimmed(entry.thinkerModel);
-  const thinkerEffort = nonEmptyTrimmed(entry.thinkerEffort);
-  const thinkerAdvisorModel = nonEmptyTrimmed(entry.thinkerAdvisorModel);
-  const thinkerAdvisorEffort = nonEmptyTrimmed(entry.thinkerAdvisorEffort);
   const advisorModel = nonEmptyTrimmed(entry.advisorModel);
   const advisorEffort = nonEmptyTrimmed(entry.advisorEffort);
   const toolOutputFilterModel = nonEmptyTrimmed(entry.toolOutputFilterModel);
@@ -127,15 +111,15 @@ function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrat
     entry.compactionRequestShape === 'shared_prefix' || entry.compactionRequestShape === 'isolated'
       ? entry.compactionRequestShape
       : undefined;
+  const workerCompaction =
+    typeof entry.workerCompaction === 'string'
+      ? parseContextCompressionStrategyId(entry.workerCompaction)
+      : undefined;
+  const advisorMode =
+    entry.advisorMode === 'off' ? 'off' : normalizeAdvisorMode(entry.advisorMode);
+  const advisorSource = normalizeAdvisorSource(entry.advisorSource);
   return {
-    ...(isContextStrategyPreset(entry.contextMode) ? { contextMode: entry.contextMode } : {}),
-    ...(isStageTrackingMode(entry.stages) ? { stages: entry.stages } : {}),
-    ...(isContextCompressionStrategyId(entry.workerCompaction)
-      ? { workerCompaction: entry.workerCompaction }
-      : {}),
-    ...(isContextCompressionStrategyId(entry.thinkerCompaction)
-      ? { thinkerCompaction: entry.thinkerCompaction }
-      : {}),
+    ...(workerCompaction !== undefined ? { workerCompaction } : {}),
     ...(typeof entry.proactiveCompaction === 'boolean'
       ? { proactiveCompaction: entry.proactiveCompaction }
       : {}),
@@ -146,14 +130,10 @@ function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrat
       ? { compactionRetainUserMessages: entry.compactionRetainUserMessages }
       : {}),
     ...(compactionRequestShape !== undefined ? { compactionRequestShape } : {}),
-    ...(thinkerModel !== undefined ? { thinkerModel } : {}),
-    ...(thinkerEffort !== undefined ? { thinkerEffort } : {}),
-    ...(thinkerAdvisorModel !== undefined ? { thinkerAdvisorModel } : {}),
-    ...(thinkerAdvisorEffort !== undefined ? { thinkerAdvisorEffort } : {}),
-    ...(isAdvisorSessionMode(entry.advisorMode) ? { advisorMode: entry.advisorMode } : {}),
+    ...(advisorMode !== undefined ? { advisorMode } : {}),
     ...(advisorModel !== undefined ? { advisorModel } : {}),
     ...(advisorEffort !== undefined ? { advisorEffort } : {}),
-    ...(isAdvisorSource(entry.advisorSource) ? { advisorSource: entry.advisorSource } : {}),
+    ...(advisorSource !== undefined ? { advisorSource } : {}),
     ...(isAdvisorReviewEverySteps(entry.advisorEverySteps)
       ? { advisorEverySteps: entry.advisorEverySteps }
       : {}),
@@ -191,7 +171,7 @@ function isEmptyEntry(entry: SessionContextStrategyEntry): boolean {
 }
 
 /**
- * Per-session context, compaction, Thinker, and Advisor strategy registry:
+ * Per-session compaction, Advisor, and tool-output strategy registry:
  * one in-memory + optional sidecar-backed entry per Session so daemon mode
  * (`ncoded`) honors per-session CLI/ACP/SDK overrides without mutating
  * `process.env` or global `config.yaml`.

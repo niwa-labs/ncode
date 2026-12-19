@@ -31,7 +31,7 @@ export {
   type SessionContextStrategyEntry,
   type SessionContextStrategyRegistry,
   type SessionContextStrategyStore,
-} from './service/turn-system/context-structurer/index.js';
+} from './service/turn-system/session-strategy.js';
 export {
   createSessionPtcModeFileStore,
   createSessionPtcModeRegistry,

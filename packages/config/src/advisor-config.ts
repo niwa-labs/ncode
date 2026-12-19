@@ -29,33 +29,24 @@ export interface AdvisorConfig {
    * How the advisor joins the work. `tool` (the default) offers the main model the `advisor` tool and
    * it decides when to consult. `proactive` offers no tool: every `reviewEverySteps` assistant steps the
    * runtime hands the conversation to the advisor itself and puts the advice into the conversation.
-   * `guarded` offers no tool: the companion Thinker maintains a typed hypothesis ledger (`belief_prune` /
-   * `belief_commit` escalations) and runs a synchronous pre-mutation `crystallize_plan` + evidence check
-   * before the first repo edit, coordinated by a shared coverage guard.
    * `verify` offers the `advisor` tool on demand AND runs a mandatory final review before the
    * turn finishes whenever the agent performed tool steps since the last advisor consultation.
-   * `adaptive` combines everything in `guarded` (hypothesis ledger + `belief_prune` + pre-mutation commit
-   * gate) PLUS the Worker `advisor` tool backed directly by the deterministic `evidence` brief under the
-   * same shared coverage guard.
    */
   mode?: AdvisorMode;
   /** Assistant steps between two proactive reviews; read only in `proactive` mode. */
   reviewEverySteps?: number;
-  /** Minimum worker steps between advisor consultations in `guarded` and `adaptive` modes (0 disables). */
+  /** Minimum worker steps between advisor consultations when cooldown is configured (0 disables). */
   cooldownSteps?: number;
   /**
    * Transcript stream fed into the advisor:
-   * - `auto` (default): use Thinker's raw chronological Worker transcript when available, else Worker messages
-   *   (in `guarded` and `adaptive` modes, defaults to `evidence`).
-   * - `worker`: always use Worker's active (possibly compressed/rewritten) messages.
-   * - `thinker_raw`: prefer Thinker's raw chronological Worker transcript (falling back to Worker if absent).
-   * - `evidence`: lean structured brief backed by verbatim cited `E<n>` evidence spans + blind-spot safety slot.
+   * - `auto` (default): use Worker's active messages.
+   * - `worker`: always use Worker's active messages.
    */
   source?: AdvisorSource;
 }
 
-export type AdvisorMode = 'tool' | 'verify' | 'proactive' | 'guarded' | 'adaptive';
-export type AdvisorSource = 'auto' | 'worker' | 'thinker_raw' | 'evidence';
+export type AdvisorMode = 'tool' | 'verify' | 'proactive';
+export type AdvisorSource = 'auto' | 'worker';
 
 // The interval rules live in `@mavis/shared/advisor-call`, which the settings page reads too.
 export {
@@ -84,41 +75,48 @@ export function parseAdvisorConfigFields(raw: Record<string, unknown>): AdvisorC
 
 /**
  * Lenient: each field is kept only when it is valid, so an unset switch stays unset and a bad mode or
- * interval falls back on its own without dropping the switch.
+ * interval falls back on its own without dropping the switch. Legacy Thinker-only advisor modes
+ * (`guarded`, `adaptive`) are coerced to `'verify'`, and legacy sources (`thinker_raw`, `evidence`)
+ * are coerced to `'auto'`.
  */
 function parseAdvisorConfig(raw: unknown): AdvisorConfig {
   if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const record = raw as Record<string, unknown>;
+  const mode = normalizeAdvisorMode(record.mode);
+  const source = normalizeAdvisorSource(record.source);
   return {
     ...(typeof record.enabled === 'boolean' ? { enabled: record.enabled } : {}),
-    ...(isAdvisorMode(record.mode) ? { mode: record.mode } : {}),
+    ...(mode !== undefined ? { mode } : {}),
     ...(isAdvisorReviewEverySteps(record.reviewEverySteps)
       ? { reviewEverySteps: record.reviewEverySteps }
       : {}),
     ...(isAdvisorCooldownSteps(record.cooldownSteps)
       ? { cooldownSteps: record.cooldownSteps }
       : {}),
-    ...(isAdvisorSource(record.source) ? { source: record.source } : {}),
+    ...(source !== undefined ? { source } : {}),
   };
 }
 
 export function isAdvisorMode(value: unknown): value is AdvisorMode {
-  return (
-    value === 'tool' ||
-    value === 'verify' ||
-    value === 'proactive' ||
-    value === 'guarded' ||
-    value === 'adaptive'
-  );
+  return value === 'tool' || value === 'verify' || value === 'proactive';
+}
+
+/** Coerces legacy Thinker-only modes (`guarded`, `adaptive`) to `'verify'`. */
+export function normalizeAdvisorMode(value: unknown): AdvisorMode | undefined {
+  if (isAdvisorMode(value)) return value;
+  if (value === 'guarded' || value === 'adaptive') return 'verify';
+  return undefined;
 }
 
 export function isAdvisorSource(value: unknown): value is AdvisorSource {
-  return (
-    value === 'auto' ||
-    value === 'worker' ||
-    value === 'thinker_raw' ||
-    value === 'evidence'
-  );
+  return value === 'auto' || value === 'worker';
+}
+
+/** Coerces legacy Thinker-only sources (`thinker_raw`, `evidence`) to `'auto'`. */
+export function normalizeAdvisorSource(value: unknown): AdvisorSource | undefined {
+  if (isAdvisorSource(value)) return value;
+  if (value === 'thinker_raw' || value === 'evidence') return 'auto';
+  return undefined;
 }
 
 /**
@@ -150,12 +148,13 @@ export function parseAdvisorRemotePolicy(
     return {};
   }
   const record = raw as Record<string, unknown>;
-  const defaultMode = record.default_mode ?? record.defaultMode;
+  const rawMode = record.default_mode ?? record.defaultMode;
+  const defaultMode = normalizeAdvisorMode(rawMode);
   const defaultReviewEverySteps =
     record.default_review_every_steps ?? record.defaultReviewEverySteps;
-  if (defaultMode !== undefined && !isAdvisorMode(defaultMode)) {
+  if (rawMode !== undefined && defaultMode === undefined) {
     warn(
-      `default_mode ${JSON.stringify(defaultMode)} is not "tool", "verify", "proactive", "guarded", or "adaptive"; ignoring it`,
+      `default_mode ${JSON.stringify(rawMode)} is not "tool", "verify", or "proactive"; ignoring it`,
     );
   }
   if (
@@ -167,7 +166,7 @@ export function parseAdvisorRemotePolicy(
     );
   }
   return {
-    ...(isAdvisorMode(defaultMode) ? { defaultMode } : {}),
+    ...(defaultMode !== undefined ? { defaultMode } : {}),
     ...(isAdvisorReviewEverySteps(defaultReviewEverySteps) ? { defaultReviewEverySteps } : {}),
   };
 }
@@ -188,12 +187,12 @@ export function resolveAdvisorJoin(
   advisor: { readonly mode?: unknown; readonly reviewEverySteps?: unknown } | undefined,
   remote: AdvisorRemotePolicy | undefined,
 ): AdvisorJoin {
-  const mode = advisor?.mode;
+  const mode = normalizeAdvisorMode(advisor?.mode);
   const every = advisor?.reviewEverySteps;
-  const remoteMode = remote?.defaultMode;
+  const remoteMode = normalizeAdvisorMode(remote?.defaultMode);
   const remoteEvery = remote?.defaultReviewEverySteps;
   return {
-    mode: isAdvisorMode(mode) ? mode : isAdvisorMode(remoteMode) ? remoteMode : 'tool',
+    mode: mode ?? remoteMode ?? 'tool',
     reviewEverySteps: isAdvisorReviewEverySteps(every)
       ? every
       : isAdvisorReviewEverySteps(remoteEvery)
@@ -203,10 +202,10 @@ export function resolveAdvisorJoin(
 }
 
 /**
- * The interval of proactive reviews, or undefined in tool mode. A config read through the host
- * boundary already carries the effective mode and interval (`withEffectiveAdvisor`); any other
- * config resolves with the built-in default. Reads any config shape, since a runtime config may
- * reach it unparsed.
+ * The interval of proactive reviews, or undefined outside proactive mode. A config read through
+ * the host boundary already carries the effective mode and interval (`withEffectiveAdvisor`); any
+ * other config resolves with the built-in default. Reads any config shape, since a runtime config
+ * may reach it unparsed.
  */
 export function resolveAdvisorReviewEverySteps(config: {
   readonly advisor?: { readonly mode?: unknown; readonly reviewEverySteps?: unknown };

@@ -2,7 +2,6 @@ import type { McodeContextMode } from '@mavis/protocol/local';
 import type { TuiPermissionMode } from '../../application/permission-mode.js';
 import type {
   TuiCompactionBufferState,
-  TuiContextStructurerSnapshot,
   TuiContextUsageSnapshot,
   TuiTokenPlanQuota,
   TuiWorkspaceGitMetadata,
@@ -74,7 +73,7 @@ export interface TuiShellState {
   advisor?: string;
   /** Think effort level of the active advisor (`low`, `high`, `xhigh`, `max`); absent when advisor is off or uses default. */
   advisorEffort?: string;
-  /** Active advisor consultation mode when advisor is enabled (`tool`, `verify`, `proactive`, `guarded`, `adaptive`). */
+  /** Active advisor consultation mode when advisor is enabled (`tool`, `verify`, `proactive`). */
   advisorMode?: import('@mavis/protocol/local').AdvisorSessionMode;
   /** Review cadence in steps when advisor runs in `proactive` (`Regular reviews`) mode. */
   advisorReviewEverySteps?: number;
@@ -101,16 +100,6 @@ export interface TuiShellState {
   compactionBackgroundPercent?: number;
   /** Custom blocking/auto-swap compaction threshold override in integer percent (50..96). */
   compactionBlockingPercent?: number;
-  /** True only when Thinker / structured-context mode is explicitly enabled. */
-  thinkerEnabled?: boolean;
-  /** Latest known companion (2nd session) context structurer snapshot. */
-  contextStructurer?: TuiContextStructurerSnapshot;
-  /** Live companion (2nd session) activity phase when Thinker is currently taking a turn. */
-  contextStructurerActivity?: 'planning' | 'updating' | 'structuring' | 'idle';
-  /** Saved/selected Thinker model override (`provider/model`), or undefined to reuse Worker model. */
-  thinkerModel?: string;
-  /** Saved/selected Thinker effort level (defaults to `xhigh`). */
-  thinkerEffort?: string;
   /** Current Session window, or the welcome model selection; used when usage omits one. */
   contextWindowTokens?: number;
   /**

@@ -8,10 +8,7 @@ import type {
 } from '../../transcript/model.js';
 import type { TranscriptStore } from '../../transcript/store.js';
 import type { TuiTodoItem } from '../../todo/model.js';
-import {
-  formatThinkerTranscriptEntry,
-  hydrateTuiHistory,
-} from './turn-history-projection.js';
+import { hydrateTuiHistory } from './turn-history-projection.js';
 import { projectHookSystemMessage } from './turn-hook-message-projection.js';
 import { projectModelReplacementMessage } from './turn-model-replacement-projection.js';
 import { TuiLiveTurnProjection } from './turn-live-projection.js';
@@ -29,9 +26,6 @@ interface TuiTurnProjectionOptions {
   now: () => number;
   onChange: () => void;
   onTodoChange?: (items: readonly TuiTodoItem[]) => void;
-  thinkerEnabled?: boolean;
-  onContextRewrite?: (payload: Readonly<Record<string, unknown>>) => void;
-  onContextStructurerActivity?: (phase: 'planning' | 'updating' | 'structuring' | 'idle') => void;
   readLiveAdvisorContext?: () => LiveAdvisorSummaryContext | undefined;
 }
 
@@ -41,11 +35,6 @@ export class TuiTurnProjection {
   private readonly transcript: TranscriptStore;
   private readonly now: () => number;
   private readonly onChange: () => void;
-  private readonly thinkerEnabled: boolean;
-  private readonly onContextRewrite?: (payload: Readonly<Record<string, unknown>>) => void;
-  private readonly onContextStructurerActivity?: (
-    phase: 'planning' | 'updating' | 'structuring' | 'idle',
-  ) => void;
   private readonly toolProjection: TuiToolProjection;
   private readonly todoProjection: TuiTodoProjection;
   private readonly userProjection: TuiUserProjection;
@@ -55,9 +44,6 @@ export class TuiTurnProjection {
     this.transcript = options.transcript;
     this.now = options.now;
     this.onChange = options.onChange;
-    this.thinkerEnabled = options.thinkerEnabled === true;
-    this.onContextRewrite = options.onContextRewrite;
-    this.onContextStructurerActivity = options.onContextStructurerActivity;
     this.toolProjection = new TuiToolProjection(
       options.transcript,
       options.readLiveAdvisorContext,
@@ -69,7 +55,6 @@ export class TuiTurnProjection {
       toolProjection: this.toolProjection,
       userProjection: this.userProjection,
       now: options.now,
-      thinkerEnabled: this.thinkerEnabled,
     });
   }
 
@@ -81,84 +66,7 @@ export class TuiTurnProjection {
       todoProjection: this.todoProjection,
       userProjection: this.userProjection,
       now: this.now,
-      thinkerEnabled: this.thinkerEnabled,
     });
-  }
-
-  applyContextSubtasksSnapshot(rawSubtasks: unknown): void {
-    if (!this.thinkerEnabled) return;
-    if (this.todoProjection.applyContextSubtasks('context-snapshot', rawSubtasks)) {
-      this.onChange();
-    }
-  }
-
-  upsertThinkerSnapshotCell(
-    structurer: {
-      readonly mode: string;
-      readonly topology: string;
-      readonly tokensBefore?: number;
-      readonly tokensAfter?: number;
-      readonly stageGuidance?: string;
-      readonly outOfScope?: readonly string[];
-      readonly lastRewrittenAtMs?: number;
-      readonly flushCount: number;
-      readonly subtasks: readonly unknown[];
-    },
-    turnId: string,
-  ): void {
-    if (!this.thinkerEnabled) return;
-    const ts = structurer.lastRewrittenAtMs ?? this.now();
-    const isRewrite =
-      structurer.flushCount > 0 &&
-      structurer.tokensBefore !== undefined &&
-      structurer.tokensAfter !== undefined &&
-      structurer.tokensAfter < structurer.tokensBefore;
-    if (!isRewrite && structurer.subtasks.length === 0) {
-      return;
-    }
-    const formatted = formatThinkerTranscriptEntry(
-      {
-        mode: structurer.mode,
-        topology: structurer.topology,
-        stageGuidance: structurer.stageGuidance,
-        outOfScope: structurer.outOfScope,
-        subtasks: structurer.subtasks,
-      },
-      { kind: isRewrite ? 'context_rewrite' : 'stage_update' },
-    );
-    const id = `thinker:snapshot:${ts}`;
-    const existing = this.transcript.get(id);
-    if (existing && existing.title === formatted.title && existing.content === formatted.content) {
-      return;
-    }
-    // Avoid duplicating a thinker card that already came from history or a live event
-    // with the same timestamp or rendered summary (for example on session resume or refreshContext).
-    const cells = this.transcript.snapshot();
-    for (let i = cells.length - 1; i >= 0; i -= 1) {
-      const cell = cells[i];
-      if (!cell || cell.kind !== 'thinker') continue;
-      const sameContent = cell.content === formatted.content;
-      const sameMoment =
-        typeof cell.createdAtMs === 'number' && Math.abs(cell.createdAtMs - ts) <= 2_000;
-      if (sameContent || sameMoment) {
-        return;
-      }
-      break;
-    }
-    this.transcript.upsert({
-      id,
-      kind: 'thinker',
-      status: 'succeeded',
-      title: formatted.title,
-      content: formatted.content,
-      ...(isRewrite
-        ? { tokensBefore: structurer.tokensBefore, tokensAfter: structurer.tokensAfter }
-        : {}),
-      turnId,
-      createdAtMs: ts,
-      updatedAtMs: ts,
-    });
-    this.onChange();
   }
 
   beginTurn(turnId: string, timestamp: number): void {
@@ -329,73 +237,6 @@ export class TuiTurnProjection {
         this.todoProjection.apply(eventTurnId, event.data)
       ) {
         this.onChange();
-      }
-      if (this.thinkerEnabled && event.eventType === 'context_structurer_status') {
-        const rawPhase = event.data.phase;
-        if (
-          rawPhase === 'planning' ||
-          rawPhase === 'updating' ||
-          rawPhase === 'structuring' ||
-          rawPhase === 'idle'
-        ) {
-          this.onContextStructurerActivity?.(rawPhase);
-        }
-      }
-      if (this.thinkerEnabled && event.eventType === 'context_rewrite') {
-        const rw = event.data.contextRewrite;
-        if (rw && typeof rw === 'object' && !Array.isArray(rw)) {
-          const record = rw as Readonly<Record<string, unknown>>;
-          const eventKind = typeof event.data.kind === 'string' ? event.data.kind : undefined;
-          const createdAtMs =
-            typeof record.createdAtMs === 'number' && Number.isFinite(record.createdAtMs)
-              ? record.createdAtMs
-              : this.now();
-          const tokensBefore =
-            typeof record.tokensBefore === 'number' && Number.isFinite(record.tokensBefore)
-              ? record.tokensBefore
-              : undefined;
-          const tokensAfter =
-            typeof record.tokensAfter === 'number' && Number.isFinite(record.tokensAfter)
-              ? record.tokensAfter
-              : undefined;
-          const hasSubtasks = Array.isArray(record.subtasks) && record.subtasks.length > 0;
-          if (eventKind === 'context_rewrite' || hasSubtasks) {
-            const formatted = formatThinkerTranscriptEntry(record, { kind: eventKind });
-            const existingCells = this.transcript.snapshot();
-            let isDuplicate = false;
-            for (let i = existingCells.length - 1; i >= 0; i -= 1) {
-              const cell = existingCells[i];
-              if (!cell || cell.kind !== 'thinker') continue;
-              if (
-                (cell.title === formatted.title && cell.content === formatted.content) ||
-                (typeof cell.createdAtMs === 'number' && Math.abs(cell.createdAtMs - createdAtMs) <= 2_000 && cell.content === formatted.content)
-              ) {
-                isDuplicate = true;
-              }
-              break;
-            }
-            if (!isDuplicate) {
-              this.transcript.upsert({
-                id: `thinker:${eventTurnId}:${createdAtMs}`,
-                kind: 'thinker',
-                status: 'succeeded',
-                title: formatted.title,
-                content: formatted.content,
-                ...(eventKind === 'context_rewrite' &&
-                tokensBefore !== undefined &&
-                tokensAfter !== undefined
-                  ? { tokensBefore, tokensAfter }
-                  : {}),
-                turnId: eventTurnId,
-                createdAtMs,
-                updatedAtMs: createdAtMs,
-              });
-            }
-          }
-          this.onContextRewrite?.(record);
-          this.todoProjection.applyContextSubtasks(eventTurnId, record.subtasks);
-          this.onChange();
-        }
       }
       return undefined;
     }

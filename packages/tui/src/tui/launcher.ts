@@ -23,7 +23,6 @@ import {
   writeTuiKeybindingOverrides,
 } from '../host/tui-keybindings.js';
 import { createTuiApp, type CreateTuiAppOptions, type TuiApp } from './app.js';
-import { isTuiThinkerEnabled } from './product-features.js';
 import { createTuiDaemonConnectionSurface } from './daemon-connection-surface.js';
 import type { CreatedTuiRuntime, CreateTuiRuntimeDependencies } from '../runtime/lifecycle.js';
 import { parseAdvisorOverride, parseHeadlessModelOverride } from '../headless/model-selection.js';
@@ -118,10 +117,8 @@ import {
 import { startTuiStartupStatus, type TuiStartupStatus } from './startup-status.js';
 import { formatTuiExitUsageSummary } from './exit-summary.js';
 import type {
-  ContextStrategyPreset,
   McodeContextMode,
   SessionContextStrategyPayload,
-  StageTrackingMode,
 } from '@mavis/protocol/local';
 
 const MINIMAX_CODE_EXIT_SLOGAN = 'Intelligence with everyone, bye~';
@@ -152,8 +149,6 @@ export interface LaunchTuiOptions {
   externalEditorCommand?: string;
   resumeDraftAfterLogin?: boolean;
   contextMode?: McodeContextMode;
-  contextStrategy?: ContextStrategyPreset;
-  stages?: StageTrackingMode;
   contextStrategyPayload?: SessionContextStrategyPayload;
   ptc?: boolean;
   lane?: string;
@@ -190,8 +185,6 @@ interface RuntimeLifecycleModule {
       ptcLaunchOverride?: boolean;
       observability: TuiObservability;
       contextMode?: McodeContextMode;
-      contextStrategy?: ContextStrategyPreset;
-      stages?: StageTrackingMode;
       contextStrategyPayload?: SessionContextStrategyPayload;
       lane?: string;
       profile?: string;
@@ -506,8 +499,6 @@ export async function launchTui(
             : {}),
           observability,
           ...(options.contextMode ? { contextMode: options.contextMode } : {}),
-          ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
-          ...(options.stages ? { stages: options.stages } : {}),
           ...(effectiveContextStrategyPayload
             ? { contextStrategyPayload: effectiveContextStrategyPayload }
             : {}),
@@ -563,20 +554,6 @@ export async function launchTui(
         // (embedded-host), so the entry and the action agree.
         productFeatures: {
           advisor: isMcodeAdvisorAvailable(advisorConfigured),
-          thinker: isTuiThinkerEnabled({
-            contextMode:
-              options.contextStrategy ??
-              effectiveContextStrategyPayload?.contextMode ??
-              (effectiveContextStrategyPayload?.workerCompaction === 'structured_graph'
-                ? 'graph'
-                : effectiveContextStrategyPayload?.workerCompaction === 'structured_fold'
-                  ? 'fold'
-                  : effectiveContextStrategyPayload?.workerCompaction === 'structured_tail'
-                    ? 'tail'
-                    : undefined),
-            stages: options.stages ?? effectiveContextStrategyPayload?.stages,
-            env: process.env,
-          }),
         },
         // W4 (§4.6): the daemon connection surface (server mode only — the
         // lifecycle leaves `connection` undefined on the off path, so the
@@ -1348,12 +1325,6 @@ function resolveLaunchContextStrategyPayload(
   } = {
     ...options.contextStrategyPayload,
   };
-  if (options.contextStrategy !== undefined && payload.contextMode === undefined) {
-    payload.contextMode = options.contextStrategy;
-  }
-  if (options.stages !== undefined && payload.stages === undefined) {
-    payload.stages = options.stages;
-  }
   if (options.advisor !== undefined) {
     const parsedAdvisor = parseAdvisorOverride(options.advisor);
     if (parsedAdvisor.enabled) {

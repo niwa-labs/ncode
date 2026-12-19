@@ -10,7 +10,6 @@ import {
 } from './auxiliary-usage.js';
 import { SessionContentApplication } from '../../../application/session/content-application.js';
 import { SessionQueryApplication } from '../../../application/session/query-application.js';
-import { STRUCTURER_SESSION_PURPOSE } from '../../turn-system/context-structurer/index.js';
 
 const tmpDirs: string[] = [];
 
@@ -35,9 +34,8 @@ describe('SessionAuxiliaryUsageRegistry & SessionContentApplication.getSessionUs
 
     registry.record({
       sessionId: 'sess-1',
-      source: 'thinker',
+      source: 'compaction',
       model: 'minimax/MiniMax-M3.1-Flash',
-      childSessionId: 'child-thinker-1',
       inputTokens: 1_000,
       outputTokens: 200,
       cacheReadTokens: 300,
@@ -65,21 +63,8 @@ describe('SessionAuxiliaryUsageRegistry & SessionContentApplication.getSessionUs
     expect(createSessionAuxiliaryUsageRegistry({ store }).list('sess-1')).toEqual([]);
   });
 
-  it('aggregates Worker + Thinker + Advisor + Compaction + child subagent in bySource and totalWithBuiltins without double-counting context-structurer', async () => {
+  it('aggregates Worker + Advisor + Compaction + child subagent in bySource and totalWithBuiltins while skipping legacy companion sessions', async () => {
     const auxUsage = createSessionAuxiliaryUsageRegistry();
-    // Thinker recorded in auxiliary ledger (linked to hidden child session `child-thinker`)
-    auxUsage.record({
-      sessionId: 'sess-main',
-      source: 'thinker',
-      label: 'thinker',
-      model: 'minimax/MiniMax-M3.1-Flash',
-      childSessionId: 'child-thinker',
-      inputTokens: 3_000,
-      outputTokens: 400,
-      cacheReadTokens: 500,
-      costUsd: 0.002,
-      timestamp: 100,
-    });
     // Advisor recorded in auxiliary ledger
     auxUsage.record({
       sessionId: 'sess-main',
@@ -222,9 +207,9 @@ describe('SessionAuxiliaryUsageRegistry & SessionContentApplication.getSessionUs
       childSessions: {
         listChildren: vi.fn(async () => [
           {
-            sessionId: 'child-thinker',
+            sessionId: 'child-legacy-structurer',
             title: 'Context structurer',
-            purpose: STRUCTURER_SESSION_PURPOSE,
+            purpose: 'context-structurer',
           },
           {
             sessionId: 'child-subagent-1',
@@ -242,10 +227,9 @@ describe('SessionAuxiliaryUsageRegistry & SessionContentApplication.getSessionUs
     expect(result.summary?.totalTokens).toBe(11_700);
     expect(result.rows).toHaveLength(2);
 
-    // bySource sorted strictly: worker -> thinker -> advisor -> compaction -> subagent
+    // bySource sorted strictly: worker -> advisor -> compaction -> subagent
     expect(result.bySource?.map((s) => s.source)).toEqual([
       'worker',
-      'thinker',
       'advisor',
       'compaction',
       'subagent',
@@ -260,28 +244,20 @@ describe('SessionAuxiliaryUsageRegistry & SessionContentApplication.getSessionUs
       reasoningTokens: 200,
       totalTokens: 11_700,
     });
-    // Thinker counted ONCE (not double-counted from child-thinker DB row!)
     expect(result.bySource?.[1]).toMatchObject({
-      source: 'thinker',
-      label: 'thinker',
-      requests: 1,
-      inputTokens: 3_000,
-      outputTokens: 400,
-    });
-    expect(result.bySource?.[2]).toMatchObject({
       source: 'advisor',
       label: 'advisor_review',
       model: 'minimax/MiniMax-M4',
       inputTokens: 5_000,
       outputTokens: 300,
     });
-    expect(result.bySource?.[3]).toMatchObject({
+    expect(result.bySource?.[2]).toMatchObject({
       source: 'compaction',
       label: 'compaction',
       inputTokens: 2_000,
       outputTokens: 250,
     });
-    expect(result.bySource?.[4]).toMatchObject({
+    expect(result.bySource?.[3]).toMatchObject({
       source: 'subagent',
       label: 'Codebase Researcher',
       model: 'anthropic/claude-sonnet-4-6',
@@ -290,17 +266,17 @@ describe('SessionAuxiliaryUsageRegistry & SessionContentApplication.getSessionUs
       outputTokens: 600,
     });
 
-    // totalWithBuiltins sums all 5 sources accurately!
+    // totalWithBuiltins sums all 4 active sources accurately!
     expect(result.totalWithBuiltins).toMatchObject({
-      inputTokens: 10_000 + 3_000 + 5_000 + 2_000 + 4_500,
-      outputTokens: 1_500 + 400 + 300 + 250 + 600,
+      inputTokens: 10_000 + 5_000 + 2_000 + 4_500,
+      outputTokens: 1_500 + 300 + 250 + 600,
       reasoningTokens: 200 + 50,
-      cacheReadTokens: 4_000 + 500 + 1_000 + 800,
+      cacheReadTokens: 4_000 + 1_000 + 800,
       cacheWriteTokens: 100,
-      totalTokens: 11_700 + 3_400 + 5_300 + 2_250 + 5_150,
-      turns: 6,
+      totalTokens: 11_700 + 5_300 + 2_250 + 5_150,
+      turns: 5,
     });
-    expect(result.totalWithBuiltins?.costUsd).toBeCloseTo(0.02 + 0.002 + 0.01 + 0.0015 + 0.006, 6);
+    expect(result.totalWithBuiltins?.costUsd).toBeCloseTo(0.02 + 0.01 + 0.0015 + 0.006, 6);
   });
 
   it('enriches SessionQueryApplication listSessions with batch stats and auxiliary cost', async () => {

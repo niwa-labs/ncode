@@ -70,10 +70,6 @@ import {
   type SessionContextStrategyRegistry,
   type SessionPtcModeRegistry,
   type SystemPromptOverrides,
-  type ThinkerAdvisorBridge,
-  type ThinkerAdvisorRequestClearer,
-  type ThinkerAdvisorRequestConsumer,
-  type ThinkerRawStreamSnapshot,
 } from '../../service/turn-system/index.js';
 import type { AgentSessionPorts } from '../agent/agent-application.js';
 import { createRuntimeAgentProduct } from '../agent/runtime-agent-product.js';
@@ -141,10 +137,6 @@ export interface RuntimeSessionCompositionInput {
   };
   readonly sessionContextStrategies?: Pick<SessionContextStrategyRegistry, 'get'>;
   readonly sessionAuxiliaryUsage?: SessionAuxiliaryUsageRegistry;
-  readonly getThinkerRawStream?: (sessionId: string) => ThinkerRawStreamSnapshot | undefined;
-  readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
-  readonly clearPendingAdvisorRequest?: ThinkerAdvisorRequestClearer;
-  readonly getThinkerAdvisorBridge?: () => ThinkerAdvisorBridge | undefined;
   readonly advisorCoordinationGuard?: import('./advisor-coordination.js').AdvisorCoordinationGuard;
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
 }
@@ -196,16 +188,6 @@ export function createProductionSessionComposition(
     logger: input.logger,
     nowMs: input.nowMs,
     ...(input.sessionToolPolicy ? { sessionToolPolicy: input.sessionToolPolicy } : {}),
-    ...(input.getThinkerRawStream ? { getThinkerRawStream: input.getThinkerRawStream } : {}),
-    ...(input.consumePendingAdvisorRequest
-      ? { consumePendingAdvisorRequest: input.consumePendingAdvisorRequest }
-      : {}),
-    ...(input.clearPendingAdvisorRequest
-      ? { clearPendingAdvisorRequest: input.clearPendingAdvisorRequest }
-      : {}),
-    ...(input.getThinkerAdvisorBridge
-      ? { getThinkerAdvisorBridge: input.getThinkerAdvisorBridge }
-      : {}),
     ...(input.advisorCoordinationGuard
       ? { coordinationGuard: input.advisorCoordinationGuard }
       : {}),

@@ -20,33 +20,18 @@ import type { ResolvedAdvisorModel } from '../../service/model-system/index.js';
 import {
   escapeQuotedTags,
   isFinalResponse,
-  type EvidenceBriefPacketInput,
-  type EvidenceBriefPacketResult,
   type ProductRequestHooks,
   type ProductRequestTurn,
-  type ThinkerAdvisorRequest,
-  type ThinkerAdvisorRequestConsumer,
-  type ThinkerAdvisorRequestPeeker,
 } from '../../service/turn-system/index.js';
 import {
   buildAdvisorMaterial,
   resolveAdvisorSourceMessages,
   type AdvisorCallMaterial,
-  type ThinkerRawStreamReader,
 } from './advisor-capture.js';
-import {
-  DEFAULT_ADVISOR_COOLDOWN_STEPS,
-  DEFAULT_ADVISOR_MAX_CALLS,
-  type AdvisorConsultationSource,
-  type AdvisorCoordinationGuard,
-} from './advisor-coordination.js';
+import type { AdvisorCoordinationGuard } from './advisor-coordination.js';
 import { openAdvisorReviewRow, type AdvisorReviewView } from './advisor-review-display.js';
 import {
   ADVISOR_PROMPT_RULES as RULES,
-  logAdvisorLabEvent,
-  parseAdvisorVerdict,
-  resolveEffectiveAdvisorSource,
-  resolveEvidenceAdvisorSystemPrompt,
   runAdvisorConsultation,
   toolSystemPrompt,
   writeAdvisorLabStderr,
@@ -166,36 +151,18 @@ interface AdvisorReviewLogger {
 
 interface AdvisorReviewDependencies extends AdvisorConsultationDependencies {
   readonly logger?: AdvisorReviewLogger;
-  readonly getThinkerRawStream?: ThinkerRawStreamReader;
-  readonly peekPendingAdvisorRequest?: ThinkerAdvisorRequestPeeker;
-  readonly consumePendingAdvisorRequest?: ThinkerAdvisorRequestConsumer;
-  readonly observeRawWorkerMessages?: (
-    sessionId: string,
-    messages: readonly AgentMessage[],
-  ) => void;
-  readonly getMaxEvidenceOrdinal?: (sessionId: string) => number;
-  readonly buildEvidenceBriefPacket?: (
-    sessionId: string,
-    input: EvidenceBriefPacketInput,
-  ) => EvidenceBriefPacketResult | undefined;
   readonly coordinationGuard?: AdvisorCoordinationGuard;
 }
 
-type RuntimeAdvisorReviewMode = 'verify' | 'proactive' | 'guarded' | 'adaptive';
+type RuntimeAdvisorReviewMode = 'verify' | 'proactive';
 
 /**
- * Runtime-triggered advisor review hooks for `verify`, `proactive`, `guarded`, and `adaptive` modes:
+ * Runtime-triggered advisor review hooks for `verify` and `proactive` modes:
  * - `verify`: keeps the on-demand `advisor` tool available mid-turn without periodic interruptions,
  *   and runs one mandatory pre-delivery final review before the turn ends whenever tool work happened
  *   since the last advisor consultation.
  * - `proactive`: checks every `reviewEverySteps` assistant steps using a rewrite-proof per-turn
- *   step counter (immune to Thinker `replaceMessages` dropping older messages) plus at most one
- *   pre-delivery final review per turn.
- * - `guarded`: delivers deterministic `belief_prune` / `belief_commit` escalations from the
- *   companion Thinker hypothesis ledger with a lean `evidence` brief packet and Answer-Mode prompt,
- *   coordinated with the pre-mutation commit gate via `AdvisorCoordinationGuard`.
- * - `adaptive`: delivers deterministic `belief_prune` escalations coordinated with the pre-mutation
- *   commit gate and Worker `advisor()` tool through the same `AdvisorCoordinationGuard`.
+ *   step counter plus at most one pre-delivery final review per turn.
  */
 export function createAdvisorReviewHooks(
   dependencies: AdvisorReviewDependencies,
@@ -275,116 +242,31 @@ function createAdvisorReviewHook(
     // After an accepted Goal completion every tool call is refused: there is no work to steer.
     if (history.goalCompleted) return undefined;
 
-    let steps: number;
-    let thinkerRequest: ThinkerAdvisorRequest | undefined;
-    let triggerSource: AdvisorConsultationSource =
-      mode === 'proactive' ? 'proactive_review' : 'belief_ledger';
-    let dueHorizonRung: number | undefined;
-    const hasPeeker = typeof dependencies.peekPendingAdvisorRequest === 'function';
-    const guard = dependencies.coordinationGuard;
-
-    if (mode === 'proactive') {
-      const effectiveSteps =
-        state.reviewsInTurn > 0
-          ? state.stepsSinceLastReview
-          : Math.max(history.steps, state.stepsSinceLastReview);
-      if (!history.compacted && effectiveSteps < (every ?? ADVISOR_REVIEW_DEFAULT_EVERY_STEPS)) {
-        return undefined;
-      }
-      steps = effectiveSteps;
-      // A wrap-up request has no tools: the agent could not act on the advice.
-      if (await workClosed(turn)) return undefined;
-      if (!admitted(dependencies, turn, input, { steps, timestamp: nowMs() })) return undefined;
-    } else {
-      if (await workClosed(turn)) return undefined;
-      // Priority 1: Thinker belief-ledger escalation (`belief_prune` / `belief_commit`).
-      // Peek first (do NOT consume before admitted() and tryAcquire() succeed!).
-      const peeked = hasPeeker
-        ? dependencies.peekPendingAdvisorRequest!(turn.sessionId)
-        : dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
-      if (peeked) {
-        steps = Math.max(1, history.steps, state.stepsSinceLastReview);
-        thinkerRequest = peeked;
-        triggerSource = 'belief_ledger';
-      } else {
-        // Priority 2: Structural stall / oscillation trigger from Upgrade 2a.
-        const stall = guard?.peekStructuralStall(turn.sessionId);
-        if (stall) {
-          steps = Math.max(1, history.steps, state.stepsSinceLastReview);
-          triggerSource = 'structural_stall';
-          thinkerRequest = {
-            triggerKind: 'structural_stall',
-            decisionKey: stall.decisionKey,
-            hypothesisOrPlan: `Structural stall detected (${stall.kind}, repeatHits=${stall.repeatHits} at step ${stall.stepCount}).`,
-            failedOrBlocked: [stall.notice],
-            question:
-              'The worker repeated identical tool call+output or oscillated without changing observed state. Grounded in [E1..En], diagnose the ambiguity and provide the exact discriminating check and next edit branch.',
-          };
-        } else if (binding.horizonSteps !== undefined && binding.horizonSteps > 0) {
-          // Priority 3: Commit-Horizon Trigger (fixes 0-byte exploration stalls without regexes!).
-          const sessionStep = guard
-            ? guard.getStepCount(turn.sessionId)
-            : Math.max(history.steps, state.totalTurnSteps);
-          const rung = guard?.nextDueHorizonRung(turn.sessionId, binding.horizonSteps, sessionStep);
-          if (rung !== undefined) {
-            dueHorizonRung = rung;
-            steps = Math.max(1, sessionStep);
-            triggerSource = 'commit_horizon';
-            thinkerRequest = {
-              triggerKind: 'commit_horizon',
-              decisionKey: `commit_horizon:rung_${rung}`,
-              hypothesisOrPlan: `Commit-horizon rung ${rung} reached at step ${sessionStep} with 0 workspace edits applied.`,
-              question:
-                `Zero repository mutations have been applied after ${sessionStep} steps (horizon=${binding.horizonSteps}, rung=${rung}). ` +
-                'Grounded strictly in [E1..En] primary evidence, diagnose the root cause or remaining ambiguity and output the exact discriminating check and concrete next edit path.',
-            };
-          } else {
-            return undefined;
-          }
-        } else {
-          return undefined;
-        }
-      }
-      if (!admitted(dependencies, turn, input, { steps, timestamp: nowMs() })) return undefined;
+    const effectiveSteps =
+      state.reviewsInTurn > 0
+        ? state.stepsSinceLastReview
+        : Math.max(history.steps, state.stepsSinceLastReview);
+    if (!history.compacted && effectiveSteps < (every ?? ADVISOR_REVIEW_DEFAULT_EVERY_STEPS)) {
+      return undefined;
     }
+    const steps = effectiveSteps;
+    // A wrap-up request has no tools: the agent could not act on the advice.
+    if (await workClosed(turn)) return undefined;
+    if (!admitted(dependencies, turn, input, { steps, timestamp: nowMs() })) return undefined;
 
-    dependencies.observeRawWorkerMessages?.(turn.sessionId, input.canonicalMessages);
-    const currentEvidenceOrdinal = dependencies.getMaxEvidenceOrdinal?.(turn.sessionId);
-    const guardSource: AdvisorConsultationSource = triggerSource;
-    const isHorizonOrStall =
-      guardSource === 'commit_horizon' || guardSource === 'structural_stall';
-    const cooldownSteps =
-      mode === 'proactive'
-        ? 0
-        : binding.cooldownSteps ??
-          (currentEvidenceOrdinal === undefined ? DEFAULT_ADVISOR_COOLDOWN_STEPS : 0);
-    const effectiveMaxCalls =
-      binding.maxCalls ?? (isHorizonOrStall ? DEFAULT_ADVISOR_MAX_CALLS : undefined);
-    const priorFacts = guard?.getLastConsultationFacts(turn.sessionId);
+    const guard = dependencies.coordinationGuard;
     if (guard) {
-      const acquired = guard.tryAcquire(turn.sessionId, guardSource, {
-        cooldownSteps,
-        ...(currentEvidenceOrdinal !== undefined ? { currentEvidenceOrdinal } : {}),
-        ...(thinkerRequest?.decisionKey !== undefined
-          ? { decisionKey: thinkerRequest.decisionKey }
-          : {}),
-        ...(effectiveMaxCalls !== undefined ? { maxCalls: effectiveMaxCalls } : {}),
-        ...(isHorizonOrStall ? { skipCoverageDedupe: true } : {}),
+      const acquired = guard.tryAcquire(turn.sessionId, 'proactive_review', {
+        cooldownSteps: 0,
+        ...(binding.maxCalls !== undefined ? { maxCalls: binding.maxCalls } : {}),
       });
       if (!acquired.allowed) {
-        if (guardSource === 'belief_ledger' && hasPeeker && acquired.reason === 'coverage_duplicate') {
-          // Consume only when suppressed as a true coverage duplicate so stale frontier duplicates do not retry.
-          dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
-        }
-        if (guardSource === 'structural_stall' && acquired.reason === 'budget_exhausted') {
-          guard.consumeStructuralStall(turn.sessionId);
-        }
         const suppressedFields: Record<string, unknown> = {
           session_id: turn.sessionId,
           turn_id: turn.turnId,
           steps,
           mode,
-          source: guardSource,
+          source: 'proactive_review',
           reason: acquired.reason,
           ...(acquired.stepsSinceLast !== undefined
             ? { steps_since_last: acquired.stepsSinceLast }
@@ -400,20 +282,9 @@ function createAdvisorReviewHook(
       }
     }
 
-    // Consume pending request ONLY after admitted() and tryAcquire() succeeded!
-    if (guardSource === 'belief_ledger' && mode !== 'proactive' && hasPeeker) {
-      thinkerRequest = dependencies.consumePendingAdvisorRequest?.(turn.sessionId) ?? thinkerRequest;
-    } else if (guardSource === 'structural_stall') {
-      guard?.consumeStructuralStall(turn.sessionId);
-    } else if (guardSource === 'commit_horizon' && dueHorizonRung !== undefined) {
-      guard?.markHorizonRungFired(turn.sessionId, dueHorizonRung);
-    }
-
     let counted = false;
     let settlement!: AdvisorSettlement;
     let durationMs = 0;
-    let verdict: string | undefined;
-    const useEvidencePrompt = shouldUseEvidenceReviewPrompt(binding, thinkerRequest);
     try {
       const row = openAdvisorReviewRow(input, {
         binding,
@@ -422,42 +293,17 @@ function createAdvisorReviewHook(
         ...(dependencies.logger ? { logger: dependencies.logger } : {}),
       });
       await row.start();
-      const material = requestMaterial(
-        input,
-        input.messages,
-        binding,
-        dependencies,
-        thinkerRequest,
-        priorFacts?.lastEvidenceOrdinal,
-      );
+      const material = requestMaterial(input, input.messages, binding);
       const result = await consult(dependencies, turn, {
         signal: input.signal,
         material,
         review: { kind: 'proactive', steps },
-        useEvidencePrompt,
-        ...(thinkerRequest ? { thinkerRequest } : {}),
         onPrepared: (payload) => {
           void row.update(payload);
         },
       });
       settlement = result.settlement;
       durationMs = result.durationMs;
-      if (useEvidencePrompt && isAdvice(settlement)) {
-        verdict = parseAdvisorVerdict(settlement.text);
-        logAdvisorLabEvent(
-          dependencies.logger,
-          {
-            session_id: turn.sessionId,
-            turn_id: turn.turnId,
-            mode,
-            trigger_kind: thinkerRequest?.triggerKind ?? 'review',
-            verdict,
-            outcome: settlement.outcome,
-            evidence_ordinal: currentEvidenceOrdinal ?? 0,
-          },
-          'runtime_review_settled',
-        );
-      }
       const settled = settleReview(turn, input, settlement, { steps, timestamp: nowMs() });
       await row.settle({ view: settled.view, settlement, durationMs });
       if (!isStopped(settlement)) {
@@ -469,13 +315,8 @@ function createAdvisorReviewHook(
       state.messages = [...input.messages, settled.message];
       return { type: 'appendMessage', reason: ADVISOR_REVIEW_CUSTOM_TYPE, message: settled.message };
     } finally {
-      guard?.complete(turn.sessionId, guardSource, counted, {
-        ...(currentEvidenceOrdinal !== undefined ? { evidenceOrdinal: currentEvidenceOrdinal } : {}),
-        ...(thinkerRequest?.decisionKey !== undefined
-          ? { decisionKey: thinkerRequest.decisionKey }
-          : {}),
+      guard?.complete(turn.sessionId, 'proactive_review', counted, {
         ...(counted && isAdvice(settlement) ? { adviceText: settlement.text } : {}),
-        ...(verdict !== undefined ? { verdict } : {}),
       });
     }
   };
@@ -486,7 +327,6 @@ function createAdvisorReviewHook(
  * - In `verify` mode: runs once before finishing whenever tool steps occurred since the last
  *   advisor consultation (tool call or review).
  * - In `proactive` mode: runs when there is unreviewed work in this turn.
- * - In `guarded` / `adaptive` mode: runs ONLY when Thinker queued a hypothesis-ledger escalation.
  */
 function createFinalReviewHook(
   dependencies: AdvisorReviewDependencies,
@@ -511,53 +351,23 @@ function createFinalReviewHook(
     });
     if (history.goalCompleted) return undefined;
 
-    let steps: number;
-    let thinkerRequest: ThinkerAdvisorRequest | undefined;
-    const hasPeeker = typeof dependencies.peekPendingAdvisorRequest === 'function';
-
-    if (mode === 'proactive' || mode === 'verify') {
-      const unreviewedSteps =
-        state.reviewsInTurn > 0
+    const unreviewedSteps =
+      state.reviewsInTurn > 0
+        ? state.stepsSinceLastReview
+        : mode === 'verify' && state.totalTurnSteps > 0
           ? state.stepsSinceLastReview
-          : mode === 'verify' && state.totalTurnSteps > 0
-            ? state.stepsSinceLastReview
-            : Math.max(history.steps, state.stepsSinceLastReview);
-      if (unreviewedSteps < 1 && !history.compacted) return undefined;
-      steps = unreviewedSteps + 1;
-    } else {
-      const peeked = hasPeeker
-        ? dependencies.peekPendingAdvisorRequest!(turn.sessionId)
-        : dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
-      if (!peeked) return undefined;
-      steps = Math.max(1, state.stepsSinceLastReview + 1);
-      thinkerRequest = peeked;
-    }
+          : Math.max(history.steps, state.stepsSinceLastReview);
+    if (unreviewedSteps < 1 && !history.compacted) return undefined;
+    const steps = unreviewedSteps + 1;
 
     const messages = [...(state.messages ?? request.messages), input.message];
-    dependencies.observeRawWorkerMessages?.(turn.sessionId, messages);
-    const currentEvidenceOrdinal = dependencies.getMaxEvidenceOrdinal?.(turn.sessionId);
-    const guardSource: AdvisorConsultationSource =
-      mode === 'proactive' || mode === 'verify' ? 'proactive_review' : 'belief_ledger';
-    const cooldownSteps =
-      mode === 'proactive' || mode === 'verify'
-        ? 0
-        : binding.cooldownSteps ??
-          (currentEvidenceOrdinal === undefined ? DEFAULT_ADVISOR_COOLDOWN_STEPS : 0);
     const guard = dependencies.coordinationGuard;
-    const priorFacts = guard?.getLastConsultationFacts(turn.sessionId);
     if (guard) {
-      const acquired = guard.tryAcquire(turn.sessionId, guardSource, {
-        cooldownSteps,
-        ...(currentEvidenceOrdinal !== undefined ? { currentEvidenceOrdinal } : {}),
-        ...(thinkerRequest?.decisionKey !== undefined
-          ? { decisionKey: thinkerRequest.decisionKey }
-          : {}),
+      const acquired = guard.tryAcquire(turn.sessionId, 'proactive_review', {
+        cooldownSteps: 0,
         ...(binding.maxCalls !== undefined ? { maxCalls: binding.maxCalls } : {}),
       });
       if (!acquired.allowed) {
-        if (hasPeeker && acquired.reason === 'coverage_duplicate') {
-          dependencies.consumePendingAdvisorRequest?.(turn.sessionId);
-        }
         const suppressedFields: Record<string, unknown> = {
           session_id: turn.sessionId,
           turn_id: turn.turnId,
@@ -578,14 +388,8 @@ function createFinalReviewHook(
       }
     }
 
-    if (mode !== 'proactive' && mode !== 'verify' && hasPeeker) {
-      thinkerRequest = dependencies.consumePendingAdvisorRequest?.(turn.sessionId) ?? thinkerRequest;
-    }
-
     let counted = false;
     let finalSettlement: AdvisorSettlement | undefined;
-    let verdict: string | undefined;
-    const useEvidencePrompt = shouldUseEvidenceReviewPrompt(binding, thinkerRequest);
     try {
       const row = openAdvisorReviewRow(request, {
         binding,
@@ -594,45 +398,20 @@ function createFinalReviewHook(
         ...(dependencies.logger ? { logger: dependencies.logger } : {}),
       });
       await row.start();
-      const material = requestMaterial(
-        request,
-        messages,
-        binding,
-        dependencies,
-        thinkerRequest,
-        priorFacts?.lastEvidenceOrdinal,
-      );
+      const material = requestMaterial(request, messages, binding);
       const { settlement, durationMs } = await consult(dependencies, turn, {
         signal: input.signal,
         material,
         review: { kind: 'final', steps },
-        useEvidencePrompt,
-        useToolPromptForCacheParity: mode === 'verify' && !useEvidencePrompt,
-        ...(thinkerRequest ? { thinkerRequest } : {}),
+        useToolPromptForCacheParity: mode === 'verify',
         onPrepared: (payload) => {
           void row.update(payload);
         },
       });
       finalSettlement = settlement;
-      if (useEvidencePrompt && isAdvice(settlement)) {
-        verdict = parseAdvisorVerdict(settlement.text);
-        logAdvisorLabEvent(
-          dependencies.logger,
-          {
-            session_id: turn.sessionId,
-            turn_id: turn.turnId,
-            mode,
-            trigger_kind: thinkerRequest?.triggerKind ?? 'final_review',
-            verdict,
-            outcome: settlement.outcome,
-            evidence_ordinal: currentEvidenceOrdinal ?? 0,
-          },
-          'final_review_settled',
-        );
-      }
       const view = isStopped(settlement)
         ? stoppedView(settlement.outcome)
-        : reviewView(settlement, useEvidencePrompt);
+        : reviewView(settlement);
       await row.settle({ view, settlement, durationMs });
       if (!isStopped(settlement)) {
         counted = true;
@@ -640,22 +419,17 @@ function createFinalReviewHook(
         state.reviewsInTurn += 1;
         state.stepsSinceLastReview = 0;
       }
-      if (view.failed || view.outcome === 'no_concerns' || verdict === 'proceed') return undefined;
+      if (view.failed || view.outcome === 'no_concerns') return undefined;
       return {
         type: 'followUp',
         reason: ADVISOR_REVIEW_CUSTOM_TYPE,
         prompt: reviewContent(finalAdviceText(settlement.text.trim())),
       };
     } finally {
-      guard?.complete(turn.sessionId, guardSource, counted, {
-        ...(currentEvidenceOrdinal !== undefined ? { evidenceOrdinal: currentEvidenceOrdinal } : {}),
-        ...(thinkerRequest?.decisionKey !== undefined
-          ? { decisionKey: thinkerRequest.decisionKey }
-          : {}),
+      guard?.complete(turn.sessionId, 'proactive_review', counted, {
         ...(counted && finalSettlement && isAdvice(finalSettlement)
           ? { adviceText: finalSettlement.text }
           : {}),
-        ...(verdict !== undefined ? { verdict } : {}),
       });
     }
   };
@@ -720,16 +494,13 @@ function stoppedView(outcome: 'steered' | 'cancelled'): AdvisorReviewView {
 }
 
 /** The row of a review whose message reached the main model: the advisor's own words. */
-function reviewView(settlement: AdvisorSettlement, useEvidencePrompt = false): AdvisorReviewView {
+function reviewView(settlement: AdvisorSettlement): AdvisorReviewView {
   if (!isAdvice(settlement)) {
     return { outcome: settlement.outcome, text: settlement.text, failed: true };
   }
   const advice = settlement.text.trim();
   if (isNoConcerns(advice)) {
     return { outcome: 'no_concerns', text: '', failed: false };
-  }
-  if (useEvidencePrompt && parseAdvisorVerdict(advice) === 'proceed') {
-    return { outcome: settlement.outcome, text: fitAdvice(advice), failed: false };
   }
   return { outcome: settlement.outcome, text: fitAdvice(advice), failed: false };
 }
@@ -756,114 +527,16 @@ async function workClosed(turn: ProductRequestTurn): Promise<boolean> {
   }
 }
 
-function shouldUseEvidenceReviewPrompt(
-  binding: ResolvedAdvisorModel,
-  thinkerRequest?: ThinkerAdvisorRequest,
-): boolean {
-  if (binding.source === 'worker' || binding.source === 'thinker_raw') return false;
-  if (resolveEffectiveAdvisorSource(binding) === 'evidence') return true;
-  return (
-    thinkerRequest?.triggerKind === 'belief_prune' ||
-    thinkerRequest?.triggerKind === 'belief_commit' ||
-    thinkerRequest?.triggerKind === 'commit_horizon' ||
-    thinkerRequest?.triggerKind === 'structural_stall'
-  );
-}
-
-function shouldBuildEvidenceBriefForReview(
-  binding: ResolvedAdvisorModel,
-  thinkerRequest?: ThinkerAdvisorRequest,
-): boolean {
-  if (binding.source === 'worker' || binding.source === 'thinker_raw') return false;
-  if (resolveEffectiveAdvisorSource(binding) === 'evidence') return true;
-  return (
-    thinkerRequest?.triggerKind === 'belief_prune' ||
-    thinkerRequest?.triggerKind === 'belief_commit' ||
-    thinkerRequest?.triggerKind === 'commit_horizon' ||
-    thinkerRequest?.triggerKind === 'structural_stall'
-  );
-}
-
-/** What the advisor reads: lean evidence brief packet, Thinker's raw stream under A4, or Worker's active messages. */
+/** What the advisor reads: Worker's active messages. */
 function requestMaterial(
   input: PiBeforeLlmCallHookInput,
   messages: readonly AgentMessage[],
   binding: ResolvedAdvisorModel,
-  dependencies: AdvisorReviewDependencies,
-  thinkerRequest?: ThinkerAdvisorRequest,
-  sinceEvidenceOrdinal?: number,
 ): AdvisorCallMaterial {
-  if (
-    dependencies.buildEvidenceBriefPacket &&
-    shouldBuildEvidenceBriefForReview(binding, thinkerRequest)
-  ) {
-    const artifactLines: string[] = [];
-    if (thinkerRequest?.priorLeadingId) {
-      artifactLines.push(`Prior leading hypothesis: ${thinkerRequest.priorLeadingId}`);
-    }
-    if (thinkerRequest?.hypothesisOrPlan) {
-      artifactLines.push(`Summary: ${thinkerRequest.hypothesisOrPlan}`);
-    }
-    if (thinkerRequest?.beliefLedger) {
-      artifactLines.push(
-        `Belief Ledger:\n${JSON.stringify(thinkerRequest.beliefLedger, null, 2)}`,
-      );
-    }
-    if (thinkerRequest?.verifiedFacts && thinkerRequest.verifiedFacts.length > 0) {
-      artifactLines.push(
-        `Verified facts:\n${thinkerRequest.verifiedFacts.map((f) => `- ${f}`).join('\n')}`,
-      );
-    }
-    if (thinkerRequest?.failedOrBlocked && thinkerRequest.failedOrBlocked.length > 0) {
-      artifactLines.push(
-        `Failed / blocked:\n${thinkerRequest.failedOrBlocked.map((f) => `- ${f}`).join('\n')}`,
-      );
-    }
-    const artifactTitle =
-      thinkerRequest?.triggerKind === 'belief_prune'
-        ? 'Belief Ledger Prune-on-Refutation Alert'
-        : thinkerRequest?.triggerKind === 'belief_commit'
-          ? 'Belief Ledger Unverified Commit Alert'
-          : thinkerRequest?.triggerKind === 'commit_horizon'
-            ? 'Commit-Horizon Decision Brief (Zero Workspace Edits Observed)'
-            : thinkerRequest?.triggerKind === 'structural_stall'
-              ? 'Structural Stall / Oscillation Escalation Brief'
-              : 'Advisor Evidence Review Brief';
-    const isCompactDecisionBrief =
-      thinkerRequest?.triggerKind === 'commit_horizon' ||
-      thinkerRequest?.triggerKind === 'structural_stall';
-    const packet = dependencies.buildEvidenceBriefPacket(input.sessionId, {
-      workerMessages: messages,
-      artifactTitle,
-      artifactBody:
-        artifactLines.join('\n\n') ||
-        'Review the agent progress and primary evidence below.',
-      ...(thinkerRequest?.evidenceRefs && thinkerRequest.evidenceRefs.length > 0
-        ? { citedRefs: thinkerRequest.evidenceRefs }
-        : {}),
-      ...(sinceEvidenceOrdinal !== undefined ? { sinceEvidenceOrdinal } : {}),
-      ...(thinkerRequest?.question ? { question: thinkerRequest.question } : {}),
-      ...(isCompactDecisionBrief ? { budgetTokens: 4_500 } : {}),
-    });
-    if (packet && packet.packetText.trim()) {
-      return buildAdvisorMaterial({
-        systemPrompt: input.systemPrompt ?? '',
-        messages,
-        model: input.model,
-        tools: input.tools ?? [],
-        binding,
-        evidencePacketText: packet.packetText,
-      });
-    }
-  }
-
   const sourceMessages = resolveAdvisorSourceMessages({
     sessionId: input.sessionId,
     workerMessages: messages,
     binding,
-    ...(dependencies.getThinkerRawStream
-      ? { getThinkerRawStream: dependencies.getThinkerRawStream }
-      : {}),
   });
   return buildAdvisorMaterial({
     systemPrompt: input.systemPrompt ?? '',
@@ -872,46 +545,6 @@ function requestMaterial(
     tools: input.tools ?? [],
     binding,
   });
-}
-
-function buildReviewClosingNote(
-  kind: keyof typeof REVIEW_NOTES,
-  thinkerRequest?: ThinkerAdvisorRequest,
-): string {
-  if (!thinkerRequest) return REVIEW_NOTES[kind];
-  const lines: string[] = [];
-  const hasStructuredContext = Boolean(
-    thinkerRequest.triggerKind ||
-      thinkerRequest.hypothesisOrPlan ||
-      (thinkerRequest.verifiedFacts && thinkerRequest.verifiedFacts.length > 0) ||
-      (thinkerRequest.failedOrBlocked && thinkerRequest.failedOrBlocked.length > 0),
-  );
-  if (hasStructuredContext) {
-    const kindLabel = thinkerRequest.triggerKind ?? 'escalation';
-    lines.push(`The companion Thinker escalated this turn to Senior Advisor (${kindLabel}):`);
-    if (thinkerRequest.hypothesisOrPlan?.trim()) {
-      lines.push(`- Hypothesis / plan: ${thinkerRequest.hypothesisOrPlan.trim()}`);
-    }
-    if (thinkerRequest.verifiedFacts && thinkerRequest.verifiedFacts.length > 0) {
-      lines.push(
-        `- Verified facts:\n${thinkerRequest.verifiedFacts.map((fact) => `  - ${fact}`).join('\n')}`,
-      );
-    }
-    if (thinkerRequest.failedOrBlocked && thinkerRequest.failedOrBlocked.length > 0) {
-      lines.push(
-        `- Failed / blocked:\n${thinkerRequest.failedOrBlocked.map((item) => `  - ${item}`).join('\n')}`,
-      );
-    }
-    if (thinkerRequest.question?.trim()) {
-      lines.push(`- Question: ${thinkerRequest.question.trim()}`);
-    }
-  } else if (thinkerRequest.question?.trim()) {
-    lines.push(
-      `The companion Thinker specifically requested your review on this issue:\n${thinkerRequest.question.trim()}`,
-    );
-  }
-  if (lines.length === 0) return REVIEW_NOTES[kind];
-  return `${lines.join('\n')}\n\n${REVIEW_NOTES[kind]}`;
 }
 
 /**
@@ -925,9 +558,7 @@ async function consult(
     readonly signal: AbortSignal | undefined;
     readonly material: AdvisorCallMaterial;
     readonly review: { readonly kind: keyof typeof REVIEW_NOTES; readonly steps: number };
-    readonly useEvidencePrompt?: boolean;
     readonly useToolPromptForCacheParity?: boolean;
-    readonly thinkerRequest?: ThinkerAdvisorRequest;
     readonly onPrepared?: (payload: AdvisorPayloadMetrics) => void;
   },
 ): ReturnType<typeof runAdvisorConsultation> {
@@ -940,15 +571,12 @@ async function consult(
       scope: turn,
       material: request.material,
       signal,
-      systemPrompt: request.useEvidencePrompt
-        ? resolveEvidenceAdvisorSystemPrompt(request.material.binding)
-        : request.useToolPromptForCacheParity
-          ? toolSystemPrompt
-          : reviewSystemPrompt,
-      closingNote:
-        request.useToolPromptForCacheParity && !request.thinkerRequest
-          ? VERIFY_FINAL_NOTE
-          : buildReviewClosingNote(request.review.kind, request.thinkerRequest),
+      systemPrompt: request.useToolPromptForCacheParity
+        ? toolSystemPrompt
+        : reviewSystemPrompt,
+      closingNote: request.useToolPromptForCacheParity
+        ? VERIFY_FINAL_NOTE
+        : REVIEW_NOTES[request.review.kind],
       review: request.review,
       ...(request.onPrepared ? { onPrepared: request.onPrepared } : {}),
     });

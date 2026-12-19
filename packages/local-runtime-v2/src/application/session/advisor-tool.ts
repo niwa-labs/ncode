@@ -35,19 +35,13 @@ import {
 import {
   ADVISOR_TOOL_NAME,
   emitLabTelemetry,
-  type EvidenceBriefPacketInput,
-  type EvidenceBriefPacketResult,
-  type ThinkerAdvisorRequestClearer,
 } from '../../service/turn-system/index.js';
 import {
   isExplicitInputTooLargeError,
   isFinalContextOverflow,
 } from '../agent/goal-evaluator-verifier.js';
 import type { AdvisorCallMaterial, AdvisorCaptureStore } from './advisor-capture.js';
-import {
-  DEFAULT_ADVISOR_COOLDOWN_STEPS,
-  type AdvisorCoordinationGuard,
-} from './advisor-coordination.js';
+import type { AdvisorCoordinationGuard } from './advisor-coordination.js';
 import {
   markTranscriptCachePrefix,
   serializeAdvisorTranscript,
@@ -280,21 +274,10 @@ export function parseAdvisorVerdict(text: string): AdvisorVerdict {
   return 'unknown';
 }
 
-export function isEvidenceDefaultAdvisorMode(mode: ResolvedAdvisorModel['mode']): boolean {
-  return mode === 'guarded' || mode === 'adaptive';
-}
-
 export function resolveEffectiveAdvisorSource(
   binding: ResolvedAdvisorModel,
 ): NonNullable<ResolvedAdvisorModel['source']> {
-  if (binding.source && binding.source !== 'auto') {
-    return binding.source;
-  }
-  return isEvidenceDefaultAdvisorMode(binding.mode) ? 'evidence' : (binding.source ?? 'auto');
-}
-
-export function shouldUseEvidenceAdvisorPrompt(binding: ResolvedAdvisorModel): boolean {
-  return resolveEffectiveAdvisorSource(binding) === 'evidence';
+  return binding.source === 'worker' ? 'worker' : 'auto';
 }
 
 export function writeAdvisorLabStderr(
@@ -316,16 +299,6 @@ export function logAdvisorLabEvent(
 export interface AdvisorToolDependencies extends AdvisorConsultationDependencies {
   readonly captures: Pick<AdvisorCaptureStore, 'read'>;
   readonly coordinationGuard?: AdvisorCoordinationGuard;
-  readonly clearPendingAdvisorRequest?: ThinkerAdvisorRequestClearer;
-  readonly observeRawWorkerMessages?: (
-    sessionId: string,
-    messages: readonly AgentMessage[],
-  ) => void;
-  readonly getMaxEvidenceOrdinal?: (sessionId: string) => number;
-  readonly buildEvidenceBriefPacket?: (
-    sessionId: string,
-    input: EvidenceBriefPacketInput,
-  ) => EvidenceBriefPacketResult | undefined;
 }
 
 const ADVISOR_TOOL_SCHEMA = Type.Object({}, { additionalProperties: false });
@@ -496,113 +469,6 @@ async function runAdvisor(
     );
   }
 
-  const isAdaptive = material.binding.mode === 'adaptive';
-  const useEvidencePrompt = shouldUseEvidenceAdvisorPrompt(material.binding);
-
-  if (material.rawWorkerMessages && material.rawWorkerMessages.length > 0) {
-    dependencies.observeRawWorkerMessages?.(ctx.sessionId, material.rawWorkerMessages);
-  }
-
-  const workerDraftText = extractWorkerDraftText(material.messages);
-  const currentEvidenceOrdinal = dependencies.getMaxEvidenceOrdinal?.(ctx.sessionId);
-  const guard = isAdaptive ? dependencies.coordinationGuard : undefined;
-
-  if (guard) {
-    const cooldownSteps =
-      material.binding.cooldownSteps ??
-      (currentEvidenceOrdinal === undefined ? DEFAULT_ADVISOR_COOLDOWN_STEPS : 0);
-    const acquired = guard.tryAcquire(ctx.sessionId, 'worker_tool', {
-      cooldownSteps,
-      ...(currentEvidenceOrdinal !== undefined ? { currentEvidenceOrdinal } : {}),
-      ...(material.binding.maxCalls !== undefined ? { maxCalls: material.binding.maxCalls } : {}),
-    });
-    if (!acquired.allowed) {
-      const suppressedFields: Record<string, unknown> = {
-        session_id: ctx.sessionId,
-        turn_id: ctx.turnId,
-        advisor_model: formatModelKey(material.binding.providerId, material.binding.modelId),
-        reason: acquired.reason,
-        ...(acquired.stepsSinceLast !== undefined
-          ? { steps_since_last: acquired.stepsSinceLast }
-          : {}),
-        ...(acquired.lastSource ? { last_source: acquired.lastSource } : {}),
-        ...(acquired.lastEvidenceOrdinal !== undefined
-          ? { last_evidence_ordinal: acquired.lastEvidenceOrdinal }
-          : {}),
-      };
-      dependencies.logger?.info?.(
-        suppressedFields,
-        '[advisor] worker tool consultation suppressed by coordination guard',
-      );
-      writeAdvisorLabStderr('worker_tool_suppressed_by_guard', suppressedFields);
-      if (acquired.reason === 'coverage_duplicate' && acquired.cachedAdvice) {
-        return buildSuppressedToolResult({
-          binding: material.binding,
-          reason: acquired.reason,
-          text: `${acquired.cachedAdvice}\n\n[Reused prior advisor verdict at E${acquired.lastEvidenceOrdinal ?? currentEvidenceOrdinal ?? 0}; gather fresh primary evidence before consulting again.]`,
-          lastSource: acquired.lastSource,
-        });
-      }
-      const suppressedText =
-        acquired.reason === 'in_flight'
-          ? 'An advisor review is already in progress for this session. Act on that guidance and gather fresh evidence before calling advisor again.'
-          : acquired.reason === 'budget_exhausted'
-            ? `Advisor consultation budget for this session is reached (${acquired.totalCalls ?? 0}/${acquired.maxCalls ?? 0}). Proceed directly using existing evidence.`
-            : acquired.reason === 'coverage_duplicate'
-              ? 'The advisor already reviewed this exact evidence frontier. Act on that guidance and gather fresh primary evidence before calling advisor again.'
-              : `The advisor already reviewed your work recently (${acquired.stepsSinceLast ?? 0} step${acquired.stepsSinceLast === 1 ? '' : 's'} ago; cooldown is ${cooldownSteps} steps). Act on that guidance and gather fresh evidence before consulting the advisor again.`;
-      return buildSuppressedToolResult({
-        binding: material.binding,
-        reason: acquired.reason,
-        text: suppressedText,
-        stepsSinceLast: acquired.stepsSinceLast,
-        lastSource: acquired.lastSource,
-      });
-    }
-
-    // Clear stale pending Thinker escalations ONLY AFTER tryAcquire() succeeds.
-    dependencies.clearPendingAdvisorRequest?.(ctx.sessionId);
-
-    const effectiveMaterial = maybeAttachEvidenceBrief({
-      dependencies,
-      sessionId: ctx.sessionId,
-      material,
-      workerDraftText,
-      sinceEvidenceOrdinal: guard.getLastConsultationFacts(ctx.sessionId)?.lastEvidenceOrdinal,
-    });
-
-    let counted = false;
-    let completionAdvice: string | undefined;
-    let completionVerdict: AdvisorVerdict | undefined;
-    try {
-      const { settlement, durationMs } = await runAdvisorConsultation(dependencies, {
-        scope: ctx,
-        material: effectiveMaterial,
-        signal,
-        ...(useEvidencePrompt
-          ? { systemPrompt: resolveEvidenceAdvisorSystemPrompt(material.binding) }
-          : {}),
-        onPrepared: (payload) => emitAdvisorPreparedUpdate(onUpdate, material.binding, payload),
-      });
-      counted = settlement.outcome !== 'steered' && settlement.outcome !== 'cancelled';
-      if (isAdvisorAnsweredOutcome(settlement.outcome)) {
-        completionAdvice = settlement.text;
-        completionVerdict = parseAdvisorVerdict(settlement.text);
-      }
-      return toolResult(settlement, { binding: material.binding, durationMs });
-    } finally {
-      guard.complete(ctx.sessionId, 'worker_tool', counted, {
-        ...(currentEvidenceOrdinal !== undefined ? { evidenceOrdinal: currentEvidenceOrdinal } : {}),
-        ...(completionAdvice !== undefined ? { adviceText: completionAdvice } : {}),
-        ...(completionVerdict !== undefined ? { verdict: completionVerdict } : {}),
-      });
-    }
-  }
-
-  // No coordination guard (tool/verify mode, or adaptive invoked without a guard)
-  if (isAdaptive) {
-    dependencies.clearPendingAdvisorRequest?.(ctx.sessionId);
-  }
   const turnActivity = inspectCurrentTurnAdvisorActivity(material.messages);
   const effectiveMaxCalls =
     material.binding.maxCalls ?? DEFAULT_TOOL_ADVISOR_MAX_CALLS_PER_TURN;
@@ -624,57 +490,13 @@ async function runAdvisor(
       text: 'No new tool actions or specific question since the previous advisor response in this turn. Act on the previous advice, gather fresh evidence, or state a concrete conflict in your reply before calling advisor again.',
     });
   }
-  const effectiveMaterial = maybeAttachEvidenceBrief({
-    dependencies,
-    sessionId: ctx.sessionId,
-    material,
-    workerDraftText,
-  });
   const { settlement, durationMs } = await runAdvisorConsultation(dependencies, {
     scope: ctx,
-    material: effectiveMaterial,
+    material,
     signal,
-    ...(useEvidencePrompt
-      ? { systemPrompt: resolveEvidenceAdvisorSystemPrompt(material.binding) }
-      : {}),
     onPrepared: (payload) => emitAdvisorPreparedUpdate(onUpdate, material.binding, payload),
   });
   return toolResult(settlement, { binding: material.binding, durationMs });
-}
-
-function maybeAttachEvidenceBrief(input: {
-  readonly dependencies: AdvisorToolDependencies;
-  readonly sessionId: string;
-  readonly material: AdvisorCallMaterial;
-  readonly workerDraftText?: string;
-  readonly sinceEvidenceOrdinal?: number;
-}): AdvisorCallMaterial {
-  const { dependencies, sessionId, material } = input;
-  if (material.evidencePacketText || !dependencies.buildEvidenceBriefPacket) {
-    return material;
-  }
-  if (resolveEffectiveAdvisorSource(material.binding) !== 'evidence') {
-    return material;
-  }
-
-  const packet = dependencies.buildEvidenceBriefPacket(sessionId, {
-    ...(material.rawWorkerMessages ? { workerMessages: material.rawWorkerMessages } : {}),
-    artifactTitle: 'Worker Advisor Consultation Request',
-    artifactBody:
-      input.workerDraftText || 'Worker requested advisor review on the current task state.',
-    ...(input.sinceEvidenceOrdinal !== undefined
-      ? { sinceEvidenceOrdinal: input.sinceEvidenceOrdinal }
-      : {}),
-    ...(input.workerDraftText ? { workerDraftText: input.workerDraftText } : {}),
-  });
-  if (!packet || !packet.packetText.trim()) {
-    return material;
-  }
-
-  return {
-    ...material,
-    evidencePacketText: packet.packetText,
-  };
 }
 
 /**
@@ -868,21 +690,14 @@ async function consultAdvisor(
       resolveRequestMediaSupport(resolved.llm.model).image && material.imagesKept !== false,
   });
   // 托管顾问模型的请求和主模型一样经网关审核，客户端不在本地送审输入或建议。
-  const transcript = material.evidencePacketText
-    ? {
-        content: [{ type: 'text' as const, text: material.evidencePacketText }],
-        omittedMessages: 0,
-      }
-    : serializeAdvisorTranscript(material, {
-        supportsImages: resolved.llm.model.input.includes('image'),
-        budget: transcriptBudget(resolved.llm.model, systemPrompt),
-        ...(consultation.closingNote ? { closingNote: consultation.closingNote } : {}),
-        ...(material.compactPayload ? { compactPayload: true } : {}),
-      });
+  const transcript = serializeAdvisorTranscript(material, {
+    supportsImages: resolved.llm.model.input.includes('image'),
+    budget: transcriptBudget(resolved.llm.model, systemPrompt),
+    ...(consultation.closingNote ? { closingNote: consultation.closingNote } : {}),
+    ...(material.compactPayload ? { compactPayload: true } : {}),
+  });
   const payload = measureAdvisorPayload(systemPrompt, transcript.content, {
-    ...(material.evidencePacketText
-      ? {}
-      : { messageCount: Math.max(0, material.messages.length - transcript.omittedMessages) }),
+    messageCount: Math.max(0, material.messages.length - transcript.omittedMessages),
     omittedMessages: transcript.omittedMessages,
   });
   consultation.onPrepared?.(payload);

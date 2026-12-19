@@ -156,7 +156,6 @@ export type {
   ProductionAgentPreparation,
   ProductionAgentProductCapabilities,
   ProductionSessionTitleProductCapabilities,
-  ThinkerAdvisorBridge,
 } from './production-composition.js';
 export type { ToolResultCompactionConfig } from '@mavis/harness/compaction';
 export type { LocalAgentHostComposition } from './agent-host/local-agent-host-binding.js';
@@ -343,11 +342,11 @@ export {
   distillToolOutput,
   expandContextStubRecord,
   extractRecentAssistantIntent,
+  extractOriginalUserPrompt,
   extractShellCommand,
   formatFilteredInputAdmission,
   formatImmutableContextStub,
   formatNumberedRawToolOutput,
-  formatStructurerStageFocus,
   getFamilyBudget,
   isStructuralBlob,
   measureToolOutput,
@@ -485,30 +484,9 @@ export type { PtcSessionStoreLogger } from '@mavis/harness';
 export { createMiniAppQualityReviewer, type MiniAppQualityReviewPort } from '@mavis/harness';
 
 export {
-  STRUCTURER_SESSION_PURPOSE,
-  extractOriginalUserPrompt,
-  type BeliefHypothesis,
-  type BeliefHypothesisState,
-  type BeliefLedger,
-  type ClaimBasis,
-  type CrystallizedCommitPlan,
-  type EvidenceBriefPacketInput,
-  type EvidenceBriefPacketResult,
-  type EvidenceBriefPendingToolCall,
-  type EvidenceQuoteRef,
-  type EvidenceQuoteVerification,
-  type EvidenceRecord,
-  type PendingThinkerAdvisorRequest,
   type SessionContextStrategyEntry,
   type SessionContextStrategyRegistry,
-  type StructurerCrystallizePlanResult,
-  type ThinkerAdvisorRequest,
-  type ThinkerAdvisorRequestClearer,
-  type ThinkerAdvisorRequestConsumer,
-  type ThinkerAdvisorRequestPeeker,
-  type ThinkerAdvisorTriggerKind,
-  type ThinkerRawStreamSnapshot,
-} from './context-structurer/index.js';
+} from './session-strategy.js';
 export {
   createRuntimeContextCompressorRegistry,
   createWireBarrierCompressorAdapter,

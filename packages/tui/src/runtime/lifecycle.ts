@@ -85,10 +85,8 @@ import type { TuiPermissionMode } from '../application/permission-mode.js';
 import { TuiDailyCheckinHttpGateway } from '../checkin/http-gateway.js';
 import { createMcodeSharedAuthSession } from './auth-session.js';
 import type {
-  ContextStrategyPreset,
   McodeContextMode,
   SessionContextStrategyPayload,
-  StageTrackingMode,
 } from '@mavis/protocol/local';
 import { resolveTuiManagedBackendLane } from '../cli/environment.js';
 import {
@@ -146,8 +144,6 @@ export interface CreateTuiRuntimeOptions {
     readonly effort?: string;
     readonly contextLimit?: number;
   };
-  contextStrategy?: ContextStrategyPreset;
-  stages?: StageTrackingMode;
   contextStrategyPayload?: SessionContextStrategyPayload;
   lane?: string;
   /**
@@ -922,8 +918,6 @@ export async function createTuiRuntime(
           ? { defaultModelOverride: options.defaultModelOverride }
           : {}),
         interactiveSurface: options.surface === 'tui',
-        ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
-        ...(options.stages ? { stages: options.stages } : {}),
         ...(options.contextStrategyPayload
           ? { contextStrategyPayload: options.contextStrategyPayload }
           : {}),

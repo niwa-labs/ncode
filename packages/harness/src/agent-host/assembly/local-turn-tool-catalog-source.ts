@@ -383,20 +383,17 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
   if (!isNonEmptyString(providerId) || !isNonEmptyString(modelId)) return undefined;
   if (!isPositiveNumber(contextWindow) || !isPositiveNumber(maxOutputTokens)) return undefined;
   const validMode =
-    mode === 'tool' ||
-    mode === 'verify' ||
-    mode === 'proactive' ||
-    mode === 'guarded' ||
-    mode === 'adaptive'
+    mode === 'tool' || mode === 'verify' || mode === 'proactive'
       ? mode
-      : undefined;
+      : mode === 'guarded' || mode === 'adaptive'
+        ? 'verify'
+        : undefined;
   const validSource =
-    source === 'auto' ||
-    source === 'worker' ||
-    source === 'thinker_raw' ||
-    source === 'evidence'
+    source === 'auto' || source === 'worker'
       ? source
-      : undefined;
+      : source === 'thinker_raw' || source === 'evidence'
+        ? 'auto'
+        : undefined;
   const validPlanStyle =
     planStyle === 'standard' || planStyle === 'conditional' ? planStyle : undefined;
   return {
@@ -424,15 +421,15 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
 }
 
 /**
- * The binding of a Turn that offers the `advisor` tool: an advisor in `tool`, `verify`, or `adaptive` mode.
- * In `proactive` or `guarded` mode the runtime consults the advisor itself and the main model
+ * The binding of a Turn that offers the `advisor` tool: an advisor in `tool` or `verify` mode.
+ * In `proactive` mode the runtime consults the advisor itself and the main model
  * gets no tool and no guidance on calling it.
  */
 export function readAdvisorToolBinding(value: unknown): ResolvedAdvisorModel | undefined {
   const binding = readAdvisorBinding(value);
   if (!binding) return undefined;
   if (binding.mode !== undefined) {
-    return binding.mode === 'tool' || binding.mode === 'verify' || binding.mode === 'adaptive'
+    return binding.mode === 'tool' || binding.mode === 'verify'
       ? binding
       : undefined;
   }

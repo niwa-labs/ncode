@@ -16,11 +16,7 @@ import {
   type MavisRegion,
 } from '@mavis/config';
 
-import type {
-  ContextStrategyPreset,
-  SessionContextStrategyPayload,
-  StageTrackingMode,
-} from '@mavis/protocol/local';
+import type { SessionContextStrategyPayload } from '@mavis/protocol/local';
 import type { TuiAcpRuntime } from '../acp/runtime.js';
 import { takeAcpAuthApiKeyFromEnvironment } from '../acp/agent.js';
 import { serveTuiAcpStdio } from '../acp/stdio.js';
@@ -87,8 +83,6 @@ export async function runTuiAcpCommand(
   noDaemon?: boolean,
   noBuiltinTools?: boolean,
   sessionMcpOnly?: boolean,
-  contextStrategy?: ContextStrategyPreset,
-  stages?: StageTrackingMode,
   contextStrategyPayload?: SessionContextStrategyPayload,
   acpLaunchOverrides?: AcpLaunchOverrides,
 ): Promise<void> {
@@ -162,14 +156,6 @@ export async function runTuiAcpCommand(
       systemPromptOverrides !== undefined ||
       (contextMode !== undefined && contextMode !== 'full') ||
       defaultModelOverride !== undefined;
-    const mergedContextStrategyPayload: SessionContextStrategyPayload | undefined =
-      contextStrategy !== undefined || stages !== undefined || contextStrategyPayload !== undefined
-        ? {
-            ...(contextStrategy !== undefined ? { contextMode: contextStrategy } : {}),
-            ...(stages !== undefined ? { stages } : {}),
-            ...contextStrategyPayload,
-          }
-        : undefined;
     const runtimeOptions = {
       dataDir,
       workspaceDir: (dependencies.workspaceDir ?? (() => process.cwd()))(),
@@ -185,10 +171,8 @@ export async function runTuiAcpCommand(
       ...(hostInProcess ? { noDaemon: true } : {}),
       ...(contextMode ? { contextMode } : {}),
       ...(defaultModelOverride ? { defaultModelOverride } : {}),
-      ...(contextStrategy ? { contextStrategy } : {}),
-      ...(stages ? { stages } : {}),
-      ...(mergedContextStrategyPayload
-        ? { contextStrategyPayload: mergedContextStrategyPayload }
+      ...(contextStrategyPayload
+        ? { contextStrategyPayload }
         : {}),
       ...(systemPromptOverrides ? { systemPromptOverrides } : {}),
     };
@@ -318,8 +302,8 @@ export async function runTuiAcpCommand(
         rememberRegion,
         ...(authApiKey ? { authApiKey } : {}),
         ...(activeProfile !== undefined ? { profile: activeProfile } : {}),
-        ...(mergedContextStrategyPayload
-          ? { defaultContextStrategy: mergedContextStrategyPayload }
+        ...(contextStrategyPayload
+          ? { defaultContextStrategy: contextStrategyPayload }
           : {}),
       });
     } finally {

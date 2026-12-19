@@ -89,8 +89,6 @@ export class TuiChromeFlow {
         | undefined;
       readonly pendingAdvisorEverySteps?: () => number | undefined;
       readonly autoCompactSettings?: () => TuiAutoCompactSettings | undefined;
-      readonly thinkerEnabled?: boolean;
-      readonly selectedThinker?: () => { readonly model?: string; readonly effort?: string } | undefined;
       readonly permissionMode: () => TuiPermissionModeSnapshot | undefined;
       readonly planMode?: () => TuiPlanModeSnapshot;
       /** W4 (§4.6): the daemon connection state getter (server mode only). */
@@ -253,12 +251,6 @@ export class TuiChromeFlow {
         const autoCompactSettings = this.options.autoCompactSettings?.();
         return autoCompactSettings !== undefined ? { autoCompactSettings } : {};
       })(),
-      ...(this.options.thinkerEnabled === true
-        ? {
-            thinkerEnabled: true,
-            selectedThinker: this.options.selectedThinker?.(),
-          }
-        : {}),
       permissionMode: this.options.permissionMode(),
       planMode: this.options.planMode?.() ?? {
         displayMode: snapshot.session?.interactionMode === 'plan' ? 'plan' : 'default',

@@ -2,16 +2,11 @@ import type * as acp from '@agentclientprotocol/sdk';
 import {
   ADVISOR_SESSION_MODES,
   ADVISOR_STREAM_SOURCES,
-  CONTEXT_STRATEGY_PRESETS,
-  STAGE_TRACKING_MODES,
-  THINKER_COMPACTION_STRATEGIES,
   WORKER_COMPACTION_STRATEGIES,
   type AdvisorSessionMode,
   type AdvisorStreamSource,
   type ContextCompressionStrategyId,
-  type ContextStrategyPreset,
   type SessionContextStrategyPayload,
-  type StageTrackingMode,
 } from '@mavis/protocol/local';
 
 import { formatContextWindow } from '../application/context-window.js';
@@ -38,19 +33,12 @@ export const ACP_CONFIG_PERMISSION_MODE = 'permissionMode';
 export const ACP_CONFIG_MODEL = 'model';
 export const ACP_CONFIG_THINKING_EFFORT = 'thinkingEffort';
 export const ACP_CONFIG_CONTEXT_WINDOW = 'contextWindow';
-export const ACP_CONFIG_CONTEXT_MODE = 'contextMode';
-export const ACP_CONFIG_STAGES = 'stages';
 export const ACP_CONFIG_WORKER_COMPACTION = 'workerCompaction';
-export const ACP_CONFIG_THINKER_COMPACTION = 'thinkerCompaction';
-export const ACP_CONFIG_THINKER_MODEL = 'thinkerModel';
-export const ACP_CONFIG_THINKER_EFFORT = 'thinkerEffort';
-export const ACP_CONFIG_THINKER_ADVISOR_MODEL = 'thinkerAdvisorModel';
-export const ACP_CONFIG_THINKER_ADVISOR_EFFORT = 'thinkerAdvisorEffort';
 export const ACP_CONFIG_ADVISOR_MODE = 'advisorMode';
 export const ACP_CONFIG_ADVISOR_SOURCE = 'advisorSource';
 export const ACP_CONFIG_ADVISOR_MODEL = 'advisorModel';
 
-export const ACP_THINKER_EFFORT_LEVELS = [
+export const ACP_STRATEGY_EFFORT_LEVELS = [
   'minimal',
   'low',
   'medium',
@@ -183,14 +171,7 @@ export function configOptions(
   if (effortOption) options.push(effortOption);
   const windowOption = contextWindowOption(session, models, entries);
   if (windowOption) options.push(windowOption);
-  options.push(contextModeOption(strategy?.contextMode));
-  options.push(stagesOption(strategy?.stages));
-  options.push(workerCompactionOption(strategy?.workerCompaction, strategy?.contextMode));
-  options.push(thinkerCompactionOption(strategy?.thinkerCompaction));
-  options.push(thinkerModelOption(strategy?.thinkerModel, entries));
-  options.push(thinkerEffortOption(strategy?.thinkerEffort));
-  options.push(thinkerAdvisorModelOption(strategy?.thinkerAdvisorModel, entries));
-  options.push(thinkerAdvisorEffortOption(strategy?.thinkerAdvisorEffort));
+  options.push(workerCompactionOption(strategy?.workerCompaction));
   options.push(advisorModeOption(strategy?.advisorMode));
   options.push(advisorSourceOption(strategy?.advisorSource));
   options.push(advisorModelOption(strategy?.advisorModel, entries));
@@ -252,7 +233,7 @@ export function usageUpdate(
   const costUsd = usage.totalWithBuiltins?.costUsd ?? usage.summary?.costUsd;
   const usageMeta = buildAcpUsageMeta(usage);
   return {
-    // Strictly Worker's current context occupancy (never overwritten by Thinker/Advisor/Subagent).
+    // Strictly Worker's current context occupancy (never overwritten by Advisor/Subagent).
     used: context.usedTokens,
     size: context.contextWindowTokens,
     ...(costUsd === undefined
@@ -294,60 +275,12 @@ function permissionModeOption(
   };
 }
 
-function contextModeOption(
-  contextMode: ContextStrategyPreset | undefined,
-): acp.SessionConfigOption {
-  const current = CONTEXT_STRATEGY_PRESETS.find((preset) => preset === contextMode) ?? 'raw';
-  return {
-    type: 'select',
-    id: ACP_CONFIG_CONTEXT_MODE,
-    name: 'Context mode',
-    description:
-      'Context compression strategy: graph (living nested_graph), fold (tree_fold), tail (append-only state tail), or raw',
-    currentValue: current,
-    options: [
-      { value: 'raw', name: 'Raw' },
-      { value: 'graph', name: 'Graph' },
-      { value: 'fold', name: 'Fold' },
-      { value: 'tail', name: 'Tail' },
-    ],
-    _meta: { 'minimax-code/scope': 'session' },
-  };
-}
-
-function stagesOption(
-  stages: StageTrackingMode | undefined,
-): acp.SessionConfigOption {
-  const current = STAGE_TRACKING_MODES.find((mode) => mode === stages) ?? 'off';
-  return {
-    type: 'select',
-    id: ACP_CONFIG_STAGES,
-    name: 'Stages',
-    description: 'Companion stage progress & steering: steer, track, or off',
-    currentValue: current,
-    options: [
-      { value: 'off', name: 'Off' },
-      { value: 'track', name: 'Track' },
-      { value: 'steer', name: 'Steer' },
-    ],
-    _meta: { 'minimax-code/scope': 'session' },
-  };
-}
-
 function workerCompactionOption(
   workerCompaction: ContextCompressionStrategyId | undefined,
-  contextMode: ContextStrategyPreset | undefined,
 ): acp.SessionConfigOption {
-  const inferred =
-    contextMode === 'graph'
-      ? 'structured_graph'
-      : contextMode === 'fold'
-        ? 'structured_fold'
-        : contextMode === 'tail'
-          ? 'structured_tail'
-          : 'wire_verbatim';
   const current =
-    WORKER_COMPACTION_STRATEGIES.find((strategy) => strategy === workerCompaction) ?? inferred;
+    WORKER_COMPACTION_STRATEGIES.find((strategy) => strategy === workerCompaction) ??
+    'wire_verbatim';
   return {
     type: 'select',
     id: ACP_CONFIG_WORKER_COMPACTION,
@@ -356,30 +289,6 @@ function workerCompactionOption(
     currentValue: current,
     options: [
       { value: 'wire_verbatim', name: 'Wire Verbatim' },
-      { value: 'structured_graph', name: 'Structured Graph' },
-      { value: 'structured_fold', name: 'Structured Fold' },
-      { value: 'structured_tail', name: 'Structured Tail' },
-      { value: 'off', name: 'Off' },
-    ],
-    _meta: { 'minimax-code/scope': 'session' },
-  };
-}
-
-function thinkerCompactionOption(
-  thinkerCompaction: ContextCompressionStrategyId | undefined,
-): acp.SessionConfigOption {
-  const current =
-    THINKER_COMPACTION_STRATEGIES.find((strategy) => strategy === thinkerCompaction) ??
-    'wire_verbatim';
-  return {
-    type: 'select',
-    id: ACP_CONFIG_THINKER_COMPACTION,
-    name: 'Thinker compaction',
-    description: 'Companion Thinker self-compaction strategy for this session',
-    currentValue: current,
-    options: [
-      { value: 'wire_verbatim', name: 'Wire Verbatim' },
-      { value: 'hybrid_rollover', name: 'Hybrid Rollover' },
       { value: 'off', name: 'Off' },
     ],
     _meta: { 'minimax-code/scope': 'session' },
@@ -403,100 +312,6 @@ function uniqueBaseModelOptions(
   return options;
 }
 
-function thinkerModelOption(
-  thinkerModel: string | undefined,
-  entries: readonly AcpModelCatalogEntry[],
-): acp.SessionConfigOption {
-  const normalized = thinkerModel?.trim();
-  const current = normalized && normalized.length > 0 ? normalized : 'same';
-  const modelOptions = uniqueBaseModelOptions(entries);
-  const options: Array<{ value: string; name: string }> = [
-    { value: 'same', name: 'Same as Worker' },
-    ...modelOptions,
-  ];
-  if (current !== 'same' && !options.some((opt) => opt.value === current)) {
-    options.push({ value: current, name: current });
-  }
-  return {
-    type: 'select',
-    id: ACP_CONFIG_THINKER_MODEL,
-    name: 'Thinker model',
-    description: 'Model used by the companion Thinker in this session',
-    currentValue: current,
-    options,
-    _meta: { 'minimax-code/scope': 'session' },
-  };
-}
-
-function thinkerEffortOption(thinkerEffort: string | undefined): acp.SessionConfigOption {
-  const normalized = thinkerEffort?.trim().toLowerCase();
-  const current =
-    ACP_THINKER_EFFORT_LEVELS.find((level) => level === normalized) ?? 'xhigh';
-  return {
-    type: 'select',
-    id: ACP_CONFIG_THINKER_EFFORT,
-    name: 'Thinker effort',
-    description: 'Reasoning effort used by the companion Thinker in this session',
-    currentValue: current,
-    options: ACP_THINKER_EFFORT_LEVELS.map((effort) => ({
-      value: effort,
-      name: labelEffort(effort),
-    })),
-    _meta: { 'minimax-code/scope': 'session' },
-  };
-}
-
-function thinkerAdvisorModelOption(
-  thinkerAdvisorModel: string | undefined,
-  entries: readonly AcpModelCatalogEntry[],
-): acp.SessionConfigOption {
-  const normalized = thinkerAdvisorModel?.trim();
-  const lower = normalized?.toLowerCase();
-  const current =
-    normalized && normalized.length > 0 && lower !== 'none'
-      ? lower === 'off'
-        ? 'off'
-        : normalized
-      : 'off';
-  const modelOptions = uniqueBaseModelOptions(entries);
-  const options: Array<{ value: string; name: string }> = [
-    { value: 'off', name: 'Off' },
-    ...modelOptions,
-  ];
-  if (current !== 'off' && !options.some((opt) => opt.value === current)) {
-    options.push({ value: current, name: current });
-  }
-  return {
-    type: 'select',
-    id: ACP_CONFIG_THINKER_ADVISOR_MODEL,
-    name: 'Thinker advisor model',
-    description: 'Model reviewing companion Thinker plans and turn folds in this session, or off',
-    currentValue: current,
-    options,
-    _meta: { 'minimax-code/scope': 'session' },
-  };
-}
-
-function thinkerAdvisorEffortOption(
-  thinkerAdvisorEffort: string | undefined,
-): acp.SessionConfigOption {
-  const normalized = thinkerAdvisorEffort?.trim().toLowerCase();
-  const current =
-    ACP_THINKER_EFFORT_LEVELS.find((level) => level === normalized) ?? 'medium';
-  return {
-    type: 'select',
-    id: ACP_CONFIG_THINKER_ADVISOR_EFFORT,
-    name: 'Thinker advisor effort',
-    description: 'Reasoning effort used by the Thinker Advisor reviewer in this session',
-    currentValue: current,
-    options: ACP_THINKER_EFFORT_LEVELS.map((effort) => ({
-      value: effort,
-      name: labelEffort(effort),
-    })),
-    _meta: { 'minimax-code/scope': 'session' },
-  };
-}
-
 function advisorModeOption(
   advisorMode: AdvisorSessionMode | undefined,
 ): acp.SessionConfigOption {
@@ -505,16 +320,13 @@ function advisorModeOption(
     type: 'select',
     id: ACP_CONFIG_ADVISOR_MODE,
     name: 'Advisor mode',
-    description:
-      'Advisor consultation mode for this session: off, tool, verify, proactive, guarded, or adaptive',
+    description: 'Advisor consultation mode for this session: off, tool, verify, or proactive',
     currentValue: current,
     options: [
       { value: 'off', name: 'Off' },
       { value: 'tool', name: 'Tool (on-demand)' },
       { value: 'verify', name: 'Verify (tool + mandatory pre-finish review)' },
       { value: 'proactive', name: 'Proactive' },
-      { value: 'guarded', name: 'Guarded (hypothesis ledger + commit gate)' },
-      { value: 'adaptive', name: 'Adaptive (ledger + commit gate + advisor tool)' },
     ],
     _meta: { 'minimax-code/scope': 'session' },
   };
@@ -528,14 +340,11 @@ function advisorSourceOption(
     type: 'select',
     id: ACP_CONFIG_ADVISOR_SOURCE,
     name: 'Advisor source',
-    description:
-      'Conversation stream inspected by the Advisor: auto, worker, thinker_raw, or evidence',
+    description: 'Conversation stream inspected by the Advisor: auto or worker',
     currentValue: current,
     options: [
       { value: 'auto', name: 'Auto' },
-      { value: 'thinker_raw', name: 'Thinker raw stream' },
       { value: 'worker', name: 'Worker stream' },
-      { value: 'evidence', name: 'Evidence (verbatim cited E<n> packet)' },
     ],
     _meta: { 'minimax-code/scope': 'session' },
   };

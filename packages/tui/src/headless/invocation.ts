@@ -29,10 +29,8 @@ import {
 import type { TuiExecFormat } from './output.js';
 import {
   MCODE_CONTEXT_MODES,
-  type ContextStrategyPreset,
   type McodeContextMode,
   type SessionContextStrategyPayload,
-  type StageTrackingMode,
 } from '@mavis/protocol/local';
 
 export type TuiInputFormat = 'text' | 'json';
@@ -96,8 +94,6 @@ export interface ResolvedTuiExecInvocation {
   /** `--advisor`: written to the Run's Session before its first Turn, never to the default. */
   advisor?: TuiAdvisorSelection;
   contextMode?: McodeContextMode;
-  contextStrategy?: ContextStrategyPreset;
-  stages?: StageTrackingMode;
   contextStrategyPayload?: SessionContextStrategyPayload;
   /**
    * `--ptc` (true) or `--no-ptc` (false): the tool call mode of a Session this Run creates;
@@ -266,8 +262,6 @@ export async function resolveTuiExecInvocation(
     maxSteps !== undefined &&
     Boolean(
       baseContextStrategyPayload?.structuralGuards === true ||
-        baseContextStrategyPayload?.advisorMode === 'guarded' ||
-        baseContextStrategyPayload?.advisorMode === 'adaptive' ||
         baseContextStrategyPayload?.advisorHorizonSteps !== undefined ||
         (baseContextStrategyPayload?.structuralGuards !== false &&
           process.env.NCODE_STRUCTURAL_GUARDS === '1') ||
@@ -310,10 +304,6 @@ export async function resolveTuiExecInvocation(
     ...(contextLimit === undefined ? {} : { contextLimit }),
     ...(advisor ? { advisor } : {}),
     ...(contextMode !== 'full' ? { contextMode } : {}),
-    ...(contextStrategyPayload?.contextMode
-      ? { contextStrategy: contextStrategyPayload.contextMode }
-      : {}),
-    ...(contextStrategyPayload?.stages ? { stages: contextStrategyPayload.stages } : {}),
     ...(contextStrategyPayload ? { contextStrategyPayload } : {}),
     ...(typeof effectivePtc === 'boolean' ? { ptc: effectivePtc } : {}),
     ...(options.session?.trim() ? { sessionId: options.session.trim() } : {}),
