@@ -3,6 +3,7 @@ import { createAssistantMessageEventStream, normalizeContext, type Api, type Ass
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 
 import {
+  composeStreamFn,
   createRequestFork,
   createSessionRequestTemplate,
   deriveForkedRequest,
@@ -236,6 +237,54 @@ describe('deriveIsolatedRequest', () => {
     expect(derived.options.sessionId).toBeUndefined();
     expect(derived.options.cacheRetention).toBe('none');
     expect(derived.options.headers).toEqual({ 'X-Keep': '1' });
+  });
+
+  it('strips static X-Mavis-Session-Id baked into a pre-composed streamFn on isolated calls', async () => {
+    const model = makeModel();
+    let seenHeaders: Record<string, unknown> | undefined;
+    const preComposed = composeStreamFn({
+      model,
+      headers: { 'X-Mavis-Session-Id': 'sess-main', 'X-Static': 'kept' },
+      streamFn: mockStream(model, ({ options }) => {
+        seenHeaders = options?.headers as Record<string, unknown> | undefined;
+      }),
+    });
+    const derived = deriveIsolatedRequest(
+      {
+        model,
+        headers: { 'X-Mavis-Session-Id': 'sess-main', 'X-Static': 'kept' },
+        streamFn: preComposed,
+      },
+      {
+        purpose: 'compaction',
+        cacheRetention: 'none',
+        forbiddenSessionId: 'sess-main',
+        messages: [{ role: 'user', content: 'compact', timestamp: 1 }],
+      },
+    );
+
+    expect(derived.options.headers).toEqual({ 'X-Static': 'kept' });
+    await (await derived.streamFn(derived.model, derived.context!, derived.options)).result();
+    expect(seenHeaders).toEqual({ 'X-Static': 'kept' });
+  });
+
+  it('replaces differently-cased static x-mavis-session-id without duplicate keys', async () => {
+    const model = makeModel();
+    let seenHeaders: Record<string, unknown> | undefined;
+    const preComposed = composeStreamFn({
+      model,
+      headers: { 'x-mavis-session-id': 'sess-main', 'X-Static': 'kept' },
+      streamFn: mockStream(model, ({ options }) => {
+        seenHeaders = options?.headers as Record<string, unknown> | undefined;
+      }),
+    });
+    const stream = await preComposed(
+      model,
+      normalizeContext({ messages: [{ role: 'user', content: 'aux', timestamp: 1 }] }),
+      { headers: { 'X-Mavis-Session-Id': 'sess-main:aux' } },
+    );
+    await stream.result();
+    expect(seenHeaders).toEqual({ 'X-Static': 'kept', 'X-Mavis-Session-Id': 'sess-main:aux' });
   });
 
   it('throws if sessionId leaks the forbidden bare Turn sessionId', () => {

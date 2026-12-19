@@ -852,16 +852,58 @@ function withCacheRetention(
   }) as StreamFn;
 }
 
+/**
+ * Enumerable symbol listing lowercase header names that `withHeaders` must drop
+ * from static wrapper headers when per-call options do not supply a replacement.
+ * Symbols never serialize into JSON or HTTP headers, keeping `options.headers`
+ * clean while preventing static `composeStreamFn` closures from resurrecting
+ * stripped session headers on isolated requests.
+ */
+export const LLM_STRIP_HEADERS = Symbol.for('mavis.llm.stripHeaders');
+
+function readStrippedHeaders(options: unknown): readonly string[] {
+  if (!options || typeof options !== 'object') return [];
+  const raw: unknown = Reflect.get(options, LLM_STRIP_HEADERS);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is string => typeof item === 'string' && item.length > 0);
+}
+
+function mergeRequestHeaders(
+  staticHeaders: Readonly<Record<string, string>>,
+  optionHeaders: ProviderHeaders | undefined,
+  stripped: readonly string[],
+): ProviderHeaders {
+  const skip = new Set<string>(stripped.map((name) => name.toLowerCase()));
+  if (optionHeaders) {
+    for (const [key, value] of Object.entries(optionHeaders)) {
+      if (value !== undefined) skip.add(key.toLowerCase());
+    }
+  }
+  const mergedHeaders: ProviderHeaders = {};
+  for (const [key, value] of Object.entries(staticHeaders)) {
+    if (skip.has(key.toLowerCase())) continue;
+    mergedHeaders[key] = value;
+  }
+  if (optionHeaders) {
+    for (const [key, value] of Object.entries(optionHeaders)) {
+      if (value === undefined) continue;
+      // pi 48c8f322: option headers are `ProviderHeaders` — a `null` value
+      // suppresses a provider default, so it must survive the merge over the
+      // static headers.
+      mergedHeaders[key] = value;
+    }
+  }
+  return mergedHeaders;
+}
+
 function withHeaders(inner: StreamFn | undefined, headers: Record<string, string>): StreamFn {
   const base = inner ?? streamSimple;
   return ((model, context, options) => {
-    // pi 48c8f322: option headers are `ProviderHeaders` — a `null` value
-    // suppresses a provider default, so it must survive the merge over the
-    // static headers.
-    const mergedHeaders: ProviderHeaders = {
-      ...headers,
-      ...(options?.headers ?? {}),
-    };
+    const mergedHeaders = mergeRequestHeaders(
+      headers,
+      options?.headers,
+      readStrippedHeaders(options),
+    );
     return base(model, context, {
       ...(options ?? {}),
       headers: mergedHeaders,

@@ -342,17 +342,42 @@ export function isBackgroundTitlePrompt(systemPrompt) {
   );
 }
 
+function extractSystemPromptText(req) {
+  if (typeof req.body?.system === 'string') return req.body.system;
+  if (Array.isArray(req.body?.system)) {
+    return req.body.system.map((c) => c?.text ?? '').join('\n');
+  }
+  const sys = Array.isArray(req.body?.messages)
+    ? req.body.messages.find((m) => m.role === 'system')
+    : undefined;
+  return typeof sys?.content === 'string'
+    ? sys.content
+    : Array.isArray(sys?.content)
+      ? sys.content.map((c) => c?.text ?? '').join('\n')
+      : '';
+}
+
 /** Main-turn `/chat/completions` requests recorded by FakeWorldServer, excluding async background title helpers. */
 export function chatRequests(server) {
   return server.requests.filter((r) => {
     if (!r.pathname.endsWith('/chat/completions') || !Array.isArray(r.body?.messages)) return false;
-    const sys = r.body.messages.find((m) => m.role === 'system');
-    const sysText =
-      typeof sys?.content === 'string'
-        ? sys.content
-        : Array.isArray(sys?.content)
-          ? sys.content.map((c) => c?.text ?? '').join('\n')
-          : '';
-    return !isBackgroundTitlePrompt(sysText);
+    return !isBackgroundTitlePrompt(extractSystemPromptText(r));
+  });
+}
+
+/** Main-turn `/messages` (Anthropic) requests recorded by FakeWorldServer, excluding async background title helpers. */
+export function anthropicRequests(server) {
+  return server.requests.filter((r) => {
+    if (!r.pathname.endsWith('/messages') || !Array.isArray(r.body?.messages)) return false;
+    return !isBackgroundTitlePrompt(extractSystemPromptText(r));
+  });
+}
+
+/** All main-turn LLM requests (`/chat/completions` or `/messages`), excluding async background title helpers. */
+export function llmRequests(server) {
+  return server.requests.filter((r) => {
+    const isLlm = r.pathname.endsWith('/chat/completions') || r.pathname.endsWith('/messages');
+    if (!isLlm || !Array.isArray(r.body?.messages)) return false;
+    return !isBackgroundTitlePrompt(extractSystemPromptText(r));
   });
 }

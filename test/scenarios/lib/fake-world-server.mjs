@@ -1,8 +1,10 @@
 // Single local HTTP server simulating LLM (OpenAI completions + SSE),
 // MiniMax Cloud / Matrix, and OAuth endpoints for offline scenario tests.
 import { createServer } from 'node:http';
+import { createKvCacheOracle } from './kv-cache-oracle.mjs';
 
 const DEFAULT_USAGE = Object.freeze({ prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 });
+const DEFAULT_ANTHROPIC_USAGE = Object.freeze({ input_tokens: 10, output_tokens: 5 });
 const DEFAULT_INPUT_TOKENS = () => ({ object: 'response.input_tokens', input_tokens: 10 });
 const DEFAULT_CONNECTED_TOOLS = () => ({
   base_resp: { status_code: 0 },
@@ -21,12 +23,13 @@ const DEFAULT_ACCOUNT_HOLD = () => ({
  */
 export const PASS = Symbol('fake-world-pass');
 
-export async function startFakeWorldServer() {
+export async function startFakeWorldServer(serverOpts = {}) {
   const requests = [];
   const unmapped = [];
   const llmRequests = [];
   const waiters = new Set();
   const activeAborts = new Set();
+  const kvCache = createKvCacheOracle({ enabled: Boolean(serverOpts?.kvCache) });
 
   let reqIndex = 0;
   let llmCount = 0;
@@ -45,6 +48,7 @@ export async function startFakeWorldServer() {
 
   const llm = {
     requests: llmRequests,
+    kvCache,
     enqueue(...turns) {
       llmQueue.push(...turns);
       return llm;
@@ -68,6 +72,7 @@ export async function startFakeWorldServer() {
       llmDefault = undefined;
       llmCount = 0;
       inputTokensHandler = DEFAULT_INPUT_TOKENS;
+      kvCache.reset();
     },
   };
 
@@ -331,20 +336,31 @@ export async function startFakeWorldServer() {
 
       // 4. LLM endpoints.
       if (recorded.method === 'POST' && !recorded.pathname.startsWith('/minimax-cloud/')) {
-        if (recorded.pathname.endsWith('/responses/input_tokens')) {
+        if (
+          recorded.pathname.endsWith('/responses/input_tokens') ||
+          recorded.pathname.endsWith('/messages/count_tokens')
+        ) {
           const result = await invokeHandler(inputTokensHandler, recorded, res);
           if (!res.writableEnded) writeGenericResponse(res, recorded, result);
           return;
         }
-        if (recorded.pathname.endsWith('/chat/completions')) {
-          const ctx = buildLlmContext(recorded, ++llmCount, controller.signal);
+        if (
+          recorded.pathname.endsWith('/chat/completions') ||
+          recorded.pathname.endsWith('/messages')
+        ) {
+          const cacheEntry = kvCache.record(recorded);
+          const ctx = buildLlmContext(recorded, ++llmCount, controller.signal, cacheEntry);
           llmRequests.push(ctx);
           const turnSource = selectLlmTurn(ctx, llmQueue, llmRules, llmDefault);
           if (turnSource !== undefined) {
             const turn =
               typeof turnSource === 'function' ? await turnSource(ctx, req, res) : turnSource;
             if (!res.writableEnded) {
-              await writeLlmTurn(res, recorded, ctx, turn, controller.signal);
+              if (ctx.apiFormat === 'anthropic-messages') {
+                await writeAnthropicTurn(res, recorded, ctx, turn, controller.signal, kvCache);
+              } else {
+                await writeLlmTurn(res, recorded, ctx, turn, controller.signal, kvCache);
+              }
             } else {
               recorded.status = res.statusCode;
             }
@@ -421,6 +437,7 @@ export async function startFakeWorldServer() {
     requests,
     unmapped,
     llm,
+    kvCache,
     cloud,
     oauth,
     waitForRequest,
@@ -556,8 +573,11 @@ function extractMessageText(content) {
   return content == null ? '' : String(content);
 }
 
-function buildLlmContext(recorded, count, signal) {
+function buildLlmContext(recorded, count, signal, cacheEntry) {
   const body = recorded.body && typeof recorded.body === 'object' ? recorded.body : {};
+  const apiFormat = recorded.pathname.endsWith('/messages')
+    ? 'anthropic-messages'
+    : 'openai-completions';
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const tools = Array.isArray(body.tools) ? body.tools : [];
   const toolNames = tools.map((t) => t?.function?.name ?? t?.name).filter(Boolean);
@@ -570,25 +590,45 @@ function buildLlmContext(recorded, count, signal) {
   }
   const lastUserText = lastUserIdx >= 0 ? extractMessageText(messages[lastUserIdx].content) : '';
   const toolResults = [];
-  for (let i = Math.max(0, lastUserIdx + 1); i < messages.length; i += 1) {
-    if (messages[i]?.role === 'tool') {
-      toolResults.push({
-        toolCallId: messages[i].tool_call_id,
-        name: messages[i].name,
-        content: extractMessageText(messages[i].content),
-      });
+  if (apiFormat === 'anthropic-messages') {
+    for (let i = 0; i < messages.length; i += 1) {
+      const content = messages[i]?.content;
+      if (!Array.isArray(content)) continue;
+      for (const part of content) {
+        if (part && typeof part === 'object' && part.type === 'tool_result') {
+          toolResults.push({
+            toolCallId: part.tool_use_id,
+            name: part.name,
+            content: extractMessageText(part.content),
+          });
+        }
+      }
+    }
+  } else {
+    for (let i = Math.max(0, lastUserIdx + 1); i < messages.length; i += 1) {
+      if (messages[i]?.role === 'tool') {
+        toolResults.push({
+          toolCallId: messages[i].tool_call_id,
+          name: messages[i].name,
+          content: extractMessageText(messages[i].content),
+        });
+      }
     }
   }
   const lastToolResult =
     toolResults.length > 0 ? toolResults[toolResults.length - 1].content : undefined;
-  const systemPrompt = messages
-    .filter((m) => m?.role === 'system' || m?.role === 'developer')
-    .map((m) => extractMessageText(m.content))
-    .join('\n\n');
+  const systemPrompt =
+    apiFormat === 'anthropic-messages'
+      ? extractMessageText(body.system)
+      : messages
+          .filter((m) => m?.role === 'system' || m?.role === 'developer')
+          .map((m) => extractMessageText(m.content))
+          .join('\n\n');
   const rawText = lastToolResult !== undefined ? `${lastUserText}\n${lastToolResult}` : lastUserText;
-  const allText = messages.map((m) => extractMessageText(m?.content)).join('\n');
+  const allText = [systemPrompt, ...messages.map((m) => extractMessageText(m?.content))].join('\n');
   return {
     req: recorded,
+    apiFormat,
     body,
     messages,
     tools,
@@ -604,6 +644,7 @@ function buildLlmContext(recorded, count, signal) {
     count,
     rawText,
     signal,
+    kvCache: cacheEntry,
   };
 }
 
@@ -643,7 +684,7 @@ async function sleepAbortable(ms, signal) {
   }
 }
 
-async function writeLlmTurn(res, recorded, ctx, rawTurn, signal) {
+async function writeLlmTurn(res, recorded, ctx, rawTurn, signal, kvCache) {
   const turn = typeof rawTurn === 'string' ? { text: rawTurn } : (rawTurn ?? { text: '' });
   if (typeof turn.raw === 'function') {
     await turn.raw(recorded, res, ctx);
@@ -671,7 +712,9 @@ async function writeLlmTurn(res, recorded, ctx, rawTurn, signal) {
 
   const respModel = turn.model ?? ctx.model ?? 'fixture-model';
   const id = turn.id ?? `fake-cmpl-${ctx.count}`;
-  const usage = turn.usage ?? DEFAULT_USAGE;
+  const usage =
+    turn.usage ??
+    (kvCache?.isEnabled() && ctx.kvCache ? kvCache.buildUsage(ctx.kvCache, 5) : DEFAULT_USAGE);
   const toolCalls = Array.isArray(turn.toolCalls) ? turn.toolCalls : undefined;
   const formattedToolCalls = toolCalls?.map((tc, index) => ({
     index,
@@ -870,6 +913,149 @@ async function writeLlmTurn(res, recorded, ctx, rawTurn, signal) {
   const finishReason = turn.finishReason ?? (formattedToolCalls ? 'tool_calls' : 'stop');
   await writeChunk({ choices: [{ index: 0, delta: {}, finish_reason: finishReason }], usage });
   if (!res.writableEnded && !res.destroyed) res.end('data: [DONE]\n\n');
+}
+
+async function writeAnthropicTurn(res, recorded, ctx, rawTurn, signal, kvCache) {
+  const turn = typeof rawTurn === 'string' ? { text: rawTurn } : (rawTurn ?? { text: '' });
+  if (typeof turn.raw === 'function') {
+    await turn.raw(recorded, res, ctx);
+    recorded.status = res.statusCode;
+    return;
+  }
+  if (typeof turn.delayMs === 'number' && turn.delayMs > 0) {
+    if (!(await sleepAbortable(turn.delayMs, signal))) return;
+  }
+  if (
+    typeof turn.status === 'number' &&
+    (turn.errorBody !== undefined ||
+      (turn.text === undefined && turn.toolCalls === undefined && turn.chunks === undefined))
+  ) {
+    writeGenericResponse(res, recorded, {
+      status: turn.status,
+      headers: turn.headers,
+      body: turn.errorBody ?? turn.body ?? {
+        type: 'error',
+        error: { type: 'api_error', message: `Synthetic HTTP ${turn.status}` },
+      },
+    });
+    return;
+  }
+
+  const respModel = turn.model ?? ctx.model ?? 'fixture-model';
+  const id = turn.id ?? `msg_fake_${ctx.count}`;
+  const usage =
+    turn.usage ??
+    (kvCache?.isEnabled() && ctx.kvCache
+      ? kvCache.buildUsage(ctx.kvCache, 5)
+      : DEFAULT_ANTHROPIC_USAGE);
+  const toolCalls = Array.isArray(turn.toolCalls) ? turn.toolCalls : undefined;
+  const text = Array.isArray(turn.chunks)
+    ? turn.chunks.map((p) => (typeof p === 'string' ? p : (p.text ?? ''))).join('')
+    : (turn.text ?? '');
+  const contentBlocks = [];
+  if (text.length > 0 || !toolCalls?.length) {
+    contentBlocks.push({ type: 'text', text });
+  }
+  if (toolCalls) {
+    for (let i = 0; i < toolCalls.length; i += 1) {
+      const tc = toolCalls[i];
+      const input =
+        typeof tc.args === 'string'
+          ? JSON.parse(tc.args)
+          : typeof tc.arguments === 'string'
+            ? JSON.parse(tc.arguments)
+            : (tc.args ?? tc.arguments ?? {});
+      contentBlocks.push({
+        type: 'tool_use',
+        id: tc.id ?? `toolu_${ctx.count}_${i + 1}`,
+        name: tc.name,
+        input,
+      });
+    }
+  }
+  const stopReason =
+    turn.stopReason ??
+    turn.finishReason ??
+    (toolCalls?.length ? 'tool_use' : 'end_turn');
+
+  if (!ctx.stream) {
+    recorded.status = turn.status ?? 200;
+    res
+      .writeHead(recorded.status, { 'content-type': 'application/json', ...(turn.headers ?? {}) })
+      .end(
+        JSON.stringify({
+          id,
+          type: 'message',
+          role: 'assistant',
+          model: respModel,
+          content: contentBlocks,
+          stop_reason: stopReason,
+          stop_sequence: null,
+          usage,
+        }),
+      );
+    return;
+  }
+
+  recorded.status = turn.status ?? 200;
+  res.writeHead(recorded.status, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+    ...(turn.headers ?? {}),
+  });
+  res.flushHeaders?.();
+  const sendEvent = (type, payload) => {
+    if (signal.aborted || res.writableEnded || res.destroyed) return false;
+    res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`);
+    return true;
+  };
+  sendEvent('message_start', {
+    message: {
+      id,
+      type: 'message',
+      role: 'assistant',
+      model: respModel,
+      content: [],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: {
+        input_tokens: usage.input_tokens ?? 0,
+        output_tokens: 0,
+        cache_read_input_tokens: usage.cache_read_input_tokens ?? 0,
+        cache_creation_input_tokens: usage.cache_creation_input_tokens ?? 0,
+      },
+    },
+  });
+  for (let idx = 0; idx < contentBlocks.length; idx += 1) {
+    const block = contentBlocks[idx];
+    if (block.type === 'text') {
+      sendEvent('content_block_start', { index: idx, content_block: { type: 'text', text: '' } });
+      if (block.text.length > 0) {
+        sendEvent('content_block_delta', {
+          index: idx,
+          delta: { type: 'text_delta', text: block.text },
+        });
+      }
+      sendEvent('content_block_stop', { index: idx });
+    } else if (block.type === 'tool_use') {
+      sendEvent('content_block_start', {
+        index: idx,
+        content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} },
+      });
+      sendEvent('content_block_delta', {
+        index: idx,
+        delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input ?? {}) },
+      });
+      sendEvent('content_block_stop', { index: idx });
+    }
+  }
+  sendEvent('message_delta', {
+    delta: { stop_reason: stopReason, stop_sequence: null },
+    usage: { output_tokens: usage.output_tokens ?? 5 },
+  });
+  sendEvent('message_stop', {});
+  if (!res.writableEnded && !res.destroyed) res.end();
 }
 
 /**
