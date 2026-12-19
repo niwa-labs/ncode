@@ -236,7 +236,7 @@ export type TuiSessionUsageSource = SessionTokenUsageSourceView;
 export interface TuiSessionUsage {
   summary?: TuiSessionUsageSummary;
   rows?: TuiSessionUsageRow[];
-  /** Per-role/model breakdown across Worker and built-in/child agents (Thinker, Advisor, Compaction, Subagents). */
+  /** Per-role/model breakdown across Worker and built-in/child agents (Advisor, Compaction, Subagents). */
   bySource?: readonly TuiSessionUsageSource[];
   /** Grand total combining Worker + all built-in auxiliary agents + delegated subagents. */
   totalWithBuiltins?: SessionTokenUsageSummaryView;

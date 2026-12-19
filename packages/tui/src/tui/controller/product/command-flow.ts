@@ -153,8 +153,6 @@ export interface TuiCommandFlowOptions {
   readonly queueEnabled: boolean;
   /** False in a package that does not ship the advisor; `/advisor` is then unavailable. */
   readonly advisorAvailable?: boolean;
-  /** True only when Thinker / structured-context mode is explicitly enabled. */
-  readonly thinkerAvailable?: boolean;
   readonly liveRunId: () => string | undefined;
   readonly runtimeStopping: () => boolean;
   readonly isLlmRetrying?: () => boolean;
@@ -1694,7 +1692,6 @@ export class TuiCommandFlow {
       logout: () => this.runAuthCommand('logout'),
       doctor: async () => this.options.featureFlow.showConfigurationInspection(false),
       context: async ({ args }) => this.options.activeRunFlow.showContext(args),
-      stages: async () => this.options.activeRunFlow.showStages(),
       steer: async ({ raw }) => {
         if (this.options.interactionFlow.hasPending()) {
           this.options.setHint('Resolve the pending Agent interaction before steering.');
@@ -1749,7 +1746,6 @@ export class TuiCommandFlow {
         this.options.onChanged();
       },
       model: async ({ args }) => this.options.featureFlow.showModelPicker(args),
-      thinker: async ({ args }) => this.options.featureFlow.showThinkerPicker(args),
       advisor: async ({ args }) => {
         if (this.options.advisorFlow) {
           await this.options.advisorFlow.show(args);
@@ -1859,14 +1855,6 @@ export class TuiCommandFlow {
     const session = snapshot.session;
     const contextSnapshot = snapshot.contextSnapshot;
     const strategy = contextSnapshot?.strategy;
-    const contextThinkerActive =
-      this.options.thinkerAvailable === true ||
-      contextSnapshot?.structurer !== undefined ||
-      (strategy?.contextMode !== undefined && strategy.contextMode !== 'raw') ||
-      (strategy?.stages !== undefined && strategy.stages !== 'off') ||
-      (strategy?.workerCompaction !== undefined &&
-        strategy.workerCompaction !== 'wire_verbatim' &&
-        strategy.workerCompaction !== 'off');
     const selectedAdvisor = this.options.featureFlow?.selectedAdvisor?.();
     const contextAdvisorActive =
       selectedAdvisor?.enabled === true ||
@@ -1884,8 +1872,6 @@ export class TuiCommandFlow {
       canRetry: this.isSessionRetryable(session) && !this.options.isLlmRetrying?.(),
       sideMode: this.options.sessionFlow.isSideModeActive?.() === true,
       advisorAvailable: this.options.advisorAvailable !== false,
-      thinkerAvailable: this.options.thinkerAvailable === true,
-      contextThinkerActive,
       contextAdvisorActive,
       bunnyContextReset: this.options.bunnyContextReset !== undefined,
     };

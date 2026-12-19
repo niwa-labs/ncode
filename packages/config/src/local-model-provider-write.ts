@@ -316,40 +316,6 @@ export async function updateLocalDefaultAdvisor(
   }).then(({ config }) => ({ config }));
 }
 
-export interface LocalDefaultThinkerWriteInput {
-  readonly model?: string;
-  readonly thinking?: { readonly effort?: string };
-}
-
-/** Atomically persist `defaultThinker` in config.yaml. */
-export async function updateLocalDefaultThinker(
-  input: LocalDefaultThinkerWriteInput,
-): Promise<{ readonly config: Config }> {
-  const model = input.model?.trim();
-  if (model !== undefined && model.length > 0 && !isModelKey(model)) {
-    throw new LocalModelProviderConfigValidationError('Invalid default thinker model');
-  }
-  const effort = input.thinking?.effort?.trim();
-  if (
-    input.thinking?.effort !== undefined &&
-    (typeof input.thinking.effort !== 'string' || !effort)
-  ) {
-    throw new LocalModelProviderConfigValidationError('Invalid default thinker effort');
-  }
-  return withLockedConfig(async (raw) => {
-    const resolvedModel = model && model.length > 0 ? model : undefined;
-    if (!resolvedModel && !effort) {
-      delete raw.defaultThinker;
-    } else {
-      raw.defaultThinker = {
-        ...(resolvedModel ? { model: resolvedModel } : {}),
-        ...(effort ? { thinking: { effort } } : {}),
-      };
-    }
-    return { write: true, value: undefined };
-  }).then(({ config }) => ({ config }));
-}
-
 /** Atomically replace the new-conversation advisor selection. */
 export const updateLocalAdvisorSelection = updateLocalDefaultAdvisor;
 

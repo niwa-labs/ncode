@@ -194,7 +194,6 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     workspaceDir: options.workspaceDir,
     version: options.version,
     defaultAgentName,
-    thinkerEnabled: productFeatures.thinker,
     readSelectedAdvisor: () => readSelectedAdvisor?.(),
     refreshActiveDelegatedAgentCount: async () => {
       await delegationFlow.refresh();
@@ -590,7 +589,6 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     onStartMiniMaxLogin: () => commandFlow.startMiniMaxLogin(), // Wired below.
     isStopped: () => stopped,
     hasLiveRun,
-    thinkerEnabled: productFeatures.thinker,
     getAdvisorMode: getEffectiveAdvisorMode,
     getAdvisorReviewEverySteps: getEffectiveAdvisorReviewEverySteps,
     setAdvisorMode: applyAdvisorMode,
@@ -670,11 +668,8 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
         }
       : {}),
     queueEnabled: productFeatures.queue,
-    thinkerEnabled: productFeatures.thinker,
     advisorAvailable: productFeatures.advisor,
     selectedAdvisor: () => featureFlow.selectedAdvisor(),
-    selectedThinker: () => featureFlow.selectedThinker(),
-    onOpenThinkerPicker: () => featureFlow.showThinkerPicker(''),
     onOpenAdvisorPicker: () => featureFlow.showAdvisorPicker(''),
     onOpenAutoCompact: () => handleAutoCompactCommand(''),
     refreshQueue: (sessionId) => queueFlow.refresh(sessionId),
@@ -1093,7 +1088,6 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     ...(options.setPtcMode ? { setPtcMode: applyPtcMode } : {}),
     queueEnabled: productFeatures.queue,
     advisorAvailable: productFeatures.advisor,
-    thinkerAvailable: productFeatures.thinker,
     liveRunId,
     runtimeStopping: () => Boolean(runProjection.snapshot().stoppingRuntimeTurnId),
     isLlmRetrying: () => chromeFlow?.isLlmRetrying() ?? false,
@@ -1317,8 +1311,6 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     inputCommands: () => [...commandFlow.catalog.inputCommands, ...featureFlow.skillCommands()],
     selectedModel: () => featureFlow.selectedModel(),
     selectedEffort: () => featureFlow.selectedEffort(),
-    thinkerEnabled: productFeatures.thinker,
-    selectedThinker: productFeatures.thinker ? () => featureFlow.selectedThinker() : undefined,
     selectedAdvisor: () => featureFlow.selectedAdvisor(),
     pendingContextMode: () => options.getContextMode?.(),
     ptcEnabled: () => currentPtcEnabled,

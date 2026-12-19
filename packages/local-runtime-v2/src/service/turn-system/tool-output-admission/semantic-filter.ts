@@ -1,5 +1,6 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai/compat';
+import { isGenuineUserInput, readGenuineUserQueryText } from '@mavis/harness/compaction';
 import { createLogger } from '@mavis/logging';
 
 import {
@@ -8,8 +9,6 @@ import {
   type IsolatedAuxTextCallResult,
   type RunIsolatedAuxTextCallDeps,
 } from '../aux-llm.js';
-import { extractOriginalUserPrompt } from '../context-structurer/rewrite-coordinator.js';
-import type { StructurerPersistedState } from '../context-structurer/structurer-session.js';
 import type { PreviewStrategy, ToolOutputClassification } from './command-classifier.js';
 import {
   capUtf8WithSuffix,
@@ -45,6 +44,109 @@ Rules:
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function stripLeadingRuntimeNotices(text: string | undefined): string {
+  if (typeof text !== 'string' || text.length === 0) return '';
+  let rest = text;
+  for (;;) {
+    const trimmedStart = rest.trimStart();
+    const afterReminder = trimmedStart.replace(
+      /^<system-reminder>[\s\S]*?<\/system-reminder>\s*/u,
+      '',
+    );
+    if (afterReminder !== trimmedStart) {
+      rest = afterReminder;
+      continue;
+    }
+    const afterPtc = trimmedStart.replace(
+      /^PTC is enabled for this turn\.[^\n]*(?:\n+|$)/u,
+      '',
+    );
+    if (afterPtc !== trimmedStart) {
+      rest = afterPtc;
+      continue;
+    }
+    return trimmedStart;
+  }
+}
+
+function extractMessageText(message: AgentMessage): string {
+  const content = Reflect.get(message, 'content');
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  const parts: string[] = [];
+  for (const block of content) {
+    if (!isRecord(block)) continue;
+    if (block.type === 'text' && typeof block.text === 'string') {
+      parts.push(block.text);
+    } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+      parts.push(`[THOUGHT] ${block.thinking}`);
+    } else if (block.type === 'toolCall' && typeof block.name === 'string') {
+      parts.push(`[TOOL_CALL ${block.name}] ${JSON.stringify(block.arguments ?? {})}`);
+    }
+  }
+  return parts.join('\n');
+}
+
+function isCandidateUserMessage(message: AgentMessage): boolean {
+  return (
+    Reflect.get(message, 'role') === 'user' &&
+    !Reflect.get(message, 'archonCompaction')
+  );
+}
+
+function hasExplicitEmptyGenuineQuery(message: AgentMessage): boolean {
+  const recorded = readGenuineUserQueryText(message);
+  return recorded !== undefined && recorded.trim().length === 0;
+}
+
+function extractUserPromptText(message: AgentMessage): string {
+  const recorded = readGenuineUserQueryText(message);
+  if (recorded !== undefined) {
+    return recorded.trim();
+  }
+  return stripLeadingRuntimeNotices(extractMessageText(message)).trim();
+}
+
+function selectPrimaryUserIndices(messages: readonly AgentMessage[]): readonly number[] {
+  const genuine: number[] = [];
+  const substantiveFallback: number[] = [];
+  const allCandidates: number[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i]!;
+    if (!isCandidateUserMessage(msg)) continue;
+    allCandidates.push(i);
+    if (isGenuineUserInput(msg)) {
+      genuine.push(i);
+    } else if (!hasExplicitEmptyGenuineQuery(msg) && extractUserPromptText(msg).length > 0) {
+      substantiveFallback.push(i);
+    }
+  }
+  if (genuine.length > 0) return genuine;
+  if (substantiveFallback.length > 0) return substantiveFallback;
+  return allCandidates;
+}
+
+/**
+ * Extracts the original genuine user prompt from conversation history while skipping
+ * `<advisor-review` runtime injections.
+ */
+export function extractOriginalUserPrompt(messages: readonly AgentMessage[]): string {
+  for (const idx of selectPrimaryUserIndices(messages)) {
+    const text = extractUserPromptText(messages[idx]!);
+    if (text.length > 0 && !text.trimStart().startsWith('<advisor-review')) {
+      return text;
+    }
+  }
+  for (const msg of messages) {
+    if (!isCandidateUserMessage(msg) || hasExplicitEmptyGenuineQuery(msg)) continue;
+    const text = extractUserPromptText(msg);
+    if (text.length > 0 && !text.trimStart().startsWith('<advisor-review')) {
+      return text;
+    }
+  }
+  return '';
 }
 
 /**
@@ -193,48 +295,6 @@ function formatCurrentToolCallSection(
   const errorTag = options.isError ? ' (isError=true)' : '';
   const raw = `Tool: ${toolName}${errorTag}\nArguments: ${safeSerializeArgs(args)}`;
   return capUtf8WithSuffix(raw, maxBytes, ' ...[truncated]');
-}
-
-/**
- * Formats a lightweight current stage/focus snapshot from cached context-structurer state
- * (zero extra LLM calls, zero I/O), strictly capped to `1_024` bytes, or `undefined` if empty.
- */
-export function formatStructurerStageFocus(
-  state: StructurerPersistedState | undefined,
-  maxBytes = INPUT_FILTER_STAGE_FOCUS_MAX_BYTES,
-): string | undefined {
-  if (!state) return undefined;
-  const lines: string[] = [];
-  if (state.subtasks.length > 0) {
-    const topStages = state.subtasks.filter((s) => s.isStage || !s.parentId);
-    const items = topStages.length > 0 ? topStages : state.subtasks;
-    lines.push(
-      'Stages: ' +
-        items
-          .map(
-            (s) =>
-              `${s.id} ${s.title} (${s.status}${s.progressPct !== undefined ? ` ${s.progressPct}%` : ''})`,
-          )
-          .join(' | '),
-    );
-  }
-  if (state.stageGuidance && state.stageGuidance.trim().length > 0) {
-    lines.push(`Stage focus: ${state.stageGuidance.trim()}`);
-  }
-  if (state.openNext && state.openNext.length > 0) {
-    lines.push(`Open next: ${state.openNext.slice(0, 4).join('; ')}`);
-  }
-  if (state.openQuestions && state.openQuestions.length > 0) {
-    lines.push(`Open questions: ${state.openQuestions.slice(0, 3).join('; ')}`);
-  }
-  if (state.beliefLedger && state.beliefLedger.leading) {
-    const leading = state.beliefLedger.hypotheses.find((h) => h.id === state.beliefLedger?.leading);
-    if (leading) {
-      lines.push(`Leading hypothesis (${leading.id}): ${leading.statement}`);
-    }
-  }
-  if (lines.length === 0) return undefined;
-  return capUtf8WithSuffix(lines.join('\n'), maxBytes, '\n[... truncated]');
 }
 
 /**
@@ -465,7 +525,7 @@ export interface BuildInputFilterPacketInput {
  * Pure 4-part relevance lens packet builder for admission-time semantic distillation:
  * 1. Original User Task (<= 3 KiB)
  * 2. Immediate Agent Intent (recent assistant messages <= 2 KiB + current tool call <= 1 KiB)
- * 3. Optional Current Stage / Focus snapshot from cached structurer state (<= 1 KiB)
+ * 3. Optional Current Stage / Focus snapshot (<= 1 KiB)
  * 4. Numbered Raw Tool Output (<= 96 KiB head+middle+tail)
  */
 export function buildInputFilterPacket(input: BuildInputFilterPacketInput): InputFilterPacket {

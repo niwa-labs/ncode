@@ -107,18 +107,8 @@ export type SessionInteractionModeView =
 export const MCODE_CONTEXT_MODES = ['full', 'core', 'mini', 'lightweight'] as const;
 export type McodeContextMode = (typeof MCODE_CONTEXT_MODES)[number];
 
-export const CONTEXT_STRATEGY_PRESETS = ['raw', 'graph', 'fold', 'tail'] as const;
-export type ContextStrategyPreset = (typeof CONTEXT_STRATEGY_PRESETS)[number];
-
-export const STAGE_TRACKING_MODES = ['off', 'track', 'steer'] as const;
-export type StageTrackingMode = (typeof STAGE_TRACKING_MODES)[number];
-
 export const CONTEXT_COMPRESSION_STRATEGY_IDS = [
   'wire_verbatim',
-  'structured_graph',
-  'structured_fold',
-  'structured_tail',
-  'hybrid_rollover',
   'segment',
   'off',
 ] as const;
@@ -126,35 +116,21 @@ export type ContextCompressionStrategyId = (typeof CONTEXT_COMPRESSION_STRATEGY_
 
 export const WORKER_COMPACTION_STRATEGIES = [
   'wire_verbatim',
-  'structured_graph',
-  'structured_fold',
-  'structured_tail',
   'off',
 ] as const;
 export type WorkerCompactionStrategy = (typeof WORKER_COMPACTION_STRATEGIES)[number];
-
-export const THINKER_COMPACTION_STRATEGIES = [
-  'wire_verbatim',
-  'hybrid_rollover',
-  'off',
-] as const;
-export type ThinkerCompactionStrategy = (typeof THINKER_COMPACTION_STRATEGIES)[number];
 
 export const ADVISOR_SESSION_MODES = [
   'off',
   'tool',
   'verify',
   'proactive',
-  'guarded',
-  'adaptive',
 ] as const;
 export type AdvisorSessionMode = (typeof ADVISOR_SESSION_MODES)[number];
 
 export const ADVISOR_STREAM_SOURCES = [
   'auto',
   'worker',
-  'thinker_raw',
-  'evidence',
 ] as const;
 export type AdvisorStreamSource = (typeof ADVISOR_STREAM_SOURCES)[number];
 
@@ -165,14 +141,11 @@ export const TOOL_OUTPUT_ADMISSION_MODES = ['raw', 'stub', 'filter'] as const;
 export type ToolOutputAdmissionMode = (typeof TOOL_OUTPUT_ADMISSION_MODES)[number];
 
 /**
- * Per-session context, Thinker, compaction, and Advisor strategy overrides.
+ * Per-session compaction, Advisor, and tool-output strategy overrides.
  * Flows across CLI, ACP, daemon RPC, and SDKs without mutating global config.
  */
 export interface SessionContextStrategyPayload {
-  readonly contextMode?: ContextStrategyPreset;
-  readonly stages?: StageTrackingMode;
   readonly workerCompaction?: ContextCompressionStrategyId;
-  readonly thinkerCompaction?: ContextCompressionStrategyId;
   /** Per-session proactive background compaction override (`true` = always bg, `false` = on swap). Pass `null` to clear back to Auto. */
   readonly proactiveCompaction?: boolean | null;
   /** Per-session background compaction threshold override in integer percent (40..94). Pass `null` to clear. */
@@ -185,10 +158,6 @@ export interface SessionContextStrategyPayload {
   readonly compactionRetainUserMessages?: boolean | null;
   /** Per-session summary prompt request shape (`shared_prefix` or `isolated`). Pass `null` to clear. */
   readonly compactionRequestShape?: 'shared_prefix' | 'isolated' | null;
-  readonly thinkerModel?: string;
-  readonly thinkerEffort?: string;
-  readonly thinkerAdvisorModel?: string;
-  readonly thinkerAdvisorEffort?: string;
   readonly advisorMode?: AdvisorSessionMode;
   readonly advisorModel?: string;
   readonly advisorEffort?: string;
@@ -804,8 +773,6 @@ export interface SendMessageInput {
   interactiveSurface?: boolean;
   enableTeam?: boolean;
   reviewRequest?: ReviewRequest;
-  contextMode?: ContextStrategyPreset;
-  stages?: StageTrackingMode;
   contextStrategy?: SessionContextStrategyPayload;
 }
 
@@ -1095,8 +1062,6 @@ export interface CreateSessionInput {
   projectId?: number;
   sessionKind?: SessionKind;
   expectedAgentInstanceId?: string;
-  contextMode?: ContextStrategyPreset;
-  stages?: StageTrackingMode;
   contextStrategy?: SessionContextStrategyPayload;
 }
 
@@ -1126,7 +1091,6 @@ export interface GetSessionUsageInput {
 
 export const SESSION_USAGE_SOURCE_ROLES = [
   'worker',
-  'thinker',
   'advisor',
   'compaction',
   'subagent',
@@ -1151,7 +1115,7 @@ export interface SessionTokenUsageSourceView {
 export interface GetSessionUsageResult {
   summary?: SessionTokenUsageSummaryView;
   rows?: SessionTokenUsageRowView[];
-  /** Per-role/model breakdown across Worker and built-in/child agents (Thinker, Advisor, Compaction, Subagents). */
+  /** Per-role/model breakdown across Worker and built-in/child agents (Advisor, Compaction, Subagents). */
   bySource?: SessionTokenUsageSourceView[];
   /** Grand total combining Worker + all built-in auxiliary agents + delegated subagents. */
   totalWithBuiltins?: SessionTokenUsageSummaryView;

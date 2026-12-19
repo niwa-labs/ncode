@@ -8,7 +8,6 @@ export type TranscriptCellKind =
   | 'assistant-preamble'
   | 'review'
   | 'compaction'
-  | 'thinker'
   | 'context-reset'
   | 'turn-duration'
   | 'thinking'
@@ -88,36 +87,6 @@ export interface TranscriptContextComponent {
   readonly tokens: number;
 }
 
-export interface TranscriptContextStructurerSubtask {
-  readonly id: string;
-  readonly title: string;
-  readonly status: 'done' | 'in_progress' | 'todo' | 'blocked';
-  readonly parentId?: string;
-  readonly progressPct?: number;
-  readonly done?: boolean;
-  readonly isStage?: boolean;
-}
-
-export interface TranscriptContextStructurerSummary {
-  readonly sessionId: string;
-  readonly mode: 'living' | 'shelf' | 'tree_fold';
-  readonly topology: 'flat_list' | 'tree' | 'dag' | 'nested_graph' | 'file_map';
-  readonly usedTokens?: number;
-  readonly systemTokens?: number;
-  readonly toolsTokens?: number;
-  readonly contextWindowTokens?: number;
-  readonly flushCount: number;
-  readonly rolloverCount?: number;
-  readonly tokensBefore?: number;
-  readonly tokensAfter?: number;
-  readonly structuredTokens?: number;
-  readonly rawKeptTokens?: number;
-  readonly rawTailTokens?: number;
-  readonly stageGuidance?: string;
-  readonly outOfScope?: readonly string[];
-  readonly subtasks: readonly TranscriptContextStructurerSubtask[];
-}
-
 export interface TranscriptContextVisualization {
   readonly kind: 'context';
   readonly model: string;
@@ -131,7 +100,6 @@ export interface TranscriptContextVisualization {
   readonly compactionThresholdTokens: number | null;
   readonly backgroundCompactionThresholdTokens?: number | null;
   readonly components: readonly TranscriptContextComponent[];
-  readonly structurer?: TranscriptContextStructurerSummary;
 }
 
 export interface TranscriptUsageVisualization {

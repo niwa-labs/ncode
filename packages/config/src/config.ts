@@ -1237,8 +1237,6 @@ export interface Config extends WorktreeConfig, PtcConfigFields, AdvisorConfigFi
   sandbox: SandboxConfig;
   /** Non-fatal corrections made while parsing Goal policy. */
   goalWarnings: readonly string[];
-  /** Saved default Thinker (companion context structurer) model and effort (`defaultThinker`). */
-  defaultThinker?: DefaultThinkerConfig;
   /** Problems found while resolving this config; the affected settings use defaults. */
   configIssues: readonly ConfigIssue[];
 }
@@ -1264,11 +1262,6 @@ export interface ConfigIssue {
   fileInUse?: boolean;
   failClosed?: boolean;
   message: string;
-}
-
-export interface DefaultThinkerConfig {
-  model?: string;
-  thinking?: { effort: EffortLevel };
 }
 
 export interface SmartCleanupConfig {
@@ -2499,7 +2492,6 @@ export function resolveConfigFromRaw(
     promptConfig: section("promptConfig", (source) => resolvePromptConfig(source.promptConfig)),
     smartCleanup: section("smartCleanup", (source) => parseExplicitEnabled(source.smartCleanup)),
     ...(storageRetention ? { storageRetention } : {}),
-    defaultThinker: section("defaultThinker", (source) => parseDefaultThinkerConfig(source)),
     goal: goalParsed.config,
     goalWarnings: goalParsed.warnings,
     sandbox: (() => {
@@ -2658,43 +2650,6 @@ function parseSessionTitleConfig(
   const obj = rawSessionTitle as Record<string, unknown>;
   return {
     enabled: typeof obj.enabled === "boolean" ? obj.enabled : defaults.enabled,
-  };
-}
-
-// ── thinker config parsing ─────────────────────────────────────
-
-export function readDefaultThinkerFromDisk(): DefaultThinkerConfig | undefined {
-  try {
-    const configPath = getConfigPath();
-    const document = readConfigFileForResolve(configPath);
-    return parseDefaultThinkerConfig(document.raw);
-  } catch {
-    return undefined;
-  }
-}
-
-export function parseDefaultThinkerConfig(
-  raw: Record<string, unknown>,
-): DefaultThinkerConfig | undefined {
-  const value = raw.defaultThinker;
-  if (value == null || typeof value !== "object" || Array.isArray(value)) {
-    return undefined;
-  }
-  const record = value as Record<string, unknown>;
-  const model =
-    typeof record.model === "string" && isModelKey(record.model)
-      ? record.model.trim()
-      : undefined;
-  const effort =
-    record.thinking !== null && typeof record.thinking === "object"
-      ? Reflect.get(record.thinking, "effort")
-      : undefined;
-  const trimmedEffort =
-    typeof effort === "string" && effort.trim() ? effort.trim() : undefined;
-  if (!model && !trimmedEffort) return undefined;
-  return {
-    ...(model ? { model } : {}),
-    ...(trimmedEffort ? { thinking: { effort: trimmedEffort } } : {}),
   };
 }
 

@@ -21,7 +21,6 @@ interface TuiLiveTurnProjectionOptions {
   toolProjection: TuiToolProjection;
   userProjection: TuiUserProjection;
   now: () => number;
-  thinkerEnabled?: boolean;
 }
 
 export class TuiLiveTurnProjection {
@@ -29,7 +28,6 @@ export class TuiLiveTurnProjection {
   private readonly toolProjection: TuiToolProjection;
   private readonly userProjection: TuiUserProjection;
   private readonly now: () => number;
-  private readonly thinkerEnabled: boolean;
   private readonly turns = new Map<string, TurnStreamProjection>();
 
   constructor(options: TuiLiveTurnProjectionOptions) {
@@ -37,7 +35,6 @@ export class TuiLiveTurnProjection {
     this.toolProjection = options.toolProjection;
     this.userProjection = options.userProjection;
     this.now = options.now;
-    this.thinkerEnabled = options.thinkerEnabled === true;
   }
 
   beginTurn(turnId: string, timestamp: number): void {
@@ -95,39 +92,29 @@ export class TuiLiveTurnProjection {
       });
       return;
     }
-    if (message.contextRewrite && !this.thinkerEnabled) {
-      return;
-    }
     if (
       message.kind === 'compaction' ||
       message.kind === 'compaction_start' ||
       message.kind === 'compaction_failed'
     ) {
-      // Companion context rewrites are projected as dedicated Thinker cells via `context_rewrite`.
-      if (message.kind === 'compaction' && message.contextRewrite) {
-        return;
-      }
       const status: TranscriptCellStatus =
         message.kind === 'compaction_start'
           ? 'running'
           : message.kind === 'compaction_failed'
             ? 'failed'
             : 'succeeded';
-      const rw = this.thinkerEnabled ? message.contextRewrite : undefined;
       const title =
         message.kind === 'compaction_start'
           ? 'Compacting context'
           : message.kind === 'compaction_failed'
             ? 'Context compaction failed'
-            : rw
-              ? `Context rewritten (${rw.mode ?? 'living'}/${rw.topology ?? 'file_map'})`
-              : 'Context compacted';
+            : 'Context compacted';
       this.transcript.upsert({
         id: `compaction:${message.id ?? `${turnId}:${timestamp}`}`,
         kind: 'compaction',
         status,
         title,
-        content: rw && message.content ? message.content : '',
+        content: '',
         ...(status === 'failed' && message.error ? { detail: message.error } : {}),
         tokensBefore: message.tokensBefore,
         tokensAfter: message.tokensAfter,

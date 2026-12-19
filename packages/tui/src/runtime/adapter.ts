@@ -114,10 +114,8 @@ import type { TuiDailyCheckinOutcome } from "../checkin/application.js";
 import { getConfig, shouldSuppressDefaultPtcForModel } from "@mavis/config";
 import {
   sessionPurposeForContextMode,
-  type ContextStrategyPreset,
   type McodeContextMode,
   type SessionContextStrategyPayload,
-  type StageTrackingMode,
 } from "@mavis/protocol/local";
 
 export * from "./port.js";
@@ -167,8 +165,6 @@ export interface TuiRuntimeAdapterOptions {
     readonly effort?: string;
     readonly contextLimit?: number;
   };
-  contextStrategy?: ContextStrategyPreset;
-  stages?: StageTrackingMode;
   contextStrategyPayload?: SessionContextStrategyPayload;
   /** `--ptc` (`true`) or `--no-ptc` (`false`) overrode PTC for this process. */
   ptcLaunchOverride?: boolean;
@@ -238,8 +234,6 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   private readonly defaultModelOverride:
     | { readonly model: string; readonly effort?: string; readonly contextLimit?: number }
     | undefined;
-  private readonly contextStrategy: ContextStrategyPreset | undefined;
-  private readonly stages: StageTrackingMode | undefined;
   private readonly contextStrategyPayload: SessionContextStrategyPayload | undefined;
   private readonly ptcLaunchOverride: boolean;
   private ptcDefaultOverride: boolean | undefined;
@@ -263,15 +257,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     this.dailyCheckin = options.dailyCheckin;
     this.contextMode = options.contextMode ?? "full";
     this.defaultModelOverride = options.defaultModelOverride;
-    this.contextStrategy = options.contextStrategy ?? options.contextStrategyPayload?.contextMode;
-    this.stages = options.stages ?? options.contextStrategyPayload?.stages;
-    const mergedStrategyPayload: SessionContextStrategyPayload = {
-      ...(options.contextStrategyPayload ?? {}),
-      ...(this.contextStrategy !== undefined ? { contextMode: this.contextStrategy } : {}),
-      ...(this.stages !== undefined ? { stages: this.stages } : {}),
-    };
-    this.contextStrategyPayload =
-      Object.keys(mergedStrategyPayload).length > 0 ? mergedStrategyPayload : undefined;
+    this.contextStrategyPayload = options.contextStrategyPayload;
     this.ptcLaunchOverride = options.ptcLaunchOverride !== undefined;
     this.ptcDefaultOverride = options.ptcLaunchOverride;
     this.readSavedPtc = options.readSavedPtc;
@@ -325,24 +311,11 @@ export class TuiRuntimeAdapter implements TuiRuntime {
       this.contextStrategyPayload,
       req.contextStrategy,
     );
-    const effectiveContextMode =
-      req.contextMode ?? mergedContextStrategy?.contextMode ?? this.contextStrategy;
-    const effectiveStages = req.stages ?? mergedContextStrategy?.stages ?? this.stages;
     const effectiveReq =
-      (req.contextMode === undefined && effectiveContextMode !== undefined) ||
-      (req.stages === undefined && effectiveStages !== undefined) ||
-      (req.contextStrategy === undefined && mergedContextStrategy !== undefined)
+      req.contextStrategy === undefined && mergedContextStrategy !== undefined
         ? {
             ...req,
-            ...(req.contextMode === undefined && effectiveContextMode !== undefined
-              ? { contextMode: effectiveContextMode }
-              : {}),
-            ...(req.stages === undefined && effectiveStages !== undefined
-              ? { stages: effectiveStages }
-              : {}),
-            ...(mergedContextStrategy !== undefined
-              ? { contextStrategy: mergedContextStrategy }
-              : {}),
+            contextStrategy: mergedContextStrategy,
           }
         : req;
     const ptcOverride =
@@ -399,17 +372,12 @@ export class TuiRuntimeAdapter implements TuiRuntime {
       this.contextStrategyPayload,
       input.contextStrategy,
     );
-    const effectiveContextMode =
-      input.contextMode ?? mergedContextStrategy?.contextMode ?? this.contextStrategy;
-    const effectiveStages = input.stages ?? mergedContextStrategy?.stages ?? this.stages;
     const contextModePurpose = sessionPurposeForContextMode(this.contextMode);
     const sessionInput: CreateTuiSessionInput = {
       ...input,
       ...(contextModePurpose && !input.parentSessionId && !input.purpose
         ? { purpose: contextModePurpose }
         : {}),
-      ...(effectiveContextMode !== undefined ? { contextMode: effectiveContextMode } : {}),
-      ...(effectiveStages !== undefined ? { stages: effectiveStages } : {}),
       ...(mergedContextStrategy !== undefined ? { contextStrategy: mergedContextStrategy } : {}),
     };
     const explicitDefaultModel = (() => {

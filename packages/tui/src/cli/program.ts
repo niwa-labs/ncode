@@ -8,7 +8,6 @@ import type { RawTuiExecOptions } from '../headless/invocation.js';
 import type { McodeContextMode, SessionContextStrategyPayload } from '@mavis/protocol/local';
 import {
   addContextStrategyCliOptions,
-  applyContextStrategyEnv,
   applyExecCliContract,
   applyExecReviewCliContract,
   applyInteractiveCliContract,
@@ -25,10 +24,8 @@ import {
   resolveCliTaskMode,
   resolveInteractiveLaunchRequest,
   TASK_MODE_OPTION_DESCRIPTION,
-  type ContextStrategyCliValue,
   type RawContextStrategyCliOptions,
   type RawTuiInteractiveOptions,
-  type StageTrackingCliValue,
   type TuiInteractiveLaunchRequest,
 } from './contract.js';
 import type { McodeProviderCliRequest } from './provider-command.js';
@@ -87,8 +84,6 @@ export interface CreateTuiProgramOptions {
     noDaemon?: boolean,
     noBuiltinTools?: boolean,
     sessionMcpOnly?: boolean,
-    contextStrategy?: ContextStrategyCliValue,
-    stages?: StageTrackingCliValue,
     contextStrategyPayload?: SessionContextStrategyPayload,
     acpLaunchOverrides?: AcpLaunchOverrides,
   ) => Promise<void>;
@@ -173,12 +168,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     rejectUnsupportedProfileOption(actionCommand);
     activeProfile = inheritProfileOption(actionCommand);
     setSelectedTuiCliProfile(activeProfile);
-    const rootOpts = program.opts<{ lane?: string; contextMode?: string; stages?: string }>();
-    const actionOpts = actionCommand.opts<{ contextMode?: string; stages?: string }>();
-    applyContextStrategyEnv({
-      contextMode: actionOpts.contextMode ?? rootOpts.contextMode,
-      stages: actionOpts.stages ?? rootOpts.stages,
-    });
+    const rootOpts = program.opts<{ lane?: string }>();
     activeLane = (options.resolveLane ?? resolveTuiManagedBackendLane)(rootOpts.lane);
   });
   program.hook('postAction', () => {
@@ -326,8 +316,6 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
             : {}),
         };
         const contextStrategyPayload = buildContextStrategyPayloadFromCli(mergedStrategyOptions);
-        const contextStrategy = contextStrategyPayload?.contextMode;
-        const stages = contextStrategyPayload?.stages;
         const acpLaunchOverrides: AcpLaunchOverrides | undefined =
           resolvedMode !== undefined || effectivePrompt !== undefined
             ? {
@@ -349,8 +337,6 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
             noDaemon,
             noBuiltinTools,
             sessionMcpOnly,
-            contextStrategy,
-            stages,
             contextStrategyPayload,
             acpLaunchOverrides,
           );
@@ -364,18 +350,10 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
             noDaemon,
             noBuiltinTools,
             sessionMcpOnly,
-            contextStrategy,
-            stages,
             contextStrategyPayload,
           );
         }
-        if (
-          noDaemon ||
-          noBuiltinTools ||
-          sessionMcpOnly ||
-          contextStrategy !== undefined ||
-          stages !== undefined
-        ) {
+        if (noDaemon || noBuiltinTools || sessionMcpOnly) {
           return runAcp(
             activeLane,
             systemPromptOverrides,
@@ -384,8 +362,6 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
             noDaemon,
             noBuiltinTools,
             sessionMcpOnly,
-            contextStrategy,
-            stages,
           );
         }
         if (profile !== undefined) {

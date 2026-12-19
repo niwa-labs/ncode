@@ -269,24 +269,17 @@ describe('ncode exec contract', () => {
     await expect(parseWithCli(args, '{')).rejects.toThrow(/json/iu);
   });
 
-  it('round-trips context, thinker, compaction, and advisor ThreadOptions through buildExecArgs and the CLI parser', async () => {
+  it('round-trips compaction and advisor ThreadOptions through buildExecArgs and the CLI parser', async () => {
     const dir = tempDir();
     mkdirSync(join(dir, 'workspace'));
 
     const thread = {
       cwd: join(dir, 'workspace'),
-      contextMode: 'graph' as const,
-      stages: 'steer' as const,
-      compaction: 'structured_graph' as const,
-      thinkerCompaction: 'hybrid_rollover' as const,
-      thinkerModel: 'anthropic/claude-opus-4-6',
-      thinkerEffort: 'high' as const,
-      thinkerAdvisor: 'minimax/MiniMax-M4',
-      thinkerAdvisorEffort: 'medium' as const,
+      compaction: 'wire_verbatim' as const,
       advisor: 'openai/gpt-5',
       advisorMode: 'proactive' as const,
       advisorEffort: 'medium' as const,
-      advisorSource: 'thinker_raw' as const,
+      advisorSource: 'worker' as const,
       advisorEverySteps: 12,
     };
     validateThreadOptions(thread, false);
@@ -298,38 +291,22 @@ describe('ncode exec contract', () => {
     });
     expect(args).toEqual(
       expect.arrayContaining([
-        '--context-mode=graph',
-        '--stages=steer',
-        '--compaction=structured_graph',
-        '--thinker-compaction=hybrid_rollover',
-        '--thinker-model=anthropic/claude-opus-4-6',
-        '--thinker-effort=high',
-        '--thinker-advisor=minimax/MiniMax-M4',
-        '--thinker-advisor-effort=medium',
+        '--compaction=wire_verbatim',
         '--advisor=openai/gpt-5',
         '--advisor-mode=proactive',
         '--advisor-effort=medium',
-        '--advisor-source=thinker_raw',
+        '--advisor-source=worker',
         '--advisor-every-steps=12',
       ]),
     );
 
     const invocation = await parseWithCli(args, JSON.stringify({ prompt: 'Inspect stack' }));
-    expect(invocation.contextStrategy).toBe('graph');
-    expect(invocation.stages).toBe('steer');
     expect(invocation.contextStrategyPayload).toEqual({
-      contextMode: 'graph',
-      stages: 'steer',
-      workerCompaction: 'structured_graph',
-      thinkerCompaction: 'hybrid_rollover',
-      thinkerModel: 'anthropic/claude-opus-4-6',
-      thinkerEffort: 'high',
-      thinkerAdvisorModel: 'minimax/MiniMax-M4',
-      thinkerAdvisorEffort: 'medium',
+      workerCompaction: 'wire_verbatim',
       advisorModel: 'openai/gpt-5',
       advisorMode: 'proactive',
       advisorEffort: 'medium',
-      advisorSource: 'thinker_raw',
+      advisorSource: 'worker',
       advisorEverySteps: 12,
     });
 
@@ -337,55 +314,35 @@ describe('ncode exec contract', () => {
       validateThreadOptions({ compaction: 'bogus' as never }, false),
     ).toThrow(/compaction/u);
     expect(() =>
-      validateThreadOptions({ thinkerCompaction: 'structured_graph' as never }, false),
-    ).toThrow(/thinkerCompaction/u);
+      validateThreadOptions({ compaction: 'structured_graph' as never }, false),
+    ).toThrow(/compaction/u);
     expect(() =>
       validateThreadOptions({ advisorSource: 'bad' as never }, false),
     ).toThrow(/advisorSource/u);
     expect(() => validateThreadOptions({ advisorEverySteps: 0 }, false)).toThrow(
       /advisorEverySteps/u,
     );
-    expect(() =>
-      validateThreadOptions({ thinkerAdvisorEffort: 'ultra' as never }, false),
-    ).toThrow(/thinkerAdvisorEffort/u);
 
-    const guardedThread = {
+    const verifyThread = {
       cwd: join(dir, 'workspace'),
       advisor: 'minimax/MiniMax-M4',
-      advisorMode: 'guarded' as const,
-      advisorSource: 'evidence' as const,
-    };
-    validateThreadOptions(guardedThread, false);
-    const guardedArgs = buildExecArgs({ thread: guardedThread, sessionId: null, run: {} });
-    expect(guardedArgs).toEqual(
-      expect.arrayContaining(['--advisor-mode=guarded', '--advisor-source=evidence']),
-    );
-    const guardedInvocation = await parseWithCli(guardedArgs, JSON.stringify({ prompt: 'Inspect' }));
-    expect(guardedInvocation.contextStrategyPayload).toMatchObject({
-      advisorMode: 'guarded',
-      advisorSource: 'evidence',
-    });
-
-    const adaptiveThread = {
-      cwd: join(dir, 'workspace'),
-      advisor: 'minimax/MiniMax-M4',
-      advisorMode: 'adaptive' as const,
-      advisorSource: 'evidence' as const,
+      advisorMode: 'verify' as const,
+      advisorSource: 'auto' as const,
       advisorCooldownSteps: 7,
     };
-    validateThreadOptions(adaptiveThread, false);
-    const adaptiveArgs = buildExecArgs({ thread: adaptiveThread, sessionId: null, run: {} });
-    expect(adaptiveArgs).toEqual(
+    validateThreadOptions(verifyThread, false);
+    const verifyArgs = buildExecArgs({ thread: verifyThread, sessionId: null, run: {} });
+    expect(verifyArgs).toEqual(
       expect.arrayContaining([
-        '--advisor-mode=adaptive',
-        '--advisor-source=evidence',
+        '--advisor-mode=verify',
+        '--advisor-source=auto',
         '--advisor-cooldown-steps=7',
       ]),
     );
-    const adaptiveInvocation = await parseWithCli(adaptiveArgs, JSON.stringify({ prompt: 'Inspect' }));
-    expect(adaptiveInvocation.contextStrategyPayload).toMatchObject({
-      advisorMode: 'adaptive',
-      advisorSource: 'evidence',
+    const verifyInvocation = await parseWithCli(verifyArgs, JSON.stringify({ prompt: 'Inspect' }));
+    expect(verifyInvocation.contextStrategyPayload).toMatchObject({
+      advisorMode: 'verify',
+      advisorSource: 'auto',
       advisorCooldownSteps: 7,
     });
     validateThreadOptions({ advisorCooldownSteps: 0 }, false);
@@ -396,13 +353,18 @@ describe('ncode exec contract', () => {
     expect(() =>
       validateThreadOptions({ advisorMode: 'bogus' as never }, false),
     ).toThrow(/advisorMode/u);
+    expect(() =>
+      validateThreadOptions({ advisorMode: 'guarded' as never }, false),
+    ).toThrow(/advisorMode/u);
+    expect(() =>
+      validateThreadOptions({ advisorMode: 'adaptive' as never }, false),
+    ).toThrow(/advisorMode/u);
 
     const wave2Thread = {
       cwd: join(dir, 'workspace'),
-      contextMode: 'tail' as const,
       structuralGuards: true,
       advisor: 'minimax/MiniMax-M4',
-      advisorMode: 'guarded' as const,
+      advisorMode: 'verify' as const,
       advisorEffort: 'max' as const,
       advisorHorizonSteps: 25,
       advisorPlanStyle: 'conditional' as const,
@@ -416,7 +378,6 @@ describe('ncode exec contract', () => {
     });
     expect(wave2Args).toEqual(
       expect.arrayContaining([
-        '--context-mode=tail',
         '--structural-guards',
         '--advisor-horizon-steps=25',
         '--advisor-plan-style=conditional',
@@ -426,9 +387,8 @@ describe('ncode exec contract', () => {
     );
     const wave2Invocation = await parseWithCli(wave2Args, JSON.stringify({ prompt: 'Inspect' }));
     expect(wave2Invocation.contextStrategyPayload).toMatchObject({
-      contextMode: 'tail',
       structuralGuards: true,
-      advisorMode: 'guarded',
+      advisorMode: 'verify',
       advisorEffort: 'max',
       advisorHorizonSteps: 25,
       advisorPlanStyle: 'conditional',
@@ -521,7 +481,6 @@ describe('ncode exec contract', () => {
       JSON.stringify({ prompt: 'Standard run' }),
     );
     expect(standardPresetInvocation.contextStrategyPayload).toEqual({
-      contextMode: 'raw',
       toolOutputMode: 'raw',
       structuralGuards: false,
     });

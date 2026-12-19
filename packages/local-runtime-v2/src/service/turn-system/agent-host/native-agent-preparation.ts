@@ -4,7 +4,7 @@ import type {
   LocalModelResolverLike,
   LocalModelResolverOptions,
 } from '../../model-system/index.js';
-import type { SessionContextStrategyRegistry } from '../context-structurer/index.js';
+import type { SessionContextStrategyRegistry } from '../session-strategy.js';
 import {
   LocalAgentConfigBuilder,
   LocalAgentPreparationService,

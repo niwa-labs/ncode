@@ -2,9 +2,9 @@ import { messagesHaveSkillAvailabilityNotice } from '@mavis/agent-tools';
 import {
   ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
   isAdvisorCooldownSteps,
-  isAdvisorMode,
   isAdvisorReviewEverySteps,
-  isAdvisorSource,
+  normalizeAdvisorMode,
+  normalizeAdvisorSource,
   resolveAdvisorJoin,
   resolveAdvisorReviewEverySteps,
   type AdvisorMode,
@@ -20,7 +20,7 @@ import {
   type LocalModelResolveInput,
   type LocalResolvedModelConfig,
 } from '../../../model-system/index.js';
-import type { SessionContextStrategyRegistry } from '../../context-structurer/index.js';
+import type { SessionContextStrategyRegistry } from '../../session-strategy.js';
 import { parsePositiveIntEnv } from '../../env-parsing.js';
 import {
   ADVISOR_TOOL_NAME,
@@ -253,7 +253,7 @@ export class LocalAgentPreparationService
     const stored = input.session.advisor;
     const overrideMode = sessionOverride?.advisorMode;
     const hasExplicitSessionAdvisor =
-      isAdvisorMode(overrideMode) ||
+      normalizeAdvisorMode(overrideMode) !== undefined ||
       Boolean(overrideModelRaw && overrideModelRaw.toLowerCase() !== 'off');
     if (!hasExplicitSessionAdvisor && !stored?.enabled) return undefined;
     if (!isLocalTurnBuiltinToolAllowed(ADVISOR_TOOL_NAME, readAgentProfile(agentConfig))) {
@@ -261,10 +261,9 @@ export class LocalAgentPreparationService
     }
 
     const config = this.options.configBuilder.readRuntimeConfig();
-    const effectiveMode: AdvisorMode = isAdvisorMode(overrideMode)
-      ? overrideMode
-      : resolveAdvisorJoin(config.advisor, undefined).mode;
-    const isGuardedOrAdaptive = effectiveMode === 'guarded' || effectiveMode === 'adaptive';
+    const effectiveMode: AdvisorMode =
+      normalizeAdvisorMode(overrideMode) ??
+      resolveAdvisorJoin(config.advisor, undefined).mode;
 
     const effectiveModel =
       (overrideModelRaw && overrideModelRaw.toLowerCase() !== 'off'
@@ -272,11 +271,10 @@ export class LocalAgentPreparationService
         : undefined) ??
       stored?.model ??
       config.defaultAdvisor?.model;
-    const explicitEffort =
+    const effectiveEffort =
       sessionOverride?.advisorEffort?.trim() ||
       stored?.thinking?.effort ||
       config.defaultAdvisor?.thinking?.effort;
-    const effectiveEffort = explicitEffort || (isGuardedOrAdaptive ? 'low' : undefined);
     const effectiveSelection: AdvisorModelSelectionInput = {
       enabled: true,
       ...(effectiveModel ? { model: effectiveModel } : {}),
@@ -306,17 +304,9 @@ export class LocalAgentPreparationService
         ? config.advisor.cooldownSteps
         : undefined;
 
-    const rawSource: AdvisorSource | undefined = isAdvisorSource(
-      sessionOverride?.advisorSource,
-    )
-      ? sessionOverride.advisorSource
-      : isAdvisorSource(config.advisor?.source)
-        ? config.advisor.source
-        : undefined;
     const effectiveSource: AdvisorSource | undefined =
-      isGuardedOrAdaptive && (rawSource === undefined || rawSource === 'auto')
-        ? 'evidence'
-        : rawSource;
+      normalizeAdvisorSource(sessionOverride?.advisorSource) ??
+      normalizeAdvisorSource(config.advisor?.source);
 
     const envHorizonParsed = parsePositiveIntEnv(process.env.NCODE_ADVISOR_HORIZON_STEPS, {
       min: 0,
@@ -326,13 +316,7 @@ export class LocalAgentPreparationService
       Number.isSafeInteger(sessionOverride.advisorHorizonSteps) &&
       sessionOverride.advisorHorizonSteps >= 0
         ? sessionOverride.advisorHorizonSteps
-        : envHorizonParsed !== undefined
-          ? envHorizonParsed
-          : isGuardedOrAdaptive &&
-              typeof sessionOverride?.maxSteps === 'number' &&
-              sessionOverride.maxSteps > 0
-            ? Math.max(1, Math.floor(0.35 * sessionOverride.maxSteps))
-            : undefined;
+        : envHorizonParsed;
 
     const envPlanStyleRaw = process.env.NCODE_ADVISOR_PLAN_STYLE?.trim().toLowerCase();
     const effectivePlanStyle: 'standard' | 'conditional' | undefined =

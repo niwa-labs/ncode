@@ -134,7 +134,7 @@ import type {
 import type {
   SessionContextStrategyEntry,
   SessionContextStrategyRegistry,
-} from "../service/turn-system/context-structurer/index.js";
+} from "../service/turn-system/session-strategy.js";
 import type { SessionPtcModeRegistry } from "../service/turn-system/agent-host/codemode-gate.js";
 import type { StorageSmartCleanupPort } from "../background-runtime.js";
 import { validateProtectedSessionIds } from "../infra/storage-retention/index.js";
@@ -215,7 +215,7 @@ export interface CliServiceOptions {
   readonly sessionPermissionModes?: SessionPermissionModeRegistry;
   /** Per-session built-in tool policy registry (the runtime's ONE instance). */
   readonly sessionToolPolicy?: SessionToolPolicyRegistry;
-  /** Per-session context-strategy registry (`contextMode` + `stages`). */
+  /** Per-session compaction, advisor, and tool-output strategy registry. */
   readonly sessionContextStrategies?: SessionContextStrategyRegistry;
   /** Per-session PTC override registry (`--ptc` / `/ptc`). */
   readonly sessionPtcModes?: SessionPtcModeRegistry;
@@ -297,11 +297,7 @@ export class CliService {
       : await this.options.applications.session.lifecycle.createSession(ctx, req, options);
     const createdId = resp.sessionId ?? resp.session?.sessionId;
     if (createdId) {
-      const mergedStrategy = mergeContextStrategyInput(
-        req.contextMode,
-        req.stages,
-        req.contextStrategy,
-      );
+      const mergedStrategy = req.contextStrategy;
       if (mergedStrategy) {
         this.options.sessionContextStrategies?.set(createdId, mergedStrategy);
       }
@@ -535,11 +531,7 @@ export class CliService {
   ): Promise<
     ProcessLocalStreamResult<SessionStreamFrameView, SessionStreamErrorBody>
   > {
-    const mergedStrategy = mergeContextStrategyInput(
-      req.contextMode,
-      req.stages,
-      req.contextStrategy,
-    );
+    const mergedStrategy = req.contextStrategy;
     if (mergedStrategy) {
       this.options.sessionContextStrategies?.set(req.id, mergedStrategy);
     }
@@ -1752,17 +1744,4 @@ function projectProcessDrain(drain: CliProcessLifecycleDrainLike): CliProcessDra
     activeBackgroundTaskCount: drain.activeBackgroundTaskCount ?? 0,
     idle: drain.idle,
   };
-}
-
-function mergeContextStrategyInput(
-  contextMode: SessionContextStrategyEntry["contextMode"],
-  stages: SessionContextStrategyEntry["stages"],
-  contextStrategy: SessionContextStrategyEntry | undefined,
-): SessionContextStrategyEntry | undefined {
-  const merged: SessionContextStrategyEntry = {
-    ...(contextMode !== undefined ? { contextMode } : {}),
-    ...(stages !== undefined ? { stages } : {}),
-    ...(contextStrategy ?? {}),
-  };
-  return Object.keys(merged).length > 0 ? merged : undefined;
 }

@@ -65,78 +65,56 @@ async def test_run_returns_turn_and_builds_args(fake_env: dict[str, str], tmp_pa
     ]
 
 
-async def test_thread_options_map_context_thinker_compaction_and_advisor_flags(
+async def test_thread_options_map_compaction_and_advisor_flags(
     fake_env: dict[str, str], tmp_path: Path
 ) -> None:
     client = MCode(MCodeOptions(env=fake_env))
     thread = client.start_thread(
         ThreadOptions(
             cwd=str(tmp_path),
-            context_mode="graph",
-            stages="steer",
-            compaction="structured_graph",
-            thinker_compaction="hybrid_rollover",
-            thinker_model="anthropic/claude-opus-4-6",
-            thinker_effort="high",
-            thinker_advisor="minimax/MiniMax-M4",
-            thinker_advisor_effort="medium",
+            compaction="wire_verbatim",
             advisor="openai/gpt-5",
             advisor_mode="proactive",
             advisor_effort="medium",
-            advisor_source="thinker_raw",
+            advisor_source="worker",
             advisor_every_steps=12,
         )
     )
     await thread.run("hi")
     (call,) = calls(fake_env)
     for flag in (
-        "--context-mode=graph",
-        "--stages=steer",
-        "--compaction=structured_graph",
-        "--thinker-compaction=hybrid_rollover",
-        "--thinker-model=anthropic/claude-opus-4-6",
-        "--thinker-effort=high",
-        "--thinker-advisor=minimax/MiniMax-M4",
-        "--thinker-advisor-effort=medium",
+        "--compaction=wire_verbatim",
         "--advisor=openai/gpt-5",
         "--advisor-mode=proactive",
         "--advisor-effort=medium",
-        "--advisor-source=thinker_raw",
+        "--advisor-source=worker",
         "--advisor-every-steps=12",
     ):
         assert flag in call["args"]
 
     with pytest.raises(MCodeInvocationError, match="compaction"):
         client.start_thread(ThreadOptions(compaction="bogus"))  # type: ignore[arg-type]
+    with pytest.raises(MCodeInvocationError, match="compaction"):
+        client.start_thread(ThreadOptions(compaction="structured_graph"))  # type: ignore[arg-type]
     with pytest.raises(MCodeInvocationError, match="advisor_every_steps"):
         client.start_thread(ThreadOptions(advisor_every_steps=0))
-    with pytest.raises(MCodeInvocationError, match="thinker_advisor_effort"):
-        client.start_thread(ThreadOptions(thinker_advisor_effort="ultra"))  # type: ignore[arg-type]
+    with pytest.raises(MCodeInvocationError, match="advisor_effort"):
+        client.start_thread(ThreadOptions(advisor_effort="ultra"))  # type: ignore[arg-type]
 
-    guarded_thread = client.start_thread(
+    verify_thread = client.start_thread(
         ThreadOptions(
             cwd=str(tmp_path),
             advisor="minimax/MiniMax-M4",
-            advisor_mode="guarded",
-        )
-    )
-    await guarded_thread.run("hi")
-    assert "--advisor-mode=guarded" in calls(fake_env)[1]["args"]
-
-    adaptive_thread = client.start_thread(
-        ThreadOptions(
-            cwd=str(tmp_path),
-            advisor="minimax/MiniMax-M4",
-            advisor_mode="adaptive",
-            advisor_source="evidence",
+            advisor_mode="verify",
+            advisor_source="auto",
             advisor_cooldown_steps=7,
         )
     )
-    await adaptive_thread.run("hi")
-    adaptive_args = calls(fake_env)[2]["args"]
-    assert "--advisor-mode=adaptive" in adaptive_args
-    assert "--advisor-source=evidence" in adaptive_args
-    assert "--advisor-cooldown-steps=7" in adaptive_args
+    await verify_thread.run("hi")
+    verify_args = calls(fake_env)[1]["args"]
+    assert "--advisor-mode=verify" in verify_args
+    assert "--advisor-source=auto" in verify_args
+    assert "--advisor-cooldown-steps=7" in verify_args
 
     client.start_thread(ThreadOptions(advisor_cooldown_steps=0))
     with pytest.raises(MCodeInvocationError, match="advisor_cooldown_steps"):
@@ -501,24 +479,25 @@ async def test_sync_client_inside_running_loop_raises_once(fake_env: dict[str, s
     assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
 
 
-async def test_guarded_and_adaptive_advisor_modes_and_evidence_source(
+async def test_advisor_modes_and_sources(
     fake_env: dict[str, str],
 ) -> None:
     client = MCode(MCodeOptions(env=fake_env))
-    for mode in ("guarded", "adaptive"):
+    for mode in ("off", "tool", "verify", "proactive"):
         thread = client.start_thread(
             ThreadOptions(
                 advisor="minimax/MiniMax-M4",
                 advisor_mode=mode,
-                advisor_source="evidence",
+                advisor_source="worker",
             )
         )
         await thread.run("inspect")
         last_args = calls(fake_env)[-1]["args"]
         assert f"--advisor-mode={mode}" in last_args
-        assert "--advisor-source=evidence" in last_args
+        assert "--advisor-source=worker" in last_args
 
-    with pytest.raises(MCodeInvocationError, match="advisor_mode"):
-        client.start_thread(ThreadOptions(advisor_mode="bogus"))  # type: ignore[arg-type]
+    for removed in ("bogus", "guarded", "adaptive"):
+        with pytest.raises(MCodeInvocationError, match="advisor_mode"):
+            client.start_thread(ThreadOptions(advisor_mode=removed))  # type: ignore[arg-type]
     with pytest.raises(MCodeInvocationError, match="advisor_source"):
         client.start_thread(ThreadOptions(advisor_source="bogus"))  # type: ignore[arg-type]

@@ -902,12 +902,6 @@ async function resolveSession(
     workspaceDir: input.workspaceDir,
     title: summarizePrompt(input.prompt, input.attachments?.length ?? 0),
     ...(input.contextStrategy ? { contextStrategy: input.contextStrategy } : {}),
-    ...(input.contextStrategy?.contextMode !== undefined
-      ? { contextMode: input.contextStrategy.contextMode }
-      : {}),
-    ...(input.contextStrategy?.stages !== undefined
-      ? { stages: input.contextStrategy.stages }
-      : {}),
   });
 }
 

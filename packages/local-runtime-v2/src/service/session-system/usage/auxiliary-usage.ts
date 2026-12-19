@@ -5,7 +5,7 @@ import type { SessionUsageRange } from './types.js';
 
 const STORE_SCHEMA_VERSION = 1;
 
-export type AuxiliaryUsageSource = 'thinker' | 'advisor' | 'compaction';
+export type AuxiliaryUsageSource = 'advisor' | 'compaction';
 
 export interface AuxiliaryUsageEntry {
   readonly source: AuxiliaryUsageSource;
@@ -51,7 +51,7 @@ export interface SessionAuxiliaryUsageRegistry {
 }
 
 function isAuxiliaryUsageSource(value: unknown): value is AuxiliaryUsageSource {
-  return value === 'thinker' || value === 'advisor' || value === 'compaction';
+  return value === 'advisor' || value === 'compaction';
 }
 
 function nonNegInt(value: unknown): number {
@@ -130,7 +130,7 @@ function hasAnyUsage(entry: AuxiliaryUsageEntry): boolean {
 }
 
 /**
- * Per-session auxiliary LLM usage ledger for built-in agents (Thinker, Advisor, Compaction).
+ * Per-session auxiliary LLM usage ledger for built-in agents (Advisor, Compaction).
  *
  * Kept strictly separate from Worker's `local_runtime_token_usage` table so auxiliary calls
  * never corrupt Worker context-window occupancy anchors, while still surfacing complete

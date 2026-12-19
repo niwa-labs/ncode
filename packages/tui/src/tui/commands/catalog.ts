@@ -30,11 +30,7 @@ export interface TuiCommandContext {
   readonly sideMode?: boolean;
   /** False when `beta.advisor: false` hides the advisor feature. */
   readonly advisorAvailable?: boolean;
-  /** True only when Thinker / structured-context mode is explicitly enabled. */
-  readonly thinkerAvailable?: boolean;
-  /** True when the Thinker context tab is active for the current session. */
-  readonly contextThinkerActive?: boolean;
-  /** True when the Advisor context tab is active for the current session. */
+  /** True when the Advisor context info is active for the current session. */
   readonly contextAdvisorActive?: boolean;
   /**
    * True when Bunny is the default Agent: its one main conversation restarts in place with
@@ -98,7 +94,7 @@ export interface TuiCommand {
   argumentHint?: string;
   /**
    * Optional predicate narrowing which argument payloads count as this command rather than a plain
-   * user prompt (for example `/context thinker` vs `/context explain this repo`).
+   * user prompt (for example `/context overview` vs `/context explain this repo`).
    */
   acceptsArgs?: (args: string) => boolean;
   /** Submit the bare command on Enter while keeping Tab and space argument completion. */
@@ -350,15 +346,6 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     unavailableReason: 'Start or resume a Session before opening background tasks.',
   },
   {
-    ...TUI_COMMAND_DESCRIPTORS.stages,
-    aliases: ['progress'],
-    category: 'Runtime',
-    discoverability: 'contextual',
-    visibleWhen: (context) => context.thinkerAvailable === true && context.hasSession,
-    unavailableReason:
-      'Stage tracking is off or no Session is active. Start Ncode with --stages track|steer or --context-mode graph|fold to enable it.',
-  },
-  {
     name: 'permission',
     description: 'Choose or inspect the Runtime permission mode',
     category: 'Runtime',
@@ -428,32 +415,16 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     ...TUI_COMMAND_DESCRIPTORS.context,
     category: 'Runtime',
     discoverability: 'contextual',
-    argumentHint: '[overview|thinker]',
-    resolveArgumentHint: (ctx) => {
-      const thinkerActive = ctx.contextThinkerActive ?? ctx.thinkerAvailable === true;
-      return thinkerActive ? '[overview|thinker]' : undefined;
-    },
     submitOnEnter: true,
     acceptsArgs: (args) => {
       const normalized = args.trim().toLowerCase();
       return (
         normalized === 'overview' ||
-        normalized === 'thinker' ||
         normalized === 'compaction' ||
         normalized === 'compact' ||
         normalized === 'advisor' ||
-        normalized === '1' ||
-        normalized === '2'
+        normalized === '1'
       );
-    },
-    resolveArgumentCompletions: (prefix, ctx) => {
-      const thinkerActive = ctx.contextThinkerActive ?? ctx.thinkerAvailable === true;
-      if (!thinkerActive) return [];
-      const choices: (readonly [string, string])[] = [
-        ['overview', 'Worker context map, message mix, and active contexts'],
-        ['thinker', 'Companion Thinker strategy, stages, and context'],
-      ];
-      return argumentCompleter(choices)(prefix);
     },
     visibleWhen: (context) => context.hasSession,
     unavailableReason: 'Start or resume a Session before viewing context.',
@@ -550,14 +521,6 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     ...TUI_COMMAND_DESCRIPTORS.model,
     category: 'Runtime',
     argumentHint: '[filter]',
-  },
-  {
-    ...TUI_COMMAND_DESCRIPTORS.thinker,
-    category: 'Runtime',
-    argumentHint: '[filter|effort|default]',
-    visibleWhen: (context) => context.thinkerAvailable === true,
-    unavailableReason:
-      'Thinker mode is off. Start Ncode with --context-mode graph|fold or --stages track|steer to enable it.',
   },
   {
     name: 'provider',
@@ -873,7 +836,7 @@ export function matchTuiCommandInput<TCommand extends TuiCommandInputDescriptor>
   );
   if (!source) return undefined;
   const args = raw.slice(token.length).trim();
-  if (args && !source.argumentHint) return undefined;
+  if (args && !source.argumentHint && !source.acceptsArgs) return undefined;
   if (args && source.acceptsArgs && !source.acceptsArgs(args)) return undefined;
   return { source, raw, token, args };
 }

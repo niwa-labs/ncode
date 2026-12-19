@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto';
-
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Api, AssistantMessage, Message, Model } from '@earendil-works/pi-ai';
 import {
@@ -13,7 +11,6 @@ import type { ResolvedAdvisorModel } from '../../service/model-system/index.js';
 import {
   ADVISOR_TOOL_NAME,
   readAdvisorToolBinding,
-  type ThinkerRawStreamSnapshot,
 } from '../../service/turn-system/index.js';
 
 /** The main model's question tool; the advisor is told whether the agent could ask the user. */
@@ -63,158 +60,23 @@ export interface AdvisorCallMaterial {
    * oversized `toolResult` text blocks in the serialized Advisor transcript.
    */
   readonly compactPayload?: boolean;
-  /**
-   * Pre-built lean evidence packet (`--advisor-source evidence` or `guarded`/`adaptive` modes).
-   * When present, sent directly to the advisor model instead of serializing the full raw transcript.
-   */
-  readonly evidencePacketText?: string;
-  /** Unprojected Worker messages captured at tool-call time (used for evidence sync). */
-  readonly rawWorkerMessages?: readonly AgentMessage[];
-  /** Main Worker model metadata captured for Thinker helper fallback when no explicit Thinker override is set. */
+  /** Main Worker model metadata captured alongside the request. */
   readonly workerModel?: Model<Api>;
 }
-
-export type ThinkerRawStreamReader = (
-  sessionId: string,
-) => ThinkerRawStreamSnapshot | undefined;
 
 export interface AdvisorSourceMessageResolutionInput {
   readonly sessionId: string;
   readonly workerMessages: readonly AgentMessage[];
   readonly binding: ResolvedAdvisorModel;
-  readonly getThinkerRawStream?: ThinkerRawStreamReader;
-}
-
-function isSyntheticContextRewriteMessage(message: AgentMessage): boolean {
-  const rec = message as unknown as Record<string, unknown>;
-  if (rec.role === 'compactionSummary' || Boolean(rec.archonCompaction)) return true;
-  if (rec.role === 'custom') {
-    const customType = rec.customType;
-    return (
-      customType === 'context_rewrite' ||
-      customType === 'context_stage_plan' ||
-      customType === 'context_stage_guidance'
-    );
-  }
-  return false;
-}
-
-function advisorMessageDedupKey(message: AgentMessage): string {
-  const rec = message as unknown as Record<string, unknown>;
-  for (const key of ['id', 'entryId', 'messageId']) {
-    const val = rec[key];
-    if (typeof val === 'string' && val.length > 0) return `${key}:${val}`;
-  }
-  if (rec.role === 'toolResult' && typeof rec.toolCallId === 'string' && rec.toolCallId.length > 0) {
-    return `toolResult:${rec.toolCallId}`;
-  }
-  const role = typeof rec.role === 'string' ? rec.role : 'unknown';
-  const ts = typeof rec.timestamp === 'number' && Number.isFinite(rec.timestamp) ? rec.timestamp : 0;
-  let serialized = '';
-  try {
-    serialized = JSON.stringify(rec.content ?? '').slice(0, 512);
-  } catch {
-    serialized = String(rec.content ?? '').slice(0, 512);
-  }
-  const digest = createHash('sha256')
-    .update(`${role}|${ts}|${serialized}`)
-    .digest('hex')
-    .slice(0, 16);
-  return `hash:${role}:${ts}:${digest}`;
-}
-
-function readAdvisorMessageTimestamp(msg: AgentMessage): number {
-  const rec = msg as unknown as Record<string, unknown>;
-  return typeof rec.timestamp === 'number' && Number.isFinite(rec.timestamp) && rec.timestamp > 0
-    ? rec.timestamp
-    : 0;
 }
 
 /**
- * Selects whether Advisor reads Thinker's raw un-rewritten chronological Worker stream (plus
- * structured state header and any newest unobserved Worker tail messages) or Worker's active
- * messages. Falls back seamlessly to Worker messages whenever Thinker is inactive or has not
- * observed raw messages yet.
- *
- * Preserves chronological order when Thinker activates mid-session so pre-Thinker Worker
- * messages stay at index 0 instead of being pushed after Thinker's growing raw stream,
- * keeping the Advisor prompt prefix byte-identical for KV-cache hits across calls.
+ * Returns the Worker's active chronological messages for the advisor.
  */
 export function resolveAdvisorSourceMessages(
   input: AdvisorSourceMessageResolutionInput,
 ): readonly AgentMessage[] {
-  const effectiveSource =
-    input.binding.source === 'thinker_raw'
-      ? 'thinker_raw'
-      : input.binding.source === 'worker'
-        ? 'worker'
-        : 'auto';
-  if (effectiveSource === 'worker') {
-    return input.workerMessages;
-  }
-  const thinkerRaw = input.getThinkerRawStream?.(input.sessionId);
-  if (!thinkerRaw || thinkerRaw.messages.length === 0) {
-    return input.workerMessages;
-  }
-
-  const nonSyntheticWorker: AgentMessage[] = [];
-  for (const msg of input.workerMessages) {
-    if (!isSyntheticContextRewriteMessage(msg)) {
-      nonSyntheticWorker.push(msg);
-    }
-  }
-
-  const thinkerRefs = new Set<AgentMessage>(thinkerRaw.messages);
-  const thinkerKeys = new Set<string>(thinkerRaw.messages.map((msg) => advisorMessageDedupKey(msg)));
-  const firstThinkerIndexInWorker = nonSyntheticWorker.findIndex(
-    (msg) => thinkerRefs.has(msg) || thinkerKeys.has(advisorMessageDedupKey(msg)),
-  );
-
-  let preThinkerWorkerCount = 0;
-  if (firstThinkerIndexInWorker > 0) {
-    preThinkerWorkerCount = firstThinkerIndexInWorker;
-  } else if (firstThinkerIndexInWorker === -1 && nonSyntheticWorker.length > 0) {
-    const firstWorkerTs = readAdvisorMessageTimestamp(nonSyntheticWorker[0]!);
-    const firstThinkerTs = readAdvisorMessageTimestamp(thinkerRaw.messages[0]!);
-    if (firstWorkerTs > 0 && firstThinkerTs > 0 && firstWorkerTs < firstThinkerTs) {
-      preThinkerWorkerCount = nonSyntheticWorker.length;
-    }
-  }
-
-  const output: AgentMessage[] = [];
-  const seenRefs = new Set<AgentMessage>();
-  const seenKeys = new Set<string>();
-  const pushUnique = (msg: AgentMessage): void => {
-    if (seenRefs.has(msg)) return;
-    const key = advisorMessageDedupKey(msg);
-    if (seenKeys.has(key)) return;
-    seenRefs.add(msg);
-    seenKeys.add(key);
-    output.push(msg);
-  };
-
-  for (let i = 0; i < preThinkerWorkerCount; i += 1) {
-    pushUnique(nonSyntheticWorker[i]!);
-  }
-  for (const msg of thinkerRaw.messages) {
-    pushUnique(msg);
-  }
-  for (let i = preThinkerWorkerCount; i < nonSyntheticWorker.length; i += 1) {
-    pushUnique(nonSyntheticWorker[i]!);
-  }
-
-  // Place mutable Thinker structured state at the TAIL (never index 0!) so the append-only
-  // raw chronological transcript prefix stays byte-identical for Advisor KV-cache hits.
-  const header = thinkerRaw.structuredStateHeader?.trim();
-  if (header) {
-    output.push({
-      role: 'user',
-      content: `<system-reminder>\n${header}\n</system-reminder>`,
-      timestamp: Date.now(),
-    } as unknown as AgentMessage);
-  }
-
-  return output;
+  return input.workerMessages;
 }
 
 /**
@@ -230,15 +92,8 @@ export function buildAdvisorMaterial(input: {
   readonly binding: ResolvedAdvisorModel;
   readonly userInput?: string;
   readonly compactPayload?: boolean;
-  readonly evidencePacketText?: string;
-  readonly rawWorkerMessages?: readonly AgentMessage[];
 }): AdvisorCallMaterial {
-  const compactPayload =
-    input.compactPayload ??
-    (input.binding.source === 'worker' ||
-      input.binding.source === 'evidence' ||
-      input.binding.mode === 'guarded' ||
-      input.binding.mode === 'adaptive');
+  const compactPayload = input.compactPayload ?? input.binding.source === 'worker';
   return {
     systemPrompt: input.systemPrompt,
     messages: projectAgentMessagesForModel(input.messages, input.model).messages,
@@ -248,12 +103,6 @@ export function buildAdvisorMaterial(input: {
     binding: input.binding,
     ...(input.userInput === undefined ? {} : { userInput: input.userInput }),
     ...(compactPayload ? { compactPayload: true } : {}),
-    ...(input.evidencePacketText !== undefined
-      ? { evidencePacketText: input.evidencePacketText }
-      : {}),
-    ...(input.rawWorkerMessages !== undefined
-      ? { rawWorkerMessages: input.rawWorkerMessages }
-      : {}),
     workerModel: input.model,
   };
 }
@@ -271,10 +120,6 @@ interface TurnCaptures {
   readonly calls: Map<string, AdvisorCallMaterial>;
 }
 
-export interface AdvisorCaptureStoreOptions {
-  readonly getThinkerRawStream?: ThinkerRawStreamReader;
-}
-
 /**
  * Turn-scoped material for `advisor` calls. The latest prepared main request is kept per Turn;
  * each `advisor` call freezes it with its own assistant message under its tool call id. Every
@@ -282,11 +127,6 @@ export interface AdvisorCaptureStoreOptions {
  */
 export class AdvisorCaptureStore {
   private readonly turns = new Map<string, TurnCaptures>();
-  private readonly getThinkerRawStream?: ThinkerRawStreamReader;
-
-  constructor(options?: AdvisorCaptureStoreOptions) {
-    this.getThinkerRawStream = options?.getThinkerRawStream;
-  }
 
   observeUserInput(sessionId: string, turnId: string, userInput: string): void {
     this.turn(sessionId, turnId).userInput = userInput;
@@ -316,10 +156,7 @@ export class AdvisorCaptureStore {
       sessionId: input.sessionId,
       workerMessages,
       binding: input.binding,
-      ...(this.getThinkerRawStream ? { getThinkerRawStream: this.getThinkerRawStream } : {}),
     });
-    // The same projection the main request went through, so the advisor reads what the
-    // main model's next request would see (or Thinker's raw stream when A4 is active).
     turn.calls.set(
       input.toolCallId,
       buildAdvisorMaterial({
@@ -328,7 +165,6 @@ export class AdvisorCaptureStore {
         model: view.model,
         tools: view.tools,
         binding: input.binding,
-        rawWorkerMessages: workerMessages,
         ...(turn.userInput === undefined ? {} : { userInput: turn.userInput }),
       }),
     );
@@ -367,10 +203,10 @@ export interface AdvisorExtensionOptions {
 }
 
 /**
- * The advisor tool's part of a Turn (tool mode only; a proactive Turn has neither the tool nor
- * this guidance): the System Prompt guidance on when to call it, and the capture store fed from the
- * Turn hooks (an ordinary Turn's user input, the final prepared request of
- * each main model call, the assistant message of each top-level `advisor` call, and cleanup).
+ * The advisor tool's part of a Turn (tool/verify modes): the System Prompt guidance on when to
+ * call it, and the capture store fed from the Turn hooks (an ordinary Turn's user input, the
+ * final prepared request of each main model call, the assistant message of each top-level
+ * `advisor` call, and cleanup).
  */
 export function createAdvisorExtension(
   store: AdvisorCaptureStore,

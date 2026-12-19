@@ -59,7 +59,6 @@ import {
   type SessionSourceQueryService,
   type StaleCompactionMessageRepair,
 } from "../../service/session-system/index.js";
-import { STRUCTURER_SESSION_PURPOSE } from "../../service/turn-system/index.js";
 import type { ApplicationContext } from "../context.js";
 import { AppError } from "../errors.js";
 import { queryCollapseSteeringProjection } from "../conversation/query-collapse-identity.js";
@@ -341,12 +340,10 @@ export class SessionContentApplication {
         });
       }
 
-      // 2. Auxiliary ledger rows (thinker, advisor, compaction) grouped by (source, label, model).
+      // 2. Auxiliary ledger rows (advisor, compaction) grouped by (source, label, model).
       const auxEntries = this.options.auxiliaryUsage?.list(request.id, range) ?? [];
-      let hasAuxThinker = false;
       const countedChildIds = new Set<string>();
       for (const aux of auxEntries) {
-        if (aux.source === "thinker") hasAuxThinker = true;
         if (aux.sessionId) countedChildIds.add(aux.sessionId);
         addBucket({
           key: `${aux.source}\u0000${aux.label}\u0000${aux.model}`,
@@ -370,9 +367,8 @@ export class SessionContentApplication {
       for (const child of children) {
         if (!child.sessionId || child.sessionId === request.id) continue;
         if (countedChildIds.has(child.sessionId)) continue;
-        const isThinkerChild = child.purpose === STRUCTURER_SESSION_PURPOSE;
-        // Avoid double-counting Thinker when auxiliary ledger already recorded Thinker usage.
-        if (isThinkerChild && hasAuxThinker) continue;
+        // Skip legacy hidden Companion Thinker child sessions from older saved data.
+        if (child.purpose === 'context-structurer') continue;
         let childRows: readonly SessionUsageRow[];
         try {
           const childUsage = await this.options.usage.readSession({
@@ -383,12 +379,9 @@ export class SessionContentApplication {
         } catch {
           continue;
         }
-        const source: SessionUsageSourceRole = isThinkerChild
-          ? "thinker"
-          : "subagent";
-        const label = isThinkerChild
-          ? "thinker"
-          : child.title?.trim() || child.purpose?.trim() || "subagent";
+        const source: SessionUsageSourceRole = "subagent";
+        const label =
+          child.title?.trim() || child.purpose?.trim() || "subagent";
         for (const row of childRows) {
           const model = row.model?.trim() || "unknown";
           const inputTokens = row.inputTokens ?? 0;
@@ -413,10 +406,9 @@ export class SessionContentApplication {
 
       const roleRank: Readonly<Record<SessionUsageSourceRole, number>> = {
         worker: 0,
-        thinker: 1,
-        advisor: 2,
-        compaction: 3,
-        subagent: 4,
+        advisor: 1,
+        compaction: 2,
+        subagent: 3,
       };
       const bySource = [...buckets.values()].sort((a, b) => {
         const byRole = roleRank[a.source] - roleRank[b.source];
@@ -775,8 +767,6 @@ function toSessionMessageRawJson(
   return isRecord(
     firstDefined([message.contextUsage, message.context_usage]),
   ) ||
-    (isRecord(message.metadata) && isRecord(message.metadata.contextRewrite)) ||
-    isRecord(message.contextRewrite) ||
     (isRecord(message.usage) &&
       (message.usage.request_duration_ms !== undefined ||
         message.usage.decode_duration_ms !== undefined))

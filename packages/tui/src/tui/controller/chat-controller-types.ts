@@ -33,7 +33,6 @@ export interface TuiChatSnapshot {
   contextSnapshot?: TuiContextSnapshotResponse;
   /** Live background compaction buffer state (`preparing` / `ready` with step count). */
   compactionBuffer?: TuiCompactionBufferState;
-  contextStructurerActivity?: 'planning' | 'updating' | 'structuring' | 'idle';
   activeTurnId?: string;
   /**
    * TUI-generated id of the latest submission that no Runtime frame has
@@ -77,8 +76,6 @@ export interface CreateTuiChatControllerOptions {
   writeAutomationResult?: (result: ExecResultV1) => void | Promise<void>;
   /** Runs only after the optional automation result sink has completed successfully. */
   onAutomationResultPublished?: (result: ExecResultV1) => void;
-  /** True only when Thinker / structured-context mode is explicitly enabled. */
-  thinkerEnabled?: boolean;
   /** Reads the active session's selected advisor so running advisor rows display model info immediately. */
   readSelectedAdvisor?: () => TuiAdvisor | undefined;
 }

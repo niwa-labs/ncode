@@ -10,102 +10,8 @@ import { createTuiProgram } from '../../src/cli/program.js';
 import { resolveTuiExecInvocation, type RawTuiExecOptions } from '../../src/headless/invocation.js';
 import { TuiRuntimeAdapter } from '../../src/runtime/adapter.js';
 
-describe('CLI & daemon forwarding for --context-mode and --stages', () => {
-  it('forwards --context-mode and --stages from interactive, exec, and acp CLI commands', async () => {
-    const launchTui = vi.fn(async () => undefined);
-    const runExec = vi.fn(async () => undefined);
-    const runAcp = vi.fn(async () => undefined);
-    const program = createTuiProgram({
-      version: '0.2.0',
-      launchTui,
-      runExec,
-      runAcp,
-      runLogin: vi.fn(async () => undefined),
-      runLogout: vi.fn(async () => undefined),
-      runUpdate: vi.fn(async () => undefined),
-    });
-
-    await program.parseAsync(['node', 'ncode', '--context-mode', 'fold', '--stages', 'track', 'fix bug']);
-    expect(launchTui).toHaveBeenCalledWith(
-      expect.objectContaining({
-        initialPrompt: 'fix bug',
-        contextStrategy: 'fold',
-        stages: 'track',
-      }),
-    );
-
-    await program.parseAsync(['node', 'ncode', 'exec', '--context-mode', 'raw', '--stages', 'off', 'do work']);
-    expect(runExec).toHaveBeenCalledWith(
-      'do work',
-      expect.objectContaining({
-        contextMode: 'raw',
-        stages: 'off',
-      }),
-    );
-
-    await program.parseAsync(['node', 'ncode', 'acp', '--context-mode', 'fold', '--stages', 'track']);
-    expect(runAcp).toHaveBeenCalledWith(
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      false,
-      false,
-      false,
-      'fold',
-      'track',
-    );
-  });
-
-  it('forwards contextStrategy and stages through TuiRuntimeAdapter.createSession and sendMessage', async () => {
-    const createSession = vi.fn(async (req: Record<string, unknown>) => ({
-      sessionId: 'sess-rpc-1',
-      session: {
-        sessionId: 'sess-rpc-1',
-        agentName: 'minimax',
-        workspaceDir: req.workspaceDir as string,
-      },
-    }));
-    const sendMessage = vi.fn(async () => ({
-      ok: true as const,
-      source: (async function* () {})(),
-    }));
-    const listModels = vi.fn(async () => ({ models: [] }));
-    const cliService = {
-      createSession,
-      sendMessage,
-      listModels,
-    } as unknown as CliService;
-
-    const adapter = new TuiRuntimeAdapter(cliService, {
-      contextStrategy: 'fold',
-      stages: 'track',
-    });
-
-    await adapter.createSession({ workspaceDir: '/tmp/ws' });
-    expect(createSession).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceDir: '/tmp/ws',
-        contextMode: 'fold',
-        stages: 'track',
-      }),
-    );
-
-    for await (const _ of adapter.sendMessage({ id: 'sess-rpc-1', content: 'hi' })) {
-      // drain
-    }
-    expect(sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'sess-rpc-1',
-        content: 'hi',
-        contextMode: 'fold',
-        stages: 'track',
-      }),
-      expect.anything(),
-    );
-  });
-
-  it('forwards full compaction, thinker, and advisor flags across interactive, exec, acp, and TuiRuntimeAdapter', async () => {
+describe('CLI & daemon forwarding for context & advisor strategy flags', () => {
+  it('forwards compaction and advisor flags across interactive, exec, acp, and TuiRuntimeAdapter', async () => {
     const launchTui = vi.fn(async () => undefined);
     const runExec = vi.fn(async () => undefined);
     const runAcp = vi.fn(async () => undefined);
@@ -122,22 +28,9 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
     await program.parseAsync([
       'node',
       'ncode',
-      '--context-mode',
-      'graph',
-      '--stages',
-      'steer',
       '--compaction',
-      'structured_graph',
-      '--thinker-compaction',
-      'hybrid_rollover',
-      '--thinker-model',
-      'anthropic/claude-opus-4-6',
-      '--thinker-effort',
-      'high',
-      '--thinker-advisor',
-      'minimax/MiniMax-M4',
-      '--thinker-advisor-effort',
-      'medium',
+      'wire_verbatim',
+      '--proactive-compaction',
       '--advisor',
       'openai/gpt-5',
       '--advisor-mode',
@@ -145,31 +38,23 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       '--advisor-effort',
       'medium',
       '--advisor-source',
-      'thinker_raw',
+      'worker',
       '--advisor-every-steps',
       '12',
       'refactor module',
     ]);
     const expectedPayload = {
-      contextMode: 'graph',
-      stages: 'steer',
-      workerCompaction: 'structured_graph',
-      thinkerCompaction: 'hybrid_rollover',
-      thinkerModel: 'anthropic/claude-opus-4-6',
-      thinkerEffort: 'high',
-      thinkerAdvisorModel: 'minimax/MiniMax-M4',
-      thinkerAdvisorEffort: 'medium',
+      workerCompaction: 'wire_verbatim' as const,
+      proactiveCompaction: true,
       advisorModel: 'openai/gpt-5',
-      advisorMode: 'proactive',
+      advisorMode: 'proactive' as const,
       advisorEffort: 'medium',
-      advisorSource: 'thinker_raw',
+      advisorSource: 'worker' as const,
       advisorEverySteps: 12,
     };
     expect(launchTui).toHaveBeenCalledWith(
       expect.objectContaining({
         initialPrompt: 'refactor module',
-        contextStrategy: 'graph',
-        stages: 'steer',
         contextStrategyPayload: expectedPayload,
       }),
     );
@@ -179,17 +64,7 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       'ncode',
       'exec',
       '--compaction',
-      'structured_fold',
-      '--thinker-compaction',
       'off',
-      '--thinker-model',
-      'same',
-      '--thinker-effort',
-      'low',
-      '--thinker-advisor',
-      'minimax/MiniMax-M4',
-      '--thinker-advisor-effort',
-      'medium',
       '--advisor',
       'openai/gpt-5',
       '--advisor-mode',
@@ -197,7 +72,7 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       '--advisor-effort',
       'high',
       '--advisor-source',
-      'worker',
+      'auto',
       '--advisor-every-steps',
       '8',
       'run checks',
@@ -205,16 +80,11 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
     expect(runExec).toHaveBeenCalledWith(
       'run checks',
       expect.objectContaining({
-        compaction: 'structured_fold',
-        thinkerCompaction: 'off',
-        thinkerModel: 'same',
-        thinkerEffort: 'low',
-        thinkerAdvisor: 'minimax/MiniMax-M4',
-        thinkerAdvisorEffort: 'medium',
+        compaction: 'off',
         advisor: 'openai/gpt-5',
         advisorMode: 'tool',
         advisorEffort: 'high',
-        advisorSource: 'worker',
+        advisorSource: 'auto',
         advisorEverySteps: 8,
       }),
     );
@@ -223,22 +93,9 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       'node',
       'ncode',
       'acp',
-      '--context-mode',
-      'graph',
-      '--stages',
-      'steer',
       '--compaction',
-      'structured_graph',
-      '--thinker-compaction',
-      'hybrid_rollover',
-      '--thinker-model',
-      'anthropic/claude-opus-4-6',
-      '--thinker-effort',
-      'high',
-      '--thinker-advisor',
-      'minimax/MiniMax-M4',
-      '--thinker-advisor-effort',
-      'medium',
+      'wire_verbatim',
+      '--proactive-compaction',
       '--advisor',
       'openai/gpt-5',
       '--advisor-mode',
@@ -246,7 +103,7 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       '--advisor-effort',
       'medium',
       '--advisor-source',
-      'thinker_raw',
+      'worker',
       '--advisor-every-steps',
       '12',
     ]);
@@ -258,8 +115,6 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       false,
       false,
       false,
-      'graph',
-      'steer',
       expectedPayload,
     );
 
@@ -311,30 +166,9 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       '--advisor',
       'minimax/MiniMax-M4',
       '--advisor-mode',
-      'guarded',
+      'verify',
       '--advisor-source',
-      'evidence',
-      'check bug',
-    ]);
-    expect(runExec).toHaveBeenCalledWith(
-      'check bug',
-      expect.objectContaining({
-        advisor: 'minimax/MiniMax-M4',
-        advisorMode: 'guarded',
-        advisorSource: 'evidence',
-      }),
-    );
-
-    await program.parseAsync([
-      'node',
-      'ncode',
-      'exec',
-      '--advisor',
-      'minimax/MiniMax-M4',
-      '--advisor-mode',
-      'adaptive',
-      '--advisor-source',
-      'evidence',
+      'auto',
       '--advisor-cooldown-steps',
       '7',
       'check bug',
@@ -343,14 +177,14 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       'check bug',
       expect.objectContaining({
         advisor: 'minimax/MiniMax-M4',
-        advisorMode: 'adaptive',
-        advisorSource: 'evidence',
+        advisorMode: 'verify',
+        advisorSource: 'auto',
         advisorCooldownSteps: 7,
       }),
     );
   });
 
-  it('forwards tail mode, structural guards, unified tool-output admission, and hidden advisor tunables', async () => {
+  it('forwards structural guards, unified tool-output admission, and hidden advisor tunables', async () => {
     const makeProgram = () => {
       const launchTui = vi.fn(async () => {});
       const runExec = vi.fn(async (_prompt: string | undefined, _opts: RawTuiExecOptions) => {});
@@ -374,8 +208,6 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       'node',
       'ncode',
       'exec',
-      '--context-mode',
-      'tail',
       '--structural-guards',
       '--tool-output-mode',
       'filter',
@@ -388,7 +220,7 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       '--advisor',
       'minimax/MiniMax-M4',
       '--advisor-mode',
-      'guarded',
+      'verify',
       '--advisor-effort',
       'max',
       '--advisor-horizon-steps',
@@ -402,14 +234,13 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
     expect(p1.runExec).toHaveBeenCalledWith(
       'diagnose failure',
       expect.objectContaining({
-        contextMode: 'tail',
         structuralGuards: true,
         toolOutputMode: 'filter',
         toolOutputMinBytes: 16_384,
         toolOutputFilterModel: 'minimax/DeepSeek-Flash',
         toolOutputFilterEffort: 'low',
         advisor: 'minimax/MiniMax-M4',
-        advisorMode: 'guarded',
+        advisorMode: 'verify',
         advisorEffort: 'max',
         advisorHorizonSteps: 25,
         advisorPlanStyle: 'conditional',
@@ -461,8 +292,6 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       false,
       false,
       false,
-      undefined,
-      undefined,
       {
         toolOutputMode: 'filter',
         toolOutputFilterModel: 'minimax/DeepSeek-Flash',
@@ -496,9 +325,7 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
     await pStandard.program.parseAsync(['node', 'ncode', '--context-preset', 'standard', 'run']);
     expect(pStandard.launchTui).toHaveBeenCalledWith(
       expect.objectContaining({
-        contextStrategy: 'raw',
         contextStrategyPayload: {
-          contextMode: 'raw',
           toolOutputMode: 'raw',
           structuralGuards: false,
         },
@@ -527,7 +354,6 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       }),
     );
 
-    // Explicit flags override preset defaults on interactive, exec, and acp.
     const pOverrideInteractive = makeProgram();
     await pOverrideInteractive.program.parseAsync([
       'node',
@@ -537,15 +363,11 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       '--tool-output-mode',
       'filter',
       '--no-structural-guards',
-      '--context-mode',
-      'tail',
       'run',
     ]);
     expect(pOverrideInteractive.launchTui).toHaveBeenCalledWith(
       expect.objectContaining({
-        contextStrategy: 'tail',
         contextStrategyPayload: {
-          contextMode: 'tail',
           toolOutputMode: 'filter',
           structuralGuards: false,
         },
@@ -566,7 +388,6 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
     expect(pOverrideStandard.launchTui).toHaveBeenCalledWith(
       expect.objectContaining({
         contextStrategyPayload: {
-          contextMode: 'raw',
           toolOutputMode: 'stub',
           structuralGuards: true,
         },
@@ -591,8 +412,6 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       false,
       false,
       false,
-      undefined,
-      undefined,
       {
         toolOutputMode: 'filter',
         structuralGuards: true,
@@ -609,11 +428,10 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
     expect(
       mergeContextStrategyCliOptions(
         { structuralGuards: false, toolOutputMinBytes: 4096 },
-        { contextPreset: 'guarded', structuralGuards: true, contextMode: 'tail' },
+        { contextPreset: 'guarded', structuralGuards: true },
       ),
     ).toEqual({
       contextPreset: 'guarded',
-      contextMode: 'tail',
       structuralGuards: false,
       toolOutputMinBytes: 4096,
     });
@@ -649,7 +467,7 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
     });
   });
 
-  it('keeps --help lean (hides advanced tunables) and rejects pruned flags', async () => {
+  it('keeps --help lean (hides advanced tunables) and rejects removed Thinker and pruned flags', async () => {
     const makeProgram = () => {
       const program = createTuiProgram({
         version: '0.4.14',
@@ -680,9 +498,20 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       expect(help).not.toContain('--advisor-horizon-steps');
       expect(help).not.toContain('--advisor-plan-style');
       expect(help).not.toContain('--advisor-max-calls');
+      expect(help).not.toContain('--context-mode');
+      expect(help).not.toContain('--stages');
+      expect(help).not.toContain('--thinker-model');
+      expect(help).not.toContain('--thinker-compaction');
     }
 
-    const prunedFlags = [
+    const removedFlags = [
+      '--context-mode',
+      '--stages',
+      '--thinker-compaction',
+      '--thinker-model',
+      '--thinker-effort',
+      '--thinker-advisor',
+      '--thinker-advisor-effort',
       '--skeptic-review',
       '--skeptic-model',
       '--skeptic-effort',
@@ -696,7 +525,7 @@ describe('CLI & daemon forwarding for --context-mode and --stages', () => {
       '--input-filter-effort',
       '--input-filter-min-bytes',
     ];
-    for (const flag of prunedFlags) {
+    for (const flag of removedFlags) {
       await expect(makeProgram().parseAsync(['node', 'ncode', flag, 'task'])).rejects.toThrow();
       await expect(
         makeProgram().parseAsync(['node', 'ncode', 'exec', flag, 'task']),

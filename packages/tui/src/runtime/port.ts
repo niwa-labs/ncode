@@ -3,10 +3,7 @@ import type { GlobalThreadGoal } from '@mavis/shared/global-events';
 import type {
   AdvisorSessionMode,
   AdvisorStreamSource,
-  ContextCompressionStrategyId,
-  ContextStrategyPreset,
   SessionContextStrategyPayload,
-  StageTrackingMode,
 } from '@mavis/protocol/local';
 import type {
   TuiCompactionResult,
@@ -261,8 +258,6 @@ export interface CreateTuiSessionInput {
    * Session out of `/sessions` and `/resume` without a schema change.
    */
   purpose?: string;
-  contextMode?: ContextStrategyPreset;
-  stages?: StageTrackingMode;
   contextStrategy?: SessionContextStrategyPayload;
 }
 
@@ -628,42 +623,6 @@ export interface TuiContextUsageSnapshot {
   }>;
 }
 
-export interface TuiContextStructurerSubtask {
-  readonly id: string;
-  readonly title: string;
-  readonly status: 'done' | 'in_progress' | 'todo' | 'blocked';
-  readonly parentId?: string;
-  readonly progressPct?: number;
-  readonly done?: boolean;
-  readonly isStage?: boolean;
-}
-
-export interface TuiContextStructurerSnapshot {
-  readonly sessionId: string;
-  readonly mode: 'living' | 'shelf' | 'tree_fold';
-  readonly topology: 'flat_list' | 'tree' | 'dag' | 'nested_graph' | 'file_map';
-  readonly usedTokens?: number;
-  readonly systemTokens?: number;
-  readonly toolsTokens?: number;
-  readonly contextWindowTokens?: number;
-  readonly modelId?: string;
-  readonly effort?: string;
-  readonly flushCount: number;
-  readonly rolloverCount?: number;
-  readonly tokensBefore?: number;
-  readonly tokensAfter?: number;
-  readonly structuredTokens?: number;
-  readonly rawKeptTokens?: number;
-  readonly rawTailTokens?: number;
-  readonly stageGuidance?: string;
-  readonly outOfScope?: readonly string[];
-  readonly lastRewrittenAtMs?: number;
-  readonly workerCompactionStrategy?: ContextCompressionStrategyId;
-  readonly thinkerCompactionStrategy?: ContextCompressionStrategyId;
-  readonly toolProtocol?: string;
-  readonly subtasks: readonly TuiContextStructurerSubtask[];
-}
-
 export interface TuiContextAdvisorSnapshot {
   readonly enabled: boolean;
   readonly mode?: AdvisorSessionMode;
@@ -696,7 +655,6 @@ export interface TuiContextSnapshotResponse {
     readonly lastCompactedAtMs?: number;
   };
   readonly compactionBuffer?: TuiCompactionBufferState;
-  readonly structurer?: TuiContextStructurerSnapshot;
   readonly strategy?: SessionContextStrategyPayload;
   readonly advisor?: TuiContextAdvisorSnapshot;
 }

@@ -222,12 +222,12 @@ export {
   CONTEXT_COMPRESSION_ROLES,
   CONTEXT_COMPRESSION_STRATEGIES,
   DEFAULT_CONTEXT_COMPRESSION_POLICY,
-  THINKER_COMPRESSION_STRATEGIES,
   WORKER_COMPRESSION_STRATEGIES,
   createContextCompressorRegistry,
   createOffContextCompressor,
   evaluateAdaptiveCompressionTrigger,
   isContextCompressionStrategyId,
+  normalizeContextCompressionStrategyId,
   parseContextCompressionStrategyId,
 } from './strategy.js';
 export type {
@@ -240,6 +240,5 @@ export type {
   ContextCompressor,
   ContextCompressorDescriptor,
   ContextCompressorRegistry,
-  ThinkerCompressionStrategyId,
   WorkerCompressionStrategyId,
 } from './strategy.js';

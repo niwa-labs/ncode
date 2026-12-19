@@ -189,19 +189,11 @@ export type ContextMode = 'full' | 'core' | 'mini' | 'lightweight';
 export type PromptTier = ContextMode;
 export type PromptMode = 'tui' | 'coding' | 'work';
 export type ContextPreset = 'standard' | 'guarded' | 'distilled';
-export type ContextStrategyPreset = 'raw' | 'graph' | 'fold' | 'tail';
-export type StageTrackingMode = 'off' | 'track' | 'steer';
 export type ToolOutputAdmissionMode = 'raw' | 'stub' | 'filter';
-export type WorkerCompactionStrategy =
-  | 'wire_verbatim'
-  | 'structured_graph'
-  | 'structured_fold'
-  | 'structured_tail'
-  | 'off';
-export type ThinkerCompactionStrategy = 'wire_verbatim' | 'hybrid_rollover' | 'off';
+export type WorkerCompactionStrategy = 'wire_verbatim' | 'off';
 export type StrategyEffortLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-export type AdvisorSessionMode = 'off' | 'tool' | 'verify' | 'proactive' | 'guarded' | 'adaptive';
-export type AdvisorStreamSource = 'auto' | 'worker' | 'thinker_raw' | 'evidence';
+export type AdvisorSessionMode = 'off' | 'tool' | 'verify' | 'proactive';
+export type AdvisorStreamSource = 'auto' | 'worker';
 export type AdvisorPlanStyle = 'standard' | 'conditional';
 
 export interface NcodeOptions {
@@ -236,33 +228,19 @@ export interface ThreadOptions {
   readonly promptMode?: PromptMode;
   /** High-level context & runtime safety preset (`--context-preset`): `standard`, `guarded`, or `distilled`. Explicit flags override preset defaults. */
   readonly contextPreset?: ContextPreset;
-  /** Context compression strategy (`--context-mode`): `raw`, `graph`, `fold`, or `tail`. */
-  readonly contextMode?: ContextStrategyPreset;
-  /** Companion stage progress & steering (`--stages`): `off`, `track`, or `steer`. */
-  readonly stages?: StageTrackingMode;
   /** Worker context compaction strategy (`--compaction`). */
   readonly compaction?: WorkerCompactionStrategy;
-  /** Companion Thinker self-compaction strategy (`--thinker-compaction`). */
-  readonly thinkerCompaction?: ThinkerCompactionStrategy;
-  /** Companion Thinker model (`--thinker-model`): `provider/model` or `same`. */
-  readonly thinkerModel?: string;
-  /** Companion Thinker reasoning effort (`--thinker-effort`). */
-  readonly thinkerEffort?: StrategyEffortLevel;
-  /** Optional advisor model reviewing companion Thinker plans and turn folds (`--thinker-advisor`): `provider/model` or `off`. */
-  readonly thinkerAdvisor?: string;
-  /** Reasoning effort for the Thinker Advisor (`--thinker-advisor-effort`). */
-  readonly thinkerAdvisorEffort?: StrategyEffortLevel;
   /** Session advisor model (`--advisor`): `provider/model` or `off`. */
   readonly advisor?: string;
-  /** Session advisor consultation mode (`--advisor-mode`): `off`, `tool`, `proactive`, `guarded`, or `adaptive`. */
+  /** Session advisor consultation mode (`--advisor-mode`): `off`, `tool`, `verify`, or `proactive`. */
   readonly advisorMode?: AdvisorSessionMode;
   /** Session advisor reasoning effort (`--advisor-effort`). */
   readonly advisorEffort?: StrategyEffortLevel;
-  /** Stream inspected by the Advisor (`--advisor-source`): `auto`, `worker`, `thinker_raw`, or `evidence`. */
+  /** Stream inspected by the Advisor (`--advisor-source`): `auto` or `worker`. */
   readonly advisorSource?: AdvisorStreamSource;
   /** Proactive advisor review interval in assistant steps (`--advisor-every-steps`, 1..1000). */
   readonly advisorEverySteps?: number;
-  /** Minimum worker steps between advisor consultations in `guarded`/`adaptive` modes (`--advisor-cooldown-steps`, 0..1000). */
+  /** Minimum worker steps between advisor consultations when cooldown is enabled (`--advisor-cooldown-steps`, 0..1000). */
   readonly advisorCooldownSteps?: number;
   /** Commit-horizon step threshold for off-thread evidence advisor (`--advisor-horizon-steps`, 0..1000). */
   readonly advisorHorizonSteps?: number;

@@ -38,25 +38,17 @@ function createHarness(options?: {
     async ({
       workspaceDir,
       sessionId,
-      contextMode,
-      stages,
       contextStrategy,
     }: {
       workspaceDir: string;
       sessionId?: string;
-      contextMode?: 'graph' | 'fold' | 'raw';
-      stages?: 'steer' | 'track' | 'off';
       contextStrategy?: SessionContextStrategyPayload;
     }) => {
       const id = sessionId ?? newSessionId();
       const session: TuiSession = { sessionId: id, workspaceDir };
       sessions.set(id, session);
-      if (contextStrategy || contextMode !== undefined || stages !== undefined) {
-        setStrategy(id, {
-          ...(contextMode !== undefined ? { contextMode } : {}),
-          ...(stages !== undefined ? { stages } : {}),
-          ...(contextStrategy ?? {}),
-        });
+      if (contextStrategy) {
+        setStrategy(id, contextStrategy);
       }
       return session;
     },
@@ -138,134 +130,8 @@ function findConfigOption(response: unknown, id: string): acp.SessionConfigOptio
   return options?.find((option) => option.id === id);
 }
 
-describe('ACP contextMode & stages wiring', () => {
-  it('accepts _meta["minimax-code/contextMode"] and _meta["minimax-code/stages"] on session/new and forwards on materialization', async () => {
-    const harness = createHarness();
-    const client = acp.client({ name: 'test-client' });
-
-    await client.connectWith(createTuiAcpAgent({ runtime: harness.runtime, version: '1.0.0' }), async (connection) => {
-      await connection.request(acp.methods.agent.initialize, {
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: {},
-      });
-
-      const created = await connection.request(acp.methods.agent.session.new, {
-        cwd: '/workspace',
-        mcpServers: [],
-        _meta: {
-          'minimax-code/contextMode': 'fold',
-          'minimax-code/stages': 'track',
-        },
-      });
-
-      expect(findConfigOption(created, 'contextMode')?.currentValue).toBe('fold');
-      expect(findConfigOption(created, 'stages')?.currentValue).toBe('track');
-
-      await connection.request(acp.methods.agent.session.prompt, {
-        sessionId: created.sessionId,
-        prompt: [{ type: 'text', text: 'hello' }],
-      });
-
-      expect(harness.createSession).toHaveBeenCalledWith(
-        expect.objectContaining({
-          sessionId: created.sessionId,
-          contextMode: 'fold',
-          stages: 'track',
-        }),
-      );
-      expect(harness.strategyRegistry.get(created.sessionId)).toEqual({
-        contextMode: 'fold',
-        stages: 'track',
-      });
-    });
-  });
-
-  it('supports ncode/ aliases, session/load, session/prompt _meta overrides, and session/set_config_option', async () => {
-    const harness = createHarness();
-    harness.sessions.set('persisted-1', { sessionId: 'persisted-1', workspaceDir: '/workspace' });
-    const client = acp.client({ name: 'test-client' });
-
-    await client.connectWith(createTuiAcpAgent({ runtime: harness.runtime, version: '1.0.0' }), async (connection) => {
-      await connection.request(acp.methods.agent.initialize, {
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: {},
-      });
-
-      const loaded = await connection.request(acp.methods.agent.session.load, {
-        sessionId: 'persisted-1',
-        cwd: '/workspace',
-        mcpServers: [],
-        _meta: {
-          'ncode/contextMode': 'raw',
-          'ncode/stages': 'off',
-        },
-      });
-      expect(findConfigOption(loaded, 'contextMode')?.currentValue).toBe('raw');
-      expect(findConfigOption(loaded, 'stages')?.currentValue).toBe('off');
-
-      const updated = await connection.request(acp.methods.agent.session.setConfigOption, {
-        sessionId: 'persisted-1',
-        configId: 'contextMode',
-        value: 'graph',
-      });
-      expect(findConfigOption(updated, 'contextMode')?.currentValue).toBe('graph');
-
-      await connection.request(acp.methods.agent.session.prompt, {
-        sessionId: 'persisted-1',
-        prompt: [{ type: 'text', text: 'turn 2' }],
-        _meta: {
-          'minimax-code/stages': 'steer',
-        },
-      });
-      expect(harness.strategyRegistry.get('persisted-1')).toEqual({
-        contextMode: 'graph',
-        stages: 'steer',
-      });
-    });
-  });
-
-  it('rejects invalid contextMode / stages in _meta and set_config_option with RequestError.invalidParams', async () => {
-    const harness = createHarness();
-    const client = acp.client({ name: 'test-client' });
-
-    await client.connectWith(createTuiAcpAgent({ runtime: harness.runtime, version: '1.0.0' }), async (connection) => {
-      await connection.request(acp.methods.agent.initialize, {
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: {},
-      });
-
-      await expect(
-        connection.request(acp.methods.agent.session.new, {
-          cwd: '/workspace',
-          mcpServers: [],
-          _meta: { 'minimax-code/contextMode': 'bogus' },
-        }),
-      ).rejects.toMatchObject({ code: -32602 });
-
-      const created = await connection.request(acp.methods.agent.session.new, {
-        cwd: '/workspace',
-        mcpServers: [],
-      });
-
-      await expect(
-        connection.request(acp.methods.agent.session.setConfigOption, {
-          sessionId: created.sessionId,
-          configId: 'stages',
-          value: 'invalid-stage',
-        }),
-      ).rejects.toMatchObject({ code: -32602 });
-
-      await expect(
-        connection.request(acp.methods.agent.session.prompt, {
-          sessionId: created.sessionId,
-          prompt: [{ type: 'text', text: 'hi' }],
-          _meta: { 'ncode/stages': 123 },
-        }),
-      ).rejects.toMatchObject({ code: -32602 });
-    });
-  });
-
-  it('supports all compaction, thinker, and advisor _meta keys, configOptions, CLI defaults, and validation', async () => {
+describe('ACP compaction & advisor strategy wiring', () => {
+  it('supports compaction and advisor _meta keys, configOptions, CLI defaults, and validation', async () => {
     const harness = createHarness();
     const updates: acp.SessionNotification[] = [];
     const client = acp
@@ -279,9 +145,7 @@ describe('ACP contextMode & stages wiring', () => {
         runtime: harness.runtime,
         version: '1.0.0',
         defaultContextStrategy: {
-          contextMode: 'graph',
-          workerCompaction: 'structured_graph',
-          thinkerCompaction: 'hybrid_rollover',
+          workerCompaction: 'wire_verbatim',
           advisorMode: 'tool',
           advisorModel: 'openai/gpt-5',
         },
@@ -296,30 +160,17 @@ describe('ACP contextMode & stages wiring', () => {
           cwd: '/workspace',
           mcpServers: [],
           _meta: {
-            'minimax-code/thinkerModel': 'anthropic/claude-opus-4-6',
-            'ncode/thinkerEffort': 'high',
-            'minimax-code/thinkerAdvisorModel': 'minimax/MiniMax-M4',
-            'ncode/thinkerAdvisorEffort': 'medium',
             'ncode/advisorMode': 'proactive',
             'minimax-code/advisorEffort': 'medium',
-            'ncode/advisorSource': 'thinker_raw',
+            'ncode/advisorSource': 'worker',
             'minimax-code/advisorEverySteps': 12,
             'ncode/proactiveCompaction': true,
           },
         });
 
-        expect(findConfigOption(created, 'workerCompaction')?.currentValue).toBe('structured_graph');
-        expect(findConfigOption(created, 'thinkerCompaction')?.currentValue).toBe('hybrid_rollover');
-        expect(findConfigOption(created, 'thinkerModel')?.currentValue).toBe(
-          'anthropic/claude-opus-4-6',
-        );
-        expect(findConfigOption(created, 'thinkerEffort')?.currentValue).toBe('high');
-        expect(findConfigOption(created, 'thinkerAdvisorModel')?.currentValue).toBe(
-          'minimax/MiniMax-M4',
-        );
-        expect(findConfigOption(created, 'thinkerAdvisorEffort')?.currentValue).toBe('medium');
+        expect(findConfigOption(created, 'workerCompaction')?.currentValue).toBe('wire_verbatim');
         expect(findConfigOption(created, 'advisorMode')?.currentValue).toBe('proactive');
-        expect(findConfigOption(created, 'advisorSource')?.currentValue).toBe('thinker_raw');
+        expect(findConfigOption(created, 'advisorSource')?.currentValue).toBe('worker');
         expect(findConfigOption(created, 'advisorModel')?.currentValue).toBe('openai/gpt-5');
 
         // Mutate session-scoped options on the pending session before materialization
@@ -328,113 +179,44 @@ describe('ACP contextMode & stages wiring', () => {
           {
             sessionId: created.sessionId,
             configId: 'workerCompaction',
-            value: 'structured_fold',
+            value: 'off',
           },
         );
-        expect(findConfigOption(afterWorkerCompaction, 'workerCompaction')?.currentValue).toBe(
-          'structured_fold',
-        );
+        expect(findConfigOption(afterWorkerCompaction, 'workerCompaction')?.currentValue).toBe('off');
 
-        const afterThinkerModel = await connection.request(
+        const afterAdvisorSourceAuto = await connection.request(
           acp.methods.agent.session.setConfigOption,
           {
             sessionId: created.sessionId,
-            configId: 'thinkerModel',
-            value: 'same',
+            configId: 'advisorSource',
+            value: 'auto',
           },
         );
-        expect(findConfigOption(afterThinkerModel, 'thinkerModel')?.currentValue).toBe('same');
+        expect(findConfigOption(afterAdvisorSourceAuto, 'advisorSource')?.currentValue).toBe('auto');
 
-        const afterThinkerAdvisorModel = await connection.request(
+        const afterAdvisorVerify = await connection.request(
           acp.methods.agent.session.setConfigOption,
           {
             sessionId: created.sessionId,
-            configId: 'thinkerAdvisorModel',
-            value: 'openai/gpt-5',
+            configId: 'advisorMode',
+            value: 'verify',
           },
         );
-        expect(
-          findConfigOption(afterThinkerAdvisorModel, 'thinkerAdvisorModel')?.currentValue,
-        ).toBe('openai/gpt-5');
-
-        const afterThinkerAdvisorEffort = await connection.request(
-          acp.methods.agent.session.setConfigOption,
-          {
-            sessionId: created.sessionId,
-            configId: 'thinkerAdvisorEffort',
-            value: 'high',
-          },
-        );
-        expect(
-          findConfigOption(afterThinkerAdvisorEffort, 'thinkerAdvisorEffort')?.currentValue,
-        ).toBe('high');
+        expect(findConfigOption(afterAdvisorVerify, 'advisorMode')?.currentValue).toBe('verify');
 
         await expect(
           connection.request(acp.methods.agent.session.setConfigOption, {
-            sessionId: created.sessionId,
-            configId: 'thinkerAdvisorEffort',
-            value: 'ultra',
-          }),
-        ).rejects.toMatchObject({ code: -32602 });
-
-        const afterAdvisorSourceEvidence = await connection.request(
-          acp.methods.agent.session.setConfigOption,
-          {
-            sessionId: created.sessionId,
-            configId: 'advisorSource',
-            value: 'evidence',
-          },
-        );
-        expect(findConfigOption(afterAdvisorSourceEvidence, 'advisorSource')?.currentValue).toBe(
-          'evidence',
-        );
-        const afterAdvisorSource = await connection.request(
-          acp.methods.agent.session.setConfigOption,
-          {
-            sessionId: created.sessionId,
-            configId: 'advisorSource',
-            value: 'worker',
-          },
-        );
-        expect(findConfigOption(afterAdvisorSource, 'advisorSource')?.currentValue).toBe('worker');
-
-        const afterAdvisorGuarded = await connection.request(
-          acp.methods.agent.session.setConfigOption,
-          {
             sessionId: created.sessionId,
             configId: 'advisorMode',
             value: 'guarded',
-          },
-        );
-        expect(findConfigOption(afterAdvisorGuarded, 'advisorMode')?.currentValue).toBe(
-          'guarded',
-        );
-        const afterAdvisorAdaptive = await connection.request(
-          acp.methods.agent.session.setConfigOption,
-          {
-            sessionId: created.sessionId,
-            configId: 'advisorMode',
-            value: 'adaptive',
-          },
-        );
-        expect(findConfigOption(afterAdvisorAdaptive, 'advisorMode')?.currentValue).toBe('adaptive');
-        const restoredAdvisorMode = await connection.request(
-          acp.methods.agent.session.setConfigOption,
-          {
-            sessionId: created.sessionId,
-            configId: 'advisorMode',
-            value: 'proactive',
-          },
-        );
-        expect(findConfigOption(restoredAdvisorMode, 'advisorMode')?.currentValue).toBe(
-          'proactive',
-        );
+          }),
+        ).rejects.toMatchObject({ code: -32602 });
 
         await expect(
           connection.request(acp.methods.agent.session.setConfigOption, {
             sessionId: created.sessionId,
             configId: 'advisorMode',
-            value: 'bogus_mode',
+            value: 'adaptive',
           }),
         ).rejects.toMatchObject({ code: -32602 });
 
@@ -442,7 +224,7 @@ describe('ACP contextMode & stages wiring', () => {
           connection.request(acp.methods.agent.session.setConfigOption, {
             sessionId: created.sessionId,
             configId: 'workerCompaction',
-            value: 'hybrid_rollover',
+            value: 'structured_graph',
           }),
         ).rejects.toMatchObject({ code: -32602 });
 
@@ -450,7 +232,15 @@ describe('ACP contextMode & stages wiring', () => {
           connection.request(acp.methods.agent.session.setConfigOption, {
             sessionId: created.sessionId,
             configId: 'advisorSource',
-            value: 'invalid_stream',
+            value: 'thinker_raw',
+          }),
+        ).rejects.toMatchObject({ code: -32602 });
+
+        await expect(
+          connection.request(acp.methods.agent.session.setConfigOption, {
+            sessionId: created.sessionId,
+            configId: 'advisorSource',
+            value: 'evidence',
           }),
         ).rejects.toMatchObject({ code: -32602 });
 
@@ -461,18 +251,12 @@ describe('ACP contextMode & stages wiring', () => {
         });
 
         expect(harness.strategyRegistry.get(created.sessionId)).toEqual({
-          contextMode: 'graph',
-          workerCompaction: 'structured_fold',
-          thinkerCompaction: 'hybrid_rollover',
+          workerCompaction: 'off',
           proactiveCompaction: true,
-          thinkerModel: 'same',
-          thinkerEffort: 'high',
-          thinkerAdvisorModel: 'openai/gpt-5',
-          thinkerAdvisorEffort: 'high',
-          advisorMode: 'proactive',
+          advisorMode: 'verify',
           advisorModel: 'openai/gpt-5',
           advisorEffort: 'medium',
-          advisorSource: 'worker',
+          advisorSource: 'auto',
           advisorEverySteps: 12,
         });
 
@@ -511,19 +295,6 @@ describe('ACP contextMode & stages wiring', () => {
           cacheWriteTokens: 1_000,
           totalTokens: 21_000,
           costUsd: 0.02,
-        },
-        {
-          source: 'thinker',
-          label: 'Thinker',
-          model: 'claude-opus-4-6',
-          requests: 2,
-          inputTokens: 6_000,
-          outputTokens: 900,
-          reasoningTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          totalTokens: 6_900,
-          costUsd: 0.03,
         },
         {
           source: 'advisor',
@@ -566,13 +337,13 @@ describe('ACP contextMode & stages wiring', () => {
         },
       ],
       totalWithBuiltins: {
-        inputTokens: 28_000,
-        outputTokens: 4_700,
+        inputTokens: 22_000,
+        outputTokens: 3_800,
         reasoningTokens: 200,
         cacheReadTokens: 8_000,
         cacheWriteTokens: 1_000,
-        totalTokens: 41_700,
-        costUsd: 0.08,
+        totalTokens: 34_800,
+        costUsd: 0.05,
       },
     };
     const workerSnapshot: TuiContextSnapshotResponse = {
@@ -585,26 +356,23 @@ describe('ACP contextMode & stages wiring', () => {
       },
     };
 
-    // Pure unit check on usageUpdate()
     const projected = usageUpdate(workerSnapshot, multiAgentUsage);
     expect(projected?.used).toBe(18_500);
     expect(projected?.size).toBe(200_000);
-    expect(projected?.cost).toEqual({ amount: 0.08, currency: 'USD' });
+    expect(projected?.cost).toEqual({ amount: 0.05, currency: 'USD' });
     const minimaxMeta = (projected?._meta as Record<string, unknown> | undefined)?.[
       'minimax-code/usage'
     ] as { totals?: { totalTokens?: number }; bySource?: Array<{ source: string }> } | undefined;
     const ncodeMeta = (projected?._meta as Record<string, unknown> | undefined)?.['ncode/usage'];
-    expect(minimaxMeta?.totals?.totalTokens).toBe(41_700);
+    expect(minimaxMeta?.totals?.totalTokens).toBe(34_800);
     expect(minimaxMeta?.bySource?.map((entry) => entry.source)).toEqual([
       'worker',
-      'thinker',
       'advisor',
       'compaction',
       'subagent',
     ]);
     expect(ncodeMeta).toEqual(minimaxMeta);
 
-    // Full ACP flow: prompt response usage + _meta, /usage table, and session/close final usage_update
     const harness = createHarness({
       contextSnapshot: workerSnapshot,
       sessionUsage: multiAgentUsage,
@@ -634,9 +402,9 @@ describe('ACP contextMode & stages wiring', () => {
         });
 
         expect(promptResponse.usage).toMatchObject({
-          totalTokens: 41_700,
-          inputTokens: 28_000,
-          outputTokens: 4_700,
+          totalTokens: 34_800,
+          inputTokens: 22_000,
+          outputTokens: 3_800,
           thoughtTokens: 200,
           cachedReadTokens: 8_000,
           cachedWriteTokens: 1_000,
@@ -648,7 +416,6 @@ describe('ACP contextMode & stages wiring', () => {
           (promptResponse._meta as Record<string, unknown> | undefined)?.['ncode/usage'],
         ).toEqual(minimaxMeta);
 
-        // /usage slash command renders per-role/model breakdown table
         updates.length = 0;
         await connection.request(acp.methods.agent.session.prompt, {
           sessionId: created.sessionId,
@@ -662,13 +429,11 @@ describe('ACP contextMode & stages wiring', () => {
           )
           .join('');
         expect(usageText).toContain('MiniMax-M3.1-Flash (worker)');
-        expect(usageText).toContain('claude-opus-4-6 (thinker)');
         expect(usageText).toContain('gpt-5 (advisor)');
         expect(usageText).toContain('MiniMax-M3.1-Flash (compaction)');
         expect(usageText).toContain('MiniMax-M3.1-Flash (subagent)');
-        expect(usageText).toContain('41,700');
+        expect(usageText).toContain('34,800');
 
-        // session/close emits a final usage_update with full breakdown
         updates.length = 0;
         await connection.request(acp.methods.agent.session.close, {
           sessionId: created.sessionId,
@@ -680,7 +445,7 @@ describe('ACP contextMode & stages wiring', () => {
           sessionUpdate: 'usage_update',
           used: 18_500,
           size: 200_000,
-          cost: { amount: 0.08, currency: 'USD' },
+          cost: { amount: 0.05, currency: 'USD' },
           _meta: {
             'minimax-code/usage': minimaxMeta,
             'ncode/usage': minimaxMeta,
@@ -688,37 +453,5 @@ describe('ACP contextMode & stages wiring', () => {
         });
       },
     );
-  });
-
-  it('accepts guarded and adaptive advisorMode values and advisorSource=evidence via ACP _meta and set_config_option', async () => {
-    const harness = createHarness();
-    const client = acp.client({ name: 'test-client' });
-
-    await client.connectWith(createTuiAcpAgent({ runtime: harness.runtime, version: '1.0.0' }), async (connection) => {
-      await connection.request(acp.methods.agent.initialize, {
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: {},
-      });
-
-      const created = await connection.request(acp.methods.agent.session.new, {
-        cwd: '/workspace',
-        mcpServers: [],
-        _meta: {
-          'ncode/advisorMode': 'guarded',
-          'ncode/advisorSource': 'evidence',
-        },
-      });
-      expect(findConfigOption(created, 'advisorMode')?.currentValue).toBe('guarded');
-      expect(findConfigOption(created, 'advisorSource')?.currentValue).toBe('evidence');
-
-      for (const mode of ['adaptive', 'tool', 'proactive', 'off'] as const) {
-        const updated = await connection.request(acp.methods.agent.session.setConfigOption, {
-          sessionId: created.sessionId,
-          configId: 'advisorMode',
-          value: mode,
-        });
-        expect(findConfigOption(updated, 'advisorMode')?.currentValue).toBe(mode);
-      }
-    });
   });
 });

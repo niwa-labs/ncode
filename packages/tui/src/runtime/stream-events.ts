@@ -133,28 +133,6 @@ export interface TuiMessage {
   tokensAfter?: number;
   summaryTokens?: number;
   durationMs?: number;
-  /** Structured context rewrite metadata attached when emitted by the companion structurer. */
-  contextRewrite?: {
-    readonly mode?: string;
-    readonly topology?: string;
-    readonly structurerSessionId?: string;
-    readonly flushCount?: number;
-    readonly rolloverCount?: number;
-    readonly structuredTokens?: number;
-    readonly rawKeptTokens?: number;
-    readonly rawTailTokens?: number;
-    readonly stageGuidance?: string;
-    readonly outOfScope?: readonly string[];
-    readonly subtasks?: readonly {
-      readonly id: string;
-      readonly title: string;
-      readonly status: string;
-      readonly parentId?: string;
-      readonly progressPct?: number;
-      readonly done?: boolean;
-      readonly isStage?: boolean;
-    }[];
-  };
   content?: string;
   thinking?: string;
   thinkingDurationMs?: number;
@@ -515,15 +493,10 @@ function normalizeMessage(message: Record<string, unknown>, fallbackTurnId?: str
     messagesAfter: readCompactionNumber(['messagesAfter', 'messages_after']),
     stepsBefore: readCompactionNumber(['stepsBefore', 'steps_before']),
     stepsAfter: readCompactionNumber(['stepsAfter', 'steps_after']),
-    tokensBefore:
-      readCompactionNumber(['tokensBefore', 'tokens_before']) ??
-      readContextRewriteNumber(message, 'tokensBefore'),
-    tokensAfter:
-      readCompactionNumber(['tokensAfter', 'tokens_after']) ??
-      readContextRewriteNumber(message, 'tokensAfter'),
+    tokensBefore: readCompactionNumber(['tokensBefore', 'tokens_before']),
+    tokensAfter: readCompactionNumber(['tokensAfter', 'tokens_after']),
     summaryTokens,
     durationMs: readCompactionNumber(['durationMs', 'duration_ms']),
-    contextRewrite: normalizeContextRewriteMeta(message),
     content: readString(message, ['msg_content', 'msgContent', 'content']) ?? compactionSummaryText,
     editContent: readString(message, ['editContent']) ?? readString(rawMetadata, ['editContent']),
     thinking: readString(message, ['thinking_content', 'thinkingContent', 'thinking']),
@@ -592,80 +565,6 @@ function normalizeToolResult(
       normalizedDetails && Object.keys(normalizedDetails).length > 0
         ? normalizedDetails
         : undefined,
-  });
-}
-
-function extractContextRewriteRecord(
-  message: Record<string, unknown>,
-): Record<string, unknown> | undefined {
-  const meta = readRecord(message.metadata);
-  const direct = readRecord(meta?.contextRewrite ?? message.contextRewrite);
-  if (direct) return direct;
-  const rawJson = message.rawJson ?? message.raw_json;
-  if (typeof rawJson === 'string' && rawJson.includes('contextRewrite')) {
-    const parsed = parseJsonValue(rawJson);
-    const rec = readRecord(parsed);
-    const rawMeta = readRecord(rec?.metadata);
-    const nested = readRecord(rawMeta?.contextRewrite ?? rec?.contextRewrite);
-    if (nested) return nested;
-  }
-  return undefined;
-}
-
-function readContextRewriteNumber(
-  message: Record<string, unknown>,
-  key: 'tokensBefore' | 'tokensAfter',
-): number | undefined {
-  const rw = extractContextRewriteRecord(message);
-  return rw ? readNumber(rw, [key]) : undefined;
-}
-
-function normalizeContextRewriteMeta(
-  message: Record<string, unknown>,
-): TuiMessage['contextRewrite'] | undefined {
-  const rw = extractContextRewriteRecord(message);
-  if (!rw) return undefined;
-  const rawSubtasks = Array.isArray(rw.subtasks) ? rw.subtasks : [];
-  const subtasks = rawSubtasks.flatMap((entry) => {
-    const rec = readRecord(entry);
-    if (!rec) return [];
-    const id = readString(rec, ['id']);
-    const title = readString(rec, ['title']);
-    const status = readString(rec, ['status']) ?? 'todo';
-    if (!id || !title) return [];
-    const parentId = readString(rec, ['parentId']);
-    const rawPct = readNumber(rec, ['progressPct']);
-    const progressPct =
-      rawPct !== undefined ? Math.round(Math.max(0, Math.min(100, rawPct)) / 5) * 5 : undefined;
-    const done = typeof rec.done === 'boolean' ? rec.done : undefined;
-    const isStage = typeof rec.isStage === 'boolean' ? rec.isStage : undefined;
-    return [
-      {
-        id,
-        title,
-        status,
-        ...(parentId ? { parentId } : {}),
-        ...(progressPct !== undefined ? { progressPct } : {}),
-        ...(done !== undefined ? { done } : {}),
-        ...(isStage !== undefined ? { isStage } : {}),
-      },
-    ];
-  });
-  const outOfScope = Array.isArray(rw.outOfScope)
-    ? rw.outOfScope.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    : undefined;
-  return compact({
-    mode: readString(rw, ['mode']),
-    topology: readString(rw, ['topology']),
-    structurerSessionId: readString(rw, ['structurerSessionId']),
-    flushCount: readNumber(rw, ['flushCount']),
-    rolloverCount: readNumber(rw, ['rolloverCount']),
-    structuredTokens: readNumber(rw, ['structuredTokens']),
-    rawKeptTokens: readNumber(rw, ['rawKeptTokens']),
-    rawTailTokens: readNumber(rw, ['rawTailTokens']),
-    stageGuidance: readString(rw, ['stageGuidance']),
-    outOfScope: outOfScope && outOfScope.length > 0 ? outOfScope : undefined,
-    subtasks: Array.isArray(rw.subtasks) ? subtasks : undefined,
   });
 }
 
