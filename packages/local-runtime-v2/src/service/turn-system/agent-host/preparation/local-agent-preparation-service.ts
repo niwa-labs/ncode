@@ -128,7 +128,7 @@ export class LocalAgentPreparationService
       agent: input.agent,
       turnId: input.turnId,
       isSessionFirstTurn: input.history.messages.length === 0,
-      interactiveSurface: input.request.provenance.sourceContext?.surface === 'interactive',
+      interactiveSurface: input.request.provenance?.sourceContext?.surface === 'interactive',
       ...(input.desktopCapabilities ? { desktopCapabilities: input.desktopCapabilities } : {}),
       ...(model ? { model } : {}),
       ...(input.request.clientIntent ? { clientIntent: input.request.clientIntent } : {}),

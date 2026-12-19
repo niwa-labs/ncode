@@ -302,8 +302,9 @@ describe('the product binding projects the usage anchor of the unified compactio
   it('an answer that closed before a cut does not anchor the cut window', async () => {
     const window = 200_000;
     const { binding, wire, model, commits } = compose(window);
-    // Ten-thousand-token messages: the cut keeps the last user turn (20_000 tokens).
-    const text = 'm'.repeat(40_000);
+    // Twenty-five-thousand-token messages: on a 200k window the unified blocking
+    // tail budget is 50_000 tokens (20k base + 30k runway), so the cut keeps the last user turn.
+    const text = 'm'.repeat(100_000);
     wire.seed({
       sessionId: 's',
       messages: [
@@ -334,8 +335,8 @@ describe('the product binding projects the usage anchor of the unified compactio
     wire.observeCommit({ sessionId: 's', reason: 'replaceMessages', messages: checkpoint.replacement });
     const measure = wire.contextMeasure('s')!;
     expect(measure.estimated).toBe(true);
-    // Kept tail (~20k) + summary + bounded verbatim user retention (≤8% of 200k = 16k).
-    expect(measure.tokens).toBeLessThan(40_000);
+    // Kept tail (~50k) + summary + bounded verbatim user retention (≤8% of 200k = 16k).
+    expect(measure.tokens).toBeLessThan(75_000);
     expect(measure.tokens).toBe(estimateProjectedContextTokens(binding.compactionFor('s')!.entries()).tokens);
     const renderedSummary = renderCompactionSummaryText(
       commits[0]!.messages[0] as { summary: string; retainedUserMessages?: RetainedUserMessages },
@@ -438,9 +439,11 @@ describe('the product binding projects the usage anchor of the unified compactio
         canonicalAnswer(2, { input: 100_000, output: 400, cacheRead: 0, cacheWrite: 0 }, text),
         canonicalUser(`second ${text}`, 3),
         canonicalAnswer(4, { input: 150_000, output: 400, cacheRead: 0, cacheWrite: 0 }, text),
-        // 5 000 then 19 500 estimated tokens: the first cut keeps the user turn.
+        // 5 000 then 49 500 estimated tokens: on a 200k window (50k unified
+        // blocking tail), the first cut keeps the user turn, and adding ~600
+        // tokens pushes the next cut to start right on the previous tail's answer.
         canonicalUser(`third ${'u'.repeat(20_000)}`, 5),
-        canonicalAnswer(6, { input: 190_000, output: 800, cacheRead: 0, cacheWrite: 0 }, 'n'.repeat(78_000)),
+        canonicalAnswer(6, { input: 190_000, output: 800, cacheRead: 0, cacheWrite: 0 }, 'n'.repeat(198_000)),
       ],
       model,
     });

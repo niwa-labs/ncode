@@ -35,7 +35,8 @@ export async function capturedCompletion(
     },
     {
       purpose: 'suggestion',
-      cacheRetention: 'none',
+      cacheRetention: capture.resolved.cacheRetention ?? 'short',
+      ...(level && level !== 'off' ? { thinkingLevel: level, extraOptions: { reasoning: level } } : {}),
       ...(capture.sessionId ? { forbiddenSessionId: capture.sessionId } : {}),
       context: normalizeContext(context),
       maxRetries: 0,
