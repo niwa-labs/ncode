@@ -94,7 +94,11 @@ export {
 export { isToolSteerInterruption, steerInterruptibleSignal } from './steer-interruption.js';
 export { prepareEditArguments, type PreparedEditArguments } from './edit-prepare-arguments.js';
 export {
+  createToolArgumentValidationError,
+  formatExpectedToolParameters,
+  formatToolValidationError,
   isRuntimeToolInputValid,
+  isToolArgumentValidationError,
   repairRuntimeToolInput,
   validateRuntimeToolInput,
   type RuntimeToolInputRepair,

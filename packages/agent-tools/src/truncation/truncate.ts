@@ -294,9 +294,9 @@ export interface MiddleTruncationResult {
 }
 
 /**
- * Keep the start and the end of `content`, half of `maxBytes` each, and replace
- * the middle with a `…N chars truncated…` marker, like Codex does for tool
- * output. Cuts only at character boundaries.
+ * Keep the start (~1/3) and the end (~2/3) of `content` within `maxBytes` and
+ * replace the middle with a `…N chars truncated…` marker, favoring the tail
+ * where errors are more likely to appear. Cuts only at character boundaries.
  */
 export function truncateMiddle(content: string, maxBytes: number): MiddleTruncationResult {
   const buf = Buffer.from(content, 'utf8');
@@ -307,9 +307,11 @@ export function truncateMiddle(content: string, maxBytes: number): MiddleTruncat
   // Continuation bytes (10xxxxxx) are not character starts.
   const isBoundary = (index: number): boolean =>
     index >= buf.length || !isUtf8Continuation(buf[index] as number);
-  let headEnd = Math.floor(maxBytes / 2);
+  const headBudget = Math.floor(maxBytes * 0.34);
+  const tailBudget = maxBytes - headBudget;
+  let headEnd = headBudget;
   while (headEnd > 0 && !isBoundary(headEnd)) headEnd -= 1;
-  let tailStart = buf.length - (maxBytes - Math.floor(maxBytes / 2));
+  let tailStart = buf.length - tailBudget;
   while (tailStart < buf.length && !isBoundary(tailStart)) tailStart += 1;
   const head = buf.subarray(0, headEnd).toString('utf8');
   const tail = buf.subarray(tailStart).toString('utf8');

@@ -80,6 +80,45 @@ export class CoreWriteTool<Ctx extends ToolExecutionContext = ToolExecutionConte
   }
 }
 
+const MAX_EDIT_RESPONSE_DIFF_CHARS = 3_000;
+
+/**
+ * Append a compact copy of Pi's display diff to the model-facing text so the
+ * model sees what changed without re-reading the file immediately after.
+ * Skips omitted/empty diffs and leaves `result.details` (including hidden
+ * plugin-hook symbols) untouched.
+ */
+function withCompactEditDiff(result: ToolResult): ToolResult {
+  if (result.details?.diffOmitted) return result;
+  const diff = result.details?.diff;
+  if (typeof diff !== 'string' || diff.trim().length === 0) return result;
+  const compactDiff = truncateDiffForResponse(diff, MAX_EDIT_RESPONSE_DIFF_CHARS);
+  const suffix = `\n\n${compactDiff}`;
+  const text = `${result.text}${suffix}`;
+  let updated = false;
+  const content = result.content.map((block) => {
+    if (!updated && block.type === 'text') {
+      updated = true;
+      return { ...block, text: `${block.text}${suffix}` };
+    }
+    return block;
+  });
+  return {
+    ...result,
+    text,
+    content: updated ? content : [...content, { type: 'text', text: compactDiff }],
+  };
+}
+
+function truncateDiffForResponse(diff: string, maxChars: number): string {
+  if (diff.length <= maxChars) return diff;
+  const slice = diff.slice(0, maxChars);
+  const lastNewline = slice.lastIndexOf('\n');
+  const cut = lastNewline >= Math.floor(maxChars * 0.6) ? slice.slice(0, lastNewline) : slice;
+  const omittedChars = diff.length - cut.length;
+  return `${cut}\n... (diff truncated; ${omittedChars} chars omitted)`;
+}
+
 export class CoreEditTool<Ctx extends ToolExecutionContext = ToolExecutionContext>
   implements ToolImpl<typeof LocalEditToolDef.schema, Ctx>
 {
@@ -115,7 +154,7 @@ export class CoreEditTool<Ctx extends ToolExecutionContext = ToolExecutionContex
       piInput.replacedCount === undefined
         ? piResult
         : withReplaceAllCount(piResult, piInput.path, piInput.replacedCount);
-    const result = toToolResult(LocalEditToolDef.name, res);
+    const result = withCompactEditDiff(toToolResult(LocalEditToolDef.name, res));
     const editCapture = capture.takeCapture(
       resolveCandidatePath(input.file_path, this.workspaceRoot, this.host),
     );

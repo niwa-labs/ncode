@@ -10,7 +10,11 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LocalBashTool } from '../../src/desktop/local-pi-tools.js';
-import { DESKTOP_BASH_MAX_BYTES } from '../../src/desktop/output-limit.js';
+import {
+  collapseCarriageReturnFrames,
+  DESKTOP_BASH_MAX_BYTES,
+  limitDesktopHeadTailLines,
+} from '../../src/desktop/output-limit.js';
 import { readPluginHookCompatibleToolResponse } from '../../src/plugin-hooks/vendor-tool-response.js';
 import type { LocalRuntimeToolContext } from '../../src/desktop/types.js';
 
@@ -207,5 +211,46 @@ describe('LocalBashTool — foreground output truncation', () => {
     expect(fullLines).toHaveLength(3000);
     expect(fullLines[0]).toContain('spill-row-0-');
     expect(fullLines[fullLines.length - 1]).toContain('spill-row-2999-');
+
+    // Single deduplicated truncation marker with omitted line range and read/grep hint.
+    expect(result.text).not.toContain('[... output omitted ...]');
+    expect(result.text.match(/\[desktop bash output truncated:/g)).toHaveLength(1);
+    expect(result.text).toMatch(/lines \d+–\d+ omitted/);
+    expect(result.text).toMatch(/read or grep/i);
+    expect(result.text).not.toMatch(/\bsed\b/i);
+  });
+
+  it('collapses carriage-return progress frames in preview without blanking trailing CR or mutating disk log', async () => {
+    expect(collapseCarriageReturnFrames('10%\r50%\r100%\r\nnext\r\n')).toBe('100%\nnext\n');
+    expect(collapseCarriageReturnFrames('done\r')).toBe('done');
+    expect(collapseCarriageReturnFrames('\r\r')).toBe('');
+
+    const tool = new LocalBashTool(workspace, undefined, { mode: 'off' });
+    const script =
+      'process.stdout.write("step 1\\rstep 2\\rstep 3\\r\\n");' +
+      'for (let i = 0; i < 400; i++) console.log("row-" + i + "-" + "x".repeat(90));';
+    const command = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`;
+    const result = await tool.execute(SESSION_CTX, { command });
+
+    expect(result.text).toContain('step 3');
+    expect(result.text).not.toContain('step 1\r');
+    const fullOutput = await readFile(result.details?.fullOutputPath as string, 'utf8');
+    expect(fullOutput).toContain('step 1\rstep 2\rstep 3');
+  });
+
+  it('favors ~1/3 head and ~2/3 tail in limitDesktopHeadTailLines and reports omitted lines', () => {
+    const text = Array.from({ length: 300 }, (_, i) => `L${String(i + 1).padStart(3, '0')}-${'a'.repeat(30)}`).join('\n');
+    const limited = limitDesktopHeadTailLines(text, {
+      maxBytes: 2_000,
+      notice: ({ omittedStartLine, omittedEndLine, omittedLines }) =>
+        `[omitted lines ${omittedStartLine}-${omittedEndLine} (${omittedLines})]`,
+    });
+    const markerStart = limited.text.indexOf('[omitted lines ');
+    const markerEnd = limited.text.indexOf(']', markerStart);
+    expect(markerStart).toBeGreaterThan(0);
+    const headLen = markerStart;
+    const tailLen = limited.text.length - markerEnd - 1;
+    expect(tailLen).toBeGreaterThan(headLen * 1.5);
+    expect(limited.text).toMatch(/\[omitted lines \d+-\d+ \(\d+\)\]/);
   });
 });

@@ -16,62 +16,32 @@ import {
   MAX_MANAGED_BASH_TIMEOUT_SECONDS,
 } from '../desktop/local-bash-timing.js';
 
-export const LocalReadToolDef = {
-  name: 'read',
-  executionMode: 'parallel',
-  // Read guidance and parameter descriptions stay aligned with CloudReadToolDef;
-  // only the filesystem scope differs. read-defs-contract tests enforce parity.
-  description:
-    'Reads a file from the local filesystem.\n\n' +
-    '- `path` can be workspace-relative or absolute; the desktop permission gate reviews it.\n' +
-    '- Text reads return up to 2000 lines, subject to byte limits. Use `offset` and `limit` to read only the part you need.\n' +
-    '- Text results include line numbers starting at 1.\n' +
-    "- Follow a truncated result's continuation instructions only if you need the omitted text. When `next_offset` is provided, use that exact value with the same `path`.\n" +
-    '- Reads images (jpg, png, gif, webp) and presents them visually.\n' +
-    '- Reads PDFs via `pages` (required for PDFs over 10 pages; max 20 pages/request), and Jupyter notebooks (.ipynb) as cells with outputs.\n' +
-    '- Reads videos (mp4, avi, mov, mkv) when the active model supports video.\n' +
-    '- Directories, missing files, unsupported binary files, and empty files return an error or system reminder.\n' +
-    '- Reuse current file content already in context. Re-read when it may be stale or to resolve uncertain content or failed matches; do not re-read solely to confirm a successful edit/write.',
-  schema: Type.Object({
-    path: Type.String({ description: 'Workspace-relative or absolute local file path.' }),
-    offset: Type.Optional(
-      Type.Number({
-        description: 'Starting line for text files (1-indexed).',
-      }),
-    ),
-    limit: Type.Optional(
-      Type.Number({
-        description: 'Maximum number of text lines to read.',
-      }),
-    ),
-    pages: Type.Optional(
-      Type.String({
-        description:
-          'Page range for PDF files (e.g., "1-5", "3", "10-20"). Only applicable to PDF files. Maximum 20 pages per request. Text offsets and limits are ignored for PDFs.',
-      }),
-    ),
-  }),
-} as const satisfies ToolDefinition;
-export type LocalReadToolInput = Static<typeof LocalReadToolDef.schema>;
+const LocalReadToolSchema = Type.Object({
+  path: Type.String({ description: 'Workspace-relative or absolute local file path.' }),
+  offset: Type.Optional(
+    Type.Number({
+      description: 'Starting line for text files (1-indexed).',
+    }),
+  ),
+  limit: Type.Optional(
+    Type.Number({
+      description: 'Maximum number of text lines to read.',
+    }),
+  ),
+  pages: Type.Optional(
+    Type.String({
+      description:
+        'Page range for PDF files (e.g., "1-5", "3", "10-20"). Only applicable to PDF files. Maximum 20 pages per request. Text offsets and limits are ignored for PDFs.',
+    }),
+  ),
+});
+export type LocalReadToolInput = Static<typeof LocalReadToolSchema>;
 
-export const LocalWriteToolDef = {
-  name: 'write',
-  executionMode: 'sequential',
-  // Usage guidance stays aligned with CloudWriteToolDef; path scopes differ.
-  description:
-    'Writes a file to the local filesystem, overwriting if it exists and creating parent directories as needed.\n\n' +
-    '- `path` can be workspace-relative or absolute; the desktop permission gate reviews it.\n' +
-    '- Use for new files or complete rewrites; use `edit` for partial changes.\n' +
-    '- Read existing content before overwriting it. Provide the complete replacement content.\n' +
-    '- Content is written literally, including line endings.\n' +
-    '- On success, reports the number of bytes written and whether an existing file was overwritten.\n' +
-    '- Do not proactively create documentation files unless explicitly requested.',
-  schema: Type.Object({
-    path: Type.String({ description: 'Workspace-relative or absolute local file path.' }),
-    content: Type.String({ description: 'Full file content to write.' }),
-  }),
-} as const satisfies ToolDefinition;
-export type LocalWriteToolInput = Static<typeof LocalWriteToolDef.schema>;
+const LocalWriteToolSchema = Type.Object({
+  path: Type.String({ description: 'Workspace-relative or absolute local file path.' }),
+  content: Type.String({ description: 'Full file content to write.' }),
+});
+export type LocalWriteToolInput = Static<typeof LocalWriteToolSchema>;
 
 const LocalEditToolSchema = Type.Object(
   {
@@ -89,6 +59,70 @@ const LocalEditToolSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+export type LocalEditToolInput = Static<typeof LocalEditToolSchema>;
+
+function mapStringAlias(
+  args: unknown,
+  from: string,
+  to: string,
+): unknown {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const record = args as Record<string, unknown>;
+  if (record[to] !== undefined || typeof record[from] !== 'string') return args;
+  const { [from]: aliased, ...rest } = record;
+  return { ...rest, [to]: aliased };
+}
+
+/**
+ * Safe same-semantics alias: map `file_path` -> `path` when `path` is omitted.
+ */
+function preparePathToolArguments<T>(args: unknown): T {
+  return mapStringAlias(args, 'file_path', 'path') as T;
+}
+
+/**
+ * Safe same-semantics alias: map `path` -> `file_path` when `file_path` is omitted.
+ * When both keys are supplied, keep both so strict validation flags the extra key.
+ */
+function prepareLocalEditArguments(args: unknown): LocalEditToolInput {
+  return mapStringAlias(args, 'path', 'file_path') as LocalEditToolInput;
+}
+
+export const LocalReadToolDef = {
+  name: 'read',
+  executionMode: 'parallel',
+  // Read guidance and parameter descriptions stay aligned with CloudReadToolDef;
+  // only the filesystem scope differs. read-defs-contract tests enforce parity.
+  description:
+    'Reads a file from the local filesystem.\n\n' +
+    '- `path` can be workspace-relative or absolute; the desktop permission gate reviews it.\n' +
+    '- Text reads return up to 2000 lines, subject to byte limits. Use `offset` and `limit` to read only the part you need.\n' +
+    '- Text results include line numbers starting at 1.\n' +
+    "- Follow a truncated result's continuation instructions only if you need the omitted text. When `next_offset` is provided, use that exact value with the same `path`.\n" +
+    '- Reads images (jpg, png, gif, webp) and presents them visually.\n' +
+    '- Reads PDFs via `pages` (required for PDFs over 10 pages; max 20 pages/request), and Jupyter notebooks (.ipynb) as cells with outputs.\n' +
+    '- Reads videos (mp4, avi, mov, mkv) when the active model supports video.\n' +
+    '- Directories, missing files, unsupported binary files, and empty files return an error or system reminder.\n' +
+    '- Reuse current file content already in context. Re-read when it may be stale or to resolve uncertain content or failed matches; do not re-read solely to confirm a successful edit/write.',
+  schema: LocalReadToolSchema,
+  prepareArguments: preparePathToolArguments<LocalReadToolInput>,
+} as const satisfies ToolDefinition;
+
+export const LocalWriteToolDef = {
+  name: 'write',
+  executionMode: 'sequential',
+  // Usage guidance stays aligned with CloudWriteToolDef; path scopes differ.
+  description:
+    'Writes a file to the local filesystem, overwriting if it exists and creating parent directories as needed.\n\n' +
+    '- `path` can be workspace-relative or absolute; the desktop permission gate reviews it.\n' +
+    '- Use for new files or complete rewrites; use `edit` for partial changes.\n' +
+    '- Read existing content before overwriting it. Provide the complete replacement content.\n' +
+    '- Content is written literally, including line endings.\n' +
+    '- On success, reports the number of bytes written and whether an existing file was overwritten.\n' +
+    '- Do not proactively create documentation files unless explicitly requested.',
+  schema: LocalWriteToolSchema,
+  prepareArguments: preparePathToolArguments<LocalWriteToolInput>,
+} as const satisfies ToolDefinition;
 
 export const LocalEditToolDef = {
   name: 'edit',
@@ -101,8 +135,8 @@ export const LocalEditToolDef = {
     '- `old_string` must be non-empty and match the file exactly, including whitespace and indentation. It must be unique unless `replace_all` is true; otherwise the edit fails.\n' +
     '- `replace_all: true` replaces every occurrence instead.',
   schema: LocalEditToolSchema,
+  prepareArguments: prepareLocalEditArguments,
 } as const satisfies ToolDefinition;
-export type LocalEditToolInput = Static<typeof LocalEditToolDef.schema>;
 
 const LocalApplyPatchToolSchema = Type.Object(
   {

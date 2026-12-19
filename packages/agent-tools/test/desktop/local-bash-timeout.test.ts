@@ -1,9 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { validateRuntimeToolInput } from '@mavis/agent-core/tools';
-import { LocalBashToolDef } from '../../src/desktop/builtin-defs.js';
+import {
+  LocalBashToolDef,
+  LocalEditToolDef,
+  LocalReadToolDef,
+  LocalWriteToolDef,
+} from '../../src/desktop/builtin-defs.js';
 import { createLocalBashToolDefinition } from '../../src/desktop/local-bash-contract.js';
 import { LocalBashTool } from '../../src/desktop/local-pi-tools.js';
-import { resolveLocalBashTiming } from '../../src/desktop/local-bash-timing.js';
+import {
+  resolveLocalBashTiming,
+  withForegroundBashTimeoutHint,
+} from '../../src/desktop/local-bash-timing.js';
 import {
   DEFAULT_BACKGROUND_BASH_MAX_RUN_MS,
   resolveBackgroundBashMaxRunMs,
@@ -70,5 +78,80 @@ describe('managed Bash timeout_ms admission', () => {
   it('advertises timeout_ms limits to the model', () => {
     expect(LocalBashToolDef.schema.properties.timeout_ms.description).toContain('3600000ms');
     expect(createLocalBashToolDefinition({ background: true, shell: 'bash' }).schema.properties.timeout_ms.description).toContain('86400000ms');
+  });
+
+  it('appends actionable hints on foreground bash timeouts and open-stdio early shell exits', () => {
+    const plainTimeout = withForegroundBashTimeoutHint(
+      {
+        tool_name: 'bash',
+        text: 'Command timed out after 12 seconds',
+        content: [{ type: 'text', text: 'Command timed out after 12 seconds' }],
+        isError: true,
+        details: { execution: { status: 'failed', reason: 'command_timeout', exitCode: null } },
+      },
+      { commandTimeoutSeconds: 12 },
+    );
+    expect(plainTimeout.text).toContain('waited 12s (12000ms)');
+    expect(plainTimeout.text).toContain('timeout_ms');
+    expect(plainTimeout.text).toContain('run_in_background: true');
+
+    const pipeTimeout = withForegroundBashTimeoutHint(
+      {
+        tool_name: 'bash',
+        text: 'Command timed out after 5 seconds. The shell exited with code 0 after 0.1 seconds, but background processes it started kept writing output until the timeout.',
+        content: [
+          {
+            type: 'text',
+            text: 'Command timed out after 5 seconds. The shell exited with code 0 after 0.1 seconds, but background processes it started kept writing output until the timeout.',
+          },
+        ],
+        isError: true,
+        details: {
+          execution: {
+            status: 'failed',
+            reason: 'command_timeout',
+            exitCode: null,
+            shellExit: { exitCode: 0, afterSeconds: 0.1 },
+          },
+        },
+      },
+      { commandTimeoutSeconds: 5 },
+    );
+    expect(pipeTimeout.text).toContain('waited 5s (5000ms)');
+    expect(pipeTimeout.text).toContain('stdio pipes open');
+    expect(pipeTimeout.text).toContain('run_in_background: true');
+  });
+
+  it('maps safe path/file_path aliases on read/write/edit without aliasing timeout to timeout_ms', () => {
+    expect(LocalReadToolDef.prepareArguments({ file_path: 'a.ts' })).toEqual({ path: 'a.ts' });
+    expect(LocalWriteToolDef.prepareArguments({ file_path: 'a.ts', content: 'x' })).toEqual({
+      path: 'a.ts',
+      content: 'x',
+    });
+    expect(
+      LocalEditToolDef.prepareArguments({ path: '/w/a.ts', old_string: 'a', new_string: 'b' }),
+    ).toEqual({
+      file_path: '/w/a.ts',
+      old_string: 'a',
+      new_string: 'b',
+    });
+    // Conflicting keys stay untouched so validation surfaces the mistake.
+    expect(
+      LocalEditToolDef.prepareArguments({
+        path: '/w/one.ts',
+        file_path: '/w/two.ts',
+        old_string: 'a',
+        new_string: 'b',
+      }),
+    ).toEqual({
+      path: '/w/one.ts',
+      file_path: '/w/two.ts',
+      old_string: 'a',
+      new_string: 'b',
+    });
+    // Never alias timeout -> timeout_ms (different units).
+    const bashPrepared = LocalBashToolDef.prepareArguments({ command: 'ls', timeout: 5 });
+    expect(bashPrepared).toEqual({ command: 'ls', timeout: 5 });
+    expect(bashPrepared).not.toHaveProperty('timeout_ms');
   });
 });

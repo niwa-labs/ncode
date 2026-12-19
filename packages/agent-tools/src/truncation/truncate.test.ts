@@ -182,35 +182,33 @@ describe('truncateMiddle', () => {
     const content = 'ж'.repeat(40);
     const result = truncateMiddle(content, 30);
     expect(result.truncated).toBe(true);
-    // 15 bytes is not a character boundary for 2-byte chars, so the head is
-    // cut back to 14 bytes = 7 characters; the tail starts at byte 66 = 33rd
-    // character, leaving 7 characters. The marker itself sits on top of the
-    // byte budget (pi semantics).
-    expect(result.content.startsWith('ж'.repeat(7))).toBe(true);
-    expect(result.content.endsWith('ж'.repeat(7))).toBe(true);
-    expect(Buffer.from(result.content, 'utf8').length).toBeLessThanOrEqual(52);
+    // ~1/3 head (~10 bytes = 5 two-byte chars), ~2/3 tail (~20 bytes = 10 chars).
+    // The marker itself sits on top of the byte budget (pi semantics).
+    expect(result.content.startsWith('ж'.repeat(5))).toBe(true);
+    expect(result.content.endsWith('ж'.repeat(10))).toBe(true);
+    expect(Buffer.from(result.content, 'utf8').length).toBeLessThanOrEqual(54);
     expect(result.content).not.toContain('\uFFFD');
   });
 
   it('counts removed characters exactly for a multi-byte middle', () => {
-    // 10 ASCII + 20 two-byte chars + 10 ASCII = 60 bytes; the cut leaves a
-    // 32-byte middle of exactly 16 characters.
+    // 10 ASCII + 20 two-byte chars + 10 ASCII = 60 bytes; with 10B head / 20B
+    // tail the cut leaves a 30-byte middle of exactly 15 two-byte characters.
     const content = `${'a'.repeat(10)}${'б'.repeat(20)}${'a'.repeat(10)}`;
     const result = truncateMiddle(content, 30);
     expect(result.truncated).toBe(true);
-    expect(result.removedChars).toBe(16);
+    expect(result.removedChars).toBe(15);
     expect(result.content).toBe(
-      `${'a'.repeat(10)}${'б'.repeat(2)}…16 chars truncated…${'б'.repeat(2)}${'a'.repeat(10)}`,
+      `${'a'.repeat(10)}…15 chars truncated…${'б'.repeat(5)}${'a'.repeat(10)}`,
     );
   });
 
   it('counts astral characters once, like their surrogate-pair decoding', () => {
     // 𝕏 (U+1D54F) is 4 UTF-8 bytes but one code point (a surrogate pair):
-    // the removed middle of 24 bytes must count as 6, not 12 or 24.
+    // with 6B head / 14B tail, the cut removes 2 'a' chars plus 5 '𝕏' chars = 7.
     const content = `${'a'.repeat(8)}${'𝕏'.repeat(6)}${'b'.repeat(8)}`;
     const result = truncateMiddle(content, 20);
     expect(result.truncated).toBe(true);
-    expect(result.removedChars).toBe(6);
-    expect(result.content).toBe(`${'a'.repeat(8)}…6 chars truncated…${'b'.repeat(8)}`);
+    expect(result.removedChars).toBe(7);
+    expect(result.content).toBe(`${'a'.repeat(6)}…7 chars truncated…${'𝕏'.repeat(1)}${'b'.repeat(8)}`);
   });
 });

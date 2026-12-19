@@ -28,6 +28,7 @@ import {
   MAX_BASH_TIMEOUT_SECONDS,
   resolveLocalBashTiming,
   validateBashCommand,
+  withForegroundBashTimeoutHint,
   withLocalBashTiming,
   type LocalBashTiming,
 } from '../desktop/local-bash-timing.js';
@@ -47,6 +48,7 @@ import { withDesktopCompletenessReport } from '../desktop/ptc-result-projection.
 import { withCompatibleBashToolResponseFromPiDetails } from '../plugin-hooks/vendor-tool-response.js';
 import {
   applyDesktopTextLimit,
+  collapseCarriageReturnFrames,
   DESKTOP_BASH_MAX_BYTES,
   isPtcChildCall,
   limitDesktopHeadTailLines,
@@ -417,6 +419,7 @@ export class CoreBashTool<Ctx extends CoreBashContext = CoreBashContext> impleme
       content: [{ type: 'text', text: completed.text }],
     });
     result = withLocalBashTiming(result, foregroundTiming);
+    result = withForegroundBashTimeoutHint(result, foregroundTiming);
     if (ptcTimeout?.hostLimitSeconds !== undefined) {
       result = withHostTimeoutLimit(result, ptcTimeout.hostLimitSeconds, input.timeout);
     }
@@ -680,6 +683,8 @@ function rebuiltPtcBashOutput(result: ToolResult, full: string): ToolResult | un
   );
 }
 
+const PI_OMITTED_MARKER = '\n\n[... output omitted ...]\n\n';
+
 function limitDesktopBashOutput(
   text: string,
   fullOutputPath?: string,
@@ -690,28 +695,107 @@ function limitDesktopBashOutput(
   const output = details?.output as
     | { rawBytes?: number; persistenceError?: string; partialOutputPath?: string }
     | undefined;
+  const piTruncation = details?.truncation as
+    | { truncated?: boolean; totalLines?: number; content?: string }
+    | undefined;
+  const piTruncated = piTruncation?.truncated === true;
   const readableOutputPath = spillReference ?? fullOutputPath ?? output?.partialOutputPath;
   const outputLabel = spillReference || fullOutputPath ? 'Full output' : 'Saved partial output';
-  let previewText = text;
-  if (!taskId) {
-    if ((details?.truncation as { truncated?: boolean } | undefined)?.truncated) {
-      previewText += `\n\n[desktop bash output truncated: original_bytes=${output?.rawBytes}; ${!spillReference && output?.partialOutputPath ? 'saved output' : 'original'} head+tail shown.${readableOutputPath ? ` ${outputLabel}: ${readableOutputPath}` : ''}]`;
+  const headTailLabel =
+    !spillReference && output?.partialOutputPath
+      ? 'saved output head+tail shown'
+      : 'original head+tail shown';
+
+  // Collapse terminal `\r` progress-bar overwrite frames before preview sizing
+  // and truncation. The raw persisted log file on disk is never mutated.
+  let previewText = collapseCarriageReturnFrames(text);
+  const effectiveOriginalBytes = output?.rawBytes ?? Buffer.byteLength(previewText, 'utf8');
+
+  const formatNotice = (info: {
+    originalBytes: number;
+    omittedStartLine?: number;
+    omittedEndLine?: number;
+    omittedLines?: number;
+  }): string => {
+    const linePart =
+      info.omittedLines !== undefined &&
+      info.omittedLines > 0 &&
+      info.omittedStartLine !== undefined &&
+      info.omittedEndLine !== undefined
+        ? `; lines ${info.omittedStartLine}–${info.omittedEndLine} omitted`
+        : '';
+    if (readableOutputPath) {
+      return `[desktop bash output truncated: original_bytes=${info.originalBytes}${linePart}; ${headTailLabel}; use read or grep to inspect omitted lines. ${outputLabel}: ${readableOutputPath}]`;
     }
-    if (output?.persistenceError) {
-      previewText += `\n\n[Output persistence failed; complete output is unavailable: ${output.persistenceError}]`;
+    return `[desktop bash output truncated: original_bytes=${info.originalBytes}${linePart}; ${headTailLabel}; narrow the command or redirect output to a file, then use read or grep.]`;
+  };
+
+  let limited: ReturnType<typeof limitDesktopHeadTailLines>;
+  const persistenceSuffix =
+    !taskId && output?.persistenceError
+      ? `\n\n[Output persistence failed; complete output is unavailable: ${output.persistenceError}]`
+      : '';
+  const markerIndex = !taskId ? previewText.indexOf(PI_OMITTED_MARKER) : -1;
+  if (markerIndex >= 0 && piTruncated) {
+    const headPart = previewText.slice(0, markerIndex);
+    const tailPart = previewText.slice(markerIndex + PI_OMITTED_MARKER.length);
+    const omittedRange = computePiOmittedLineRange(piTruncation, headPart, tailPart);
+    const singleNotice = formatNotice({
+      originalBytes: effectiveOriginalBytes,
+      ...omittedRange,
+    });
+    const replaced = `${headPart}\n\n${singleNotice}\n\n${tailPart}${persistenceSuffix}`;
+    if (Buffer.byteLength(replaced, 'utf8') <= DESKTOP_BASH_MAX_BYTES) {
+      limited = {
+        text: replaced,
+        returnedBodyLines: countLinesInPreview(headPart) + countLinesInPreview(tailPart),
+      };
+    } else {
+      // Still exceeds the desktop cap after collapsing Pi's marker: strip the
+      // marker and let limitDesktopHeadTailLines emit a single clean notice.
+      previewText = `${headPart}\n${tailPart}${persistenceSuffix}`;
+      limited = limitDesktopHeadTailLines(previewText, {
+        maxBytes: DESKTOP_BASH_MAX_BYTES,
+        notice: ({ originalBytes, omittedStartLine, omittedEndLine, omittedLines }) =>
+          formatNotice({
+            originalBytes: output?.rawBytes ?? originalBytes,
+            omittedStartLine,
+            omittedEndLine,
+            omittedLines,
+          }),
+      });
     }
+  } else {
+    if (!taskId && markerIndex >= 0) {
+      previewText =
+        previewText.slice(0, markerIndex) +
+        '\n' +
+        previewText.slice(markerIndex + PI_OMITTED_MARKER.length);
+    }
+    if (!taskId && piTruncated) {
+      const candidateNotice = formatNotice({ originalBytes: effectiveOriginalBytes });
+      const withNotice = `${previewText}\n\n${candidateNotice}${persistenceSuffix}`;
+      if (Buffer.byteLength(withNotice, 'utf8') <= DESKTOP_BASH_MAX_BYTES) {
+        previewText = withNotice;
+      } else {
+        previewText = `${previewText}${persistenceSuffix}`;
+      }
+    } else if (persistenceSuffix) {
+      previewText = `${previewText}${persistenceSuffix}`;
+    }
+    limited = limitDesktopHeadTailLines(previewText, {
+      maxBytes: DESKTOP_BASH_MAX_BYTES,
+      notice: ({ originalBytes, omittedStartLine, omittedEndLine, omittedLines }) =>
+        formatNotice({
+          originalBytes: output?.rawBytes ?? originalBytes,
+          omittedStartLine,
+          omittedEndLine,
+          omittedLines,
+        }),
+    });
   }
-  const limited = limitDesktopHeadTailLines(previewText, {
-    maxBytes: DESKTOP_BASH_MAX_BYTES,
-    notice: ({ originalBytes }) =>
-      readableOutputPath
-        ? `[desktop bash output truncated: original_bytes=${originalBytes}; head+tail shown; boundary lines may be UTF-8 byte-truncated; ${outputLabel}: ${readableOutputPath}]`
-        : `[desktop bash output truncated: original_bytes=${originalBytes}; head+tail shown; boundary lines may be UTF-8 byte-truncated.]`,
-  });
-  if (
-    limited.truncation ||
-    (details?.truncation as { truncated?: boolean } | undefined)?.truncated
-  ) {
+
+  if (limited.truncation || piTruncated) {
     limited.truncation = {
       truncated: true,
       has_more: true,
@@ -733,15 +817,53 @@ function limitDesktopBashOutput(
         ? {
             tool: 'read',
             preserve_args: ['path'],
-            instruction: `Read the ${spillReference || fullOutputPath ? 'full' : 'saved partial'} output at ${readableOutputPath}; continue long reads with the returned next_offset.`,
+            instruction: `Read or grep the ${spillReference || fullOutputPath ? 'full' : 'saved partial'} output at ${readableOutputPath}; continue long reads with the returned next_offset.`,
           }
         : {
             tool: 'bash',
             preserve_args: [],
             instruction:
-              'Do not blindly rerun a potentially side-effecting command; narrow it or redirect output to a file, then use read.',
+              'Do not blindly rerun a potentially side-effecting command; narrow it or redirect output to a file, then use read or grep.',
           },
   });
+}
+
+function countLinesInPreview(text: string): number {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 10) end -= 1;
+  const trimmed = text.slice(0, end);
+  if (trimmed.length === 0) return 0;
+  let lines = 1;
+  for (let index = 0; index < trimmed.length; index += 1) {
+    if (trimmed.charCodeAt(index) === 10) lines += 1;
+  }
+  return lines;
+}
+
+function computePiOmittedLineRange(
+  truncation: { totalLines?: number; content?: string },
+  collapsedHead: string,
+  collapsedTail: string,
+): { omittedStartLine?: number; omittedEndLine?: number; omittedLines?: number } {
+  const totalLines = truncation.totalLines;
+  if (typeof totalLines !== 'number' || !Number.isFinite(totalLines) || totalLines <= 0) {
+    return {};
+  }
+  let headLines = countLinesInPreview(collapsedHead);
+  let tailLines = countLinesInPreview(collapsedTail);
+  if (typeof truncation.content === 'string') {
+    const rawPreview = collapseCarriageReturnFrames(truncation.content);
+    const rawMarker = rawPreview.indexOf(PI_OMITTED_MARKER);
+    if (rawMarker >= 0) {
+      headLines = countLinesInPreview(rawPreview.slice(0, rawMarker));
+      tailLines = countLinesInPreview(rawPreview.slice(rawMarker + PI_OMITTED_MARKER.length));
+    }
+  }
+  const omittedStartLine = headLines + 1;
+  const omittedEndLine = totalLines - tailLines;
+  const omittedLines = Math.max(0, omittedEndLine - omittedStartLine + 1);
+  if (omittedLines <= 0) return {};
+  return { omittedStartLine, omittedEndLine, omittedLines };
 }
 
 export function resolveForegroundTimeout(input: { timeout?: number }): number {

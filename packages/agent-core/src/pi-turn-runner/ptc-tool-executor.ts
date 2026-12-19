@@ -16,6 +16,7 @@ import {
   wasFlightEventRecorded,
 } from '@mavis/logging';
 import {
+  isToolArgumentValidationError,
   readToolRejectionReason,
   type ProgrammaticToolResult,
   type PtcChildDeadline,
@@ -232,7 +233,9 @@ export function createPtcToolExecutor<TCtx extends ToolExecutionContext>(
                 try {
                   return rawChildTool.prepareArguments!(args);
                 } catch (error) {
-                  prepareThrew = true;
+                  if (!isToolArgumentValidationError(error)) {
+                    prepareThrew = true;
+                  }
                   throw error;
                 }
               },

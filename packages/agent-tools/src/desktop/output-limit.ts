@@ -69,16 +69,47 @@ export interface DesktopOutputLimitResult {
   returnedBodyLines: number;
 }
 
+/** Share of the head+tail body budget reserved for the head (~1/3 head, ~2/3 tail). */
+export const DEFAULT_HEAD_TAIL_SHARE = 0.34;
+
 interface NoticeContext {
   readonly originalBytes: number;
   readonly returnedBodyLines: number;
   readonly retainedLines: readonly string[];
+  readonly totalLines?: number;
+  readonly omittedStartLine?: number;
+  readonly omittedEndLine?: number;
+  readonly omittedLines?: number;
 }
 
 interface OutputLimitOptions {
   readonly maxBytes: number;
   readonly originalBytes?: number;
   readonly notice: (context: NoticeContext) => string;
+}
+
+/**
+ * Collapse terminal carriage-return overwrite frames (e.g. progress bars) per
+ * line so model-facing previews keep only the final non-empty frame on each
+ * line. Normalizes `\r\n` to `\n` first, never blanks out a line that merely
+ * ends with a trailing `\r`, and never mutates persisted disk logs.
+ */
+export function collapseCarriageReturnFrames(text: string): string {
+  if (!text.includes('\r')) return text;
+  const normalized = text.replaceAll('\r\n', '\n');
+  if (!normalized.includes('\r')) return normalized;
+  return normalized
+    .split('\n')
+    .map((line) => {
+      if (!line.includes('\r')) return line;
+      const segments = line.split('\r');
+      for (let index = segments.length - 1; index >= 0; index -= 1) {
+        const segment = segments[index];
+        if (segment !== undefined && segment.length > 0) return segment;
+      }
+      return '';
+    })
+    .join('\n');
 }
 
 export function limitDesktopPrefixLines(
@@ -145,13 +176,21 @@ export function limitDesktopHeadTailLines(
     return { text, returnedBodyLines: inputLines.length };
   }
 
-  const notice = fitUtf8Prefix(
-    options.notice({ originalBytes, returnedBodyLines: 0, retainedLines: [] }),
+  const preliminaryNotice = fitUtf8Prefix(
+    options.notice({
+      originalBytes,
+      returnedBodyLines: 0,
+      retainedLines: [],
+      totalLines: inputLines.length,
+      omittedStartLine: inputLines.length,
+      omittedEndLine: inputLines.length,
+      omittedLines: inputLines.length,
+    }),
     options.maxBytes,
   );
   const separatorBytes = byteLength('\n\n') * 2;
-  const bodyBudget = Math.max(0, options.maxBytes - byteLength(notice) - separatorBytes);
-  const headBudget = Math.floor(bodyBudget * 0.45);
+  const bodyBudget = Math.max(0, options.maxBytes - byteLength(preliminaryNotice) - separatorBytes);
+  const headBudget = Math.floor(bodyBudget * DEFAULT_HEAD_TAIL_SHARE);
   const tailBudget = bodyBudget - headBudget;
 
   const wholeHead = takeWholeLinesFromStart(inputLines, headBudget);
@@ -178,6 +217,25 @@ export function limitDesktopHeadTailLines(
       }
     : wholeTail;
 
+  const totalLines = inputLines.length;
+  const omittedStartLine = wholeHead.count + 1;
+  const omittedEndLine = totalLines - wholeTail.count;
+  const omittedLines = Math.max(0, omittedEndLine - omittedStartLine + 1);
+  const returnedBodyLines =
+    wholeHead.count + wholeTail.count + (oversizedHead ? 1 : 0) + (oversizedTail ? 1 : 0);
+  const notice = fitUtf8Prefix(
+    options.notice({
+      originalBytes,
+      returnedBodyLines,
+      retainedLines: [],
+      totalLines,
+      omittedStartLine,
+      omittedEndLine,
+      omittedLines,
+    }),
+    options.maxBytes,
+  );
+
   const pieces = [head.text, notice, tail.text].filter((piece) => piece.length > 0);
   let limitedText = pieces.join('\n\n');
   if (byteLength(limitedText) > options.maxBytes) {
@@ -189,7 +247,7 @@ export function limitDesktopHeadTailLines(
     'head_tail_lines',
     originalBytes,
     options.maxBytes,
-    wholeHead.count + wholeTail.count + (oversizedHead ? 1 : 0) + (oversizedTail ? 1 : 0),
+    returnedBodyLines,
   );
 }
 

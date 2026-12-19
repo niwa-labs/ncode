@@ -2,10 +2,14 @@ import { validateToolArguments } from '@earendil-works/pi-ai';
 import { Kind, Type } from '@sinclair/typebox';
 import { describe, expect, it } from 'vitest';
 
+import { newRuntimeTool } from '../../../src/pi-turn-runner/tools.js';
 import { defineRuntimeTool } from '../../../src/tools/define.js';
 import {
   expandedSchemaCost,
+  formatExpectedToolParameters,
+  formatToolValidationError,
   isRuntimeToolInputValid,
+  isToolArgumentValidationError,
   repairRuntimeToolInput,
   validateRuntimeToolInput,
 } from '../../../src/tools/input-validation.js';
@@ -1371,5 +1375,66 @@ describe('repairRuntimeToolInput', () => {
     // Every finite double still fits when written out in full.
     const tiny = `0.${'0'.repeat(300)}25`;
     expect(repairRuntimeToolInput(numeric, { n: tiny }).value).toEqual({ n: Number(tiny) });
+  });
+});
+
+describe('formatToolValidationError and newRuntimeTool validation wrapper', () => {
+  const editLikeSchema = Type.Object(
+    {
+      file_path: Type.String(),
+      old_string: Type.String(),
+      new_string: Type.String(),
+      replace_all: Type.Optional(Type.Boolean()),
+    },
+    { additionalProperties: false },
+  );
+
+  it('lists unexpected keys and every expected parameter with types and required markers', () => {
+    expect(formatExpectedToolParameters(editLikeSchema)).toEqual([
+      'file_path (string, required)',
+      'old_string (string, required)',
+      'new_string (string, required)',
+      'replace_all (boolean)',
+    ]);
+
+    const message = formatToolValidationError(
+      'edit',
+      editLikeSchema,
+      { file_path: 'a.ts', bogus: true },
+      'Validation failed for tool "edit":\n  - root: missing required property\n\nReceived arguments:\n{}',
+    );
+    expect(message).toContain('Unexpected parameter(s): bogus.');
+    expect(message).toContain(
+      'Expected parameters: file_path (string, required), old_string (string, required), new_string (string, required), replace_all (boolean).',
+    );
+    expect(message).toContain('Received arguments:');
+  });
+
+  it('enriches validation failures through newRuntimeTool.prepareArguments and tags them as validation errors', () => {
+    const tool = defineRuntimeTool({
+      name: 'bash',
+      description: 'run shell',
+      schema: Type.Object(
+        {
+          command: Type.String(),
+          timeout_ms: Type.Optional(Type.Number()),
+        },
+        { additionalProperties: false },
+      ),
+      async execute() {
+        return { tool_name: 'bash', text: 'ok', content: [] };
+      },
+    });
+    const agentTool = newRuntimeTool(tool, { sessionId: 's', turnId: 't' });
+    let caught: unknown;
+    try {
+      agentTool.prepareArguments?.({ command: 'echo hi', timeout: 10 });
+    } catch (error) {
+      caught = error;
+    }
+    expect(isToolArgumentValidationError(caught)).toBe(true);
+    const text = caught instanceof Error ? caught.message : String(caught);
+    expect(text).toContain('Unexpected parameter(s): timeout.');
+    expect(text).toContain('Expected parameters: command (string, required), timeout_ms (number).');
   });
 });

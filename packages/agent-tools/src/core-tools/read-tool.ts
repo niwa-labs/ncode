@@ -199,6 +199,7 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
       const result = piReadResultToToolResult(LocalReadToolDef.name, res, {
         offset: input.offset,
         maxLineChars: Number.POSITIVE_INFINITY,
+        path: input.path,
       });
       if (!textOverPtcReadBudget(result)) {
         return withReadProgrammaticResult(result, input.limit, readCapSkipped(result));
@@ -207,6 +208,7 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
     const res = await this.tool.execute('', piInput, signal);
     const result = piReadResultToToolResult(LocalReadToolDef.name, res, {
       offset: input.offset,
+      path: input.path,
     });
     return withReadProgrammaticResult(
       limitDesktopReadTextResult(result, input.offset),

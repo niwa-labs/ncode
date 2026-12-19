@@ -21,7 +21,7 @@ export interface ToolResultTruncationOptions {
   readonly maxLines?: number;
   /** Maximum bytes kept for the head+tail body (default: 50KB). */
   readonly maxBytes?: number;
-  /** Share of the body byte budget given to the head, 0..1 (default 0.5). */
+  /** Share of the body byte budget given to the head, 0..1 (default 0.34). */
   readonly headShare?: number;
   /**
    * Continuation hint stored with the truncation. Defaults to a generic hint
@@ -93,11 +93,11 @@ export async function truncateToolResultText(
     const headBudget = Math.max(1, Math.floor(bodyBudget * headShare));
     const tailBudget = Math.max(1, bodyBudget - Math.floor(bodyBudget * headShare));
 
-    const { headSource, tailSource } = partitionForHeadTail(result.text);
+    const headLines = Math.ceil(maxLines * headShare);
+    const tailLines = Math.max(0, maxLines - headLines);
+    const { headSource, tailSource } = partitionForHeadTail(result.text, headShare, headLines, tailLines);
     // The line budget is split across the halves so the total kept lines never
     // exceeds maxLines even when the byte limits do not bind.
-    const headLines = Math.ceil(maxLines / 2);
-    const tailLines = Math.floor(maxLines / 2);
     const head = truncateHead(headSource, { maxLines: headLines, maxBytes: headBudget });
     const tail = truncateTail(tailSource, { maxLines: tailLines, maxBytes: tailBudget });
 
@@ -189,15 +189,25 @@ export function createGenericContinuationHint(
  * adjustment is dropping one trailing '\n' from each slice, which keeps them
  * byte-identical to the line-array join this used to perform.
  */
-function partitionForHeadTail(content: string): { headSource: string; tailSource: string } {
-  const middle = Math.floor(countLines(content) / 2);
-  if (middle === 0) {
+function partitionForHeadTail(
+  content: string,
+  headShare: number,
+  headLines: number,
+  tailLines: number,
+): { headSource: string; tailSource: string } {
+  const totalLines = countLines(content);
+  const preferred = Math.floor(totalLines * headShare);
+  const split =
+    totalLines > headLines + tailLines
+      ? Math.min(Math.max(preferred, headLines), totalLines - tailLines)
+      : preferred;
+  if (split === 0) {
     return { headSource: '', tailSource: withoutTrailingNewline(content) };
   }
-  // Walk to the start of line `middle`: every '\n' terminates one line.
+  // Walk to the start of line `split`: every '\n' terminates one line.
   let lineBreaks = 0;
   let offset = 0;
-  while (lineBreaks < middle && offset < content.length) {
+  while (lineBreaks < split && offset < content.length) {
     if (content.charCodeAt(offset) === 10) lineBreaks += 1;
     offset += 1;
   }
@@ -245,7 +255,7 @@ async function spillFullOutput(
 }
 
 function normalizeHeadShare(headShare: number | undefined): number {
-  if (headShare === undefined || !Number.isFinite(headShare)) return 0.5;
+  if (headShare === undefined || !Number.isFinite(headShare)) return 0.34;
   return Math.min(1, Math.max(0, headShare));
 }
 

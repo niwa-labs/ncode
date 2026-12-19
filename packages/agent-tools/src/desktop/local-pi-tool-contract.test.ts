@@ -31,6 +31,9 @@ vi.mock('@earendil-works/pi-coding-agent/tools', async (importOriginal) => {
 });
 
 import { piReadResultToToolResult } from '../shared/read-result.js';
+import { readNativeMediaAsToolResult } from '../shared/read-native-media.js';
+import { readVideoAsToolResult } from '../shared/read-video.js';
+import { buildWriteToolResult } from '../shared/write-capture.js';
 import { localBashResultFromPi } from './local-bash-result.js';
 import { LocalBashTool, LocalReadTool, toToolResult } from './local-pi-tools.js';
 import type { LocalRuntimeToolContext } from './types.js';
@@ -156,6 +159,119 @@ describe('per-tool pi→ToolResult contract preservation', () => {
     expect(bare.structuredContent).toBeUndefined();
     expect(bare.usage).toBeUndefined();
     expect(bare.isError).toBeUndefined();
+  });
+
+  it('includes line count, byte count, and small overwrite diff in write tool responses', () => {
+    const created = buildWriteToolResult(
+      'write',
+      'notes.txt',
+      'a\nb\nc\n',
+      { path: '/w/notes.txt', existed: false, bytesWritten: 6, encoding: 'utf-8', bom: false },
+      'fallback',
+    );
+    expect(created.text).toBe('Successfully wrote 3 lines, 6 bytes to notes.txt');
+
+    const overwritten = buildWriteToolResult(
+      'write',
+      'notes.txt',
+      'a\nB\nc\n',
+      {
+        path: '/w/notes.txt',
+        existed: true,
+        bytesWritten: 6,
+        encoding: 'utf-8',
+        bom: false,
+        oldText: 'a\nb\nc\n',
+      },
+      'fallback',
+    );
+    expect(overwritten.text).toContain('Successfully wrote 3 lines, 6 bytes to notes.txt (overwrote existing file)');
+    expect(overwritten.text).toContain('-b');
+    expect(overwritten.text).toContain('+B');
+
+    const unchanged = buildWriteToolResult(
+      'write',
+      'notes.txt',
+      'same\n',
+      {
+        path: '/w/notes.txt',
+        existed: true,
+        bytesWritten: 5,
+        encoding: 'utf-8',
+        bom: false,
+        oldText: 'same\n',
+      },
+      'fallback',
+    );
+    expect(unchanged.text).toBe('Successfully wrote 1 line, 5 bytes to notes.txt (overwrote existing file)');
+
+    const bigOld = 'x'.repeat(2_000);
+    const bigNew = 'y'.repeat(2_000);
+    const largeOverwrite = buildWriteToolResult(
+      'write',
+      'big.txt',
+      bigNew,
+      {
+        path: '/w/big.txt',
+        existed: true,
+        bytesWritten: 2_000,
+        encoding: 'utf-8',
+        bom: false,
+        oldText: bigOld,
+      },
+      'fallback',
+    );
+    expect(largeOverwrite.text).toBe(
+      'Successfully wrote 1 line, 2000 bytes to big.txt (overwrote existing file)',
+    );
+  });
+
+  it('includes file paths in image, audio, PDF, and video read labels', async () => {
+    const validPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAADklEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const imageResult = piReadResultToToolResult(
+      'read',
+      piResult({
+        content: [
+          { type: 'text', text: 'Read image file [image/png]' },
+          { type: 'image', data: validPngBase64, mimeType: 'image/png' },
+        ],
+      }),
+      { path: 'assets/logo.png' },
+    );
+    expect(imageResult.text).toBe('Read image file assets/logo.png [image/png]');
+
+    const audioFile = join(directory, 'clip.mp3');
+    await writeFile(audioFile, Buffer.from('fake-mp3'));
+    const audioResult = await readNativeMediaAsToolResult({
+      toolName: 'read',
+      absolutePath: audioFile,
+      kind: 'audio',
+      mimeType: 'audio/mpeg',
+      capabilities: { support_audio: true, max_audio_bytes_inline: 1024, max_request_body_bytes: 10_000 },
+    });
+    expect(audioResult?.text).toBe(`Read audio file ${audioFile} [audio/mpeg]`);
+
+    const pdfFile = join(directory, 'doc.pdf');
+    await writeFile(pdfFile, Buffer.from('%PDF-1.4'));
+    const pdfResult = await readNativeMediaAsToolResult({
+      toolName: 'read',
+      absolutePath: pdfFile,
+      kind: 'pdf',
+      mimeType: 'application/pdf',
+      capabilities: { support_pdf: true, max_pdf_bytes_inline: 1024, max_request_body_bytes: 10_000 },
+    });
+    expect(pdfResult?.text).toBe(`Read PDF file ${pdfFile} [application/pdf]`);
+
+    const videoFile = join(directory, 'demo.mp4');
+    await writeFile(videoFile, Buffer.from('not-a-real-mp4'));
+    const videoResult = await readVideoAsToolResult({
+      toolName: 'read',
+      absolutePath: videoFile,
+      mimeType: 'video/mp4',
+      capabilities: { support_video: false },
+    });
+    expect(videoResult.text).toContain(`Read video file ${videoFile} [video/mp4]`);
   });
 
   // W07 review round 1 (П1): end to end — the pin bash result's

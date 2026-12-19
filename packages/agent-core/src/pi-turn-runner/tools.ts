@@ -15,9 +15,14 @@ import {
   createReadTool,
   createWriteTool,
 } from '@earendil-works/pi-coding-agent';
+import { validateToolArguments, type ToolCall } from '@earendil-works/pi-ai';
 import { createBashEnvSpawnHook, resolveBashEnvPolicy } from '../bash-subprocess-env.js';
 import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 import type { TSchema } from '@sinclair/typebox';
+import {
+  createToolArgumentValidationError,
+  formatToolValidationError,
+} from '../tools/input-validation.js';
 import { isTurnTerminatingToolResultDetails } from '../tools/turn-termination.js';
 import {
   readToolRejectionReason,
@@ -244,9 +249,33 @@ export function newRuntimeTool<TCtx extends ToolExecutionContext>(
     label: b.def.label ?? b.def.name,
     description: b.def.description,
     parameters: b.def.schema as AgentTool['parameters'],
-    ...(b.def.prepareArguments
-      ? { prepareArguments: b.def.prepareArguments as AgentTool['prepareArguments'] }
-      : {}),
+    prepareArguments: ((args: unknown) => {
+      const prepared = b.def.prepareArguments ? b.def.prepareArguments(args) : args;
+      try {
+        validateToolArguments(
+          {
+            name: b.def.name,
+            description: b.def.description,
+            parameters: b.def.schema as AgentTool['parameters'],
+          },
+          {
+            type: 'toolCall',
+            id: '',
+            name: b.def.name,
+            arguments: prepared as ToolCall['arguments'],
+          },
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.startsWith('Validation failed for tool ')) {
+          throw createToolArgumentValidationError(
+            formatToolValidationError(b.def.name, b.def.schema, prepared, message),
+          );
+        }
+        throw error;
+      }
+      return prepared;
+    }) as AgentTool['prepareArguments'],
     executionMode: b.def.executionMode ?? 'sequential',
     // W04 pin tool contract: expose the programmatic result schema.
     ...(b.def.outputSchema ? { outputSchema: b.def.outputSchema } : {}),

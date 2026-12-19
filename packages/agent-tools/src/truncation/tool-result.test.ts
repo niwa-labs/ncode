@@ -194,6 +194,16 @@ describe('truncateToolResultText', () => {
     expect(truncated.text).toContain('[output truncated:');
   });
 
+  it('defaults to ~1/3 head and ~2/3 tail so end-of-output errors get more room', async () => {
+    const original = longText(5000);
+    const truncated = await truncateToolResultText(textResult(original));
+    const markerIndex = truncated.text.indexOf('[output truncated:');
+    expect(markerIndex).toBeGreaterThan(0);
+    const headLen = markerIndex;
+    const tailLen = truncated.text.length - truncated.text.indexOf('\n\n', markerIndex) - 2;
+    expect(tailLen).toBeGreaterThan(headLen * 1.5);
+  });
+
   it('delegates the full payload to the spill hook and surfaces the reference', async () => {
     const original = longText(5000);
     const spill = spillMock('cas://sha256/abc123');
