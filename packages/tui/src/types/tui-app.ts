@@ -67,7 +67,7 @@ export interface CreateTuiAppOptions extends TuiUpdateOptions {
   persistStatusLineItems?: (items: readonly string[] | undefined) => Promise<void>;
   /** Initial auto-compaction defaults read from `config.yaml` (`compaction`). */
   autoCompactSettings?: {
-    readonly mode: 'background' | 'blocking' | 'off';
+    readonly mode: 'auto' | 'always' | 'blocking' | 'off';
     readonly backgroundPercent?: number;
     readonly blockingPercent?: number;
     readonly keepRecentTokens?: number;

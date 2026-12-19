@@ -43,6 +43,7 @@ function createFixture(entries: ReturnType<typeof messageEntry>[]) {
   log.entries.push(...entries);
   const scheduler = createBackgroundCompactionScheduler({
     budgets: { tokenBudget: 100_000 },
+    keepRecentTokens: 10_000,
     session: {
       entries: log.entries,
       append: async (drafts) => {

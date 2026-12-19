@@ -226,6 +226,9 @@ export function createSessionContextStrategyRegistry(
           }
         }
       }
+      if (entry.proactiveCompaction === null) {
+        delete base.proactiveCompaction;
+      }
       if (entry.compactionBackgroundPercent === null) {
         delete base.compactionBackgroundPercent;
       }

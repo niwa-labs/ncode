@@ -239,17 +239,17 @@ describe('createRuntimeContextCompressorRegistry', () => {
     expect(barrier!.evaluate()).toBeDefined();
   });
 
-  it('defaults proactive background compaction ON across TUI, ACP, and headless while honoring session, config, and env overrides', () => {
-    // Interactive TUI, ACP, headless exec, SDK, subagents: ON by default (adaptive thresholds 77%/84%).
+  it('defaults to Auto (bg ON in interactive TUI, OFF in ACP/headless) while honoring session, config, and env overrides', () => {
+    // Auto default: interactive TUI prepares in background (0ms swap); ACP/headless/exec compact on swap.
     expect(
       isProactiveBackgroundCompactionEnabled({ interactiveSurface: true, env: {} }),
     ).toBe(true);
     expect(
       isProactiveBackgroundCompactionEnabled({ interactiveSurface: false, env: {} }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isProactiveBackgroundCompactionEnabled({ interactiveSurface: undefined, env: {} }),
-    ).toBe(true);
+    ).toBe(false);
 
     // Explicit per-session override beats everything (interactive surface, config, env).
     expect(
@@ -300,6 +300,12 @@ describe('createRuntimeContextCompressorRegistry', () => {
     ).toBe(false);
     expect(
       isProactiveBackgroundCompactionEnabled({
+        env: { NCODE_COMPACTION_MODE: 'on-swap' },
+        interactiveSurface: true,
+      }),
+    ).toBe(false);
+    expect(
+      isProactiveBackgroundCompactionEnabled({
         env: { NCODE_COMPACTION_MODE: 'swap-only' },
         interactiveSurface: false,
       }),
@@ -312,8 +318,27 @@ describe('createRuntimeContextCompressorRegistry', () => {
     ).toBe(false);
     expect(
       isProactiveBackgroundCompactionEnabled({
+        env: { NCODE_COMPACTION_MODE: 'always' },
+        interactiveSurface: false,
+      }),
+    ).toBe(true);
+    expect(
+      isProactiveBackgroundCompactionEnabled({
         env: { NCODE_COMPACTION_MODE: 'adaptive' },
         interactiveSurface: false,
+      }),
+    ).toBe(true);
+    // Explicit `auto` delegates to `interactiveSurface` even when BG threshold env is customized.
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        env: { NCODE_COMPACTION_MODE: 'auto', NCODE_COMPACTION_BG_THRESHOLD: '65' },
+        interactiveSurface: false,
+      }),
+    ).toBe(false);
+    expect(
+      isProactiveBackgroundCompactionEnabled({
+        env: { NCODE_COMPACTION_MODE: 'auto', NCODE_COMPACTION_BG_THRESHOLD: '65' },
+        interactiveSurface: true,
       }),
     ).toBe(true);
     expect(

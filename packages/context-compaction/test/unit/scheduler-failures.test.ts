@@ -53,6 +53,7 @@ function createFixture(entries: LogEntry[], options: FixtureOptions = {}): {
   let failedOnce = false;
   const scheduler = createBackgroundCompactionScheduler({
     budgets: { tokenBudget: 100_000 },
+    keepRecentTokens: 10_000,
     session: {
       entries: log.entries,
       append: async (drafts) => {

@@ -43,9 +43,11 @@ export async function readTuiPresentationConfig(dataDir: string): Promise<TuiPre
           mode:
             compaction?.autoCompact === false
               ? 'off'
-              : compaction?.proactive === false
-                ? 'blocking'
-                : 'background',
+              : compaction?.proactive === true
+                ? 'always'
+                : compaction?.proactive === false
+                  ? 'blocking'
+                  : 'auto',
           ...(compaction?.backgroundPercent !== undefined
             ? { backgroundPercent: compaction.backgroundPercent }
             : {}),

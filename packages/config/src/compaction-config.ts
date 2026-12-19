@@ -23,21 +23,26 @@ export interface CompactionConfig {
   readonly requestShape: CompactionRequestShape;
   /**
    * Optional explicit toggle for proactive background compaction ahead of the
-   * hard blocking threshold. Omitted (`undefined`): enabled by default only
-   * for interactive human TUI sessions, disabled for ACP/exec/headless runs.
+   * blocking threshold:
+   * - omitted (`undefined`): `Auto` — background prep enabled in interactive TUI
+   *   sessions for 0ms swap, disabled in ACP/exec/headless runs for zero wasted
+   *   background compactions (both keep the exact same runway-matched live tail).
+   * - `true`: `Always bg` — background prep enabled everywhere (TUI + ACP/exec).
+   * - `false`: `On swap` — compacts synchronously at the blocking threshold everywhere
+   *   with the same runway-matched live tail.
    */
   readonly proactive?: boolean;
   /**
    * Optional explicit toggle to enable or disable automatic compaction (`false`
    * disables both background and blocking auto-compaction, leaving manual `/compact`
-   * and emergency overflow recovery active). Omitted: enabled.
+   * and emergency overflow recovery active). Omitted: enabled (`Auto`).
    */
   readonly autoCompact?: boolean;
-  /** Optional custom background compaction start threshold in integer percent (40..94). */
+  /** Optional custom cut-depth / background compaction start threshold in integer percent (40..94). */
   readonly backgroundPercent?: number;
   /** Optional custom auto-swap / blocking compaction threshold in integer percent (50..96). */
   readonly blockingPercent?: number;
-  /** Optional custom recent-tail token budget kept verbatim after compaction (4_000..80_000). */
+  /** Optional custom base recent-tail token budget kept verbatim before adding the bg→swap runway (4_000..80_000). */
   readonly keepRecentTokens?: number;
   /** Optional toggle for deterministic verbatim user-message retention across compactions. Omitted: enabled (`true`). */
   readonly retainUserMessages?: boolean;

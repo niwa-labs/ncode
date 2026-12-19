@@ -962,6 +962,10 @@ describe('context-structurer TUI surface', () => {
     const compactionText = panel.render(100).map(stripAnsi).join('\n');
     expect(compactionText).toContain('Compaction Settings');
     expect(compactionText).toContain('Adaptive Window Thresholds');
+    expect(compactionText).toContain('Timing & cut depth');
+    expect(compactionText).toContain('Cut depth / bg');
+    expect(compactionText).toContain('Live tail');
+    expect(compactionText).toContain('Auto (bg in TUI)');
     expect(compactionText).not.toContain('Registered Compression Strategies');
     expect(compactionText).not.toContain('shared KV cache');
 

@@ -173,7 +173,8 @@ export interface SessionContextStrategyPayload {
   readonly stages?: StageTrackingMode;
   readonly workerCompaction?: ContextCompressionStrategyId;
   readonly thinkerCompaction?: ContextCompressionStrategyId;
-  readonly proactiveCompaction?: boolean;
+  /** Per-session proactive background compaction override (`true` = always bg, `false` = on swap). Pass `null` to clear back to Auto. */
+  readonly proactiveCompaction?: boolean | null;
   /** Per-session background compaction threshold override in integer percent (40..94). Pass `null` to clear. */
   readonly compactionBackgroundPercent?: number | null;
   /** Per-session blocking/auto-swap compaction threshold override in integer percent (50..96). Pass `null` to clear. */

@@ -533,10 +533,10 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
   {
     name: 'autocompact',
     aliases: ['auto-compact'],
-    description: 'Configure auto-compaction mode, thresholds, and retention',
+    description: 'Configure auto-compaction timing, cut depth, and retention',
     category: 'Runtime',
     readiness: 'immediate',
-    argumentHint: '[adaptive | swap-only | off]',
+    argumentHint: '[auto | always | on-swap | off]',
     visibleWhen: (context) => !context.hasPendingInteraction,
     unavailableReason: 'Finish the pending interaction before configuring auto-compaction.',
   },

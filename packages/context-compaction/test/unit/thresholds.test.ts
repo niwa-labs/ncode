@@ -19,11 +19,13 @@ import {
   COMPACTION_PROACTIVE_ENV,
   DEFAULT_BACKGROUND_THRESHOLD_PERCENT,
   DEFAULT_BLOCKING_THRESHOLD_PERCENT,
+  MAX_READY_TAIL_SHARE,
   NCODE_COMPACTION_BG_THRESHOLD_ENV,
   NCODE_COMPACTION_MODE_ENV,
   NCODE_COMPACTION_PROACTIVE_ENV,
   evaluateTriggers,
   hasExplicitCompactionBackgroundThresholdEnv,
+  resolveBlockingKeepRecentTokens,
   resolveCompactionBackgroundThresholdRatio,
   resolveCompactionBlockingThresholdRatio,
   resolveCompactionBudgets,
@@ -107,7 +109,11 @@ describe('threshold knobs (window-aware adaptive defaults + env overrides)', () 
     expect(hasExplicitCompactionBackgroundThresholdEnv({ [COMPACTION_BG_THRESHOLD_ENV]: '70' })).toBe(true);
 
     expect(resolveCompactionModeEnv({})).toBeUndefined();
+    expect(resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'auto' })).toBe('auto');
     expect(resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'adaptive' })).toBe('adaptive');
+    expect(resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'always' })).toBe('adaptive');
+    expect(resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'bg' })).toBe('adaptive');
+    expect(resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'on-swap' })).toBe('blocking');
     expect(resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'swap-only' })).toBe('blocking');
     expect(resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'off' })).toBe('off');
     expect(
@@ -116,7 +122,10 @@ describe('threshold knobs (window-aware adaptive defaults + env overrides)', () 
         [COMPACTION_MODE_ENV]: 'off',
       }),
     ).toBe('blocking');
+    expect(resolveCompactionProactiveOverride({ [NCODE_COMPACTION_MODE_ENV]: 'auto' })).toBeUndefined();
+    expect(resolveCompactionProactiveOverride({ [NCODE_COMPACTION_MODE_ENV]: 'on-swap' })).toBe(false);
     expect(resolveCompactionProactiveOverride({ [NCODE_COMPACTION_MODE_ENV]: 'swap-only' })).toBe(false);
+    expect(resolveCompactionProactiveOverride({ [NCODE_COMPACTION_MODE_ENV]: 'always' })).toBe(true);
     expect(resolveCompactionProactiveOverride({ [NCODE_COMPACTION_MODE_ENV]: 'adaptive' })).toBe(true);
     expect(() => resolveCompactionModeEnv({ [NCODE_COMPACTION_MODE_ENV]: 'invalid' })).toThrow(
       /NCODE_COMPACTION_MODE/,
@@ -180,5 +189,87 @@ describe('budget composition clamps (blocking never above window − reserve)', 
     expect(evaluateTriggers({ tokens: 640_000 }, budgets).level).toBe('none');
     expect(evaluateTriggers({ tokens: 650_000 }, budgets).level).toBe('background');
     expect(evaluateTriggers({ tokens: 900_000 }, budgets).level).toBe('blocking');
+  });
+
+  it('resolveBlockingKeepRecentTokens matches bg+runway across windows and clamps safely', () => {
+    expect(MAX_READY_TAIL_SHARE).toBe(0.4);
+    // 400K: bg 70% -> swap 85% (60K runway) + 20K base = 80K raw tail.
+    expect(
+      resolveBlockingKeepRecentTokens({
+        baseKeepRecentTokens: 20_000,
+        tokenBudget: 400_000,
+        backgroundThresholdRatio: 0.7,
+        blockingThresholdRatio: 0.85,
+        retainedUserTokens: 20_000,
+      }),
+    ).toBe(80_000);
+    // 1M: bg 79% -> swap 85% (60K runway) + 20K base = 80K raw tail.
+    expect(
+      resolveBlockingKeepRecentTokens({
+        baseKeepRecentTokens: 20_000,
+        tokenBudget: 1_000_000,
+        backgroundThresholdRatio: 0.79,
+        blockingThresholdRatio: 0.85,
+        retainedUserTokens: 20_000,
+      }),
+    ).toBe(80_000);
+    // 200K: bg 55% -> swap 70% (30K runway) + 20K base = 50K raw tail.
+    expect(
+      resolveBlockingKeepRecentTokens({
+        baseKeepRecentTokens: 20_000,
+        tokenBudget: 200_000,
+        backgroundThresholdRatio: 0.55,
+        blockingThresholdRatio: 0.7,
+        retainedUserTokens: 16_000,
+      }),
+    ).toBe(50_000);
+    // 128K: bg 50% -> swap 65% (19.2K runway) + 20K base = 39.2K raw tail.
+    expect(
+      resolveBlockingKeepRecentTokens({
+        baseKeepRecentTokens: 20_000,
+        tokenBudget: 128_000,
+        backgroundThresholdRatio: 0.5,
+        blockingThresholdRatio: 0.65,
+        retainedUserTokens: 10_240,
+      }),
+    ).toBe(39_200);
+    // Extreme custom spread (40% -> 95% on 400K) caps runway at 40% of blocking (380K * 0.4 = 152K).
+    expect(
+      resolveBlockingKeepRecentTokens({
+        baseKeepRecentTokens: 20_000,
+        tokenBudget: 400_000,
+        backgroundThresholdRatio: 0.4,
+        blockingThresholdRatio: 0.95,
+        retainedUserTokens: 20_000,
+      }),
+    ).toBe(172_000);
+    // Huge baseKeepRecentTokens on 128K clamps to leave summary + retained user headroom below blocking.
+    expect(
+      resolveBlockingKeepRecentTokens({
+        baseKeepRecentTokens: 80_000,
+        tokenBudget: 128_000,
+        backgroundThresholdRatio: 0.5,
+        blockingThresholdRatio: 0.65,
+        retainedUserTokens: 10_240,
+      }),
+    ).toBe(Math.floor(128_000 * 0.65) - 2_048 - 10_240);
+    // Non-positive runway (blocking <= background) returns clamped base only.
+    expect(
+      resolveBlockingKeepRecentTokens({
+        baseKeepRecentTokens: 20_000,
+        tokenBudget: 400_000,
+        backgroundThresholdRatio: 0.85,
+        blockingThresholdRatio: 0.85,
+      }),
+    ).toBe(20_000);
+    // Invalid/zero tokenBudget returns base unchanged.
+    expect(
+      resolveBlockingKeepRecentTokens({
+        baseKeepRecentTokens: 20_000,
+        tokenBudget: 0,
+        backgroundThresholdRatio: 0.7,
+        blockingThresholdRatio: 0.85,
+      }),
+    ).toBe(20_000);
   });
 });

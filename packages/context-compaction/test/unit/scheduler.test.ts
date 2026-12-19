@@ -913,4 +913,81 @@ describe('tail-share guard and strict progressive recovery passes', () => {
       'Third requirement MUST be preserved verbatim.',
     );
   });
+
+  it('matches blocking auto-compaction cut depth to bg+runway without double-counting background or overriding explicit keepRecentTokens', async () => {
+    const build400kLog = (): MemoryLog => {
+      const log = new MemoryLog();
+      // 17 turns × 20K tokens = 340K tokens (85% of 400K).
+      for (let i = 0; i < 17; i += 1) {
+        log.entries.push(
+          messageEntry(userMessage(`Turn ${String(i)} question`)),
+          messageEntry(assistantMessage(`turn-${String(i)}:${filler(80_000)}`)),
+        );
+      }
+      return log;
+    };
+
+    // Blocking (on-swap) auto-compaction at 85% with bg=70% keeps ~80K (20K base + 60K runway),
+    // stopping at turn 13's assistant message (~20,002 × 4 = 80K tokens kept).
+    const blockingLog = build400kLog();
+    const blockingScheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.7, blockingThresholdRatio: 0.85 },
+      keepRecentTokens: 20_000,
+      session: { entries: blockingLog.entries, append: (drafts) => blockingLog.append(drafts) },
+      summarizer: new RecordingSummarizer('BLOCKING_RUNWAY').call,
+    });
+    const blockingOutcome = await blockingScheduler.runBlocking();
+    expect(blockingOutcome).not.toBeNull();
+    const blockingFirstKept = blockingLog.entries.findIndex((e) => e.id === blockingOutcome!.firstKeptEntryId);
+    const blockingKeptCount = blockingLog.entries.length - 1 - blockingFirstKept; // exclude appended checkpoint
+    expect(blockingKeptCount).toBe(7); // 4 assistant messages + 3 intervening user messages (~80K tokens)
+
+    // Background pre-compaction at 70% (280K = 14 turns) keeps ONLY ~20K (1 assistant msg), NOT 80K.
+    const bgLog = new MemoryLog();
+    for (let i = 0; i < 14; i += 1) {
+      bgLog.entries.push(
+        messageEntry(userMessage(`Turn ${String(i)} question`)),
+        messageEntry(assistantMessage(`turn-${String(i)}:${filler(80_000)}`)),
+      );
+    }
+    const bgScheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.7, blockingThresholdRatio: 0.85 },
+      keepRecentTokens: 20_000,
+      session: { entries: bgLog.entries, append: (drafts) => bgLog.append(drafts) },
+      summarizer: new RecordingSummarizer('BG_BASE_ONLY').call,
+    });
+    const bgNotification = bgScheduler.notify();
+    expect(bgNotification.level).toBe('background');
+    const bgOutcome = await bgNotification.job;
+    expect(bgOutcome).not.toBeNull();
+    const bgFirstKept = bgLog.entries.findIndex((e) => e.id === bgOutcome!.firstKeptEntryId);
+    const bgKeptCount = bgLog.entries.length - 1 - bgFirstKept;
+    expect(bgKeptCount).toBe(1); // 1 assistant message (~20K tokens, no double-counted runway!)
+
+    // Overflow recovery (`keepRecentTokens: 0`) stays strictly 0 (keeps only the last message).
+    const recoveryLog = build400kLog();
+    const recoveryScheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.7, blockingThresholdRatio: 0.85 },
+      keepRecentTokens: 20_000,
+      session: { entries: recoveryLog.entries, append: (drafts) => recoveryLog.append(drafts) },
+      summarizer: new RecordingSummarizer('RECOVERY_ZERO').call,
+    });
+    const recoveryOutcome = await recoveryScheduler.runBlocking({ force: true, keepRecentTokens: 0 });
+    expect(recoveryOutcome).not.toBeNull();
+    const recoveryFirstKept = recoveryLog.entries.findIndex((e) => e.id === recoveryOutcome!.firstKeptEntryId);
+    expect(recoveryLog.entries.length - 1 - recoveryFirstKept).toBe(1);
+
+    // Explicit `runOptions.keepRecentTokens` on blocking pass is honored directly without adding runway.
+    const explicitLog = build400kLog();
+    const explicitScheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.7, blockingThresholdRatio: 0.85 },
+      keepRecentTokens: 20_000,
+      session: { entries: explicitLog.entries, append: (drafts) => explicitLog.append(drafts) },
+      summarizer: new RecordingSummarizer('EXPLICIT_KEEP').call,
+    });
+    const explicitOutcome = await explicitScheduler.runBlocking({ keepRecentTokens: 20_000 });
+    expect(explicitOutcome).not.toBeNull();
+    const explicitFirstKept = explicitLog.entries.findIndex((e) => e.id === explicitOutcome!.firstKeptEntryId);
+    expect(explicitLog.entries.length - 1 - explicitFirstKept).toBe(1); // exact 20K, not 80K
+  });
 });

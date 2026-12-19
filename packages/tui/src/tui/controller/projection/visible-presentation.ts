@@ -475,7 +475,11 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
       });
       return {
         autoCompactionEnabled: effectiveAutoCompact.mode !== 'off',
-        proactiveCompaction: effectiveAutoCompact.mode === 'background',
+        ...(effectiveAutoCompact.mode === 'always'
+          ? { proactiveCompaction: true }
+          : effectiveAutoCompact.mode === 'blocking' || effectiveAutoCompact.mode === 'off'
+            ? { proactiveCompaction: false }
+            : {}),
         ...(effectiveAutoCompact.backgroundPercent !== undefined
           ? { compactionBackgroundPercent: effectiveAutoCompact.backgroundPercent }
           : {}),

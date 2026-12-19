@@ -7,6 +7,7 @@ import {
   evaluateAdaptiveCompressionTrigger,
   hasExplicitCompactionBackgroundThresholdEnv,
   parseContextCompressionStrategyId,
+  resolveCompactionModeEnv,
   resolveCompactionProactiveOverride,
   type ContextCompressionPolicy,
   type ContextCompressionResult,
@@ -79,13 +80,16 @@ function isThinkerInput(input: RuntimeWireVerbatimInput): input is ThinkerSelfCo
  * is enabled for a session:
  * 1. Explicit per-session override (`--proactive-compaction` / `--no-proactive-compaction`,
  *    ACP `_meta`, SDK, `/autocompact`) always wins.
- * 2. Explicit `config.yaml` `compaction.proactive` wins over ambient defaults.
+ * 2. Explicit `config.yaml` `compaction.proactive` (`true` = Always bg everywhere;
+ *    `false` = On swap everywhere; `undefined` = Auto) wins over ambient defaults.
  * 3. Explicit environment override (`NCODE_COMPACTION_PROACTIVE` / `MCODE_COMPACTION_PROACTIVE`,
  *    `NCODE_COMPACTION_MODE` / `MCODE_COMPACTION_MODE`, or explicit
  *    `NCODE_COMPACTION_BG_THRESHOLD` / `MCODE_COMPACTION_BG_THRESHOLD`).
- * 4. Default: enabled (`true`) across both interactive TUI and ACP/headless/exec runs
- *    so adaptive background preparation (77%→92% on 400K, 84%→90% on 1M) preserves
- *    the ~60K live runway verbatim on swap with zero stall.
+ *    `NCODE_COMPACTION_MODE=auto` explicitly delegates to `interactiveSurface`.
+ * 4. Default (`Auto`): enabled only for interactive human TUI sessions
+ *    (`input.interactiveSurface === true`) for 0ms swap; disabled in ACP/headless/exec
+ *    runs to avoid wasted background compactions — both keep the same runway-matched
+ *    live verbatim tail via `resolveBlockingKeepRecentTokens`.
  */
 export function isProactiveBackgroundCompactionEnabled(input: {
   readonly sessionOverride?: boolean | undefined;
@@ -98,8 +102,9 @@ export function isProactiveBackgroundCompactionEnabled(input: {
   const env = input.env ?? process.env;
   const envOverride = resolveCompactionProactiveOverride(env);
   if (envOverride !== undefined) return envOverride;
+  if (resolveCompactionModeEnv(env) === 'auto') return input.interactiveSurface === true;
   if (hasExplicitCompactionBackgroundThresholdEnv(env)) return true;
-  return true;
+  return input.interactiveSurface === true;
 }
 
 /**

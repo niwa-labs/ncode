@@ -29,7 +29,11 @@
  * @module
  */
 
-import { DEFAULT_BACKGROUND_THRESHOLD_RATIO, DEFAULT_BLOCKING_THRESHOLD_RATIO } from './estimate.js';
+import {
+  DEFAULT_BACKGROUND_THRESHOLD_RATIO,
+  DEFAULT_BLOCKING_THRESHOLD_RATIO,
+  resolveKeepRecentTokens,
+} from './estimate.js';
 
 /** Context window anchor up to which the high-utilization blocking ratio applies. */
 export const ADAPTIVE_SMALL_WINDOW_TOKENS = 400_000;
@@ -55,6 +59,13 @@ export const ADAPTIVE_BACKGROUND_LEAD_TOKENS = 60_000;
 /** Maximum background lead as a share of the window on windows below 400K. */
 export const ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO = 0.15;
 
+/**
+ * Maximum appended runway share (of the blocking budget) that a prepared
+ * background summary may carry on admission — and the cap used by
+ * {@link resolveBlockingKeepRecentTokens} so blocking and background cuts match.
+ */
+export const MAX_READY_TAIL_SHARE = 0.4;
+
 /** Window-agnostic fallback background percent (matches the 400K anchor: 85% - 15%). */
 export const DEFAULT_BACKGROUND_THRESHOLD_PERCENT = 70;
 
@@ -79,13 +90,13 @@ export const NCODE_COMPACTION_PROACTIVE_ENV = 'NCODE_COMPACTION_PROACTIVE';
 /** Legacy env knob: explicitly enable or disable proactive background compaction. */
 export const COMPACTION_PROACTIVE_ENV = 'MCODE_COMPACTION_PROACTIVE';
 
-/** Primary env knob: select auto-compaction mode (`adaptive` | `swap-only` | `off`). */
+/** Primary env knob: select auto-compaction mode (`auto` | `always` | `on-swap` | `off`). */
 export const NCODE_COMPACTION_MODE_ENV = 'NCODE_COMPACTION_MODE';
 
-/** Legacy env knob: select auto-compaction mode (`adaptive` | `swap-only` | `off`). */
+/** Legacy env knob: select auto-compaction mode (`auto` | `always` | `on-swap` | `off`). */
 export const COMPACTION_MODE_ENV = 'MCODE_COMPACTION_MODE';
 
-export type CompactionModeEnv = 'adaptive' | 'blocking' | 'off';
+export type CompactionModeEnv = 'auto' | 'adaptive' | 'blocking' | 'off';
 
 export interface CompactionThresholdRatios {
   readonly backgroundThresholdRatio: number;
@@ -204,22 +215,31 @@ function parseExplicitCompactionModeEnv(
   const raw = env[envName]?.trim();
   if (raw === undefined || raw === '') return undefined;
   const normalized = raw.toLowerCase();
+  if (normalized === 'auto') {
+    return 'auto';
+  }
   if (
     normalized === 'adaptive' ||
     normalized === 'background' ||
-    normalized === 'auto' ||
+    normalized === 'always' ||
+    normalized === 'bg' ||
     normalized === 'on'
   ) {
     return 'adaptive';
   }
-  if (normalized === 'swap-only' || normalized === 'blocking' || normalized === 'swap') {
+  if (
+    normalized === 'swap-only' ||
+    normalized === 'on-swap' ||
+    normalized === 'blocking' ||
+    normalized === 'swap'
+  ) {
     return 'blocking';
   }
   if (normalized === 'off' || normalized === 'none' || normalized === 'disabled') {
     return 'off';
   }
   throw new Error(
-    `Unsupported ${envName} value '${raw}' (expected adaptive, swap-only, or off)`,
+    `Unsupported ${envName} value '${raw}' (expected auto, always, on-swap, or off)`,
   );
 }
 
@@ -240,7 +260,8 @@ export function resolveCompactionModeEnv(
  * Resolves an explicit proactive background compaction override from env
  * (`NCODE_COMPACTION_PROACTIVE` / `MCODE_COMPACTION_PROACTIVE`, or
  * `NCODE_COMPACTION_MODE` / `MCODE_COMPACTION_MODE`).
- * Returns `undefined` when unset so the runtime applies its default (enabled).
+ * Returns `undefined` when unset or set to `auto` so the runtime decides from
+ * the session surface (`interactiveSurface === true` enables background prep).
  */
 export function resolveCompactionProactiveOverride(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -250,9 +271,54 @@ export function resolveCompactionProactiveOverride(
     parseExplicitBooleanEnv(COMPACTION_PROACTIVE_ENV, env);
   if (explicitBool !== undefined) return explicitBool;
   const mode = resolveCompactionModeEnv(env);
+  if (mode === 'auto') return undefined;
   if (mode === 'adaptive') return true;
   if (mode === 'blocking' || mode === 'off') return false;
   return undefined;
+}
+
+/**
+ * Computes the effective `keepRecentTokens` for blocking (on-swap) auto-compaction
+ * when no prepared background buffer is ready, matching the live verbatim tail
+ * that background pre-compaction would have preserved across the runway
+ * `(blockingRatio - backgroundRatio) * tokenBudget`:
+ *
+ * - 400K (`70% -> 85%`, base `20K`): `20K + 60K = 80K`
+ * - 1M (`79% -> 85%`, base `20K`): `20K + 60K = 80K`
+ * - 200K (`55% -> 70%`, base `20K`): `20K + 30K = 50K`
+ * - 128K (`50% -> 65%`, base `20K`): `20K + 19.2K = 39.2K`
+ *
+ * Caps the added runway at {@link MAX_READY_TAIL_SHARE} of the blocking edge
+ * and clamps the total with {@link resolveKeepRecentTokens} against
+ * `blockingThresholdRatio` so post-compaction headroom stays valid.
+ */
+export function resolveBlockingKeepRecentTokens(input: {
+  readonly baseKeepRecentTokens: number;
+  readonly tokenBudget: number;
+  readonly backgroundThresholdRatio: number;
+  readonly blockingThresholdRatio: number;
+  readonly summaryHeadroomTokens?: number;
+  readonly retainedUserTokens?: number;
+}): number {
+  const base =
+    Number.isFinite(input.baseKeepRecentTokens) && input.baseKeepRecentTokens > 0
+      ? Math.floor(input.baseKeepRecentTokens)
+      : 0;
+  if (!Number.isFinite(input.tokenBudget) || input.tokenBudget <= 0) return base;
+  const rawRunway = Math.max(
+    0,
+    Math.round(input.tokenBudget * (input.blockingThresholdRatio - input.backgroundThresholdRatio)),
+  );
+  const blockingTokens = input.tokenBudget * input.blockingThresholdRatio;
+  const maxAdmittedRunway = Math.max(0, Math.floor(blockingTokens * MAX_READY_TAIL_SHARE));
+  const runway = Math.min(rawRunway, maxAdmittedRunway);
+  return resolveKeepRecentTokens(
+    base + runway,
+    input.tokenBudget,
+    input.summaryHeadroomTokens,
+    input.blockingThresholdRatio,
+    input.retainedUserTokens,
+  );
 }
 
 /**

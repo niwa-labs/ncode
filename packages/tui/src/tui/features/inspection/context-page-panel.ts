@@ -1,5 +1,7 @@
 import {
   evaluateAdaptiveCompressionTrigger,
+  resolveBlockingKeepRecentTokens,
+  resolveRetainedUserMessageBudget,
   type ContextCompressionStrategyId,
 } from '@mavis/context-compaction';
 import type {
@@ -163,7 +165,7 @@ const WORKER_COMPACTION_META: Readonly<Record<ContextCompressionStrategyId, Choi
     label: 'Standard',
     heading: 'Compaction · Standard [default]',
     detail:
-      'Automatically summarizes older turns as the context window fills up, keeps the recent tail and your original prompts verbatim, and swaps seamlessly when background pre-compaction is ready. Differs from Off (stops at limit) and Thinker strategies (continuous turn folding).',
+      'Automatically summarizes older turns as context fills up and keeps a unified verbatim tail plus your original prompts. In Auto mode, interactive TUI prepares in the background for 0ms swap while ACP/exec compacts on swap with zero wasted runs. Differs from Off (stops at limit) and Thinker strategies (continuous turn folding).',
     tone: 'accent',
   },
   structured_graph: {
@@ -204,7 +206,7 @@ const WORKER_COMPACTION_META: Readonly<Record<ContextCompressionStrategyId, Choi
     label: 'Off',
     heading: 'Compaction · Off (manual only)',
     detail:
-      'Disables proactive auto-compaction: when the context window fills up, the agent stops with a context-limit error until you run /compact manually. Useful for strict debugging; differs from Standard which compacts automatically.',
+      'Disables automatic compaction: when the context window fills up, the agent stops with a context-limit error until you run /compact manually. Useful for strict debugging; differs from Standard which compacts automatically.',
     tone: 'danger',
   },
 };
@@ -1373,16 +1375,41 @@ export class TuiContextPagePanel implements Component, Focusable {
     }
 
     if (this.options.onOpenAutoCompact) {
-      const proactiveOff = strategy.proactiveCompaction === false;
+      const proactiveMode =
+        strategy.proactiveCompaction === true
+          ? 'always'
+          : strategy.proactiveCompaction === false
+            ? 'blocking'
+            : 'auto';
+      const baseTail = strategy.compactionKeepRecentTokens ?? 20_000;
+      const unifiedTail =
+        workerTrigger && workerWindow > 0
+          ? resolveBlockingKeepRecentTokens({
+              baseKeepRecentTokens: baseTail,
+              tokenBudget: workerWindow,
+              backgroundThresholdRatio: workerTrigger.backgroundRatio,
+              blockingThresholdRatio: workerTrigger.blockingRatio,
+              retainedUserTokens:
+                strategy.compactionRetainUserMessages === false
+                  ? 0
+                  : resolveRetainedUserMessageBudget(workerWindow),
+            })
+          : baseTail;
+      const timingLabel =
+        proactiveMode === 'always'
+          ? 'Always bg'
+          : proactiveMode === 'blocking'
+            ? 'On swap'
+            : 'Auto';
       const thresholdSummary =
         workerStrat === 'off'
           ? 'disabled (manual /compact only)'
           : workerTrigger && workerWindow > 0
-            ? `${proactiveOff ? 'swap only' : `bg ${Math.round(workerTrigger.backgroundRatio * 100)}%`} · swap ${Math.round(workerTrigger.blockingRatio * 100)}% · tail ${formatCompact(strategy.compactionKeepRecentTokens ?? 20_000)}`
-            : `tail ${formatCompact(strategy.compactionKeepRecentTokens ?? 20_000)} · user msgs ${strategy.compactionRetainUserMessages === false ? 'off' : 'on'}`;
+            ? `${timingLabel} · cut ${Math.round(workerTrigger.backgroundRatio * 100)}% → swap ${Math.round(workerTrigger.blockingRatio * 100)}% · tail ${formatCompact(unifiedTail)}`
+            : `${timingLabel} · base tail ${formatCompact(baseTail)} · user msgs ${strategy.compactionRetainUserMessages === false ? 'off' : 'on'}`;
       lines.push(
         renderActionSettingRow({
-          label: 'Thresholds & tail',
+          label: 'Timing & cut depth',
           focused: focused === 'autocompact',
           value: thresholdSummary,
           cta: 'Enter → /autocompact',
@@ -1414,18 +1441,31 @@ export class TuiContextPagePanel implements Component, Focusable {
       const blockPct = Math.round(workerTrigger.blockingRatio * 100);
       const distanceBg = Math.max(0, workerTrigger.backgroundThresholdTokens - workerUsed);
       const proactiveOff = strategy.proactiveCompaction === false;
+      const proactiveAlways = strategy.proactiveCompaction === true;
+      const baseTail = strategy.compactionKeepRecentTokens ?? 20_000;
+      const unifiedTail = resolveBlockingKeepRecentTokens({
+        baseKeepRecentTokens: baseTail,
+        tokenBudget: workerWindow,
+        backgroundThresholdRatio: workerTrigger.backgroundRatio,
+        blockingThresholdRatio: workerTrigger.blockingRatio,
+        retainedUserTokens:
+          strategy.compactionRetainUserMessages === false
+            ? 0
+            : resolveRetainedUserMessageBudget(workerWindow),
+      });
+      const timingTag = proactiveAlways ? 'Always bg' : proactiveOff ? 'On swap' : 'Auto (bg in TUI)';
       lines.push(
         keyValueRow(
           thinkerActive ? 'Worker window' : 'Context window',
           `${formatCompact(workerUsed)} / ${formatCompact(workerWindow)} (${formatPercent(workerUsed, workerWindow)})`,
         ),
         keyValueRow(
-          'Background start',
+          'Cut depth / bg',
           workerStrat === 'off'
             ? 'disabled (compaction off)'
             : proactiveOff
-              ? `disabled (swap only at ${blockPct}%)`
-              : `${formatCompact(workerTrigger.backgroundThresholdTokens)} (${bgPct}%) · ${formatCompact(distanceBg)} away`,
+              ? `${formatCompact(workerTrigger.backgroundThresholdTokens)} (${bgPct}%) horizon · On swap (no bg runs)`
+              : `${formatCompact(workerTrigger.backgroundThresholdTokens)} (${bgPct}%) · ${formatCompact(distanceBg)} away · ${timingTag}`,
           !proactiveOff && workerTrigger.level === 'background' ? colors.warning : colors.text,
         ),
         keyValueRow(
@@ -1436,8 +1476,8 @@ export class TuiContextPagePanel implements Component, Focusable {
           workerStrat === 'off' || workerTrigger.level === 'blocking' ? colors.error : colors.text,
         ),
         keyValueRow(
-          'Retention',
-          `recent tail ${formatCompact(strategy.compactionKeepRecentTokens ?? 20_000)} · user msgs ${strategy.compactionRetainUserMessages === false ? 'off' : 'on'}`,
+          'Live tail',
+          `${formatCompact(unifiedTail)} (${formatCompact(baseTail)} base + ${formatCompact(Math.max(0, unifiedTail - baseTail))} runway) · user msgs ${strategy.compactionRetainUserMessages === false ? 'off' : 'on'}`,
           colors.muted,
         ),
       );
@@ -1633,9 +1673,9 @@ export class TuiContextPagePanel implements Component, Focusable {
     if (focused === 'thinkerCompaction') return THINKER_COMPACTION_META[thinkerStrat];
     if (focused === 'autocompact') {
       return {
-        heading: 'Auto-compaction thresholds & retention',
+        heading: 'Auto-compaction timing & cut depth',
         detail:
-          'Opens /autocompact to tune background start %, auto-swap limit %, recent verbatim tail size, and user-message preservation with a live before/after diagram. Manual /compact is never triggered from this menu.',
+          'Opens /autocompact to choose Auto, Always bg, On swap, or Off, tune cut depth and auto-swap limit, adjust base tail size, and toggle verbatim user-message retention with a live before/after diagram. Manual /compact is never triggered from this menu.',
         tone: 'accent',
       };
     }
@@ -1643,7 +1683,7 @@ export class TuiContextPagePanel implements Component, Focusable {
       return {
         heading: 'Reset compaction overrides',
         detail:
-          'Clears per-session compaction strategy and threshold overrides back to standard adaptive defaults (Ctrl+R).',
+          'Clears per-session compaction strategy and threshold overrides back to Auto adaptive defaults (Ctrl+R).',
         tone: 'default',
       };
     }
@@ -1652,7 +1692,7 @@ export class TuiContextPagePanel implements Component, Focusable {
       return {
         heading: 'Session compaction · Standard [default]',
         detail:
-          'Automatically prepares a summary in the background as context fills up and swaps cleanly at the limit while keeping recent turns and your prompts verbatim. Differs from Off, which stops at the context limit until you run /compact manually.',
+          'In Auto mode, interactive TUI prepares in the background for 0ms swap while ACP/exec compacts on swap with zero wasted runs — both keep the same runway-matched live tail and verbatim user prompts. Differs from Off, which stops at the context limit until you run /compact manually.',
         tone: 'accent',
       };
     }

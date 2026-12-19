@@ -59,6 +59,7 @@ function createSnapshotFixture(
   };
   fixture.scheduler = createBackgroundCompactionScheduler({
     budgets: { tokenBudget: 100_000 },
+    keepRecentTokens: 10_000,
     summarizer: options.summarizer ?? (async () => 'SUMMARY'),
     session: {
       entries: log.entries,

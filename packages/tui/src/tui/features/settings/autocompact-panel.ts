@@ -10,7 +10,10 @@ import {
   type CompactionRequestShape,
 } from '@mavis/config';
 import {
+  MAX_READY_TAIL_SHARE,
+  resolveBlockingKeepRecentTokens,
   resolveDefaultCompactionThresholds,
+  resolveRetainedUserMessageBudget,
   type ContextCompressionStrategyId,
 } from '@mavis/context-compaction';
 import type { SessionContextStrategyPayload } from '@mavis/protocol/local';
@@ -24,15 +27,15 @@ import {
 } from '../../theme/runtime.js';
 import { panelLayout } from '../../widgets/panel-frame.js';
 
-export type TuiAutoCompactMode = 'background' | 'blocking' | 'off';
+export type TuiAutoCompactMode = 'auto' | 'always' | 'blocking' | 'off';
 
 export interface TuiAutoCompactSettings {
   readonly mode: TuiAutoCompactMode;
-  /** Custom background pre-compaction trigger in integer percent (40..94), or undefined for adaptive default. */
+  /** Custom cut-depth / background pre-compaction trigger in integer percent (40..94), or undefined for adaptive default. */
   readonly backgroundPercent?: number;
   /** Custom blocking / auto-swap trigger in integer percent (50..96), or undefined for adaptive default. */
   readonly blockingPercent?: number;
-  /** Custom recent-tail token budget kept verbatim after compaction (4_000..80_000), or undefined for 20k default. */
+  /** Custom base recent-tail token budget kept verbatim before adding the bg→swap runway (4_000..80_000), or undefined for 20k default. */
   readonly keepRecentTokens?: number;
   /** Deterministic verbatim user-message retention toggle across compactions. Omitted (`undefined`) = enabled (default). */
   readonly retainUserMessages?: boolean;
@@ -43,21 +46,20 @@ export interface TuiAutoCompactSettings {
 export const AUTO_COMPACT_MIN_GAP_PERCENT = 3;
 export const AUTO_COMPACT_KEEP_RECENT_STEP = 4_000;
 export const AUTO_COMPACT_KEEP_RECENT_BIG_STEP = 12_000;
-const MAX_ADMITTED_BG_RUNWAY_SHARE = 0.4;
 
 /**
- * Lowest `Background start %` whose runway `(swap - bg)` stays within the runtime's
+ * Lowest `Cut depth (bg) %` whose runway `(swap - bg)` stays within the runtime's
  * 40% admission cap (`MAX_READY_TAIL_SHARE`), so the prepared buffer is never discarded.
  */
 export function resolveMinBackgroundPercentForSwap(swapPercent: number): number {
   return Math.max(
     COMPACTION_BACKGROUND_PERCENT_MIN,
-    Math.ceil(swapPercent * (1 - MAX_ADMITTED_BG_RUNWAY_SHARE)),
+    Math.ceil(swapPercent * (1 - MAX_READY_TAIL_SHARE)),
   );
 }
 
 const DEFAULT_WINDOW_TOKENS = 400_000;
-const MODE_ORDER: readonly TuiAutoCompactMode[] = ['background', 'blocking', 'off'];
+const MODE_ORDER: readonly TuiAutoCompactMode[] = ['auto', 'always', 'blocking', 'off'];
 
 type FocusedRow =
   | 'mode'
@@ -96,9 +98,12 @@ export function normalizeAutoCompactSettings(
   input: Partial<TuiAutoCompactSettings> | undefined,
 ): TuiAutoCompactSettings {
   const mode: TuiAutoCompactMode =
-    input?.mode === 'off' || input?.mode === 'blocking' || input?.mode === 'background'
+    input?.mode === 'off' ||
+    input?.mode === 'blocking' ||
+    input?.mode === 'always' ||
+    input?.mode === 'auto'
       ? input.mode
-      : 'background';
+      : 'auto';
   const blockingPercent = clampOptionalInt(
     input?.blockingPercent,
     COMPACTION_BLOCKING_PERCENT_MIN,
@@ -142,7 +147,7 @@ export function normalizeAutoCompactSettings(
 export function isDefaultAutoCompactSettings(settings: TuiAutoCompactSettings): boolean {
   const normalized = normalizeAutoCompactSettings(settings);
   return (
-    normalized.mode === 'background' &&
+    normalized.mode === 'auto' &&
     normalized.backgroundPercent === undefined &&
     normalized.blockingPercent === undefined &&
     normalized.keepRecentTokens === undefined &&
@@ -163,11 +168,14 @@ export function resolveAutoCompactSettingsFromSources(input: {
   } else if (strategy?.proactiveCompaction === false) {
     mode = 'blocking';
   } else if (strategy?.proactiveCompaction === true) {
-    mode = 'background';
+    mode = 'always';
+  } else if (strategy?.proactiveCompaction === null) {
+    mode = 'auto';
   } else if (strategy?.workerCompaction !== undefined) {
-    mode = fallback?.mode === 'blocking' ? 'blocking' : 'background';
+    mode =
+      fallback?.mode === 'always' || fallback?.mode === 'blocking' ? fallback.mode : 'auto';
   } else {
-    mode = fallback?.mode ?? 'background';
+    mode = fallback?.mode ?? 'auto';
   }
   const backgroundPercent =
     typeof strategy?.compactionBackgroundPercent === 'number'
@@ -231,7 +239,8 @@ export function toAutoCompactStrategyPatch(
   }
   return {
     ...(currentWorkerCompaction === 'off' ? { workerCompaction: 'wire_verbatim' } : {}),
-    proactiveCompaction: normalized.mode === 'background',
+    proactiveCompaction:
+      normalized.mode === 'always' ? true : normalized.mode === 'blocking' ? false : null,
     ...sharedFields,
   };
 }
@@ -253,7 +262,10 @@ export function toCompactionConfigWriteInput(
   }
   return {
     autoCompact: normalized.mode === 'off' ? false : undefined,
-    proactive: normalized.mode === 'background' ? undefined : false,
+    proactive:
+      normalized.mode === 'auto'
+        ? undefined
+        : normalized.mode === 'always',
     backgroundPercent: normalized.backgroundPercent,
     blockingPercent: normalized.blockingPercent,
     keepRecentTokens: normalized.keepRecentTokens,
@@ -281,16 +293,19 @@ export function formatAutoCompactSummary(
     extras.push('isolated prompt');
   }
   const suffix = extras.length > 0 ? ` · ${extras.join(' · ')}` : '';
+  const custom =
+    normalized.backgroundPercent !== undefined || normalized.blockingPercent !== undefined;
+  const tag = custom ? 'custom' : 'adaptive';
   if (normalized.mode === 'off') {
     return `Auto-compaction: Off (agent stops at context limit; manual /compact)${suffix}`;
   }
   if (normalized.mode === 'blocking') {
-    const tag = normalized.blockingPercent === undefined ? 'adaptive' : 'custom';
-    return `Auto-compaction: Swap only at ${swap}% (${tag})${suffix}`;
+    return `Auto-compaction: On swap at ${swap}% (cut ${bg}%, ${tag})${suffix}`;
   }
-  const custom =
-    normalized.backgroundPercent !== undefined || normalized.blockingPercent !== undefined;
-  return `Auto-compaction: Adaptive ${bg}% → Swap ${swap}% (${custom ? 'custom' : 'adaptive'})${suffix}`;
+  if (normalized.mode === 'always') {
+    return `Auto-compaction: Always bg ${bg}% → Swap ${swap}% (${tag})${suffix}`;
+  }
+  return `Auto-compaction: Auto · cut ${bg}% → Swap ${swap}% (${tag})${suffix}`;
 }
 
 export function autoCompactSettingsEqual(
@@ -369,14 +384,18 @@ export class TuiAutoCompactPanel implements Component, Focusable {
     }
 
     if (data === '1') {
-      this.setMode('background');
+      this.setMode('auto');
       return;
     }
     if (data === '2') {
-      this.setMode('blocking');
+      this.setMode('always');
       return;
     }
     if (data === '3') {
+      this.setMode('blocking');
+      return;
+    }
+    if (data === '4') {
       this.setMode('off');
       return;
     }
@@ -468,16 +487,18 @@ export class TuiAutoCompactPanel implements Component, Focusable {
       this.draft.mode === 'off'
         ? 'Off · stops at limit'
         : isDefault
-          ? 'Adaptive defaults'
+          ? 'Auto · adaptive defaults'
           : this.draft.mode === 'blocking'
-            ? `Swap ${effectiveSwap}%`
-            : `${effectiveBg}% / ${effectiveSwap}%`;
+            ? `On swap · ${effectiveBg}% / ${effectiveSwap}%`
+            : this.draft.mode === 'always'
+              ? `Always bg · ${effectiveBg}% / ${effectiveSwap}%`
+              : `Auto · ${effectiveBg}% / ${effectiveSwap}%`;
 
     const modeRow = this.renderModeRow(contentWidth);
     const bgRow = this.renderThresholdRow({
       focused: this.focus === 'background',
-      enabled: this.draft.mode === 'background',
-      label: 'Background start  ',
+      enabled: this.draft.mode !== 'off',
+      label: this.draft.mode === 'blocking' ? 'Cut depth horizon ' : 'Cut depth (bg)    ',
       percent: effectiveBg,
       isCustom: this.draft.backgroundPercent !== undefined,
       windowTokens,
@@ -598,8 +619,7 @@ export class TuiAutoCompactPanel implements Component, Focusable {
 
   private focusableRows(): FocusedRow[] {
     const rows: FocusedRow[] = ['mode'];
-    if (this.draft.mode === 'background') rows.push('background', 'blocking');
-    else if (this.draft.mode === 'blocking') rows.push('blocking');
+    if (this.draft.mode !== 'off') rows.push('background', 'blocking');
     rows.push('keepRecent', 'retainUsers');
     if (!isDefaultAutoCompactSettings(this.draft)) rows.push('reset');
     return rows;
@@ -612,7 +632,7 @@ export class TuiAutoCompactPanel implements Component, Focusable {
   }
 
   private resetDraftToDefaults(): void {
-    this.draft = { mode: 'background' };
+    this.draft = { mode: 'auto' };
     this.reconcileFocus();
     this.errorMessage = undefined;
     this.options.requestRender();
@@ -627,7 +647,7 @@ export class TuiAutoCompactPanel implements Component, Focusable {
 
   private cycleMode(delta: -1 | 1): void {
     const idx = MODE_ORDER.indexOf(this.draft.mode);
-    const next = MODE_ORDER[(idx + delta + MODE_ORDER.length) % MODE_ORDER.length] ?? 'background';
+    const next = MODE_ORDER[(idx + delta + MODE_ORDER.length) % MODE_ORDER.length] ?? 'auto';
     this.setMode(next);
   }
 
@@ -640,7 +660,7 @@ export class TuiAutoCompactPanel implements Component, Focusable {
   }
 
   private adjustBackgroundPercent(delta: number): void {
-    if (this.draft.mode !== 'background') return;
+    if (this.draft.mode === 'off') return;
     const adaptive = resolveAdaptiveAutoCompactPercents(this.effectiveWindowTokens());
     const swap = this.effectiveBlockingPercent(adaptive);
     const current = this.effectiveBackgroundPercent(adaptive);
@@ -665,18 +685,16 @@ export class TuiAutoCompactPanel implements Component, Focusable {
       Math.min(COMPACTION_BLOCKING_PERCENT_MAX, currentSwap + delta),
     );
     let nextBg = this.draft.backgroundPercent;
-    if (this.draft.mode === 'background') {
-      const effectiveBg = this.effectiveBackgroundPercent(adaptive);
-      const minAllowedBg = resolveMinBackgroundPercentForSwap(nextSwap);
-      const maxAllowedBg = Math.max(
-        minAllowedBg,
-        nextSwap - AUTO_COMPACT_MIN_GAP_PERCENT,
-      );
-      if (effectiveBg > maxAllowedBg) {
-        nextBg = maxAllowedBg === adaptive.backgroundPercent ? undefined : maxAllowedBg;
-      } else if (effectiveBg < minAllowedBg) {
-        nextBg = minAllowedBg === adaptive.backgroundPercent ? undefined : minAllowedBg;
-      }
+    const effectiveBg = this.effectiveBackgroundPercent(adaptive);
+    const minAllowedBg = resolveMinBackgroundPercentForSwap(nextSwap);
+    const maxAllowedBg = Math.max(
+      minAllowedBg,
+      nextSwap - AUTO_COMPACT_MIN_GAP_PERCENT,
+    );
+    if (effectiveBg > maxAllowedBg) {
+      nextBg = maxAllowedBg === adaptive.backgroundPercent ? undefined : maxAllowedBg;
+    } else if (effectiveBg < minAllowedBg) {
+      nextBg = minAllowedBg === adaptive.backgroundPercent ? undefined : minAllowedBg;
     }
     this.draft = normalizeAutoCompactSettings({
       ...this.draft,
@@ -709,8 +727,9 @@ export class TuiAutoCompactPanel implements Component, Focusable {
     );
     const compact = width < 72;
     const pills: Array<{ readonly id: TuiAutoCompactMode; readonly label: string }> = [
-      { id: 'background', label: compact ? 'Adaptive' : 'Adaptive (bg + swap)' },
-      { id: 'blocking', label: 'Swap only' },
+      { id: 'auto', label: 'Auto' },
+      { id: 'always', label: compact ? 'Always' : 'Always bg' },
+      { id: 'blocking', label: compact ? 'Swap' : 'On swap' },
       { id: 'off', label: 'Off' },
     ];
     const renderedPills = pills
@@ -847,27 +866,46 @@ export class TuiAutoCompactPanel implements Component, Focusable {
   }
 
   private describeFocusedControl(bgPct: number, swapPct: number, keepRecentTokens: number): string {
+    const windowTokens = this.effectiveWindowTokens();
+    const retainedUserTokens =
+      this.draft.retainUserMessages !== false ? resolveRetainedUserMessageBudget(windowTokens) : 0;
+    const totalRawKept = resolveBlockingKeepRecentTokens({
+      baseKeepRecentTokens: keepRecentTokens,
+      tokenBudget: windowTokens,
+      backgroundThresholdRatio: bgPct / 100,
+      blockingThresholdRatio: swapPct / 100,
+      retainedUserTokens,
+    });
+    const baseKept = Math.min(keepRecentTokens, totalRawKept);
+    const runwayKept = Math.max(0, totalRawKept - baseKept);
     if (this.focus === 'reset') {
-      return 'Restores Adaptive (bg + swap) mode, adaptive window thresholds, 20k recent tail, and verbatim user messages.';
+      return 'Restores Auto mode, adaptive window thresholds, 20k base tail, and verbatim user messages.';
     }
     if (this.focus === 'keepRecent') {
-      return `Keeps the latest ~${formatCompactTokens(keepRecentTokens)} tokens verbatim after compaction instead of summarizing them (default 20k).`;
+      return `Base verbatim tail (${formatCompactTokens(baseKept)}) before adding the ${formatCompactTokens(runwayKept)} runway (${formatCompactTokens(totalRawKept)} total live tail kept on swap; default 20k base).`;
     }
     if (this.focus === 'retainUsers') {
       return this.draft.retainUserMessages === false
         ? 'Verbatim user-message retention is off — older user prompts will only appear inside the generated summary.'
         : 'Preserves genuine user messages verbatim (<verbatim-user-messages>) across compactions so original requirements are never lost.';
     }
-    if (this.draft.mode === 'blocking') {
-      return `Background pre-compaction is off. Session compacts synchronously once context reaches ${swapPct}%.`;
-    }
     if (this.focus === 'background') {
-      return `Starts preparing a compressed summary buffer in the background at ${bgPct}% without blocking your turns.`;
+      if (this.draft.mode === 'blocking') {
+        return `Sets the cut-depth horizon (${bgPct}%) used on swap with zero background runs. Keeps ${formatCompactTokens(baseKept)} base + ${formatCompactTokens(runwayKept)} runway = ${formatCompactTokens(totalRawKept)} raw tail.`;
+      }
+      const where = this.draft.mode === 'always' ? 'everywhere' : 'in TUI only';
+      return `Sets the cut depth (${bgPct}%) and starts background prep there (${where}). Keeps ${formatCompactTokens(baseKept)} base + ${formatCompactTokens(runwayKept)} runway = ${formatCompactTokens(totalRawKept)} raw tail.`;
     }
     if (this.focus === 'blocking') {
-      return `Swaps in the prepared buffer (or compacts synchronously) once context reaches ${swapPct}%.`;
+      return `Swaps in the prepared buffer (or compacts synchronously) once context reaches ${swapPct}%, keeping ${formatCompactTokens(totalRawKept)} raw tail.`;
     }
-    return `Prepares a compressed buffer in the background at ${bgPct}% and swaps it in automatically at ${swapPct}%.`;
+    if (this.draft.mode === 'blocking') {
+      return `On swap: compacts synchronously at ${swapPct}% everywhere with zero wasted background runs. Keeps the same ${formatCompactTokens(totalRawKept)} live tail.`;
+    }
+    if (this.draft.mode === 'always') {
+      return `Always bg: prepares in the background at ${bgPct}% in both interactive TUI and ACP/exec, swapping at ${swapPct}% with ${formatCompactTokens(totalRawKept)} live tail.`;
+    }
+    return `Auto (default): interactive TUI prepares in the background at ${bgPct}% for 0ms swap; ACP/exec compacts on swap at ${swapPct}% with zero wasted runs. Both keep the same ${formatCompactTokens(totalRawKept)} live tail.`;
   }
 
   private async save(): Promise<void> {
@@ -996,16 +1034,22 @@ function renderCompressionDiagram(input: {
   const swapTokens = Math.max(1, Math.floor((W * input.swapPercent) / 100));
   const bgTokens = Math.max(1, Math.floor((W * input.bgPercent) / 100));
   const reserveTokens = Math.max(0, W - swapTokens);
-  const rawBgRunway = input.mode === 'background' ? Math.max(0, swapTokens - bgTokens) : 0;
-  const bgRunwayAdmitted =
-    input.mode === 'background' &&
-    rawBgRunway > 0 &&
-    rawBgRunway <= Math.floor(swapTokens * MAX_ADMITTED_BG_RUNWAY_SHARE);
-  const effectiveBgRunway = bgRunwayAdmitted ? rawBgRunway : 0;
-  const cutBase = bgRunwayAdmitted ? bgTokens : swapTokens;
-  const keptTail = Math.min(input.keepRecentTokens, Math.max(0, cutBase - 1_000));
-  const summarizedBefore = Math.max(0, cutBase - keptTail);
-  const totalRawKept = keptTail + effectiveBgRunway;
+  const retainedUserBudget = input.retainUserMessages
+    ? resolveRetainedUserMessageBudget(W)
+    : 0;
+  const totalRawKept = resolveBlockingKeepRecentTokens({
+    baseKeepRecentTokens: input.keepRecentTokens,
+    tokenBudget: W,
+    backgroundThresholdRatio: input.bgPercent / 100,
+    blockingThresholdRatio: input.swapPercent / 100,
+    retainedUserTokens: retainedUserBudget,
+  });
+  const keptTail = Math.min(input.keepRecentTokens, totalRawKept);
+  const keptRunway = Math.max(0, totalRawKept - keptTail);
+  const rawRunway = Math.max(0, swapTokens - bgTokens);
+  const runwayExceedsCap =
+    rawRunway > Math.floor(swapTokens * MAX_READY_TAIL_SHARE);
+  const summarizedBefore = Math.max(0, swapTokens - totalRawKept);
 
   const summaryTokens = Math.max(4_000, Math.min(18_000, Math.round(summarizedBefore * 0.025)));
   const userMsgsTokens = input.retainUserMessages
@@ -1018,14 +1062,14 @@ function renderCompressionDiagram(input: {
   const beforeSegments: DiagramSegment[] = [
     { tokens: summarizedBefore, color: palette.summarized, flexible: true },
     { tokens: keptTail, color: palette.tail },
-    ...(effectiveBgRunway > 0 ? [{ tokens: effectiveBgRunway, color: palette.bgRunway }] : []),
+    ...(keptRunway > 0 ? [{ tokens: keptRunway, color: palette.bgRunway }] : []),
     { tokens: reserveTokens, color: palette.free, flexible: true },
   ];
   const afterSegments: DiagramSegment[] = [
     { tokens: summaryTokens, color: palette.summary },
     ...(userMsgsTokens > 0 ? [{ tokens: userMsgsTokens, color: palette.userMsgs }] : []),
     { tokens: keptTail, color: palette.tail },
-    ...(effectiveBgRunway > 0 ? [{ tokens: effectiveBgRunway, color: palette.bgRunway }] : []),
+    ...(keptRunway > 0 ? [{ tokens: keptRunway, color: palette.bgRunway }] : []),
     { tokens: afterFree, color: palette.free, flexible: true },
   ];
 
@@ -1033,24 +1077,31 @@ function renderCompressionDiagram(input: {
   const afterBar = renderSolidSegmentedBar(afterSegments, W, barCells);
 
   const beforeTop = `${chalk.hex(colors.text)(`${formatCompactTokens(swapTokens)}/${formatCompactTokens(W)}`)} ${chalk.hex(colors.dim)(`(${input.swapPercent}% swap)`)}`;
-  const beforeBottom =
-    input.mode === 'background'
-      ? bgRunwayAdmitted
-        ? chalk.hex(palette.bgRunway)(
-            `bg @${input.bgPercent}% · +${formatCompactTokens(effectiveBgRunway)} runway`,
+  const beforeBottom = runwayExceedsCap
+    ? chalk.hex(colors.warning)(`cut @${input.bgPercent}% · runway capped at 40%`)
+    : input.mode === 'always'
+      ? chalk.hex(palette.bgRunway)(
+          `bg @${input.bgPercent}% · +${formatCompactTokens(keptRunway)} runway · TUI + ACP`,
+        )
+      : input.mode === 'blocking'
+        ? chalk.hex(colors.muted)(
+            `cut @${input.bgPercent}% · +${formatCompactTokens(keptRunway)} runway · no bg runs`,
           )
-        : chalk.hex(colors.warning)(`bg @${input.bgPercent}% · runway >40%`)
-      : chalk.hex(colors.dim)('no bg pre-compaction');
+        : chalk.hex(palette.bgRunway)(
+            `cut @${input.bgPercent}% · +${formatCompactTokens(keptRunway)} runway · bg in TUI only`,
+          );
 
-  const arrowLine =
-    input.mode === 'background'
-      ? bgRunwayAdmitted
-        ? `${blankPrefix}${chalk.bold.hex(palette.bgRunway)('▼')}  ${chalk.hex(palette.bgRunway)('instant 0ms swap')} ${chalk.hex(colors.dim)('·')} ${chalk.hex(colors.text)(`keeps ${formatCompactTokens(totalRawKept)} raw tail`)} ${chalk.hex(colors.dim)(`(${formatCompactTokens(keptTail)} + ${formatCompactTokens(effectiveBgRunway)} bg)`)}`
-        : `${blankPrefix}${chalk.bold.hex(colors.warning)('▼')}  ${chalk.hex(colors.warning)('bg runway >40% of swap')} ${chalk.hex(colors.dim)('·')} ${chalk.hex(colors.muted)(`fresh cut (${formatCompactTokens(keptTail)} tail)`)}`
-      : `${blankPrefix}${chalk.bold.hex(colors.warning)('▼')}  ${chalk.hex(colors.warning)('blocking pause')} ${chalk.hex(colors.dim)('·')} ${chalk.hex(colors.text)(`keeps only ${formatCompactTokens(keptTail)} raw tail`)} ${chalk.hex(colors.dim)('(no bg runway)')}`;
+  const tailSummary = `${chalk.hex(colors.text)(`keeps ${formatCompactTokens(totalRawKept)} raw tail`)} ${chalk.hex(colors.dim)(`(${formatCompactTokens(keptTail)} + ${formatCompactTokens(keptRunway)} runway)`)}`;
+  const arrowLine = runwayExceedsCap
+    ? `${blankPrefix}${chalk.bold.hex(colors.warning)('▼')}  ${chalk.hex(colors.warning)('runway >40% of swap (capped)')} ${chalk.hex(colors.dim)('·')} ${tailSummary}`
+    : input.mode === 'always'
+      ? `${blankPrefix}${chalk.bold.hex(palette.bgRunway)('▼')}  ${chalk.hex(palette.bgRunway)('0ms bg swap (TUI + ACP)')} ${chalk.hex(colors.dim)('·')} ${tailSummary}`
+      : input.mode === 'blocking'
+        ? `${blankPrefix}${chalk.bold.hex(colors.warning)('▼')}  ${chalk.hex(colors.warning)('on swap (0 wasted bg runs)')} ${chalk.hex(colors.dim)('·')} ${tailSummary}`
+        : `${blankPrefix}${chalk.bold.hex(palette.bgRunway)('▼')}  ${chalk.hex(palette.bgRunway)('TUI: 0ms bg · ACP: on swap')} ${chalk.hex(colors.dim)('·')} ${tailSummary}`;
 
   const afterTop = `${chalk.hex(colors.text)(`~${formatCompactTokens(afterUsed)}/${formatCompactTokens(W)}`)} ${chalk.hex(colors.dim)(`(${afterPct}% used)`)}`;
-  const afterBottom = `${chalk.hex(colors.muted)(`~${formatCompactTokens(afterFree)} free`)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(bgRunwayAdmitted ? palette.bgRunway : palette.tail)(`${formatCompactTokens(totalRawKept)} raw kept`)}`;
+  const afterBottom = `${chalk.hex(colors.muted)(`~${formatCompactTokens(afterFree)} free`)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(keptRunway > 0 ? palette.bgRunway : palette.tail)(`${formatCompactTokens(totalRawKept)} raw kept`)}`;
 
   const legendItems = [
     `${chalk.hex(palette.summarized)('■')} ${chalk.hex(colors.muted)('summarized')}`,
@@ -1058,9 +1109,9 @@ function renderCompressionDiagram(input: {
     ...(input.retainUserMessages
       ? [`${chalk.hex(palette.userMsgs)('■')} ${chalk.hex(colors.muted)('user msgs')}`]
       : []),
-    `${chalk.hex(palette.tail)('■')} ${chalk.hex(colors.muted)('tail')}`,
-    ...(effectiveBgRunway > 0
-      ? [`${chalk.hex(palette.bgRunway)('■')} ${chalk.hex(colors.muted)('+bg runway')}`]
+    `${chalk.hex(palette.tail)('■')} ${chalk.hex(colors.muted)('base tail')}`,
+    ...(keptRunway > 0
+      ? [`${chalk.hex(palette.bgRunway)('■')} ${chalk.hex(colors.muted)('+runway')}`]
       : []),
     `${chalk.hex(palette.free)('■')} ${chalk.hex(colors.muted)('free')}`,
   ];

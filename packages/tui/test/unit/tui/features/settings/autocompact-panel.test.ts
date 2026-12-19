@@ -15,7 +15,7 @@ import { tuiChalk, tuiColors } from '../../../../../src/tui/theme/runtime.js';
 
 function createPanel(overrides: Partial<TuiAutoCompactPanelOptions> = {}) {
   const options = {
-    initial: { mode: 'background' } as TuiAutoCompactSettings,
+    initial: { mode: 'auto' } as TuiAutoCompactSettings,
     contextWindowTokens: 400_000,
     save: vi.fn(async () => undefined),
     onClose: vi.fn(),
@@ -26,12 +26,16 @@ function createPanel(overrides: Partial<TuiAutoCompactPanelOptions> = {}) {
 }
 
 describe('TuiAutoCompactPanel', () => {
-  it('renders adaptive defaults, compaction policy controls, and the Before ↓ After compression diagram', () => {
+  it('renders Auto default, unified 80k tail across Auto/Always bg/On swap, and timing differences', () => {
     const { panel } = createPanel();
     const out = stripAnsi(panel.renderViewport(104, 26).join('\n'));
     expect(out).toContain('Auto-Compaction');
-    expect(out).toContain('Adaptive defaults');
-    expect(out).toContain('● Adaptive (bg + swap)');
+    expect(out).toContain('Auto · adaptive defaults');
+    expect(out).toContain('● Auto');
+    expect(out).toContain('○ Always bg');
+    expect(out).toContain('○ On swap');
+    expect(out).toContain('○ Off');
+    expect(out).toContain('Cut depth (bg)');
     expect(out).toContain('70%');
     expect(out).toContain('280k/400k');
     expect(out).toContain('85%');
@@ -45,20 +49,30 @@ describe('TuiAutoCompactPanel', () => {
     expect(out).toContain('Already using adaptive defaults');
     expect(out).toContain('Before');
     expect(out).toContain('After');
-    expect(out).toContain('instant 0ms swap');
-    expect(out).toContain('keeps 80k raw tail (20k + 60k bg)');
-    expect(out).toContain('+bg runway');
+    expect(out).toContain('TUI: 0ms bg · ACP: on swap');
+    expect(out).toContain('keeps 80k raw tail (20k + 60k runway)');
+    expect(out).toContain('+runway');
     expect(out).toContain('user msgs');
     expect(out).not.toContain('Preview');
 
-    // Switching to Swap only immediately removes the +bg runway and shows only 20k raw tail kept.
+    // Switching to Always bg shows background prep everywhere with the exact same 80k raw tail.
     panel.handleInput('2');
+    const alwaysOut = stripAnsi(panel.renderViewport(104, 26).join('\n'));
+    expect(alwaysOut).toContain('● Always bg');
+    expect(alwaysOut).toContain('0ms bg swap (TUI + ACP)');
+    expect(alwaysOut).toContain('keeps 80k raw tail (20k + 60k runway)');
+
+    // Switching to On swap keeps the EXACT same 80k raw tail and keeps Cut depth horizon editable!
+    panel.handleInput('3');
     const swapOut = stripAnsi(panel.renderViewport(104, 26).join('\n'));
-    expect(swapOut).toContain('blocking pause');
-    expect(swapOut).toContain('keeps only 20k raw tail');
-    expect(swapOut).not.toContain('+bg runway');
+    expect(swapOut).toContain('● On swap');
+    expect(swapOut).toContain('Cut depth horizon');
+    expect(swapOut).toContain('on swap (0 wasted bg runs)');
+    expect(swapOut).toContain('keeps 80k raw tail (20k + 60k runway)');
+    expect(swapOut).toContain('+runway');
 
     // Toggling Preserve user msgs Off drops user msgs from the legend.
+    panel.handleInput('\x1b[B'); // cut depth horizon
     panel.handleInput('\x1b[B'); // blocking
     panel.handleInput('\x1b[B'); // keepRecent
     panel.handleInput('\x1b[B'); // retainUsers
@@ -69,7 +83,7 @@ describe('TuiAutoCompactPanel', () => {
 
   it('clears custom back to adaptive/default when dialed back to the default value', () => {
     const { panel } = createPanel();
-    // Focus Background start -> 70 -> 71 (custom) -> 70 (adaptive)
+    // Focus Cut depth (bg) -> 70 -> 71 (custom) -> 70 (adaptive)
     panel.handleInput('\x1b[B');
     panel.handleInput('\x1b[C');
     expect(panel.currentSettings().backgroundPercent).toBe(71);
@@ -100,9 +114,9 @@ describe('TuiAutoCompactPanel', () => {
     expect(isDefaultAutoCompactSettings(panel.currentSettings())).toBe(true);
   });
 
-  it('adjusts thresholds, recent tail, user retention, and prompt shape, and resets via the in-dialog button', async () => {
+  it('adjusts cut depth, swap limit, recent tail, and user retention, including in On swap mode, and resets via the button', async () => {
     const { panel, options } = createPanel();
-    // Background start: 70 - 5 - 2 = 63%
+    // Cut depth (bg): 70 - 5 - 2 = 63%
     panel.handleInput('\x1b[B');
     panel.handleInput('[');
     panel.handleInput('\x1b[D');
@@ -118,7 +132,7 @@ describe('TuiAutoCompactPanel', () => {
     panel.handleInput(' ');
 
     expect(panel.currentSettings()).toEqual({
-      mode: 'background',
+      mode: 'auto',
       backgroundPercent: 63,
       blockingPercent: 80,
       keepRecentTokens: 32_000,
@@ -134,10 +148,10 @@ describe('TuiAutoCompactPanel', () => {
     panel.handleInput('\r');
     expect(options.save).not.toHaveBeenCalled();
     expect(options.onClose).not.toHaveBeenCalled();
-    expect(panel.currentSettings()).toEqual({ mode: 'background' });
+    expect(panel.currentSettings()).toEqual({ mode: 'auto' });
 
     // Re-customize swap below bg+3 to verify minimum gap enforcement, then save.
-    panel.handleInput('\x1b[B'); // bg
+    panel.handleInput('\x1b[B'); // cut depth (bg)
     panel.handleInput('['); // 70 -> 65
     panel.handleInput('\x1b[B'); // swap
     for (let i = 0; i < 5; i += 1) panel.handleInput('['); // 85 -> 60, nudges bg to 57
@@ -147,24 +161,24 @@ describe('TuiAutoCompactPanel', () => {
     panel.handleInput('\r');
     await vi.waitFor(() => expect(options.onClose).toHaveBeenCalledOnce());
     expect(options.save).toHaveBeenCalledWith({
-      mode: 'background',
+      mode: 'auto',
       backgroundPercent: 57,
       blockingPercent: 60,
     });
   });
 
-  it('clamps Background start at the 40% runway admission floor so it never falls into fresh-cut fallback', () => {
+  it('clamps Cut depth (bg) at the 40% runway admission floor so it never falls into fresh-cut fallback', () => {
     const { panel } = createPanel({ contextWindowTokens: 1_000_000 });
     // 1M default: bg 79%, swap 85% -> floor is ceil(85 * 0.6) = 51%
-    panel.handleInput('\x1b[B'); // focus Background start
+    panel.handleInput('\x1b[B'); // focus Cut depth (bg)
     for (let i = 0; i < 20; i += 1) panel.handleInput('[');
     expect(panel.currentSettings().backgroundPercent).toBe(51);
     const out = stripAnsi(panel.renderViewport(104, 26).join('\n'));
     expect(out).toContain('51%');
-    expect(out).toContain('instant 0ms swap');
+    expect(out).toContain('TUI: 0ms bg · ACP: on swap');
     expect(out).not.toContain('runway >40%');
 
-    // Raising Auto-swap limit from 85% to 90% nudges Background start up to ceil(90 * 0.6) = 54%.
+    // Raising Auto-swap limit from 85% to 90% nudges Cut depth (bg) up to ceil(90 * 0.6) = 54%.
     panel.handleInput('\x1b[B'); // focus Auto-swap limit
     panel.handleInput(']'); // 85 -> 90
     expect(panel.currentSettings().blockingPercent).toBe(90);
@@ -176,7 +190,7 @@ describe('TuiAutoCompactPanel', () => {
     tuiChalk.level = 3;
     try {
       const { panel, options } = createPanel();
-      panel.handleInput('3');
+      panel.handleInput('4');
       expect(panel.currentSettings().mode).toBe('off');
       const raw = panel.renderViewport(104, 20).join('\n');
       const out = stripAnsi(raw);
@@ -189,14 +203,14 @@ describe('TuiAutoCompactPanel', () => {
       const errRed = tuiChalk.bold.hex(tuiColors.error)('● Off');
       expect(raw).toContain(errRed);
 
-      // Down skips disabled Background/Swap and lands directly on Keep recent tail
+      // Down skips disabled Cut depth/Swap and lands directly on Keep recent tail
       panel.handleInput('\x1b[B');
       panel.handleInput('\x1b[C');
       expect(panel.currentSettings().keepRecentTokens).toBe(24_000);
 
-      // Ctrl+R resets everything back to adaptive defaults
+      // Ctrl+R resets everything back to Auto adaptive defaults
       panel.handleInput('\x12');
-      expect(panel.currentSettings()).toEqual({ mode: 'background' });
+      expect(panel.currentSettings()).toEqual({ mode: 'auto' });
 
       // Unchanged from initial -> Enter closes without saving
       panel.handleInput('\r');
@@ -219,7 +233,7 @@ describe('TuiAutoCompactPanel', () => {
       .mockRejectedValueOnce(new Error('Disk full'))
       .mockResolvedValueOnce(undefined);
     const second = createPanel({ save });
-    second.panel.handleInput('3');
+    second.panel.handleInput('4');
     second.panel.handleInput('\r');
     await vi.waitFor(() =>
       expect(stripAnsi(second.panel.renderViewport(104, 20).join('\n'))).toContain('Disk full'),
@@ -233,11 +247,11 @@ describe('TuiAutoCompactPanel', () => {
 });
 
 describe('auto-compaction helpers and /autocompact catalog entry', () => {
-  it('maps all settings to strategy patches, config writes, and summaries accurately', () => {
+  it('maps all four modes to strategy patches, config writes, and summaries accurately', () => {
     expect(
       toAutoCompactStrategyPatch(
         {
-          mode: 'background',
+          mode: 'always',
           backgroundPercent: 72,
           blockingPercent: 90,
           keepRecentTokens: 32_000,
@@ -256,6 +270,24 @@ describe('auto-compaction helpers and /autocompact catalog entry', () => {
       compactionRequestShape: 'isolated',
     });
 
+    expect(toAutoCompactStrategyPatch({ mode: 'auto' })).toEqual({
+      proactiveCompaction: null,
+      compactionBackgroundPercent: null,
+      compactionBlockingPercent: null,
+      compactionKeepRecentTokens: null,
+      compactionRetainUserMessages: null,
+      compactionRequestShape: null,
+    });
+
+    expect(toAutoCompactStrategyPatch({ mode: 'blocking' })).toEqual({
+      proactiveCompaction: false,
+      compactionBackgroundPercent: null,
+      compactionBlockingPercent: null,
+      compactionKeepRecentTokens: null,
+      compactionRetainUserMessages: null,
+      compactionRequestShape: null,
+    });
+
     expect(toAutoCompactStrategyPatch({ mode: 'off' })).toEqual({
       workerCompaction: 'off',
       proactiveCompaction: false,
@@ -266,7 +298,7 @@ describe('auto-compaction helpers and /autocompact catalog entry', () => {
       compactionRequestShape: null,
     });
 
-    expect(toCompactionConfigWriteInput({ mode: 'background' })).toEqual({
+    expect(toCompactionConfigWriteInput({ mode: 'auto' })).toEqual({
       autoCompact: undefined,
       proactive: undefined,
       backgroundPercent: undefined,
@@ -275,6 +307,12 @@ describe('auto-compaction helpers and /autocompact catalog entry', () => {
       retainUserMessages: undefined,
       requestShape: undefined,
     });
+    expect(toCompactionConfigWriteInput({ mode: 'always' }).proactive).toBe(true);
+    expect(toCompactionConfigWriteInput({ mode: 'always' }).autoCompact).toBeUndefined();
+    expect(toCompactionConfigWriteInput({ mode: 'blocking' }).proactive).toBe(false);
+    expect(toCompactionConfigWriteInput({ mode: 'blocking' }).autoCompact).toBeUndefined();
+    expect(toCompactionConfigWriteInput({ mode: 'off' }).autoCompact).toBe(false);
+    expect(toCompactionConfigWriteInput({ mode: 'off' }).proactive).toBe(false);
 
     expect(
       resolveAutoCompactSettingsFromSources({
@@ -285,7 +323,7 @@ describe('auto-compaction helpers and /autocompact catalog entry', () => {
           compactionRetainUserMessages: false,
           compactionRequestShape: 'isolated',
         },
-        configDefaults: { mode: 'background', backgroundPercent: 70, blockingPercent: 92 },
+        configDefaults: { mode: 'always', backgroundPercent: 70, blockingPercent: 92 },
       }),
     ).toEqual({
       mode: 'blocking',
@@ -296,7 +334,17 @@ describe('auto-compaction helpers and /autocompact catalog entry', () => {
       requestShape: 'isolated',
     });
 
-    expect(formatAutoCompactSummary({ mode: 'background' }, 400_000)).toContain('70% → Swap 85%');
+    // Clearing proactiveCompaction back to null falls back to Auto, not configDefaults.
+    expect(
+      resolveAutoCompactSettingsFromSources({
+        sessionStrategy: { proactiveCompaction: null },
+        configDefaults: { mode: 'always' },
+      }).mode,
+    ).toBe('auto');
+
+    expect(formatAutoCompactSummary({ mode: 'auto' }, 400_000)).toContain('Auto · cut 70% → Swap 85%');
+    expect(formatAutoCompactSummary({ mode: 'always' }, 400_000)).toContain('Always bg 70% → Swap 85%');
+    expect(formatAutoCompactSummary({ mode: 'blocking' }, 400_000)).toContain('On swap at 85% (cut 70%');
     expect(formatAutoCompactSummary({ mode: 'off' }, 400_000)).toContain('stops at context limit');
   });
 
@@ -305,6 +353,7 @@ describe('auto-compaction helpers and /autocompact catalog entry', () => {
     const entry = catalog.commands.find((cmd) => cmd.name === 'autocompact');
     expect(entry).toBeDefined();
     expect(entry?.aliases).toContain('auto-compact');
+    expect(entry?.argumentHint).toBe('[auto | always | on-swap | off]');
     expect(entry?.submitOnEnter).toBeUndefined();
     expect(entry?.getArgumentCompletions).toBeUndefined();
     expect(catalog.resolve('/autocompact')?.name).toBe('autocompact');

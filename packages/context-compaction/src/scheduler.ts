@@ -61,6 +61,8 @@ import {
 import { projectContext } from './project.js';
 import { isContextOverflowError } from './overflow.js';
 import {
+  MAX_READY_TAIL_SHARE,
+  resolveBlockingKeepRecentTokens,
   resolveCompactionBackgroundThresholdRatio,
   resolveCompactionBlockingThresholdRatio,
 } from './thresholds.js';
@@ -647,8 +649,39 @@ export function createBackgroundCompactionScheduler(
             : byteRetainedBudget !== undefined && byteRetainedBudget < tokenRetainedBudget
               ? { maxTokens: byteRetainedBudget }
               : true;
-      const keepRecentTokens =
+      const baseKeepRecentTokens =
         runOptions?.keepRecentTokens ?? policy.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;
+      // Only blocking (on-swap) auto-compaction without a prepared background buffer
+      // expands keepRecentTokens across the bg→blocking runway so it matches the live
+      // verbatim tail of a background pre-compaction swap. Background runs keep the
+      // base budget (no double-count), and manual/overflow/deterministic passes stay exact.
+      const currentEval = evaluate();
+      const isBlockingAutoCompaction =
+        runOptions?.keepRecentTokens === undefined &&
+        runOptions?.background !== true &&
+        runOptions?.deterministic !== true &&
+        runOptions?.force !== true &&
+        currentEval.level === 'blocking' &&
+        currentEval.reasons.some((reason) => reason.axis === 'tokens');
+      const thresholds = currentThresholds();
+      const retainedUserHeadroom =
+        retainUserMessages === false ||
+        !Number.isFinite(budgets.tokenBudget) ||
+        budgets.tokenBudget <= 0
+          ? 0
+          : resolveRetainedUserMessageBudget(
+              budgets.tokenBudget,
+              typeof retainUserMessages === 'object' ? retainUserMessages.maxTokens : undefined,
+            );
+      const keepRecentTokens = isBlockingAutoCompaction
+        ? resolveBlockingKeepRecentTokens({
+            baseKeepRecentTokens,
+            tokenBudget: budgets.tokenBudget,
+            backgroundThresholdRatio: thresholds.backgroundRatio,
+            blockingThresholdRatio: thresholds.blockingRatio,
+            retainedUserTokens: retainedUserHeadroom,
+          })
+        : baseKeepRecentTokens;
       const runCompactPass = (useDeterministic: boolean) =>
         compact({
           entries,
@@ -918,9 +951,6 @@ export function createBackgroundCompactionScheduler(
    * is under `keepRecentTokens`, so a fresh pass would keep the same messages —
    * is installed as before.
    */
-  /** Maximum appended tail share (of the blocking budget) a held ready summary may carry. */
-  const MAX_READY_TAIL_SHARE = 0.4;
-
   function tooShallowForAdmission(outcome: CompactionOutcome, appendedTokens: number): boolean {
     if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return false;
     const keepRecent = currentCompactionPolicy().keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;

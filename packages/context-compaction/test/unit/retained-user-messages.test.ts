@@ -734,7 +734,7 @@ describe('compact() integration: purity, iterative carryover, fallback, split-tu
       summarizer: new RecordingSummarizer('SUM').call,
       keepRecentTokens: 100,
     });
-    const defaultOutcome = await defaultScheduler.runBlocking();
+    const defaultOutcome = await defaultScheduler.runBlocking({ force: true });
     expect(defaultOutcome).not.toBeNull();
     expect(defaultOutcome!.retainedUserMessages).toEqual({
       head: [],
@@ -756,7 +756,7 @@ describe('compact() integration: purity, iterative carryover, fallback, split-tu
       keepRecentTokens: 100,
       retainUserMessages: false,
     });
-    const disabledOutcome = await disabledScheduler.runBlocking();
+    const disabledOutcome = await disabledScheduler.runBlocking({ force: true });
     expect(disabledOutcome).not.toBeNull();
     expect(disabledOutcome!.retainedUserMessages).toBeUndefined();
   });

@@ -1020,12 +1020,14 @@ export async function createLocalAgentHost<
     }
     return resolveSessionCompressionPolicy(strategy, compressorRegistry).worker === 'off';
   };
-  const isBackgroundCompactionDisabled = (sessionId: string): boolean =>
-    !isProactiveBackgroundCompactionEnabled({
-      sessionOverride: options.sessionContextStrategies?.get(sessionId)?.proactiveCompaction,
+  const isBackgroundCompactionDisabled = (sessionId: string): boolean => {
+    const rawOverride = options.sessionContextStrategies?.get(sessionId)?.proactiveCompaction;
+    return !isProactiveBackgroundCompactionEnabled({
+      sessionOverride: typeof rawOverride === 'boolean' ? rawOverride : undefined,
       configProactive: options.product.preparation.configBuilder.config().compaction?.proactive,
       interactiveSurface: sessionInteractiveSurfaces.get(sessionId),
     });
+  };
   const resolveSessionCompactionThresholds = (sessionId: string) => {
     const strategy = options.sessionContextStrategies?.get(sessionId);
     const configCompaction = options.product.preparation.configBuilder.config().compaction;

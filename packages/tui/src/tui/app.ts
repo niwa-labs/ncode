@@ -322,6 +322,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       };
       const cleanedStrategy = { ...merged };
       for (const nullableKey of [
+        'proactiveCompaction',
         'compactionBackgroundPercent',
         'compactionBlockingPercent',
         'compactionKeepRecentTokens',
@@ -353,25 +354,27 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       return;
     }
     let next: TuiAutoCompactSettings | undefined;
-    if (arg === 'adaptive') {
+    if (arg === 'auto') {
+      next = { ...current, mode: 'auto' };
+    } else if (arg === 'adaptive') {
       next = {
         ...current,
-        mode: 'background',
+        mode: 'always',
         backgroundPercent: undefined,
         blockingPercent: undefined,
       };
-    } else if (arg === 'on' || arg === 'background' || arg === 'auto') {
-      next = { ...current, mode: 'background' };
-    } else if (arg === 'swap-only' || arg === 'blocking' || arg === 'swap') {
+    } else if (arg === 'always' || arg === 'bg' || arg === 'background' || arg === 'on') {
+      next = { ...current, mode: 'always' };
+    } else if (arg === 'on-swap' || arg === 'swap-only' || arg === 'blocking' || arg === 'swap') {
       next = { ...current, mode: 'blocking' };
     } else if (arg === 'off') {
       next = { ...current, mode: 'off' };
     } else if (arg === 'reset' || arg === 'default' || arg === 'defaults') {
-      next = { mode: 'background' };
+      next = { mode: 'auto' };
     }
     if (!next) {
       chromeFlow?.setHint(
-        'Usage: /autocompact [adaptive | swap-only | off] (or run /autocompact to open settings)',
+        'Usage: /autocompact [auto | always | on-swap | off] (or run /autocompact to open settings)',
       );
       updateChromeAndRequestRender();
       return;

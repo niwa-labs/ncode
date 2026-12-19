@@ -2169,6 +2169,12 @@ describe('createContextStructurerExtension', () => {
     registry.set('sess-override-1', { contextMode: 'fold', stages: 'track' });
     expect(registry.get('sess-override-1')).toEqual({ contextMode: 'fold', stages: 'track' });
 
+    // `proactiveCompaction: null` clears an explicit session override back to Auto (omitted).
+    registry.set('sess-proactive-clear', { proactiveCompaction: false });
+    expect(registry.get('sess-proactive-clear')?.proactiveCompaction).toBe(false);
+    registry.set('sess-proactive-clear', { proactiveCompaction: null });
+    expect(registry.get('sess-proactive-clear')).toBeUndefined();
+
     // Persists across registry reload (daemon restart / sidecar).
     const reloaded = createSessionContextStrategyRegistry({
       store: createSessionContextStrategyFileStore(dataDir),
