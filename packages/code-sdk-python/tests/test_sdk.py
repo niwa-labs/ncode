@@ -185,7 +185,7 @@ async def test_process_failures(
 
 async def test_missing_cli(tmp_path: Path) -> None:
     client = MCode(MCodeOptions(env={"PATH": str(tmp_path)}))
-    with pytest.raises(MCodeNotFoundError, match="Could not find the mcode CLI"):
+    with pytest.raises(MCodeNotFoundError, match="Could not find the ncode/mcode CLI"):
         await client.start_thread().run("x")
     bad = MCode(MCodeOptions(bin=str(tmp_path / "nope"), env={}))
     with pytest.raises(MCodeNotFoundError, match="does not exist"):
