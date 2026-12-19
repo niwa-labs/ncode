@@ -46,7 +46,7 @@ import { createHash } from 'node:crypto';
 
 import { createLogger, isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
 
-import { compact } from './compact.js';
+import { canFitBlockingCut, compact } from './compact.js';
 import { createWriterGate, type WriterGate } from './gate.js';
 import {
   CHARS_PER_TOKEN,
@@ -673,7 +673,7 @@ export function createBackgroundCompactionScheduler(
               budgets.tokenBudget,
               typeof retainUserMessages === 'object' ? retainUserMessages.maxTokens : undefined,
             );
-      const keepRecentTokens = isBlockingAutoCompaction
+      const expandedKeepRecentTokens = isBlockingAutoCompaction
         ? resolveBlockingKeepRecentTokens({
             baseKeepRecentTokens,
             tokenBudget: budgets.tokenBudget,
@@ -682,6 +682,16 @@ export function createBackgroundCompactionScheduler(
             retainedUserTokens: retainedUserHeadroom,
           })
         : baseKeepRecentTokens;
+      const keepRecentTokens =
+        expandedKeepRecentTokens > baseKeepRecentTokens &&
+        !canFitBlockingCut({
+          entries,
+          keepRecentTokens: expandedKeepRecentTokens,
+          blockingTargetTokens: thresholds.blockingRatio * budgets.tokenBudget,
+          retainedUserHeadroomTokens: retainedUserHeadroom,
+        })
+          ? baseKeepRecentTokens
+          : expandedKeepRecentTokens;
       const runCompactPass = (useDeterministic: boolean) =>
         compact({
           entries,

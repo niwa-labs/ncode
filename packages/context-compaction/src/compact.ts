@@ -31,6 +31,7 @@ import { createLogger } from '@mavis/logging';
 import { findCutPoint } from './cut-point.js';
 import {
   DEFAULT_KEEP_RECENT_TOKENS,
+  DEFAULT_SUMMARY_HEADROOM_TOKENS,
   estimateMessageTokens,
   estimateProjectedContextTokens,
   resolveKeepRecentTokens,
@@ -145,6 +146,46 @@ function flattenMessages(entries: readonly ProjectedEntry[], from: number, to: n
   const messages: CompactionMessage[] = [];
   for (let i = from; i < to; i += 1) messages.push(...summarizableMessages(entries[i]!));
   return messages;
+}
+
+/**
+ * Deterministically checks (with zero LLM calls) whether planning a cut with
+ * `keepRecentTokens` actually summarizes at least one live message AND leaves
+ * the kept verbatim tail + headroom strictly below `blockingTargetTokens`.
+ *
+ * Used by blocking auto-compaction before adopting the expanded runway-matched
+ * tail budget: when a single huge turn sits just past the expanded tail edge,
+ * falling back to `baseKeepRecentTokens` avoids committing an oversized tail
+ * that leaves the window still above the blocking threshold.
+ */
+export function canFitBlockingCut(input: {
+  readonly entries: readonly LogEntry[];
+  readonly keepRecentTokens: number;
+  readonly blockingTargetTokens: number;
+  readonly retainedUserHeadroomTokens?: number;
+  readonly summaryHeadroomTokens?: number;
+}): boolean {
+  const { entries, keepRecentTokens, blockingTargetTokens } = input;
+  if (!Number.isFinite(blockingTargetTokens) || blockingTargetTokens <= 0) return true;
+  const projected = projectContext(entries);
+  const start = boundaryStartIndex(entries);
+  const cut = findCutPoint(projected.entries, start, entries.length, keepRecentTokens);
+  if (projected.entries[cut.firstKeptEntryIndex] === undefined) return false;
+  const historyEnd = cut.isSplitTurn ? cut.turnStartIndex : cut.firstKeptEntryIndex;
+  const summarizedCount =
+    flattenMessages(projected.entries, start, historyEnd).length +
+    (cut.isSplitTurn
+      ? flattenMessages(projected.entries, cut.turnStartIndex, cut.firstKeptEntryIndex).length
+      : 0);
+  if (summarizedCount === 0) return false;
+  const keptTailTokens = flattenMessages(
+    projected.entries,
+    cut.firstKeptEntryIndex,
+    projected.entries.length,
+  ).reduce((sum, message) => sum + estimateMessageTokens(message), 0);
+  const retainedHeadroom = Math.max(0, input.retainedUserHeadroomTokens ?? 0);
+  const summaryHeadroom = Math.max(0, input.summaryHeadroomTokens ?? DEFAULT_SUMMARY_HEADROOM_TOKENS);
+  return keptTailTokens + retainedHeadroom + summaryHeadroom < blockingTargetTokens;
 }
 
 /**
