@@ -61,6 +61,35 @@ describe('edit diff bounds', () => {
     expect(result.details?.diff).toContain('const value = 42;');
     expect(result.details?.patch).toContain('@@');
     expect(result.details?.patch).toContain('+const value = 42;');
+    expect(result.text).toContain('const value = 42;');
+    expect(readPluginHookCompatibleToolResponse(result)?.filePath).toBe(file);
+  });
+
+  it('caps the compact diff appended to edit response text at ~3000 chars and omits it when diffOmitted is set', async () => {
+    const oldLines = body(120, (index) => `const item_${index} = "${'a'.repeat(40)}_${index}";`);
+    const newLines = body(120, (index) => `const item_${index} = "${'b'.repeat(40)}_${index}";`);
+    await writeFile(file, oldLines);
+
+    const capped = await new LocalEditTool(directory).execute(context, {
+      file_path: 'subject.ts',
+      old_string: oldLines,
+      new_string: newLines,
+    });
+    expect(capped.details?.diffOmitted).toBeUndefined();
+    expect(capped.text).toContain('... (diff truncated;');
+    expect(capped.text.length).toBeLessThan(3_400);
+
+    const bigOld = body(wholeFileRewriteLines, (index) => `const value${index} = ${index};`);
+    const bigNew = body(wholeFileRewriteLines, (index) => `let renamed${index} = ${index * 2};`);
+    await writeFile(file, bigOld);
+    const omitted = await new LocalEditTool(directory).execute(context, {
+      file_path: 'subject.ts',
+      old_string: bigOld,
+      new_string: bigNew,
+    });
+    expect(omitted.details?.diffOmitted).toBe('too_many_changes');
+    expect(omitted.text).not.toContain('diff omitted');
+    expect(omitted.text).not.toContain('diff truncated');
   });
 
   it('keeps the diff for a large but bounded block replacement', async () => {

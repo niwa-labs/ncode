@@ -56,7 +56,7 @@ export function readErrorResult(toolName: string, message: string): ToolResult {
 export function piReadResultToToolResult(
   toolName: string,
   res: AgentToolResult<Record<string, unknown>>,
-  opts: { offset?: number; maxLineChars?: number } = {},
+  opts: { offset?: number; maxLineChars?: number; path?: string } = {},
 ): ToolResult {
   const refused = refuseDegenerateImages(res.content as ToolResultContent[]);
   const content = refused.content;
@@ -70,7 +70,8 @@ export function piReadResultToToolResult(
 
   let outContent: ToolResultContent[];
   if (skipPostprocess) {
-    outContent = content;
+    outContent =
+      hasNonTextContent && opts.path ? labelImageReadContent(content, opts.path) : content;
   } else {
     const truncatedLines: number[] = [];
     outContent = content.map((c) => {
@@ -110,6 +111,27 @@ export function piReadResultToToolResult(
   return compatibleResponse
     ? withPluginHookCompatibleToolResponse(result, compatibleResponse)
     : result;
+}
+
+/**
+ * Enrich Pi's anonymous image caption (`Read image file [image/png]`) with the
+ * requested/display path so the model always knows which image block belongs to
+ * which file. Leaves non-matching captions and already-labeled captions intact.
+ */
+function labelImageReadContent(
+  content: readonly ToolResultContent[],
+  path: string,
+): ToolResultContent[] {
+  const hasImageBlock = content.some((block) => block.type === 'image');
+  if (!hasImageBlock) return [...content];
+  return content.map((block) => {
+    if (block.type !== 'text') return block;
+    const updated = block.text.replace(
+      /^Read image file (\[image\/[^\]]+\])/,
+      `Read image file ${path} $1`,
+    );
+    return updated === block.text ? block : { ...block, text: updated };
+  });
 }
 
 /**

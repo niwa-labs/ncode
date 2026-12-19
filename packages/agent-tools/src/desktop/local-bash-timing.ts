@@ -1,4 +1,5 @@
 import type { ToolResult } from '@mavis/agent-core/tools';
+import { readBashExecutionOutcome } from './local-bash-result.js';
 
 export const DEFAULT_FOREGROUND_BASH_TIMEOUT_SECONDS = 120;
 export const MAX_FOREGROUND_BASH_TIMEOUT_SECONDS = 300;
@@ -87,5 +88,55 @@ export function withLocalBashTiming(result: ToolResult, timing: LocalBashTiming)
     text,
     content: [{ type: 'text', text }],
     details: { ...result.details, timing: { ...(result.details?.timing as object), ...timing } },
+  };
+}
+
+/**
+ * Append a concise actionable recovery hint when a direct foreground bash
+ * command times out. Explicit user aborts are rethrown before this runs, so
+ * abort cancellation and process-tree cleanup remain unchanged.
+ */
+export function withForegroundBashTimeoutHint(
+  result: ToolResult,
+  timing: LocalBashTiming,
+): ToolResult {
+  if (result.text.includes('[timeout hint:')) return result;
+  const execution = readBashExecutionOutcome(result.details);
+  const timeoutMatch = (execution?.message ?? result.text).match(
+    /Command timed out after (\d+(?:\.\d+)?) seconds?/i,
+  );
+  const isTimeout =
+    execution?.reason === 'command_timeout' ||
+    (result.isError === true && timeoutMatch !== null);
+  if (!isTimeout) return result;
+
+  const elapsedSeconds = timeoutMatch?.[1]
+    ? Number(timeoutMatch[1])
+    : timing.commandTimeoutSeconds;
+  const elapsedText =
+    elapsedSeconds !== undefined && Number.isFinite(elapsedSeconds)
+      ? `${elapsedSeconds}s (${bashTimeoutMs(elapsedSeconds)})`
+      : 'until timeout';
+  const shellExitedEarly =
+    (execution as { shellExit?: unknown } | undefined)?.shellExit !== undefined ||
+    /shell exited with code .* background processes/i.test(result.text);
+
+  const hint = shellExitedEarly
+    ? `[timeout hint: waited ${elapsedText}. The shell exited early while background child processes kept stdio pipes open. Redirect their stdin/stdout/stderr (e.g. </dev/null >/tmp/out.log 2>&1 &) or run long-lived processes with run_in_background: true.]`
+    : `[timeout hint: waited ${elapsedText}. Increase timeout_ms (up to ${MAX_FOREGROUND_BASH_TIMEOUT_SECONDS * 1000}ms for foreground-only commands) or run long-lived servers/builds with run_in_background: true.]`;
+
+  const text = `${result.text}\n\n${hint}`;
+  let updated = false;
+  const content = result.content.map((block) => {
+    if (!updated && block.type === 'text') {
+      updated = true;
+      return { ...block, text: `${block.text}\n\n${hint}` };
+    }
+    return block;
+  });
+  return {
+    ...result,
+    text,
+    content: updated ? content : [...content, { type: 'text', text: hint }],
   };
 }

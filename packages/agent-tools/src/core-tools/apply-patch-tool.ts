@@ -10,9 +10,11 @@
  */
 
 import { dirname } from 'node:path';
+import { formatPatch, structuredPatch } from 'diff';
 import type { ToolExecutionContext, ToolImpl, ToolResult } from '@mavis/agent-core/tools';
 
 import { withDesktopCompletenessReport } from '../desktop/ptc-result-projection.js';
+import { trimDiff } from '../shared/write-capture.js';
 import {
   applyHunks,
   parsePatch,
@@ -42,6 +44,10 @@ interface VirtualFileState {
   readonly encoding?: TextEncoding;
 }
 
+const MAX_APPLY_PATCH_DIFF_CHARS = 3_000;
+const APPLY_PATCH_DIFF_MAX_FILE_CHARS = 1024 * 1024;
+const APPLY_PATCH_DIFF_TIMEOUT_MS = 5_000;
+
 type PlannedCommit =
   | {
       readonly kind: 'add';
@@ -56,12 +62,53 @@ type PlannedCommit =
       readonly moveDisplayPath?: string;
       readonly moveAbsolutePath?: string;
       readonly rawContent: string;
+      readonly beforeLfContent: string;
+      readonly afterLfContent: string;
     }
   | {
       readonly kind: 'delete';
       readonly displayPath: string;
       readonly absolutePath: string;
     };
+
+function buildCompactApplyPatchDiff(commits: readonly PlannedCommit[]): string {
+  const sections: string[] = [];
+  for (const commit of commits) {
+    if (commit.kind !== 'update') continue;
+    if (commit.beforeLfContent === commit.afterLfContent) continue;
+    if (commit.beforeLfContent.length + commit.afterLfContent.length > APPLY_PATCH_DIFF_MAX_FILE_CHARS) {
+      sections.push(`--- ${commit.displayPath}\n+++ ${commit.moveDisplayPath ?? commit.displayPath}\n(diff omitted: file too large)`);
+      continue;
+    }
+    const patch = structuredPatch(
+      commit.displayPath,
+      commit.moveDisplayPath ?? commit.displayPath,
+      commit.beforeLfContent,
+      commit.afterLfContent,
+      undefined,
+      undefined,
+      { timeout: APPLY_PATCH_DIFF_TIMEOUT_MS },
+    );
+    if (!patch || patch.hunks.length === 0) continue;
+    const formatted = stripPatchPreamble(trimDiff(formatPatch(patch))).trimEnd();
+    if (formatted) sections.push(formatted);
+  }
+  if (sections.length === 0) return '';
+  const combined = sections.join('\n\n');
+  if (combined.length <= MAX_APPLY_PATCH_DIFF_CHARS) return combined;
+  const slice = combined.slice(0, MAX_APPLY_PATCH_DIFF_CHARS);
+  const lastNewline = slice.lastIndexOf('\n');
+  const cut =
+    lastNewline >= Math.floor(MAX_APPLY_PATCH_DIFF_CHARS * 0.6) ? slice.slice(0, lastNewline) : slice;
+  const omittedChars = combined.length - cut.length;
+  return `${cut}\n... (diff preview truncated; ${omittedChars} chars omitted)`;
+}
+
+function stripPatchPreamble(patch: string): string {
+  const lines = patch.split('\n');
+  const start = lines.findIndex((line) => line.startsWith('--- '));
+  return start >= 0 ? lines.slice(start).join('\n') : patch;
+}
 
 function decodeUtf8WithFormat(buffer: Buffer): { lfContent: string; encoding: TextEncoding } {
   const raw = buffer.toString('utf8');
@@ -285,6 +332,8 @@ export class CoreApplyPatchTool<Ctx extends ToolExecutionContext = ToolExecution
           ? { moveDisplayPath: op.moveTo, moveAbsolutePath }
           : {}),
         rawContent: encodeUtf8WithFormat(applied.after, state.encoding),
+        beforeLfContent: state.lfContent,
+        afterLfContent: applied.after,
       });
     }
 
@@ -330,7 +379,9 @@ export class CoreApplyPatchTool<Ctx extends ToolExecutionContext = ToolExecution
       }
     }
 
-    const text = `Success. Updated the following files:\n${summaryLines.join('\n')}`;
+    const diffPreview = buildCompactApplyPatchDiff(commits);
+    const baseText = `Success. Updated the following files:\n${summaryLines.join('\n')}`;
+    const text = diffPreview ? `${baseText}\n\n${diffPreview}` : baseText;
     const result: ToolResult = {
       tool_name: LocalApplyPatchToolDef.name,
       text,

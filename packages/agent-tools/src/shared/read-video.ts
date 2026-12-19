@@ -84,7 +84,7 @@ export async function readVideoAsToolResult(opts: ReadVideoOptions): Promise<Too
   const info = await fs.stat(opts.absolutePath);
   if (opts.signal?.aborted) throw new Error('Operation aborted');
 
-  const baseText = `Read video file [${opts.mimeType}]`;
+  const baseText = `Read video file ${opts.absolutePath} [${opts.mimeType}]`;
   if (opts.capabilities?.support_video !== true) {
     return readVideoTextOnly(
       opts.toolName,

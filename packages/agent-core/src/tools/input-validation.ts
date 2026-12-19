@@ -1347,3 +1347,110 @@ function isCompilableSchema(root: Schema.XSchema): boolean {
   };
   return visit(root, root);
 }
+
+const TOOL_ARGUMENT_VALIDATION_ERROR = Symbol.for('mavis.tools.argumentValidationError');
+
+export function createToolArgumentValidationError(message: string): Error {
+  const error = new Error(message);
+  Object.defineProperty(error, TOOL_ARGUMENT_VALIDATION_ERROR, {
+    value: true,
+    enumerable: false,
+  });
+  return error;
+}
+
+export function isToolArgumentValidationError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { [TOOL_ARGUMENT_VALIDATION_ERROR]?: unknown })[TOOL_ARGUMENT_VALIDATION_ERROR] ===
+      true
+  );
+}
+
+/**
+ * Format every declared property of a JSON Schema object as concise
+ * `name (type, required)` / `name (type)` labels for model-facing validation
+ * errors so the model can correct a call in one turn instead of guessing.
+ */
+export function formatExpectedToolParameters(schema: unknown): string[] {
+  if (!isPlainRecord(schema) || !isPlainRecord(schema.properties)) return [];
+  const required = new Set(
+    Array.isArray(schema.required)
+      ? schema.required.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+  );
+  return Object.entries(schema.properties).map(([name, propSchema]) => {
+    const typeLabel = describeSchemaType(propSchema);
+    return required.has(name) ? `${name} (${typeLabel}, required)` : `${name} (${typeLabel})`;
+  });
+}
+
+function describeSchemaType(schema: unknown): string {
+  if (!isPlainRecord(schema)) return 'unknown';
+  if (typeof schema.type === 'string') {
+    if (schema.type === 'array' && isPlainRecord(schema.items)) {
+      return `array<${describeSchemaType(schema.items)}>`;
+    }
+    return schema.type;
+  }
+  if (Array.isArray(schema.type)) {
+    const types = schema.type.filter((item): item is string => typeof item === 'string');
+    if (types.length > 0) return types.join(' | ');
+  }
+  if (Object.hasOwn(schema, 'const')) return JSON.stringify(schema.const);
+  if (Array.isArray(schema.enum) && schema.enum.length > 0) {
+    return schema.enum.map((item) => JSON.stringify(item)).join(' | ');
+  }
+  for (const combinator of ['anyOf', 'oneOf'] as const) {
+    const branches = schema[combinator];
+    if (Array.isArray(branches) && branches.length > 0) {
+      const unique = [...new Set(branches.map((branch) => describeSchemaType(branch)))];
+      if (unique.length > 0) return unique.join(' | ');
+    }
+  }
+  if (isPlainRecord(schema.properties)) return 'object';
+  return 'unknown';
+}
+
+/**
+ * Enrich a Pi `validateToolArguments` error message with unexpected key names
+ * (when present) and the complete expected parameter list with types and
+ * `(required)` markers. Preserves the original error header, issues, and
+ * received arguments payload.
+ */
+export function formatToolValidationError(
+  _toolName: string,
+  schema: unknown,
+  rawArgs: unknown,
+  baseMessage: string,
+): string {
+  const expected = formatExpectedToolParameters(schema);
+  const unexpectedKeys = findUnexpectedKeys(schema, rawArgs, baseMessage);
+  const extraLines: string[] = [];
+  if (unexpectedKeys.length > 0 && !baseMessage.includes('Unexpected parameter(s):')) {
+    extraLines.push(`Unexpected parameter(s): ${unexpectedKeys.join(', ')}.`);
+  }
+  if (expected.length > 0 && !baseMessage.includes('Expected parameters:')) {
+    extraLines.push(`Expected parameters: ${expected.join(', ')}.`);
+  }
+  if (extraLines.length === 0) return baseMessage;
+
+  const marker = '\n\nReceived arguments:';
+  const markerIndex = baseMessage.indexOf(marker);
+  const block = extraLines.join('\n');
+  if (markerIndex >= 0) {
+    return `${baseMessage.slice(0, markerIndex)}\n\n${block}${baseMessage.slice(markerIndex)}`;
+  }
+  return `${baseMessage}\n\n${block}`;
+}
+
+function findUnexpectedKeys(schema: unknown, rawArgs: unknown, baseMessage: string): string[] {
+  if (!isPlainRecord(schema) || !isPlainRecord(schema.properties)) return [];
+  if (!isPlainRecord(rawArgs)) return [];
+  const mentionsAdditional =
+    schema.additionalProperties === false ||
+    /additional|unexpected|unknown propert/i.test(baseMessage);
+  if (!mentionsAdditional) return [];
+  return Object.keys(rawArgs).filter((key) => !Object.hasOwn(schema.properties as object, key));
+}

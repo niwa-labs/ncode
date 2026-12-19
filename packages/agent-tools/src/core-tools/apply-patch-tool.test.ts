@@ -130,6 +130,11 @@ describe('CoreApplyPatchTool', () => {
     expect(result.text).toContain('M crlf.txt');
     expect(result.text).toContain('R move-me.txt -> moved/final.txt');
     expect(result.text).toContain('D remove-me.txt');
+    expect(result.text).toContain('--- crlf.txt');
+    expect(result.text).toContain('-beta');
+    expect(result.text).toContain('+BETA');
+    expect(result.text).toContain('--- move-me.txt');
+    expect(result.text).toContain('+++ moved/final.txt');
 
     expect(await readFile(join(workspace, 'nested/created.txt'), 'utf8')).toBe('line 1\nline 2\n');
     expect(await readFile(join(workspace, 'crlf.txt'), 'utf8')).toBe('\uFEFFalpha\r\nBETA\r\ngamma\r\n');
@@ -166,6 +171,30 @@ describe('CoreApplyPatchTool', () => {
     await expect(readFile(join(workspace, 'never-created.txt'), 'utf8')).rejects.toMatchObject({
       code: 'ENOENT',
     });
+  });
+
+  it('caps large apply_patch unified diff previews cleanly across modified files', async () => {
+    const before = Array.from({ length: 120 }, (_, i) => `row_${i} = ${'x'.repeat(30)}_${i}`).join('\n') + '\n';
+    const after = Array.from({ length: 120 }, (_, i) => `row_${i} = ${'y'.repeat(30)}_${i}`).join('\n') + '\n';
+    await writeFile(join(workspace, 'large.txt'), before);
+
+    const patchLines = [
+      '*** Begin Patch',
+      '*** Update File: large.txt',
+      '@@',
+      ...before.trimEnd().split('\n').map((line) => `-${line}`),
+      ...after.trimEnd().split('\n').map((line) => `+${line}`),
+      '*** End Patch',
+    ];
+    const result = await new CoreApplyPatchTool(workspace, localCoreToolHost).execute(ctx, {
+      input: patchLines.join('\n'),
+    });
+
+    expect(result.isError).not.toBe(true);
+    expect(result.text).toContain('M large.txt');
+    expect(result.text).toContain('... (diff preview truncated;');
+    expect(result.text.length).toBeLessThan(3_400);
+    expect(result.details).toMatchObject({ ok: true, modified: ['large.txt'], files_changed: 1 });
   });
 
   it('blocks apply_patch on read-only canonical subagents (explore / verifier)', () => {

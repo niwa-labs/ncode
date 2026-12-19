@@ -48,7 +48,7 @@ export async function readNativeMediaAsToolResult(
     const demoted = selection.demoted[0];
     const reason = demoted?.reason ?? 'unsupported_mime';
     const cap = demoted?.capBytes ? ` (limit ${String(demoted.capBytes)} bytes)` : '';
-    const text = `Read ${label} file [${opts.mimeType}]\n[${label} omitted: ${String(info.size)} bytes exceeds the current model's inline media limit ${reason}${cap}.]`;
+    const text = `Read ${label} file ${opts.absolutePath} [${opts.mimeType}]\n[${label} omitted: ${String(info.size)} bytes exceeds the current model's inline media limit ${reason}${cap}.]`;
     // A PDF still has a text fallback; let the caller extract it instead.
     if (opts.kind === 'pdf') return undefined;
     return {
@@ -69,7 +69,7 @@ export async function readNativeMediaAsToolResult(
 
   const bytes = await readFile(opts.absolutePath);
   if (opts.signal?.aborted) throw new Error('Operation aborted');
-  const text = `Read ${label} file [${kept.mime}]`;
+  const text = `Read ${label} file ${opts.absolutePath} [${kept.mime}]`;
   return {
     tool_name: opts.toolName,
     text,
