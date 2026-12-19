@@ -161,7 +161,7 @@ describe('per-tool pi→ToolResult contract preservation', () => {
     expect(bare.isError).toBeUndefined();
   });
 
-  it('includes line count, byte count, and small overwrite diff in write tool responses', () => {
+  it('includes line count and byte count in write tool responses without echoing overwrite diffs', () => {
     const created = buildWriteToolResult(
       'write',
       'notes.txt',
@@ -185,9 +185,13 @@ describe('per-tool pi→ToolResult contract preservation', () => {
       },
       'fallback',
     );
-    expect(overwritten.text).toContain('Successfully wrote 3 lines, 6 bytes to notes.txt (overwrote existing file)');
-    expect(overwritten.text).toContain('-b');
-    expect(overwritten.text).toContain('+B');
+    expect(overwritten.text).toBe(
+      'Successfully wrote 3 lines, 6 bytes to notes.txt (overwrote existing file)',
+    );
+    expect(overwritten.text).not.toContain('-b');
+    expect(overwritten.text).not.toContain('+B');
+    expect(overwritten.details?.patch).toContain('-b');
+    expect(overwritten.details?.patch).toContain('+B');
 
     const unchanged = buildWriteToolResult(
       'write',

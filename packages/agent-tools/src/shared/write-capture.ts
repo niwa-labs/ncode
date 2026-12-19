@@ -396,22 +396,13 @@ function computeWritePatch(
   return result;
 }
 
-/** Small overwrite patches up to this size are echoed in the model response text. */
-const MAX_WRITE_RESPONSE_PATCH_CHARS = 1_500;
-
-function countTextLines(text: string): number {
+export function countTextLines(text: string): number {
   if (text.length === 0) return 0;
   let lines = 1;
   for (let index = 0; index < text.length; index += 1) {
     if (text.charCodeAt(index) === 10) lines += 1;
   }
   return text.endsWith('\n') ? lines - 1 : lines;
-}
-
-function stripPatchPreamble(patch: string): string {
-  const lines = patch.split('\n');
-  const start = lines.findIndex((line) => line.startsWith('--- '));
-  return start >= 0 ? lines.slice(start).join('\n') : patch;
 }
 
 /**
@@ -439,7 +430,7 @@ export function buildWriteToolResult(
   const lineCount = countTextLines(body);
   const lineLabel = lineCount === 1 ? '1 line' : `${lineCount} lines`;
   const suffix = capture.existed ? ' (overwrote existing file)' : '';
-  let text = `Successfully wrote ${lineLabel}, ${capture.bytesWritten} bytes to ${inputPath}${suffix}`;
+  const text = `Successfully wrote ${lineLabel}, ${capture.bytesWritten} bytes to ${inputPath}${suffix}`;
   const details: Record<string, unknown> = {
     created: !capture.existed,
     bytes_written: capture.bytesWritten,
@@ -454,17 +445,6 @@ export function buildWriteToolResult(
     if (diff.patch !== undefined) details.patch = diff.patch;
     if (diff.firstChangedLine !== undefined) details.firstChangedLine = diff.firstChangedLine;
     if (diff.patchOmitted) details.patch_omitted = diff.patchOmitted;
-    if (
-      diff.patch !== undefined &&
-      !diff.patchOmitted &&
-      diff.structuredPatch &&
-      diff.structuredPatch.length > 0
-    ) {
-      const compactPatch = stripPatchPreamble(diff.patch).trimEnd();
-      if (compactPatch.length > 0 && compactPatch.length <= MAX_WRITE_RESPONSE_PATCH_CHARS) {
-        text += `\n\n${compactPatch}`;
-      }
-    }
   }
 
   const result: ToolResult = {

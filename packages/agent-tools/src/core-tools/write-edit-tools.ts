@@ -11,6 +11,7 @@ import {
   type ToolResult,
   type ToolResultContent,
 } from '@mavis/agent-core/tools';
+import { parsePatch } from 'diff';
 import { createEditTool, createWriteTool } from '@earendil-works/pi-coding-agent/tools';
 import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 
@@ -85,20 +86,57 @@ export class CoreWriteTool<Ctx extends ToolExecutionContext = ToolExecutionConte
   }
 }
 
-const MAX_EDIT_RESPONSE_DIFF_CHARS = 3_000;
+const MAX_EDIT_SUMMARY_RANGES = 6;
+const MAX_REPLACE_ALL_PREVIEW_LINE_CHARS = 72;
+const MAX_REPLACE_ALL_PREVIEW_CHARS = 400;
+const DISPLAY_DIFF_LINE_RE = /^([+\- ])(\s*\d+)? (.*)$/;
+
+interface EditHunkRange {
+  readonly start: number;
+  readonly end: number;
+  readonly pureDelete: boolean;
+}
+
+interface AddedLineEntry {
+  readonly line: number;
+  readonly text: string;
+}
+
+interface EditDiffSummary {
+  readonly ranges: EditHunkRange[];
+  readonly added: number;
+  readonly removed: number;
+  readonly addedLines: AddedLineEntry[];
+}
+
+interface StructuredPatchHunkLike {
+  readonly newStart: number;
+  readonly lines: readonly string[];
+}
 
 /**
- * Append a compact copy of Pi's display diff to the model-facing text so the
- * model sees what changed without re-reading the file immediately after.
- * Skips omitted/empty diffs and leaves `result.details` (including hidden
- * plugin-hook symbols) untouched.
+ * Replace the verbose diff echo in the model-facing edit response with a
+ * compact per-hunk new-side range and +/- count summary. For `replace_all: true`
+ * only, appends a ctx=0 indent-trimmed new-side preview capped at 400 chars.
+ * Leaves `result.details` (including full diff/patch and hidden plugin-hook
+ * symbols) untouched for UI cards and hooks.
  */
-function withCompactEditDiff(result: ToolResult): ToolResult {
+function withCompactEditSummary(
+  result: ToolResult,
+  options: { readonly replaceAll: boolean },
+): ToolResult {
   if (result.details?.diffOmitted) return result;
-  const diff = result.details?.diff;
-  if (typeof diff !== 'string' || diff.trim().length === 0) return result;
-  const compactDiff = truncateDiffForResponse(diff, MAX_EDIT_RESPONSE_DIFF_CHARS);
-  const suffix = `\n\n${compactDiff}`;
+  const summary = summarizeEditDiff(result.details);
+  if (!summary) return result;
+  const summarySuffix = formatEditSummarySuffix(summary);
+  if (!summarySuffix) return result;
+
+  const preview =
+    options.replaceAll && hasPresentDiff(result.details)
+      ? formatReplaceAllPreview(summary.addedLines)
+      : '';
+  const suffix = preview ? `${summarySuffix}\n${preview}` : summarySuffix;
+
   const text = `${result.text}${suffix}`;
   let updated = false;
   const content = result.content.map((block) => {
@@ -111,17 +149,286 @@ function withCompactEditDiff(result: ToolResult): ToolResult {
   return {
     ...result,
     text,
-    content: updated ? content : [...content, { type: 'text', text: compactDiff }],
+    content: updated ? content : [...content, { type: 'text', text: suffix.trimStart() }],
   };
 }
 
-function truncateDiffForResponse(diff: string, maxChars: number): string {
-  if (diff.length <= maxChars) return diff;
-  const slice = diff.slice(0, maxChars);
-  const lastNewline = slice.lastIndexOf('\n');
-  const cut = lastNewline >= Math.floor(maxChars * 0.6) ? slice.slice(0, lastNewline) : slice;
-  const omittedChars = diff.length - cut.length;
-  return `${cut}\n... (diff truncated; ${omittedChars} chars omitted)`;
+function hasPresentDiff(details: Record<string, unknown> | undefined): boolean {
+  if (!details || details.diffOmitted) return false;
+  if (typeof details.diff === 'string' && details.diff.trim().length > 0) return true;
+  if (typeof details.patch === 'string' && details.patch.trim().length > 0) return true;
+  if (Array.isArray(details.structuredPatch) && details.structuredPatch.length > 0) return true;
+  return false;
+}
+
+function summarizeEditDiff(details: Record<string, unknown> | undefined): EditDiffSummary | undefined {
+  if (!details || details.diffOmitted) return undefined;
+
+  if (Array.isArray(details.structuredPatch) && details.structuredPatch.length > 0) {
+    const hunks = details.structuredPatch.filter(
+      (item): item is StructuredPatchHunkLike =>
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as { newStart?: unknown }).newStart === 'number' &&
+        Array.isArray((item as { lines?: unknown }).lines),
+    );
+    if (hunks.length > 0) {
+      const summary = collectFromStructuredHunks(hunks);
+      if (summary.added > 0 || summary.removed > 0) return summary;
+    }
+  }
+
+  if (typeof details.patch === 'string' && details.patch.trim().length > 0) {
+    try {
+      const parsed = parsePatch(details.patch)[0];
+      if (parsed && parsed.hunks.length > 0) {
+        const summary = collectFromStructuredHunks(parsed.hunks);
+        if (summary.added > 0 || summary.removed > 0) return summary;
+      }
+    } catch {
+      // Fall through to display diff parsing if unified patch is malformed.
+    }
+  }
+
+  if (typeof details.diff === 'string' && details.diff.trim().length > 0) {
+    return collectFromDisplayDiff(details.diff);
+  }
+
+  return undefined;
+}
+
+function collectFromStructuredHunks(hunks: readonly StructuredPatchHunkLike[]): EditDiffSummary {
+  const ranges: EditHunkRange[] = [];
+  const addedLines: AddedLineEntry[] = [];
+  let added = 0;
+  let removed = 0;
+
+  for (const hunk of hunks) {
+    let newLine = hunk.newStart;
+    let groupStart: number | undefined;
+    let groupEnd: number | undefined;
+    let groupHasAdd = false;
+    let groupHasDel = false;
+
+    const flushGroup = () => {
+      if (groupStart === undefined) return;
+      if (groupHasAdd) {
+        ranges.push({
+          start: Math.max(1, groupStart),
+          end: Math.max(1, groupEnd ?? groupStart),
+          pureDelete: false,
+        });
+      } else if (groupHasDel) {
+        const anchor = Math.max(1, groupStart);
+        ranges.push({ start: anchor, end: anchor, pureDelete: true });
+      }
+      groupStart = undefined;
+      groupEnd = undefined;
+      groupHasAdd = false;
+      groupHasDel = false;
+    };
+
+    for (const line of hunk.lines) {
+      if (line.startsWith('+')) {
+        if (groupStart === undefined) groupStart = newLine;
+        groupEnd = newLine;
+        groupHasAdd = true;
+        added += 1;
+        addedLines.push({ line: Math.max(1, newLine), text: line.slice(1) });
+        newLine += 1;
+      } else if (line.startsWith('-')) {
+        if (groupStart === undefined) groupStart = newLine;
+        groupHasDel = true;
+        removed += 1;
+      } else if (line.startsWith(' ')) {
+        flushGroup();
+        newLine += 1;
+      }
+    }
+    flushGroup();
+  }
+
+  return { ranges: mergeEditRanges(ranges), added, removed, addedLines };
+}
+
+function collectFromDisplayDiff(diff: string): EditDiffSummary | undefined {
+  const lines = diff.split('\n');
+  const ranges: EditHunkRange[] = [];
+  const addedLines: AddedLineEntry[] = [];
+  let added = 0;
+  let removed = 0;
+
+  let groupStart: number | undefined;
+  let groupEnd: number | undefined;
+  let groupHasAdd = false;
+  let groupHasDel = false;
+  let lastSeenNewLine = 1;
+
+  const flushGroup = () => {
+    if (groupStart === undefined) return;
+    if (groupHasAdd) {
+      ranges.push({
+        start: Math.max(1, groupStart),
+        end: Math.max(1, groupEnd ?? groupStart),
+        pureDelete: false,
+      });
+    } else if (groupHasDel) {
+      const anchor = Math.max(1, groupStart);
+      ranges.push({ start: anchor, end: anchor, pureDelete: true });
+    }
+    groupStart = undefined;
+    groupEnd = undefined;
+    groupHasAdd = false;
+    groupHasDel = false;
+  };
+
+  for (const line of lines) {
+    const match = DISPLAY_DIFF_LINE_RE.exec(line);
+    if (!match) continue;
+    const marker = match[1]!;
+    const rawNum = match[2]?.trim();
+    const content = match[3]!;
+    if (!rawNum) {
+      flushGroup();
+      continue;
+    }
+    const lineNum = Number.parseInt(rawNum, 10);
+    if (!Number.isFinite(lineNum)) continue;
+
+    if (marker === '+') {
+      if (groupStart === undefined) groupStart = lineNum;
+      groupEnd = lineNum;
+      groupHasAdd = true;
+      added += 1;
+      addedLines.push({ line: Math.max(1, lineNum), text: content });
+      lastSeenNewLine = lineNum + 1;
+    } else if (marker === '-') {
+      if (groupStart === undefined) groupStart = lastSeenNewLine;
+      groupHasDel = true;
+      removed += 1;
+    } else {
+      flushGroup();
+      lastSeenNewLine = lineNum + 1;
+    }
+  }
+  flushGroup();
+
+  if (added === 0 && removed === 0) return undefined;
+  return { ranges: mergeEditRanges(ranges), added, removed, addedLines };
+}
+
+function mergeEditRanges(ranges: readonly EditHunkRange[]): EditHunkRange[] {
+  if (ranges.length <= 1) return [...ranges];
+  const sorted = [...ranges].sort((a, b) =>
+    a.start !== b.start ? a.start - b.start : Number(a.pureDelete) - Number(b.pureDelete),
+  );
+  const merged: EditHunkRange[] = [];
+  for (const current of sorted) {
+    const prev = merged[merged.length - 1];
+    if (!prev) {
+      merged.push(current);
+      continue;
+    }
+    if (prev.pureDelete && current.pureDelete) {
+      if (current.start === prev.start) continue;
+      merged.push(current);
+      continue;
+    }
+    if (!prev.pureDelete && !current.pureDelete) {
+      if (current.start <= prev.end + 1) {
+        merged[merged.length - 1] = {
+          start: prev.start,
+          end: Math.max(prev.end, current.end),
+          pureDelete: false,
+        };
+        continue;
+      }
+      merged.push(current);
+      continue;
+    }
+    const range = prev.pureDelete ? current : prev;
+    const del = prev.pureDelete ? prev : current;
+    if (del.start >= range.start && del.start <= range.end) {
+      merged[merged.length - 1] = range;
+    } else {
+      merged.push(current);
+    }
+  }
+  return merged;
+}
+
+function formatEditSummarySuffix(summary: EditDiffSummary): string | undefined {
+  if (summary.added === 0 && summary.removed === 0) return undefined;
+  const totalRanges = summary.ranges.length;
+  const shown = summary.ranges.slice(0, MAX_EDIT_SUMMARY_RANGES);
+  const moreCount = totalRanges - shown.length;
+  const delta = `+${summary.added}/-${summary.removed}`;
+
+  if (shown.length === 0) return ` (${delta})`;
+
+  const allPureDeletes = shown.every((r) => r.pureDelete);
+  const onlySingleRange = totalRanges === 1;
+
+  let rangePart: string;
+  if (allPureDeletes) {
+    const label = onlySingleRange ? 'at line' : 'at lines';
+    rangePart = `${label} ${shown.map((r) => String(r.start)).join(', ')}`;
+  } else {
+    const formatted = shown.map((r) => {
+      if (r.pureDelete) return `at line ${r.start}`;
+      return r.start === r.end ? `${r.start}` : `${r.start}-${r.end}`;
+    });
+    const hasSingleNonRange = onlySingleRange && shown[0]!.start === shown[0]!.end;
+    const label = hasSingleNonRange ? 'line' : 'lines';
+    rangePart = `${label} ${formatted.join(', ')}`;
+  }
+
+  const morePart = moreCount > 0 ? ` (+${moreCount} more)` : '';
+  return ` (${rangePart}${morePart}; ${delta})`;
+}
+
+function formatMoreLinesMarker(count: number): string {
+  return `... (+${count} more ${count === 1 ? 'line' : 'lines'})`;
+}
+
+function formatReplaceAllPreview(addedLines: readonly AddedLineEntry[]): string {
+  if (addedLines.length === 0) return '';
+
+  const formattedLines = addedLines.map((entry) => {
+    const trimmed = entry.text.trim();
+    const raw = `L${entry.line}: ${trimmed}`;
+    if (raw.length <= MAX_REPLACE_ALL_PREVIEW_LINE_CHARS) return raw;
+    return `${raw.slice(0, MAX_REPLACE_ALL_PREVIEW_LINE_CHARS - 1)}…`;
+  });
+
+  const out: string[] = [];
+  let length = 0;
+
+  for (let i = 0; i < formattedLines.length; i += 1) {
+    const line = formattedLines[i]!;
+    const sep = out.length > 0 ? 1 : 0;
+    const remainingAfter = formattedLines.length - (i + 1);
+
+    if (remainingAfter === 0) {
+      if (length + sep + line.length <= MAX_REPLACE_ALL_PREVIEW_CHARS) {
+        out.push(line);
+      } else {
+        out.push(formatMoreLinesMarker(formattedLines.length - out.length));
+      }
+      break;
+    }
+
+    const markerAfter = formatMoreLinesMarker(remainingAfter);
+    if (length + sep + line.length + 1 + markerAfter.length <= MAX_REPLACE_ALL_PREVIEW_CHARS) {
+      out.push(line);
+      length += sep + line.length;
+    } else {
+      out.push(formatMoreLinesMarker(formattedLines.length - out.length));
+      break;
+    }
+  }
+
+  return out.join('\n');
 }
 
 export class CoreEditTool<Ctx extends ToolExecutionContext = ToolExecutionContext>
@@ -159,7 +466,9 @@ export class CoreEditTool<Ctx extends ToolExecutionContext = ToolExecutionContex
       piInput.replacedCount === undefined
         ? piResult
         : withReplaceAllCount(piResult, piInput.path, piInput.replacedCount);
-    const result = withCompactEditDiff(toToolResult(LocalEditToolDef.name, res));
+    const result = withCompactEditSummary(toToolResult(LocalEditToolDef.name, res), {
+      replaceAll: input.replace_all === true,
+    });
     const editCapture = capture.takeCapture(
       resolveCandidatePath(input.file_path, this.workspaceRoot, this.host),
     );

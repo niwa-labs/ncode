@@ -126,15 +126,20 @@ describe('CoreApplyPatchTool', () => {
     });
 
     expect(result.isError).not.toBe(true);
-    expect(result.text).toContain('A nested/created.txt');
-    expect(result.text).toContain('M crlf.txt');
-    expect(result.text).toContain('R move-me.txt -> moved/final.txt');
-    expect(result.text).toContain('D remove-me.txt');
-    expect(result.text).toContain('--- crlf.txt');
-    expect(result.text).toContain('-beta');
-    expect(result.text).toContain('+BETA');
-    expect(result.text).toContain('--- move-me.txt');
-    expect(result.text).toContain('+++ moved/final.txt');
+    expect(result.text).toBe(
+      [
+        'Success. Updated the following files:',
+        'A nested/created.txt (+2/-0)',
+        'M crlf.txt (+1/-1)',
+        'R move-me.txt -> moved/final.txt (+1/-1)',
+        'D remove-me.txt (+0/-1)',
+      ].join('\n'),
+    );
+    expect(result.text).not.toContain('--- crlf.txt');
+    expect(result.text).not.toContain('-beta');
+    expect(result.text).not.toContain('+BETA');
+    expect(result.text).not.toContain('--- move-me.txt');
+    expect(result.text).not.toContain('+++ moved/final.txt');
 
     expect(await readFile(join(workspace, 'nested/created.txt'), 'utf8')).toBe('line 1\nline 2\n');
     expect(await readFile(join(workspace, 'crlf.txt'), 'utf8')).toBe('\uFEFFalpha\r\nBETA\r\ngamma\r\n');
@@ -173,7 +178,7 @@ describe('CoreApplyPatchTool', () => {
     });
   });
 
-  it('caps large apply_patch unified diff previews cleanly across modified files', async () => {
+  it('returns concise per-file line counts without unified diff previews for large updates', async () => {
     const before = Array.from({ length: 120 }, (_, i) => `row_${i} = ${'x'.repeat(30)}_${i}`).join('\n') + '\n';
     const after = Array.from({ length: 120 }, (_, i) => `row_${i} = ${'y'.repeat(30)}_${i}`).join('\n') + '\n';
     await writeFile(join(workspace, 'large.txt'), before);
@@ -191,9 +196,9 @@ describe('CoreApplyPatchTool', () => {
     });
 
     expect(result.isError).not.toBe(true);
-    expect(result.text).toContain('M large.txt');
-    expect(result.text).toContain('... (diff preview truncated;');
-    expect(result.text.length).toBeLessThan(3_400);
+    expect(result.text).toBe('Success. Updated the following files:\nM large.txt (+120/-120)');
+    expect(result.text).not.toContain('--- large.txt');
+    expect(result.text).not.toContain('diff preview truncated');
     expect(result.details).toMatchObject({ ok: true, modified: ['large.txt'], files_changed: 1 });
   });
 

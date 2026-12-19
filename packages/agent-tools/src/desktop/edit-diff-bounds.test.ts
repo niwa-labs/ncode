@@ -46,7 +46,7 @@ describe('edit diff bounds', () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  it('keeps the diff and patch for an ordinary edit', async () => {
+  it('returns compact line-range summary without echoing diff text while preserving details and hooks', async () => {
     await writeFile(file, 'const value = 1;\nconst other = 2;\n');
 
     const result = await new LocalEditTool(directory).execute(context, {
@@ -61,23 +61,36 @@ describe('edit diff bounds', () => {
     expect(result.details?.diff).toContain('const value = 42;');
     expect(result.details?.patch).toContain('@@');
     expect(result.details?.patch).toContain('+const value = 42;');
-    expect(result.text).toContain('const value = 42;');
+    expect(result.text).toContain('(line 1; +1/-1)');
+    expect(result.text).not.toContain('const value = 42;');
+    expect(result.text).not.toContain('const value = 1;');
     expect(readPluginHookCompatibleToolResponse(result)?.filePath).toBe(file);
   });
 
-  it('caps the compact diff appended to edit response text at ~3000 chars and omits it when diffOmitted is set', async () => {
+  it('reports pure deletion anchor, multi-line range, and omits summary when diffOmitted is set', async () => {
+    await writeFile(file, 'keep-1\ndrop-1\ndrop-2\nkeep-2\n');
+    const deleted = await new LocalEditTool(directory).execute(context, {
+      file_path: 'subject.ts',
+      old_string: 'drop-1\ndrop-2\n',
+      new_string: '',
+    });
+    expect(deleted.text).toContain('(at line 2; +0/-2)');
+    expect(deleted.text).not.toContain('drop-1');
+    expect(deleted.text).not.toContain('keep-1');
+
     const oldLines = body(120, (index) => `const item_${index} = "${'a'.repeat(40)}_${index}";`);
     const newLines = body(120, (index) => `const item_${index} = "${'b'.repeat(40)}_${index}";`);
     await writeFile(file, oldLines);
 
-    const capped = await new LocalEditTool(directory).execute(context, {
+    const large = await new LocalEditTool(directory).execute(context, {
       file_path: 'subject.ts',
       old_string: oldLines,
       new_string: newLines,
     });
-    expect(capped.details?.diffOmitted).toBeUndefined();
-    expect(capped.text).toContain('... (diff truncated;');
-    expect(capped.text.length).toBeLessThan(3_400);
+    expect(large.details?.diffOmitted).toBeUndefined();
+    expect(large.text).toContain('(lines 1-120; +120/-120)');
+    expect(large.text).not.toContain('const item_0');
+    expect(large.text).not.toContain('diff truncated');
 
     const bigOld = body(wholeFileRewriteLines, (index) => `const value${index} = ${index};`);
     const bigNew = body(wholeFileRewriteLines, (index) => `let renamed${index} = ${index * 2};`);
@@ -90,6 +103,86 @@ describe('edit diff bounds', () => {
     expect(omitted.details?.diffOmitted).toBe('too_many_changes');
     expect(omitted.text).not.toContain('diff omitted');
     expect(omitted.text).not.toContain('diff truncated');
+    expect(omitted.text).not.toContain('(+');
+  });
+
+  it('caps multi-hunk summaries at 6 ranges with (+N more) and merges contiguous ranges', async () => {
+    const oldLines = body(40, (index) => `line_${index + 1} = ${index + 1};`);
+    const changed = new Set([1, 2, 6, 10, 14, 18, 22, 26, 30]);
+    const newLines = body(40, (index) =>
+      changed.has(index + 1) ? `line_${index + 1} = updated_${index + 1};` : `line_${index + 1} = ${index + 1};`,
+    );
+    await writeFile(file, oldLines);
+
+    const result = await new LocalEditTool(directory).execute(context, {
+      file_path: 'subject.ts',
+      old_string: oldLines,
+      new_string: newLines,
+    });
+
+    expect(result.text).toContain('(lines 1-2, 6, 10, 14, 18, 22 (+2 more); +9/-9)');
+    expect(result.text).not.toContain('updated_1');
+  });
+
+  it('appends a ctx=0 indent-trimmed new-side preview capped at 400 chars only for replace_all', async () => {
+    const lines = [
+      'function demo() {',
+      '    const a = OLD_TOKEN;',
+      '    const keep = 1;',
+      '    const b = OLD_TOKEN;',
+      '}',
+      '',
+    ].join('\n');
+    await writeFile(file, lines);
+
+    const small = await new LocalEditTool(directory).execute(context, {
+      file_path: 'subject.ts',
+      old_string: 'OLD_TOKEN',
+      new_string: 'NEW_TOKEN',
+      replace_all: true,
+    });
+
+    expect(small.text).toContain('(lines 2, 4; +2/-2)');
+    expect(small.text).toContain('L2: const a = NEW_TOKEN;');
+    expect(small.text).toContain('L4: const b = NEW_TOKEN;');
+    expect(small.text).not.toContain('OLD_TOKEN');
+    expect(small.text).not.toContain('const keep = 1;');
+    expect(small.text).not.toContain('L2:     ');
+
+    // Pure deletion replace_all has no added lines to preview.
+    const deleteOld = ['keep-1', 'DROP_ME', 'keep-2', 'DROP_ME', 'keep-3', ''].join('\n');
+    await writeFile(file, deleteOld);
+    const deletedAll = await new LocalEditTool(directory).execute(context, {
+      file_path: 'subject.ts',
+      old_string: 'DROP_ME\n',
+      new_string: '',
+      replace_all: true,
+    });
+    expect(deletedAll.text).toContain('(at lines 2, 3; +0/-2)');
+    expect(deletedAll.text).not.toContain('\nL');
+
+    // Large replace_all preview caps each line at 72 chars and total preview at 400 chars.
+    const manyOld = body(
+      20,
+      (index) => `    const entry_${index} = "OLD_TOKEN_${'x'.repeat(80)}";`,
+    );
+    await writeFile(file, manyOld);
+    const truncated = await new LocalEditTool(directory).execute(context, {
+      file_path: 'subject.ts',
+      old_string: 'OLD_TOKEN',
+      new_string: 'NEW_TOKEN',
+      replace_all: true,
+    });
+    const [summaryLine, ...previewLines] = truncated.text.split('\n');
+    expect(summaryLine).toContain('(lines 1-20; +20/-20)');
+    const preview = previewLines.join('\n');
+    expect(preview.length).toBeLessThanOrEqual(400);
+    expect(preview).toContain('... (+');
+    expect(preview).toContain('more lines)');
+    expect(preview).not.toContain('OLD_TOKEN');
+    for (const previewLine of previewLines) {
+      expect(previewLine.length).toBeLessThanOrEqual(72);
+    }
   });
 
   it('keeps the diff for a large but bounded block replacement', async () => {

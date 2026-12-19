@@ -10,11 +10,11 @@
  */
 
 import { dirname } from 'node:path';
-import { formatPatch, structuredPatch } from 'diff';
+import { structuredPatch } from 'diff';
 import type { ToolExecutionContext, ToolImpl, ToolResult } from '@mavis/agent-core/tools';
 
 import { withDesktopCompletenessReport } from '../desktop/ptc-result-projection.js';
-import { trimDiff } from '../shared/write-capture.js';
+import { countTextLines } from '../shared/write-capture.js';
 import {
   applyHunks,
   parsePatch,
@@ -44,7 +44,6 @@ interface VirtualFileState {
   readonly encoding?: TextEncoding;
 }
 
-const MAX_APPLY_PATCH_DIFF_CHARS = 3_000;
 const APPLY_PATCH_DIFF_MAX_FILE_CHARS = 1024 * 1024;
 const APPLY_PATCH_DIFF_TIMEOUT_MS = 5_000;
 
@@ -69,45 +68,41 @@ type PlannedCommit =
       readonly kind: 'delete';
       readonly displayPath: string;
       readonly absolutePath: string;
+      readonly deletedLines?: number;
     };
 
-function buildCompactApplyPatchDiff(commits: readonly PlannedCommit[]): string {
-  const sections: string[] = [];
-  for (const commit of commits) {
-    if (commit.kind !== 'update') continue;
-    if (commit.beforeLfContent === commit.afterLfContent) continue;
-    if (commit.beforeLfContent.length + commit.afterLfContent.length > APPLY_PATCH_DIFF_MAX_FILE_CHARS) {
-      sections.push(`--- ${commit.displayPath}\n+++ ${commit.moveDisplayPath ?? commit.displayPath}\n(diff omitted: file too large)`);
-      continue;
-    }
-    const patch = structuredPatch(
-      commit.displayPath,
-      commit.moveDisplayPath ?? commit.displayPath,
-      commit.beforeLfContent,
-      commit.afterLfContent,
-      undefined,
-      undefined,
-      { timeout: APPLY_PATCH_DIFF_TIMEOUT_MS },
-    );
-    if (!patch || patch.hunks.length === 0) continue;
-    const formatted = stripPatchPreamble(trimDiff(formatPatch(patch))).trimEnd();
-    if (formatted) sections.push(formatted);
-  }
-  if (sections.length === 0) return '';
-  const combined = sections.join('\n\n');
-  if (combined.length <= MAX_APPLY_PATCH_DIFF_CHARS) return combined;
-  const slice = combined.slice(0, MAX_APPLY_PATCH_DIFF_CHARS);
-  const lastNewline = slice.lastIndexOf('\n');
-  const cut =
-    lastNewline >= Math.floor(MAX_APPLY_PATCH_DIFF_CHARS * 0.6) ? slice.slice(0, lastNewline) : slice;
-  const omittedChars = combined.length - cut.length;
-  return `${cut}\n... (diff preview truncated; ${omittedChars} chars omitted)`;
+function formatLineDelta(added: number, removed: number): string {
+  return ` (+${added}/-${removed})`;
 }
 
-function stripPatchPreamble(patch: string): string {
-  const lines = patch.split('\n');
-  const start = lines.findIndex((line) => line.startsWith('--- '));
-  return start >= 0 ? lines.slice(start).join('\n') : patch;
+function computeUpdateLineDelta(
+  commit: Extract<PlannedCommit, { kind: 'update' }>,
+): { added: number; removed: number } | undefined {
+  if (commit.beforeLfContent === commit.afterLfContent) {
+    return { added: 0, removed: 0 };
+  }
+  if (commit.beforeLfContent.length + commit.afterLfContent.length > APPLY_PATCH_DIFF_MAX_FILE_CHARS) {
+    return undefined;
+  }
+  const patch = structuredPatch(
+    commit.displayPath,
+    commit.moveDisplayPath ?? commit.displayPath,
+    commit.beforeLfContent,
+    commit.afterLfContent,
+    undefined,
+    undefined,
+    { timeout: APPLY_PATCH_DIFF_TIMEOUT_MS },
+  );
+  if (!patch) return undefined;
+  let added = 0;
+  let removed = 0;
+  for (const hunk of patch.hunks) {
+    for (const line of hunk.lines) {
+      if (line.startsWith('+')) added += 1;
+      else if (line.startsWith('-')) removed += 1;
+    }
+  }
+  return { added, removed };
 }
 
 function decodeUtf8WithFormat(buffer: Buffer): { lfContent: string; encoding: TextEncoding } {
@@ -267,7 +262,12 @@ export class CoreApplyPatchTool<Ctx extends ToolExecutionContext = ToolExecution
           );
         }
         virtual.set(absolutePath, { exists: false });
-        commits.push({ kind: 'delete', displayPath: op.path, absolutePath });
+        commits.push({
+          kind: 'delete',
+          displayPath: op.path,
+          absolutePath,
+          ...(state.lfContent !== undefined ? { deletedLines: countTextLines(state.lfContent) } : {}),
+        });
         continue;
       }
 
@@ -355,33 +355,35 @@ export class CoreApplyPatchTool<Ctx extends ToolExecutionContext = ToolExecution
         await this.host.fs.writeFile(commit.absolutePath, commit.rawContent);
         await this.hooks.refreshFile?.(commit.absolutePath);
         added.push(commit.displayPath);
-        summaryLines.push(`A ${commit.displayPath}`);
+        summaryLines.push(`A ${commit.displayPath}${formatLineDelta(countTextLines(commit.rawContent), 0)}`);
       } else if (commit.kind === 'delete') {
         await this.host.fs.unlink!(commit.absolutePath);
         deleted.push(commit.displayPath);
-        summaryLines.push(`D ${commit.displayPath}`);
+        const deltaSuffix =
+          commit.deletedLines !== undefined ? formatLineDelta(0, commit.deletedLines) : '';
+        summaryLines.push(`D ${commit.displayPath}${deltaSuffix}`);
       } else {
         const destination = commit.moveAbsolutePath ?? commit.absolutePath;
         if (!this.host.fs.writesCreateParents) {
           await this.host.fs.mkdir(dirname(destination), { recursive: true });
         }
         await this.host.fs.writeFile(destination, commit.rawContent);
+        const delta = computeUpdateLineDelta(commit);
+        const deltaSuffix = delta ? formatLineDelta(delta.added, delta.removed) : '';
         if (commit.moveAbsolutePath && commit.moveAbsolutePath !== commit.absolutePath) {
           await this.host.fs.unlink!(commit.absolutePath);
           await this.hooks.refreshFile?.(commit.moveAbsolutePath);
           moved.push({ from: commit.displayPath, to: commit.moveDisplayPath! });
-          summaryLines.push(`R ${commit.displayPath} -> ${commit.moveDisplayPath!}`);
+          summaryLines.push(`R ${commit.displayPath} -> ${commit.moveDisplayPath!}${deltaSuffix}`);
         } else {
           await this.hooks.refreshFile?.(commit.absolutePath);
           modified.push(commit.displayPath);
-          summaryLines.push(`M ${commit.displayPath}`);
+          summaryLines.push(`M ${commit.displayPath}${deltaSuffix}`);
         }
       }
     }
 
-    const diffPreview = buildCompactApplyPatchDiff(commits);
-    const baseText = `Success. Updated the following files:\n${summaryLines.join('\n')}`;
-    const text = diffPreview ? `${baseText}\n\n${diffPreview}` : baseText;
+    const text = `Success. Updated the following files:\n${summaryLines.join('\n')}`;
     const result: ToolResult = {
       tool_name: LocalApplyPatchToolDef.name,
       text,
