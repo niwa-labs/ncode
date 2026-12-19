@@ -57,7 +57,6 @@ export function isToolAllowedInContextMode(
   options?: ContextModeToolFilterOptions,
 ): boolean {
   if (mode === 'full') return true;
-  if (mode === 'lightweight') return false;
   const source = readToolSource(tool);
   if (source === 'configured' || source === 'builtin-matrix') return false;
   const name = readToolName(tool);
@@ -77,7 +76,6 @@ export function filterToolsForContextMode<TTool>(
   options?: ContextModeToolFilterOptions,
 ): readonly TTool[] {
   if (mode === 'full') return tools;
-  if (mode === 'lightweight') return [];
   return tools.filter((tool) => isToolAllowedInContextMode(mode, tool, options));
 }
 

@@ -7,7 +7,6 @@ import type { PluginHookCoordinator } from '@mavis/plugin-hooks';
 import { createPluginAgentRoster } from '../../assembly/turn-capability-lifecycle.js';
 import { emitLocalPluginHookWarnings } from '../../assembly/local-turn-plugin-hooks.js';
 import type { AgentHostPluginHookTranscript } from '../../tools/index.js';
-import { LIGHTWEIGHT_TOOL_CALL_FALLBACK } from '../prompt.js';
 
 /** The child Session a Plugin Hook SubagentStart decision is raised for. */
 interface LocalPluginSubagentInput {
@@ -133,6 +132,3 @@ export function pluginHookTranscriptCleanup(
 ): (() => Promise<void>) | undefined {
   return writer ? () => writer.cleanup() : undefined;
 }
-
-export const lightweightToolCallFallback = (lightweightMode: boolean) =>
-  lightweightMode ? { unexpectedToolCallFallback: LIGHTWEIGHT_TOOL_CALL_FALLBACK } : {};

@@ -69,8 +69,6 @@ interface LocalRuntimeProductHostOptions extends V1LocalRuntimeProductHostOption
   readonly bunnyBuildVariant?: { readonly internalBuild?: boolean; readonly insideBuild?: boolean };
   getToolResultCompactionConfig?: () => ToolResultCompactionConfig | undefined;
   promptConfigKey?: Uint8Array;
-  /** Selects a complete package-local mode template and freezes prompt assets for this process. */
-  promptMode?: 'tui' | 'coding' | 'work';
   /** Launch-scoped main-Agent prompt overrides; held in process memory and never persisted. */
   systemPromptOverrides?: LocalRuntimeSystemPromptOverrides;
   readonly subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number } | undefined>;
@@ -100,8 +98,6 @@ interface CreateLocalRuntimeHostOptions extends V1CreateLocalRuntimeHostOptions 
   readonly bunnyBuildVariant?: { readonly internalBuild?: boolean; readonly insideBuild?: boolean };
   getToolResultCompactionConfig?: () => ToolResultCompactionConfig | undefined;
   promptConfigKey?: Uint8Array;
-  /** Selects a complete package-local mode template and freezes prompt assets for this process. */
-  promptMode?: 'tui' | 'coding' | 'work';
   /** Launch-scoped main-Agent prompt overrides; held in process memory and never persisted. */
   systemPromptOverrides?: LocalRuntimeSystemPromptOverrides;
   readonly subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number } | undefined>;

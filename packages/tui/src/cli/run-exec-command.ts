@@ -124,14 +124,12 @@ export async function runTuiExecCommand(
       invocation.noBuiltinTools === true ||
       noBuiltinToolsFromEnv(process.env) ||
       sessionMcpOnlyFromEnv(process.env);
-    // Process-local overrides (explicit `--config`, `--system-prompt*`, and
-    // non-default `--prompt-mode`) only apply to the embedded host; a shared
-    // `tui` daemon would silently ignore them.
+    // Process-local overrides (explicit `--config` and `--system-prompt*`)
+    // only apply to the embedded host; a shared `tui` daemon would silently ignore them.
     const hostInProcess =
       invocation.noDaemon === true ||
       externalToolsOnly ||
       invocation.systemPromptOverrides !== undefined ||
-      (invocation.promptMode !== undefined && invocation.promptMode !== 'tui') ||
       explicitConfig !== undefined ||
       Boolean(invocation.configPath);
     const smartPtcSuppress = (() => {
@@ -179,7 +177,6 @@ export async function runTuiExecCommand(
         ...(effectivePtcLaunchOverride !== undefined
           ? { ptcLaunchOverride: effectivePtcLaunchOverride }
           : {}),
-        promptMode: invocation.promptMode ?? 'tui',
         ...(invocation.systemPromptOverrides
           ? { systemPromptOverrides: invocation.systemPromptOverrides }
           : {}),

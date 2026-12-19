@@ -78,11 +78,10 @@ import { LocalAgentTurnRunner } from '../runner/local-agent-turn-runner.js';
 import { createPtcRunCodeTool } from '../assembly/local-turn-tool-ptc-catalog.js';
 import { NativeLocalTurnExecutionPreparationSource } from '../assembly/local-turn-execution-preparation.js';
 import { LocalTurnInputPreparer } from '../assembly/local-turn-input-preparation.js';
-import { LIGHTWEIGHT_SESSION_PURPOSE } from '@mavis/shared/mcode-context-mode';
+import { DEEP_SESSION_PURPOSE } from '@mavis/shared/mcode-context-mode';
 import { desktopPrepareBashTools } from '../../../test/helpers/host-bash-tools.js';
 import {
-  LIGHTWEIGHT_SYSTEM_PROMPT,
-  LIGHTWEIGHT_TOOL_CALL_FALLBACK,
+  buildDeepSystemPrompt,
   resolveProviderContextMode,
 } from './prompt.js';
 import { waitFor } from '../../../test/helpers/time-budget.js';
@@ -1175,7 +1174,7 @@ describe('LocalRuntimeTurnExecutor Bash output capability', () => {
   );
 });
 
-describe.each(['full', 'lightweight'] as const)(
+describe.each(['full', 'deep'] as const)(
   'LocalRuntimeTurnExecutor Session shell in %s mode',
   (mode) => {
     it.each([
@@ -1197,15 +1196,12 @@ describe.each(['full', 'lightweight'] as const)(
         ),
       );
       const runTurn = vi.fn(async (runInput: LocalRuntimeTurnRunnerInput<LocalToolContext>) => {
-        if (mode === 'lightweight') {
-          expect(runInput.tools).toEqual([]);
-          expect(runInput.systemPrompt).toBe(LIGHTWEIGHT_SYSTEM_PROMPT);
-          expect(runInput.unexpectedToolCallFallback).toBe(LIGHTWEIGHT_TOOL_CALL_FALLBACK);
-        } else {
-          const description = runInput.tools?.find((tool) => tool.def.name === 'bash')?.def
-            .description;
-          expect(description).toContain(expected);
-          if (family === 'git-bash') expect(description).not.toContain('Use $env:VAR');
+        const description = runInput.tools?.find((tool) => tool.def.name === 'bash')?.def
+          .description;
+        expect(description).toContain(expected);
+        if (family === 'git-bash') expect(description).not.toContain('Use $env:VAR');
+        if (mode === 'deep') {
+          expect(runInput.systemPrompt).toContain(buildDeepSystemPrompt(false));
         }
         await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
       });
@@ -1213,7 +1209,7 @@ describe.each(['full', 'lightweight'] as const)(
         ...input,
         session: {
           ...input.session,
-          ...(mode === 'lightweight' ? { purpose: LIGHTWEIGHT_SESSION_PURPOSE } : {}),
+          ...(mode === 'deep' ? { purpose: DEEP_SESSION_PURPOSE } : {}),
         },
         preparation: {
           ...input.preparation,
@@ -1532,8 +1528,8 @@ function recordingProviderOptions() {
   return { providerMessages, executorOptions };
 }
 
-describe('LocalRuntimeTurnExecutor lightweight context mode', () => {
-  it('keeps the standard provider context byte-for-byte and trims only explicit lightweight roots', async () => {
+describe('LocalRuntimeTurnExecutor deep context mode', () => {
+  it('keeps the standard provider context byte-for-byte and trims only explicit deep roots', async () => {
     const tool = {
       def: {
         name: 'fixture_tool',
@@ -1574,18 +1570,17 @@ describe('LocalRuntimeTurnExecutor lightweight context mode', () => {
         assembly: { ...assembly(), tools: [tool] },
         session: {
           ...base.session,
-          purpose: LIGHTWEIGHT_SESSION_PURPOSE,
+          purpose: DEEP_SESSION_PURPOSE,
         },
       }),
     );
-    const lightweight = captures.at(-1)!;
-    expect(lightweight.systemPrompt).toBe(LIGHTWEIGHT_SYSTEM_PROMPT);
-    expect(lightweight.tools).toEqual([]);
-    expect(lightweight.contextUsagePromptRanges).toBeUndefined();
-    expect(lightweight.unexpectedToolCallFallback).toBe(LIGHTWEIGHT_TOOL_CALL_FALLBACK);
+    const deep = captures.at(-1)!;
+    expect(deep.systemPrompt).toContain(buildDeepSystemPrompt(false));
+    expect(deep.tools).toEqual([]);
+    expect(deep.contextUsagePromptRanges).toEqual([]);
   });
 
-  it('sends no deferred-tool catalog to a lightweight root, which has no tools to load it', async () => {
+  it('sends no deferred-tool catalog to a deep root', async () => {
     const tools = deferredCatalogTools();
     const { providerMessages, executorOptions } = recordingProviderOptions();
     const runner = new LocalRuntimeTurnExecutor(executorOptions);
@@ -1594,7 +1589,7 @@ describe('LocalRuntimeTurnExecutor lightweight context mode', () => {
     await runner.execute(
       executionInput({
         assembly: { ...assembly(), tools },
-        session: { ...base.session, purpose: LIGHTWEIGHT_SESSION_PURPOSE },
+        session: { ...base.session, purpose: DEEP_SESSION_PURPOSE },
       }),
     );
     const catalogs = providerMessages.map(
@@ -1603,7 +1598,7 @@ describe('LocalRuntimeTurnExecutor lightweight context mode', () => {
     expect(catalogs).toEqual([1, 0]);
   });
 
-  it('does not propagate lightweight mode to task or branch child Sessions', async () => {
+  it('does not propagate deep mode to task or branch child Sessions', async () => {
     const prompts: string[] = [];
     const runner = new LocalRuntimeTurnExecutor(
       options(async (runInput) => {
@@ -1615,14 +1610,14 @@ describe('LocalRuntimeTurnExecutor lightweight context mode', () => {
     for (const session of [
       {
         ...base.session,
-        purpose: LIGHTWEIGHT_SESSION_PURPOSE,
+        purpose: DEEP_SESSION_PURPOSE,
         sessionType: 'branch' as const,
         sessionKind: 'task' as const,
         parentSessionId: 'parent',
       },
       {
         ...base.session,
-        purpose: LIGHTWEIGHT_SESSION_PURPOSE,
+        purpose: DEEP_SESSION_PURPOSE,
         sessionType: 'branch' as const,
         parentSessionId: 'parent',
       },
@@ -1633,9 +1628,9 @@ describe('LocalRuntimeTurnExecutor lightweight context mode', () => {
   });
 
   it.each([
-    'code-review:context-mode:lightweight',
-    'context-mode:lightweight:im',
-    ' context-mode:lightweight',
+    'code-review:context-mode:deep',
+    'context-mode:deep:im',
+    ' context-mode:deep',
   ])('keeps mixed purpose %j on the standard tool surface', async (purpose) => {
     let captured: LocalRuntimeTurnRunnerInput<LocalToolContext> | undefined;
     const tool = {
@@ -1700,7 +1695,7 @@ describe('LocalRuntimeTurnExecutor lightweight context mode', () => {
     expect(captured?.toolCallContent).toBe(toolCallContent);
   });
 
-  it('keeps compaction on the standard provider context for a lightweight Session', () => {
+  it('keeps compaction on the standard provider context for a deep Session', () => {
     const base = executionInput();
     const context = {
       systemPrompt: 'full compaction system prompt',
@@ -1708,7 +1703,7 @@ describe('LocalRuntimeTurnExecutor lightweight context mode', () => {
     };
     expect(
       resolveProviderContextMode(
-        { ...base.session, purpose: LIGHTWEIGHT_SESSION_PURPOSE },
+        { ...base.session, purpose: DEEP_SESSION_PURPOSE },
         context,
         'compaction',
       ),
@@ -2162,7 +2157,7 @@ describe('LocalRuntimeTurnExecutor Agent reference canonical history', () => {
     );
   });
 
-  it('sends no skill availability update to a lightweight root Session', async () => {
+  it('sends no skill availability update to a deep root Session', async () => {
     const notice =
       '<system-reminder>\n<skill-availability-update>\nAdded: pdf\n</skill-availability-update>\n</system-reminder>';
     let captured: LocalRuntimeTurnRunnerInput<LocalToolContext> | undefined;
@@ -2176,11 +2171,11 @@ describe('LocalRuntimeTurnExecutor Agent reference canonical history', () => {
 
     await executor.execute({
       ...input,
-      session: { ...input.session, purpose: LIGHTWEIGHT_SESSION_PURPOSE },
+      session: { ...input.session, purpose: DEEP_SESSION_PURPOSE },
       preparation: { ...input.preparation, skillAvailabilityNotice: notice },
     });
 
-    expect(captured?.systemPrompt).toBe(LIGHTWEIGHT_SYSTEM_PROMPT);
+    expect(captured?.systemPrompt).toContain(buildDeepSystemPrompt(false));
     expect(captured?.userMessage.text).not.toContain('<skill-availability-update>');
   });
 
@@ -7278,7 +7273,7 @@ describe('LocalRuntimeTurnExecutor memory summary placement', () => {
     ]);
   });
 
-  it('leaves the summary out of a lightweight Session', async () => {
+  it('leaves the summary out of a deep Session', async () => {
     const memoryPrepare = vi.fn(async () => ({
       beforeUserMessages: [memoryMarker],
       hooks: [vi.fn(() => undefined)],
@@ -7293,7 +7288,7 @@ describe('LocalRuntimeTurnExecutor memory summary placement', () => {
       memorySummaryReminder: { prepare: memoryPrepare },
     }).execute({
       ...base,
-      session: { ...base.session, purpose: LIGHTWEIGHT_SESSION_PURPOSE },
+      session: { ...base.session, purpose: DEEP_SESSION_PURPOSE },
     });
 
     expect(memoryPrepare).not.toHaveBeenCalled();

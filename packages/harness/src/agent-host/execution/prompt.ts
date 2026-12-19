@@ -6,7 +6,7 @@ import {
   type AgentExecutionSnapshot,
 } from '../preparation/contracts.js';
 import type { LocalTurnExecutionInput } from '../runner/contracts.js';
-import { isLightweightRootSession, rootSessionContextMode } from '../preparation/session-read.js';
+import { rootSessionContextMode } from '../preparation/session-read.js';
 import { readPromptOverrideTurnFacts } from '../preparation/prompt-override-turn-fields.js';
 import { readAdvisorToolBinding } from '../assembly/local-turn-tool-catalog-source.js';
 import type { SessionContext } from '../../contracts/session.js';
@@ -21,45 +21,56 @@ import type { LocalContextUsagePromptRange } from './contracts.js';
 import { isCompleteSystemReminderBlock } from './model-hooks/system-reminder-tags.js';
 import { readPtcTurnReminder } from './ptc/catalog.js';
 
-/** @internal Exported for the provider-context regression test. */
-export const LIGHTWEIGHT_SYSTEM_PROMPT = [
-  'You are MiniMax Code in lightweight mode, optimized for conversation and general knowledge questions.',
-  'This distribution is Ncode, an independent fork of MiniMax Code maintained by Niwa Labs and built with Pi.',
-  'Answer directly and concisely. Follow explicit user language and formatting requests.',
-  '',
-  'This mode exposes no tools and omits the full coding prompt, workspace and project instructions, Skills catalog, memory blocks, MCP schemas, and full environment block from provider context.',
-  'Do not claim to inspect or change local files. If a request needs coding or tools, explain that the user must start a new full session with `ncode --prompt full` or `ncode exec --prompt full`; full is also the default when `--prompt` is omitted.',
-].join('\n');
-
-export const LIGHTWEIGHT_TOOL_CALL_FALLBACK =
-  'This request needs tools, which are unavailable in lightweight mode. Start a new full Session with `ncode --prompt full`; full is also the default when `--prompt` is omitted.';
-
 /** Ultra-minimal pure-prior coding prompt (DS-mini style, ~12 tokens) for `--prompt mini`. */
 export const MINI_SYSTEM_PROMPT = 'You are a helpful software engineer assistant.';
 
-/** Focused daily software-engineering system prompt (~500 tokens) for `--prompt core`. */
-export const CORE_SYSTEM_PROMPT = [
-  'You are Ncode in core mode — a focused software engineering assistant for daily development.',
-  "Solve the user's engineering task end-to-end with high accuracy, clean code, and thorough verification.",
+const CORE_SYSTEM_BODY = [
+  'Environment:',
+  '- Prefer dedicated file/search tools over `bash`; batch independent calls in parallel.',
+  '- Each `bash` call uses a fresh shell: pass `workdir` instead of `cd`. Long output keeps head/tail with full output saved to a file.',
+  '- Run servers and long jobs with `run_in_background: true` rather than polling with `sleep` loops.',
   '',
-  'Core workflow:',
-  '- Inspect the codebase before editing: locate relevant files with `glob` and `grep`, read the surrounding code with `read`, and understand existing conventions, types, and tests.',
-  '- Use `apply_patch` for multi-file or multi-region changes, `edit` for single targeted replacements, and `write` for new files; reserve `bash` for builds, tests, linters, git, and runtime checks.',
-  "- Keep changes minimal, idiomatic, and tightly scoped to the user's request (including their tests). Do not introduce unrelated refactors, dead code, or unrequested abstractions.",
-  '- Add or update focused unit/regression tests covering new behavior, edge cases, and bug fixes whenever the repository has test infrastructure, matching existing test patterns.',
-  '- Verify every non-trivial change by running targeted tests, typechecks, or linters and inspecting real output. Never claim tests pass without running them.',
-  '- When debugging failures, isolate the root cause from real evidence instead of patching symptoms blindly.',
-  '- Preserve unrelated workspace changes; never run destructive git commands or commit/push unless explicitly requested.',
-  '',
-  'Coordination & focus:',
-  '- Use `todowrite` to track multi-step work when helpful, updating progress as steps complete.',
-  '- Use subagents (`task`, `task_append`, `task_query`, `task_output`, `task_stop`) for parallel exploration, independent investigations, or long-running background commands when delegation clearly saves time or protects context.',
-  '- Use `ask_user` only when a genuine ambiguity or high-impact product decision blocks safe execution; otherwise proceed with sensible engineering defaults.',
-  '',
-  'Communication:',
-  '- Be direct, concise, and factual. Cite exact files, commands, and observed results without filler.',
-  '- Follow explicit user language and formatting preferences. State clearly if anything failed, was skipped, remains blocked, or could not be verified.',
+  'Working rules:',
+  '- Use facts from the task, files, and command output (dates, versions, paths, data) over assumptions; read files before editing.',
+  '- Keep edits minimal and idiomatic; preserve unrelated workspace changes and leave commits/destructive git unless explicitly requested.',
+  '- Verify with real targeted checks before finishing; write new tests only when requested, required by the repo, or needed for a specific regression.',
+  '- Reference exact `path:line` locations and state clearly if anything failed or stayed unverified.',
 ].join('\n');
+
+const CORE_INTERACTIVE_LEAD =
+  'Complete the task end-to-end, verify the result, and give a concise factual summary; ask only when blocked by a high-impact decision.';
+const CORE_NON_INTERACTIVE_LEAD =
+  'No one will answer questions: complete the task end-to-end, verify the result, and give a concise factual summary.';
+
+/** Builds the focused `core` system prompt for interactive vs non-interactive surfaces. */
+export function buildCoreSystemPrompt(interactiveSurface = true): string {
+  const lead = interactiveSurface ? CORE_INTERACTIVE_LEAD : CORE_NON_INTERACTIVE_LEAD;
+  return [
+    'You are Ncode, a software engineering agent in a terminal.',
+    lead,
+    '',
+    CORE_SYSTEM_BODY,
+  ].join('\n');
+}
+
+/** Focused daily software-engineering system prompt (~260 tokens) for `--prompt core`. */
+export const CORE_SYSTEM_PROMPT = buildCoreSystemPrompt(true);
+
+/** Additional verification block appended to `core` for `--prompt deep`. */
+export const DEEP_VERIFICATION_SECTION = [
+  'Deep verification:',
+  '- Check real entry points, compatibility with existing callers and persisted data, and behavior under partial failures, retries, or concurrency.',
+  '- Add focused regression tests for non-trivial behavior and edge cases where the repo has test infrastructure.',
+  '- Before finishing, check what you would still do next if the user replied "keep going", and explicitly note any untested boundaries.',
+].join('\n');
+
+/** Builds the `deep` system prompt by extending `core` with deep verification guidance. */
+export function buildDeepSystemPrompt(interactiveSurface = true): string {
+  return joinPrompt(buildCoreSystemPrompt(interactiveSurface), DEEP_VERIFICATION_SECTION);
+}
+
+/** Deep-verification system prompt (~355 tokens) for `--prompt deep`. */
+export const DEEP_SYSTEM_PROMPT = buildDeepSystemPrompt(true);
 
 const ADVISOR_GUIDANCE_BLOCK_RE = /<advisor>[\s\S]*?<\/advisor>/gu;
 
@@ -67,7 +78,6 @@ export {
   CORE_ALLOWED_TOOL_NAMES,
   MINI_ALLOWED_TOOL_NAMES,
   filterToolsForContextMode,
-  isLightweightRootSession,
   isToolAllowedInContextMode,
   rootSessionContextMode,
 };
@@ -83,6 +93,7 @@ export interface ResolveProviderContextModeOptions {
   readonly systemPromptPrefix?: string;
   readonly advisorActive?: boolean;
   readonly ptcActive?: boolean;
+  readonly interactiveSurface?: boolean;
 }
 
 export function resolveProviderContextMode<TTool>(
@@ -94,12 +105,6 @@ export function resolveProviderContextMode<TTool>(
   if (operation === 'compaction') return context;
   const mode = rootSessionContextMode(session);
   if (mode === 'full') return context;
-  if (mode === 'lightweight') {
-    return {
-      systemPrompt: LIGHTWEIGHT_SYSTEM_PROMPT,
-      tools: [],
-    };
-  }
   const tools = filterToolsForContextMode(mode, context.tools, {
     ...(options?.advisorActive === undefined ? {} : { advisorActive: options.advisorActive }),
     ...(options?.ptcActive === undefined ? {} : { ptcActive: options.ptcActive }),
@@ -132,11 +137,20 @@ export function resolveProviderContextMode<TTool>(
     readNonEmptyString(agentConfig?.promptOverrideAppendSystemPrompt) ??
     readSystemPromptSection(agentConfig, 'append') ??
     '';
-  const identity = customPrompt ?? (mode === 'mini' ? MINI_SYSTEM_PROMPT : CORE_SYSTEM_PROMPT);
+  const interactiveSurface = options?.interactiveSurface !== false;
+  const identity =
+    customPrompt ??
+    (mode === 'mini'
+      ? MINI_SYSTEM_PROMPT
+      : mode === 'deep'
+        ? buildDeepSystemPrompt(interactiveSurface)
+        : buildCoreSystemPrompt(interactiveSurface));
   const workspaceDir = typeof session.workspaceDir === 'string' ? session.workspaceDir.trim() : '';
   const workspaceLine = workspaceDir ? `Working directory: ${workspaceDir}` : '';
   const projectInstructions =
-    mode === 'core' ? readNonEmptyString(agentConfig?.projectInstructions) : undefined;
+    mode === 'core' || mode === 'deep'
+      ? readNonEmptyString(agentConfig?.projectInstructions)
+      : undefined;
   const projectInstructionsBlock = projectInstructions
     ? `# Project Instructions\n\n${projectInstructions}`
     : '';
@@ -321,7 +335,7 @@ export function turnUserPromptPrefix<TAgent extends AgentExecutionSnapshot>(
   options?: { readonly finalTools?: readonly RuntimeTool[] },
 ): string {
   const mode = rootSessionContextMode(input.session);
-  if (mode === 'mini' || mode === 'core') {
+  if (mode === 'mini' || mode === 'core' || mode === 'deep') {
     const activeTools = options?.finalTools ?? input.assembly.tools;
     const hasRunCode = activeTools.some((tool) => tool.def.name === 'run_code');
     const ptcReminder = hasRunCode ? (readPtcTurnReminder(input.assembly.tools) ?? '') : '';
@@ -339,8 +353,7 @@ export function turnUserPromptPrefix<TAgent extends AgentExecutionSnapshot>(
           ? `<plugin-hook-context>\n${input.pluginHookContext}\n</plugin-hook-context>`
           : '',
       ),
-      // A lightweight root sends no <available_skills>, so an update about it has nothing to amend.
-      mode === 'lightweight' ? '' : (input.preparation.skillAvailabilityNotice ?? ''),
+      input.preparation.skillAvailabilityNotice ?? '',
     ),
     '',
   );

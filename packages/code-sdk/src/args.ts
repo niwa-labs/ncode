@@ -5,8 +5,7 @@ import { NcodeInvocationError } from './errors.js';
 import type { RunOptions, ThreadOptions } from './types.js';
 
 const PERMISSIONS = ['smart', 'full', 'off'] as const;
-const PROMPT_TIERS = ['full', 'core', 'mini', 'lightweight'] as const;
-const PROMPT_MODES = ['tui', 'coding', 'work'] as const;
+const PROMPT_TIERS = ['full', 'deep', 'core', 'mini'] as const;
 const CONTEXT_PRESETS = ['standard', 'guarded', 'distilled'] as const;
 const WORKER_COMPACTION_STRATEGIES = ['wire_verbatim', 'off'] as const;
 const STRATEGY_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -55,7 +54,6 @@ export function buildExecArgs(input: ExecArgsInput): string[] {
   push('--model', thread.model);
   push('--effort', thread.effort);
   push('--permission', thread.permission);
-  push('--prompt-mode', thread.promptMode);
   push('--context-preset', thread.contextPreset);
   push('--compaction', thread.compaction);
   push('--advisor', thread.advisor);
@@ -111,7 +109,6 @@ export function validateThreadOptions(options: ThreadOptions, resuming: boolean)
       `prompt "${options.prompt}" requires a new Thread; it cannot be resumed.`,
     );
   }
-  assertEnum(options.promptMode, 'promptMode', PROMPT_MODES);
   assertEnum(options.contextPreset, 'contextPreset', CONTEXT_PRESETS);
   assertEnum(options.compaction, 'compaction', WORKER_COMPACTION_STRATEGIES);
   assertEnum(options.advisorMode, 'advisorMode', ADVISOR_MODES);

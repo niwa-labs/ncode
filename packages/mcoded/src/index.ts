@@ -59,7 +59,6 @@ export type {
 	HelloEnvIdentity,
 	McodedErrorCode,
 	McodedNoticeFrame,
-	McodedPromptMode,
 	ServerFrame,
 	SessionOwnershipNotice,
 	StreamCliMethod,

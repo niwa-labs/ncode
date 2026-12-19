@@ -18,7 +18,7 @@ import type { PromptReadContext } from '../prompt-config/index.js';
 export type AgentCreationSource = 'manual' | 'auto' | 'builtin';
 export type AgentPromptSurface = 'interactive' | 'task-child' | 'cli';
 export type AgentPromptProfile = 'desktop' | 'tui';
-export type AgentPromptMode = 'tui' | 'coding' | 'work';
+export type AgentPromptMode = 'tui';
 
 /** Agent-owned material; Runtime context and tool inventories remain separate. */
 export interface AgentPromptSnapshot {
@@ -516,7 +516,6 @@ export interface AgentProfileRequest {
   readonly surface?: AgentPromptSurface;
   /** Product-owned Prompt family. TUI uses only package-local assets. */
   readonly promptProfile?: AgentPromptProfile;
-  readonly promptMode?: AgentPromptMode;
   readonly promptVersion?: string;
   readonly appMode?: AgentAppMode;
   readonly locale?: string;

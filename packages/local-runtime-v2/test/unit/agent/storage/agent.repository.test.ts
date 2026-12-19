@@ -991,100 +991,85 @@ describe("DrizzleAgentRepository canonical publication and migration safety", ()
 });
 
 function registerBuiltinCanonicalPublicationTests(): void {
-  it.each(["tui", "coding", "work"] as const)(
-    "renders %s after canonical publication and restores its Task snapshot",
-    async (promptMode) => {
-      const { repository } = await createRepository();
-      const service = new LocalAgentService({
-        repository,
-        nowMs: () => 10,
-        promptMode,
-        promptVersion: "0.4.1",
-      });
-      const modelGroup = {
-        model: "provider/model",
-        effort: "high",
-        contextWindow: 32_000,
-      };
-      service.bindBuiltinModelGroupResolver(async () => modelGroup);
-      await service.ensureBuiltinRows({ nowMs: 10 });
-      const canonical = await repository.getBuiltinCanonicalConfig("mavis");
-      expect(canonical.systemPrompt).toContain("## Media Output");
-      const input = {
-        exactOwnerName: "mavis",
-        surface: "cli" as const,
-        promptProfile: "tui" as const,
-        appMode: "coding" as const,
-        capabilities: {
-          tools: [],
-          features: { mavis: false, delegation: false, webSearch: false },
-        },
-        memoryEnabled: false,
-        cronEnabled: false,
-      };
-      const profile = await service.renderProfile({
-        ...input,
-        memoryEnabled: true,
-      });
-      expect(profile.promptSnapshot).toMatchObject({
-        mode: promptMode,
-        version: "0.4.1",
-      });
-      expect(profile.corePrompt).toContain(
-        promptMode === "tui"
-          ? "You are a coding agent running in the MiniMax Code terminal"
-          : "You run inside MiniMax Code",
-      );
-      expect(profile.corePrompt).toContain("# Harness");
-      expect(profile.corePrompt.includes("## Media Output")).toBe(
-        promptMode !== "tui",
-      );
-      expect(profile.configSelection).toMatchObject(modelGroup);
-      const definition = {
-        systemPrompt: profile.agentSystemPrompt ?? "",
-        promptSnapshot: profile.promptSnapshot,
+  it("renders canonical tui template after canonical publication and restores its Task snapshot", async () => {
+    const { repository } = await createRepository();
+    const service = new LocalAgentService({
+      repository,
+      nowMs: () => 10,
+      promptVersion: "0.4.1",
+      freezeLocalPrompts: true,
+    });
+    const modelGroup = {
+      model: "provider/model",
+      effort: "high",
+      contextWindow: 32_000,
+    };
+    service.bindBuiltinModelGroupResolver(async () => modelGroup);
+    await service.ensureBuiltinRows({ nowMs: 10 });
+    const canonical = await repository.getBuiltinCanonicalConfig("mavis");
+    expect(canonical.systemPrompt).not.toContain("## Media Output");
+    const input = {
+      exactOwnerName: "mavis",
+      surface: "cli" as const,
+      promptProfile: "tui" as const,
+      appMode: "coding" as const,
+      capabilities: {
+        tools: [],
+        features: { mavis: false, delegation: false, webSearch: false },
+      },
+      memoryEnabled: false,
+      cronEnabled: false,
+    };
+    const profile = await service.renderProfile({
+      ...input,
+      memoryEnabled: true,
+    });
+    expect(profile.promptSnapshot).toMatchObject({
+      mode: "tui",
+    });
+    expect(profile.corePrompt).toContain(
+      "You are a coding agent running in the MiniMax Code terminal",
+    );
+    expect(profile.corePrompt).toContain("# Harness");
+    expect(profile.corePrompt).not.toContain("## Media Output");
+    expect(profile.configSelection).toMatchObject(modelGroup);
+    const definition = {
+      systemPrompt: profile.agentSystemPrompt ?? "",
+      promptSnapshot: profile.promptSnapshot,
+      capabilities: {},
+    };
+    const frozen = await service.renderFrozenProfile(
+      { ...input, surface: "task-child" },
+      definition,
+    );
+    expect(frozen.promptSnapshot?.template).toBe(
+      profile.promptSnapshot?.template,
+    );
+    expect(frozen.corePrompt).toContain("# Harness");
+    expect(profile.corePrompt).toContain("# Memory");
+    expect(frozen.corePrompt).not.toContain("# Memory");
+    expect(frozen.corePrompt).not.toContain(
+      "user's active MiniMax Code terminal conversation",
+    );
+    expect(frozen.corePrompt).not.toContain("this agent's root session");
+    expect(frozen.surfacePrompt).toContain("hidden TUI child Agent");
+    await expect(
+      service.renderFrozenProfile(input, {
+        systemPrompt: "legacy",
         capabilities: {},
-      };
-      const frozen = await service.renderFrozenProfile(
-        { ...input, surface: "task-child" },
-        definition,
-      );
-      expect(frozen.promptSnapshot?.template).toBe(
-        profile.promptSnapshot?.template,
-      );
-      expect(frozen.corePrompt).toContain("# Harness");
-      expect(profile.corePrompt).toContain("# Memory");
-      expect(frozen.corePrompt).not.toContain("# Memory");
-      expect(frozen.corePrompt).not.toContain(
-        "user's active MiniMax Code terminal conversation",
-      );
-      expect(frozen.corePrompt).not.toContain("this agent's root session");
-      expect(frozen.surfacePrompt).toContain("hidden TUI child Agent");
-      const other = new LocalAgentService({
-        repository,
-        promptMode: promptMode === "work" ? "tui" : "work",
-      });
-      await expect(
-        other.renderFrozenProfile(input, definition),
-      ).rejects.toThrow("saved Task Prompt does not match");
-      await expect(
-        service.renderFrozenProfile(input, {
-          systemPrompt: "legacy",
-          capabilities: {},
-        }),
-      ).resolves.toMatchObject({ agentSystemPrompt: "legacy" });
-      expect(await repository.getBuiltinCanonicalConfig("mavis")).toEqual(
-        canonical,
-      );
-    },
-  );
+      }),
+    ).resolves.toMatchObject({ agentSystemPrompt: "legacy" });
+    expect(await repository.getBuiltinCanonicalConfig("mavis")).toEqual(
+      canonical,
+    );
+  });
 
   it("renders the run_code prompt section only when the turn gate asked for it (ptcRequested)", async () => {
     const { repository } = await createRepository();
     const service = new LocalAgentService({
       repository,
       nowMs: () => 10,
-      promptMode: "tui",
+      freezeLocalPrompts: true,
     });
     service.bindBuiltinModelGroupResolver(async () => ({
       model: "provider/model",

@@ -3,7 +3,7 @@ import { MANAGED_MINIMAX_PROVIDER_ID } from './model-availability.js';
 
 export type TaskModeEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
-export type TaskModePromptTier = 'full' | 'core' | 'mini';
+export type TaskModePromptTier = 'full' | 'deep' | 'core' | 'mini';
 
 const VALID_MODE_EFFORTS: ReadonlySet<string> = new Set([
   'minimal',
@@ -14,7 +14,7 @@ const VALID_MODE_EFFORTS: ReadonlySet<string> = new Set([
   'max',
 ]);
 
-const VALID_MODE_PROMPT_TIERS: ReadonlySet<string> = new Set(['full', 'core', 'mini']);
+const VALID_MODE_PROMPT_TIERS: ReadonlySet<string> = new Set(['full', 'deep', 'core', 'mini']);
 
 const HIGH_EFFORTS_FOR_DS_PTC_GUARD: ReadonlySet<string> = new Set(['high', 'xhigh', 'max']);
 
@@ -106,7 +106,7 @@ export const MINIMAX_BUILTIN_TASK_MODES: readonly TaskModeDefinition[] = [
     label: 'Deep',
     description:
       'Hard architecture & tricky debugging · DeepSeek-Flash max + M4 max advisor with mandatory pre-finish review',
-    prompt: 'core',
+    prompt: 'deep',
     model: 'minimax/DeepSeek-Flash',
     effort: 'max',
     contextLimit: 1_000_000,

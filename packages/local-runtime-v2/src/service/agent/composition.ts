@@ -155,7 +155,6 @@ export interface AgentStorageLockScope {
 }
 
 export interface RuntimeAgentCompositionOptions {
-  readonly promptMode?: 'tui' | 'coding' | 'work';
   readonly promptVersion?: string;
   readonly db: AppDb;
   readonly dataDir: string;
@@ -290,9 +289,7 @@ export async function createRuntimeAgentComposition(
       owner = createAgentRuntimeOwner({
         database: options.db,
         dataDir: options.dataDir,
-        ...(options.promptMode
-          ? { promptMode: options.promptMode, promptVersion: options.promptVersion }
-          : {}),
+        ...(options.promptVersion ? { promptVersion: options.promptVersion } : {}),
         ...(options.nowMs ? { nowMs: options.nowMs } : {}),
         facts: options.facts,
         ...(options.reportIdentityDetach

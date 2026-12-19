@@ -62,7 +62,6 @@ export interface RawTuiExecOptions
   model?: string;
   effort?: string;
   prompt?: string;
-  promptMode?: string;
   session?: string;
   continue?: boolean;
   ptc?: boolean;
@@ -100,7 +99,6 @@ export interface ResolvedTuiExecInvocation {
    * config.yaml is unchanged.
    */
   ptc?: boolean;
-  promptMode?: 'tui' | 'coding' | 'work';
   sessionId?: string;
   continueSession: boolean;
   configPath?: string;
@@ -178,11 +176,6 @@ export async function resolveTuiExecInvocation(
   if (contextMode !== 'full' && (options.session || options.continue)) {
     throw invocationError(`--prompt ${contextMode} requires a new Session.`);
   }
-  const promptMode = readEnum('--prompt-mode', options.promptMode ?? 'tui', [
-    'tui',
-    'coding',
-    'work',
-  ] as const);
   const inputFormat = readEnum('--input-format', options.inputFormat ?? 'text', [
     'text',
     'json',
@@ -295,7 +288,6 @@ export async function resolveTuiExecInvocation(
 
   return {
     prompt,
-    promptMode,
     workspaceDir,
     attachments,
     ...(resolvedMode ? { mode: resolvedMode.id } : {}),

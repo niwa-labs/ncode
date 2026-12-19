@@ -156,7 +156,7 @@ describe('v2 client frame conformance', () => {
 });
 
 describe('v2 hello extensions', () => {
-	it('carries clientInstanceId, client identity and promptMode', () => {
+	it('carries clientInstanceId and client identity', () => {
 		const frame = parseFrame(
 			serializeFrame({
 				type: 'hello',
@@ -164,14 +164,12 @@ describe('v2 hello extensions', () => {
 				minor: 0,
 				clientInstanceId: 'window-uuid',
 				client: { kind: 'tui', pid: 42, buildId: 'b-1', cwd: '/w' },
-				promptMode: 'tui',
 			}),
 		);
 		expect(frame).toMatchObject({
 			type: 'hello',
 			version: 2,
 			clientInstanceId: 'window-uuid',
-			promptMode: 'tui',
 		});
 		expect((frame as { client?: { pid?: number } }).client?.pid).toBe(42);
 	});
@@ -180,7 +178,6 @@ describe('v2 hello extensions', () => {
 		for (const bad of [
 			'{"type":"hello","version":2,"clientInstanceId":""}',
 			'{"type":"hello","version":2,"client":{"kind":"web"}}',
-			'{"type":"hello","version":2,"promptMode":"chaos"}',
 			'{"type":"hello","version":2,"client":{"pid":-1}}',
 		]) {
 			expect(() => parseFrame(bad)).toThrow(ProtocolError);

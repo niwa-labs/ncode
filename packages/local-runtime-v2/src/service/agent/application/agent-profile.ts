@@ -182,16 +182,6 @@ function builtinCoordination(
   return { coordination: definition.coordination };
 }
 
-export function createAgentPromptSelection(
-  options: Pick<AgentProfileRequest, 'promptMode' | 'promptVersion'>,
-): (input: AgentProfileRequest) => AgentProfileRequest {
-  const { promptMode, promptVersion } = options;
-  if (promptMode !== undefined && !['tui', 'coding', 'work'].includes(promptMode)) {
-    throw new Error(`Invalid prompt mode: ${String(promptMode)}`);
-  }
-  return (input) => (promptMode === undefined ? input : { ...input, promptMode, promptVersion });
-}
-
 /**
  * K2: when the Turn gate asked for `run_code` (ptcRequested), render the local
  * run_code section with the Turn's own tool switches and hand it to the V2
@@ -232,27 +222,11 @@ export async function renderAgentProfile(
     : renderCustomProfile(dependencies, context);
 }
 
-function assertFrozenPromptSelection(
-  input: AgentProfileRequest,
-  definition: FrozenAgentExecutionDefinition,
-): void {
-  if (
-    input.promptMode &&
-    definition.promptSnapshot &&
-    definition.promptSnapshot.mode !== input.promptMode
-  ) {
-    throw new Error(
-      'The saved Task Prompt does not match --prompt-mode. Start a new Session for this benchmark.',
-    );
-  }
-}
-
 export async function renderFrozenAgentProfile(
   dependencies: AgentProfileRendererDependencies,
   input: AgentProfileRequest,
   definition: FrozenAgentExecutionDefinition,
 ): Promise<AgentExecutionProfile> {
-  assertFrozenPromptSelection(input, definition);
   const exactOwnerName = parseExplicitNameOrStable(input.exactOwnerName);
   const configSelection = frozenConfigSelection(definition);
   const builtin = await frozenBuiltinDefinition(dependencies.catalog, exactOwnerName, definition);
@@ -269,12 +243,7 @@ export async function renderFrozenAgentProfile(
   const renderInput = await withPtcSection(
     dependencies.catalog,
     input,
-    frozenProfileRenderInput(
-      snapshot ? { ...input, promptMode: snapshot.mode } : input,
-      canonicalViewName,
-      surface,
-      capabilities,
-    ),
+    frozenProfileRenderInput(input, canonicalViewName, surface, capabilities),
   );
   const [surfacePrompt, sharedBase, renderedDefinition] = await Promise.all([
     // Agent-private surface overrides were never part of the saved definition.
@@ -334,7 +303,6 @@ function frozenProfileRenderInput(
       agentName: canonicalViewName,
       surface,
       ...(input.promptProfile === undefined ? {} : { promptProfile: input.promptProfile }),
-      promptMode: input.promptMode,
       promptVersion: input.promptVersion,
       appMode: input.appMode ?? 'coding',
       locale: input.locale ?? resolveLocale(),
@@ -614,7 +582,6 @@ async function renderCustomProfile(
       ...(context.input.promptProfile === undefined
         ? {}
         : { promptProfile: context.input.promptProfile }),
-      promptMode: context.input.promptMode,
       promptVersion: context.input.promptVersion,
       appMode: context.input.appMode ?? 'coding',
       locale: context.input.locale ?? resolveLocale(),

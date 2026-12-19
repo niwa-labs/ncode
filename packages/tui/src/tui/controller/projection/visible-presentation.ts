@@ -432,12 +432,9 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
           ? 'offline'
           : 'ready',
     sessionTitle: session?.title ?? 'New session',
-    ...(sessionContextMode === 'lightweight' ? { lightweightMode: true } : {}),
     ...(sessionContextMode !== 'full' ? { contextMode: sessionContextMode } : {}),
     ...(input.activeMode ? { activeMode: input.activeMode } : {}),
-    ...(sessionContextMode !== 'lightweight' && input.ptcEnabled !== undefined
-      ? { ptcEnabled: input.ptcEnabled }
-      : {}),
+    ...(input.ptcEnabled !== undefined ? { ptcEnabled: input.ptcEnabled } : {}),
     sessionRole: delegatedSession ? 'subagent' : 'root',
     sessionAgentName: delegatedSession?.agentName,
     parentSessionTitle: delegatedSession

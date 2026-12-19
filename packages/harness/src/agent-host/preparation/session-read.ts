@@ -53,7 +53,3 @@ export function rootSessionContextMode(session: SessionContext): McodeContextMod
     return 'full';
   }
 }
-
-export function isLightweightRootSession(session: SessionContext): boolean {
-  return rootSessionContextMode(session) === 'lightweight';
-}

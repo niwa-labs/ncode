@@ -335,11 +335,13 @@ def test_option_validation() -> None:
     with pytest.raises(MCodeInvocationError):
         client.start_thread(ThreadOptions(mode="   "))
     with pytest.raises(MCodeInvocationError):
+        client.start_thread(ThreadOptions(prompt="lightweight"))  # type: ignore[arg-type]
+    with pytest.raises(MCodeInvocationError):
         client.start_thread(ThreadOptions(prompt="standard"))  # type: ignore[arg-type]
     with pytest.raises(MCodeInvocationError):
         client.resume_thread("s", ThreadOptions(mode="fast"))
     with pytest.raises(MCodeInvocationError):
-        client.resume_thread("s", ThreadOptions(prompt="lightweight"))
+        client.resume_thread("s", ThreadOptions(prompt="deep"))
     with pytest.raises(MCodeInvocationError):
         client.resume_thread("s", ThreadOptions(prompt="core"))
     with pytest.raises(MCodeInvocationError):

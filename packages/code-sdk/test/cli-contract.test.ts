@@ -180,8 +180,7 @@ describe('ncode exec contract', () => {
         model: 'minimax/MiniMax-M3',
         effort: 'high',
         permission: 'full',
-        prompt: 'lightweight',
-        promptMode: 'coding',
+        prompt: 'deep',
       },
       sessionId: null,
       run: { files: [attachment], timeoutMs: 600_000, maxSteps: 12 },
@@ -194,8 +193,7 @@ describe('ncode exec contract', () => {
     expect(invocation.prompt).toBe('Diagnose the failing job');
     expect(invocation.format).toBe('stream-json');
     expect(invocation.permission).toBe('full');
-    expect(invocation.promptMode).toBe('coding');
-    expect(invocation.contextMode).toBe('lightweight');
+    expect(invocation.contextMode).toBe('deep');
     expect(invocation.model).toBe('minimax/MiniMax-M3');
     expect(invocation.effort).toBe('high');
     expect(invocation.timeoutMs).toBe(600_000);
@@ -206,7 +204,7 @@ describe('ncode exec contract', () => {
     });
     expect(invocation.attachments.map((file) => file.fileName)).toEqual(['ci.log']);
 
-    for (const leanPrompt of ['mini', 'core'] as const) {
+    for (const leanPrompt of ['mini', 'core', 'deep'] as const) {
       const leanArgs = buildExecArgs({
         thread: {
           cwd: join(dir, 'workspace'),

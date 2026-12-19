@@ -16,9 +16,8 @@ ExecErrorCategory = Literal["config", "runtime", "internal"]
 UsageSource = Literal["completed_responses", "analytics_fallback", "unavailable"]
 ExecItemType = Literal["agent_message", "reasoning", "tool_call"]
 PermissionPolicy = Literal["smart", "full", "off"]
-ContextMode = Literal["full", "core", "mini", "lightweight"]
+ContextMode = Literal["full", "deep", "core", "mini"]
 PromptTier = ContextMode
-PromptMode = Literal["tui", "coding", "work"]
 WorkerCompactionStrategy = Literal["wire_verbatim", "off"]
 StrategyEffortLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
 AdvisorSessionMode = Literal["off", "tool", "verify", "proactive"]
@@ -193,7 +192,6 @@ class ThreadOptions:
     """Task mode (``--mode``) for a new Thread, e.g. ``default``, ``build``, or ``fast``."""
     prompt: PromptTier | None = None
     """System prompt tier (``--prompt``) for a new Thread. Non-``full`` tiers cannot be resumed."""
-    prompt_mode: PromptMode | None = None
     compaction: WorkerCompactionStrategy | None = None
     """Worker context compaction strategy (``--compaction``)."""
     proactive_compaction: bool | None = None

@@ -100,12 +100,12 @@ describe('thread.run', () => {
       FAKE_NCODE_FIXTURE: fixture('success-tools'),
       FAKE_NCODE_RECORD: record,
     });
-    const thread = ncode.startThread({ mode: 'fast', prompt: 'lightweight' });
+    const thread = ncode.startThread({ mode: 'fast', prompt: 'deep' });
 
     await thread.run('first');
     const first = readRecord(record).argv;
     expect(first).toContain('--mode=fast');
-    expect(first).toContain('--prompt=lightweight');
+    expect(first).toContain('--prompt=deep');
     expect(first.some((arg) => arg.startsWith('--session'))).toBe(false);
 
     await thread.run('second');

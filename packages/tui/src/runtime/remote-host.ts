@@ -1286,7 +1286,6 @@ export interface CreateRemoteRuntimeHostOptions {
   readonly autoSpawn?: boolean;
   readonly profile?: string;
   readonly homeDir?: string;
-  readonly promptMode?: 'tui' | 'coding' | 'work';
   readonly environment?: NodeJS.ProcessEnv;
   /**
    * Pre-resolved daemon targets. The lifecycle boot resolves the targets
@@ -1373,7 +1372,6 @@ export async function createRemoteRuntimeHost(
     dataDir: targets.dataDir,
     env: { region: getRuntimeRegion(), buildEnv: getRuntimeBuildEnv() },
     clientInstanceId,
-    promptMode: options.promptMode ?? 'tui',
     // W5 (§4.3.2): the process identity the daemon logs per connection —
     // `mcode exec`/ACP/окно distinguishable in `logs/ncoded.log`.
     client: {

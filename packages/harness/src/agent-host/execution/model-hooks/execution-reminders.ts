@@ -22,9 +22,7 @@ export interface TurnReminderInput {
     readonly logger?: Pick<PiTurnRunnerLogger, 'info'>;
   };
   readonly background: Parameters<BackgroundCadenceReminder['prepare']>[0];
-  /** Lightweight mode drops memory from the provider context entirely. */
-  readonly lightweightMode?: boolean;
-  /** Root Session context mode; non-standard modes drop memory, and `mini`/`lightweight` drop PTC scripts. */
+  /** Root Session context mode; non-full modes drop memory, and `mini` drops PTC scripts. */
   readonly contextMode?: McodeContextMode;
   /**
    * Sessions that opt out of execution reminders get neither the budget nor the
@@ -53,15 +51,14 @@ export async function prepareTurnReminders(
   input: TurnReminderInput,
 ): Promise<PreparedTurnReminders> {
   const { options } = input;
-  const contextMode: McodeContextMode =
-    input.contextMode ?? (input.lightweightMode ? 'lightweight' : 'full');
+  const contextMode: McodeContextMode = input.contextMode ?? 'full';
   const omitMemorySummary = contextMode !== 'full';
-  const omitPtcScriptCatalog = contextMode === 'lightweight' || contextMode === 'mini';
+  const omitPtcScriptCatalog = contextMode === 'mini';
   const memorySummary =
     omitMemorySummary || !options.memorySummaryReminder
       ? { beforeUserMessages: [], hooks: [] }
       : await options.memorySummaryReminder.prepare({ hookInput: input.background.hookInput });
-  // Lightweight and mini modes drop it entirely; a Turn without PTC has no
+  // Mini mode drops it entirely; a Turn without PTC has no
   // run_code, so its loader withdraws the copies instead.
   const ptcScripts =
     omitPtcScriptCatalog || !options.ptcScriptCatalogReminder

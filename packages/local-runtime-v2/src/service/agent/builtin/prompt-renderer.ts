@@ -16,7 +16,6 @@ export function createBuiltinPromptContext(
   input: BuiltinRenderInput,
   featurePrompts: Readonly<Record<string, string>>,
 ): Record<string, unknown> {
-  const promptMode = input.promptMode ?? (input.promptProfile === 'tui' ? 'tui' : input.appMode);
   const capabilities: ResolvedAgentCapabilities = input.capabilities;
   const tools = Object.fromEntries(
     AGENT_BUILTIN_TOOL_IDS.map((toolName) => [
@@ -34,10 +33,12 @@ export function createBuiltinPromptContext(
     profile: { tui: input.promptProfile === 'tui' },
     features: capabilities.features,
     skills,
+    // Keep legacy `coding`/`work` booleans false so strict Handlebars still renders
+    // any older saved session template without throwing.
     mode: {
-      coding: promptMode === 'coding',
-      work: promptMode === 'work',
-      tui: promptMode === 'tui',
+      coding: false,
+      work: false,
+      tui: true,
     },
     memory: { enabled: input.memoryEnabled ?? capabilities.features.mavis },
     cron: { enabled: input.cronEnabled ?? capabilities.features.mavis },

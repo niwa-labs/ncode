@@ -20,7 +20,7 @@ export const PTC_SCRIPT_CATALOG_REMINDER_CUSTOM_TYPE = 'ptc_script_catalog';
  * Memory summary is placed: frozen for one context window, so a script saved
  * mid-window does not change the prefix, and regenerated after compaction.
  *
- * A Turn without PTC and a lightweight Turn withdraw every copy, so nothing
+ * A Turn without PTC withdraws every copy, so nothing
  * reaches the model without access. A Session with no saved script places
  * nothing while its window carries no copy; a window that already carries one
  * keeps that copy frozen until the next compaction, even when every script has

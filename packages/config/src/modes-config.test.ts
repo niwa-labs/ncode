@@ -32,7 +32,7 @@ describe('modes-config', () => {
     });
     expect(modes.find((m) => m.id === 'deep')).toMatchObject({
       label: 'Deep',
-      prompt: 'core',
+      prompt: 'deep',
       model: 'minimax/DeepSeek-Flash',
       effort: 'max',
       contextLimit: 1_000_000,

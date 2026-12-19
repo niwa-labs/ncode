@@ -107,7 +107,6 @@ export interface CreateTuiRuntimeOptions {
   workspaceDir: string;
   version: string;
   configPath?: string;
-  promptMode?: CreateLocalRuntimeHostOptions['promptMode'];
   systemPromptOverrides?: CreateLocalRuntimeHostOptions['systemPromptOverrides'];
   surface?: TuiObservabilitySurface;
   /** Product default for new Sessions; does not change the embedded Runtime identity. */
@@ -692,7 +691,6 @@ export async function createTuiRuntime(
     ...(options.defaultAgentName ? { defaultAgentName: options.defaultAgentName } : {}),
     ...(diagnosticUploadsEnabled !== undefined ? { diagnosticUploadsEnabled } : {}),
     ...(metricsEnabled !== undefined ? { metricsEnabled } : {}),
-    ...(options.promptMode ? { promptMode: options.promptMode } : {}),
     ...(options.systemPromptOverrides
       ? { systemPromptOverrides: options.systemPromptOverrides }
       : {}),
@@ -870,7 +868,6 @@ export async function createTuiRuntime(
               daemonTargets,
               ...(options.managementSurface ? { autoSpawn: false } : {}),
               ...(options.profile ? { profile: options.profile } : {}),
-              ...(options.promptMode !== undefined ? { promptMode: options.promptMode } : {}),
               // W5 (§4.3.2): the hello.client.kind identity — the surface the
               // runtime serves (`mcode exec` → `exec`, ACP → `acp`).
               clientKind:

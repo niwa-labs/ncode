@@ -152,8 +152,6 @@ export interface McodedHubOptions {
 	 * recovery anyway).
 	 */
 	readonly globalEvents?: AsyncIterable<unknown>;
-	/** The daemon's prompt mode (`PROMPT_MODE_MISMATCH` check, §4.4). */
-	readonly promptMode?: string;
 	/**
 	 * `MCODE_DETACHED_PERMISSION` policy (§4.5 п.3): what an ask does when NO
 	 * window is eligible (no connected initiator, no attached window).
@@ -269,7 +267,6 @@ export class McodedHub implements RpcConnectionHost {
 	// --- v2 state (arch §4.3) ---
 	private readonly bridge: CliBridge | undefined;
 	private readonly globalEvents: AsyncIterable<unknown> | undefined;
-	private readonly promptMode: string | undefined;
 	private readonly buildId: string | undefined;
 	private readonly detachedPermission: 'wait' | 'deny';
 	/**
@@ -338,7 +335,6 @@ export class McodedHub implements RpcConnectionHost {
 		this.handshake = options.handshake;
 		this.bridge = options.bridge;
 		this.globalEvents = options.globalEvents;
-		this.promptMode = options.promptMode;
 		this.buildId = options.buildId?.trim() || undefined;
 		this.detachedPermission = options.detachedPermission ?? 'wait';
 		this.streamSinkMaxBytes = options.streamSinkMaxBytes ?? STREAM_SINK_MAX_BYTES;
@@ -746,14 +742,6 @@ export class McodedHub implements RpcConnectionHost {
 	private checkHandshake(
 		frame: Extract<ClientFrame, { type: 'hello' }>,
 	): { errorCode: McodedErrorCode; error: string } | undefined {
-		// §4.4: the daemon freezes prompt assets for ONE mode; a client speaking
-		// a different mode gets a refusal with the daemon's mode as the hint.
-		if (this.promptMode !== undefined && frame.promptMode !== undefined && frame.promptMode !== this.promptMode) {
-			return {
-				errorCode: 'PROMPT_MODE_MISMATCH',
-				error: `client promptMode "${frame.promptMode}" does not match the daemon's "${this.promptMode}"; start the daemon with a matching promptMode`,
-			};
-		}
 		const handshake = this.handshake;
 		if (!handshake) return undefined;
 		if (handshake.token !== undefined) {

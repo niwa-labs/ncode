@@ -135,8 +135,6 @@ export interface DaemonHubOptions {
 	readonly globalEvents?: McodedHubOptions['globalEvents'];
 	/** Build/version identifier reported by `daemon.status`. */
 	readonly buildId?: McodedHubOptions['buildId'];
-	/** The daemon's prompt mode (`PROMPT_MODE_MISMATCH` handshake check). */
-	readonly promptMode?: McodedHubOptions['promptMode'];
 	/** `MCODE_DETACHED_PERMISSION` policy (`wait` default, §4.5 п.3). */
 	readonly detachedPermission?: McodedHubOptions['detachedPermission'];
 }
@@ -537,7 +535,6 @@ export class McodedDaemon {
 			...(this.hubOptions?.onAuthSyncRequested ? { onAuthSyncRequested: this.hubOptions.onAuthSyncRequested } : {}),
 			...(this.hubOptions?.globalEvents ? { globalEvents: this.hubOptions.globalEvents } : {}),
 			...(this.hubOptions?.buildId ? { buildId: this.hubOptions.buildId } : {}),
-			...(this.hubOptions?.promptMode ? { promptMode: this.hubOptions.promptMode } : {}),
 			...(this.hubOptions?.detachedPermission
 				? { detachedPermission: this.hubOptions.detachedPermission }
 				: {}),

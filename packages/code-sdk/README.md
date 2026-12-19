@@ -178,12 +178,11 @@ Thread options are passed to the CLI on every Turn of the Thread:
 | `model` / `effort`   | `--model` / `--effort`                                                          |
 | `permission`         | `--permission`: `smart` / `full` / `off`                                        |
 | `mode`               | `--mode`: task mode (`default` / `build` / `deep` / `explore` / `fast` or custom), only on the Turn that creates the Session |
-| `prompt`             | `--prompt`: system prompt tier (`full` / `core` / `mini` / `lightweight`), only on the Turn that creates the Session         |
-| `promptMode`         | `--prompt-mode`: `tui` / `coding` / `work`                                      |
+| `prompt`             | `--prompt`: system prompt tier (`full` / `deep` / `core` / `mini`), only on the Turn that creates the Session               |
 | `systemPrompt`       | `--system-prompt-file` (the SDK writes a temporary file)                        |
 | `appendSystemPrompt` | `--append-system-prompt-file` (the SDK writes a temporary file)                 |
 
-- `mode` and non-`full` `prompt` tiers (`core`, `mini`, `lightweight`) are only valid for a new
+- `mode` and non-`full` `prompt` tiers (`deep`, `core`, `mini`) are only valid for a new
   Thread; passing them to `resumeThread` throws `NcodeInvocationError` immediately.
 - There is no `ask` permission: headless runs cannot ask for approval. Ncode's
   `smart` / `full` / `off` policies are not equivalent to Codex's OS-level sandbox modes, and the

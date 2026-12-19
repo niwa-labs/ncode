@@ -21,7 +21,6 @@ import {
 
 import type {
   AgentAppMode,
-  AgentPromptMode,
   AgentPromptSnapshot,
   AgentPromptChannel,
   AgentStoreIdentity,
@@ -253,7 +252,7 @@ export class BuiltinAgentCatalog {
       : '';
     const promptSnapshot: AgentPromptSnapshot | undefined = usesV2Prompts(input)
       ? {
-          mode: resolvePromptMode(input),
+          mode: 'tui',
           ...(input.promptVersion ? { version: input.promptVersion } : {}),
           template: coreTemplate ?? '',
           systemPrompt: agentPrompt,
@@ -311,16 +310,11 @@ export class BuiltinAgentCatalog {
         input,
       });
     if (canonical === PRIMARY_AGENT_NAME && usesV2Prompts(input)) {
-      const templates = await Promise.all(
-        (['coding', 'work', 'tui'] as const).map(async (mode) => {
-          const path = posix.join('_v2', mode, 'SYSTEM.md.hbs');
-          const template = await this.readPromptAssetFile(v2PromptReadContext(input), path);
-          if (template === undefined)
-            throw new Error(`Mandatory V2 Agent prompt is missing: ${path}.`);
-          return `{{#if mode.${mode}}}\n${template}\n{{/if}}`;
-        }),
-      );
-      return { systemPrompt: templates.join('\n\n') };
+      const path = posix.join('_v2', 'tui', 'SYSTEM.md.hbs');
+      const template = await this.readPromptAssetFile(v2PromptReadContext(input), path);
+      if (template === undefined)
+        throw new Error(`Mandatory V2 Agent prompt is missing: ${path}.`);
+      return { systemPrompt: template };
     }
     const [personaTemplate, systemPrompt] = await Promise.all([
       this.readPromptAsset(canonical, input, 'persona'),
@@ -465,7 +459,7 @@ export class BuiltinAgentCatalog {
       if (kind === 'persona') return undefined;
       const path =
         canonical === PRIMARY_AGENT_NAME
-          ? posix.join('_v2', resolvePromptMode(input), 'SYSTEM.md.hbs')
+          ? posix.join('_v2', 'tui', 'SYSTEM.md.hbs')
           : posix.join('_v2', `${canonical}.md.hbs`);
       const template = await this.readPromptAssetFile(v2PromptReadContext(input), path);
       if (template === undefined) throw new Error(`Mandatory V2 Agent prompt is missing: ${path}.`);
@@ -767,10 +761,6 @@ export class BuiltinAgentCatalog {
   }
 }
 
-function resolvePromptMode(input: BuiltinRenderInput): AgentPromptMode {
-  return input.promptMode ?? (input.promptProfile === 'tui' ? 'tui' : input.appMode);
-}
-
 function sharedBaseFiles(
   input: BuiltinRenderInput,
   agentRole: string,
@@ -788,11 +778,7 @@ function sharedBaseFiles(
 }
 
 function usesV2Prompts(input: BuiltinRenderInput): boolean {
-  return (
-    input.promptProfile === 'desktop' ||
-    input.promptProfile === 'tui' ||
-    input.promptMode !== undefined
-  );
+  return input.promptProfile === 'desktop' || input.promptProfile === 'tui';
 }
 
 function v2PromptReadContext(input: BuiltinRenderInput): BuiltinPromptReadScope | undefined {

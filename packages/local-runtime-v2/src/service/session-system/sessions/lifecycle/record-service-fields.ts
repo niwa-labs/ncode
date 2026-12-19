@@ -10,7 +10,7 @@ import type {
 
 import {
   CORE_SESSION_PURPOSE,
-  LIGHTWEIGHT_SESSION_PURPOSE,
+  DEEP_SESSION_PURPOSE,
   MINI_SESSION_PURPOSE,
   sessionPurposeForContextMode,
   type McodeContextMode,
@@ -51,10 +51,14 @@ function bunnyPlanAfterModelChange(current: SessionRecord, fields: SessionMutati
   return modelChanged ? { bunnyModelPlan: { task: current.bunnyModelPlan.task } } : {};
 }
 
+// Recognize legacy lightweight markers only so existing sessions can be switched back to a valid tier.
+const LEGACY_LIGHTWEIGHT_SESSION_PURPOSE = 'context-mode:lightweight';
+
 const CONTEXT_MODE_SESSION_PURPOSES: ReadonlySet<string> = new Set([
+  DEEP_SESSION_PURPOSE,
   CORE_SESSION_PURPOSE,
   MINI_SESSION_PURPOSE,
-  LIGHTWEIGHT_SESSION_PURPOSE,
+  LEGACY_LIGHTWEIGHT_SESSION_PURPOSE,
 ]);
 
 function promptModePurposeUpdate(

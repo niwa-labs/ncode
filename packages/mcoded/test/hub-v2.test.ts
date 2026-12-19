@@ -410,18 +410,6 @@ describe('v2 daemon surfaces', () => {
 		bare.close();
 	});
 
-	it('PROMPT_MODE_MISMATCH refuses a mismatched promptMode hello (§4.4)', async () => {
-		const { hub } = await setupHub({ promptMode: 'tui' });
-		const client = attachClient(hub, 'a');
-		client.send({ type: 'hello', version: 2, promptMode: 'coding' });
-		const failure = await client.waitFor(
-			(frame): frame is FailedResponse => isResponse(frame) && !frame.success,
-		);
-		expect(failure.errorCode).toBe('PROMPT_MODE_MISMATCH');
-		expect(failure.error).toContain('tui');
-		await client.closed();
-	});
-
 	it('ping answers pong without touching the hub (works during drain)', async () => {
 		const { hub } = await setupV2();
 		const client = attachClient(hub, 'a');

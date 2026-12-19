@@ -2,16 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import { TuiRuntimeAdapter } from "../../src/runtime/adapter.js";
 import {
   CORE_SESSION_PURPOSE,
-  LIGHTWEIGHT_SESSION_PURPOSE,
+  DEEP_SESSION_PURPOSE,
   MINI_SESSION_PURPOSE,
   PermissionReply,
 } from "@mavis/protocol/local";
 
 describe("TuiRuntimeAdapter process-local facades", () => {
   it.each([
-    ["lightweight", LIGHTWEIGHT_SESSION_PURPOSE],
-    ["mini", MINI_SESSION_PURPOSE],
+    ["deep", DEEP_SESSION_PURPOSE],
     ["core", CORE_SESSION_PURPOSE],
+    ["mini", MINI_SESSION_PURPOSE],
   ] as const)("marks only newly created root Sessions with %s purpose", async (contextMode, expectedPurpose) => {
     const createSession = vi.fn(async () => ({ sessionId: "created" }));
     const adapter = new TuiRuntimeAdapter(
@@ -93,28 +93,28 @@ describe("TuiRuntimeAdapter process-local facades", () => {
   });
 
   it("preserves the persisted mode when reopening Sessions regardless of launch mode", async () => {
-    const reopenedLightweight = new TuiRuntimeAdapter({
+    const reopenedDeep = new TuiRuntimeAdapter({
       getSession: vi.fn(async () => ({
         session: {
-          sessionId: "lightweight",
-          purpose: LIGHTWEIGHT_SESSION_PURPOSE,
+          sessionId: "deep",
+          purpose: DEEP_SESSION_PURPOSE,
         },
       })),
     } as never);
-    const reopenedStandardFromLightweightLaunch = new TuiRuntimeAdapter(
+    const reopenedStandardFromDeepLaunch = new TuiRuntimeAdapter(
       {
         getSession: vi.fn(async () => ({
           session: { sessionId: "standard" },
         })),
       } as never,
-      { contextMode: "lightweight" },
+      { contextMode: "deep" },
     );
 
-    await expect(reopenedLightweight.getSession("lightweight")).resolves.toMatchObject({
-      purpose: LIGHTWEIGHT_SESSION_PURPOSE,
+    await expect(reopenedDeep.getSession("deep")).resolves.toMatchObject({
+      purpose: DEEP_SESSION_PURPOSE,
     });
     await expect(
-      reopenedStandardFromLightweightLaunch.getSession("standard"),
+      reopenedStandardFromDeepLaunch.getSession("standard"),
     ).resolves.not.toHaveProperty("purpose");
   });
 

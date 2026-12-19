@@ -17,7 +17,7 @@ import {
 } from "../../../../../src/application/build-marker.js";
 import {
   CORE_SESSION_PURPOSE,
-  LIGHTWEIGHT_SESSION_PURPOSE,
+  DEEP_SESSION_PURPOSE,
   MINI_SESSION_PURPOSE,
 } from "@mavis/protocol/local";
 
@@ -145,24 +145,20 @@ describe("visible presentation selector", () => {
         },
       }).shell;
 
-    expect(shellForPurpose(LIGHTWEIGHT_SESSION_PURPOSE)).toMatchObject({
-      lightweightMode: true,
-      contextMode: "lightweight",
-    });
+    expect(shellForPurpose(DEEP_SESSION_PURPOSE).contextMode).toBe("deep");
     expect(shellForPurpose(MINI_SESSION_PURPOSE).contextMode).toBe("mini");
-    expect(shellForPurpose(MINI_SESSION_PURPOSE)).not.toHaveProperty("lightweightMode");
     expect(shellForPurpose(CORE_SESSION_PURPOSE).contextMode).toBe("core");
-    expect(shellForPurpose(CORE_SESSION_PURPOSE)).not.toHaveProperty("lightweightMode");
 
     for (const purpose of [
       undefined,
+      "context-mode:lightweight",
       "code-review:context-mode:lightweight",
       "context-mode:lightweight:im",
       "code-review:context-mode:mini",
       "context-mode:core:im",
+      "context-mode:deep:im",
     ]) {
       const shell = shellForPurpose(purpose);
-      expect(shell).not.toHaveProperty("lightweightMode");
       expect(shell).not.toHaveProperty("contextMode");
     }
   });

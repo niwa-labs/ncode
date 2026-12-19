@@ -105,14 +105,6 @@ export interface HelloClientIdentity {
 }
 
 /**
- * The window-announce prompt mode carried on `hello` (arch §4.4): a mismatch
- * with the daemon's mode answers `PROMPT_MODE_MISMATCH` — the daemon freezes
- * prompt assets for ONE mode, so a mixed-mode client would render prompts
- * against the wrong template set.
- */
-export type McodedPromptMode = 'tui' | 'coding' | 'work';
-
-/**
  * Client → daemon frames (JSONL). The prompting commands keep the pi-rpc
  * command set; `hello` negotiates the protocol version, `events` attaches the
  * caller to the replayable event stream (optionally resuming after a cursor,
@@ -120,7 +112,7 @@ export type McodedPromptMode = 'tui' | 'coding' | 'work';
  * graceful drain.
  *
  * The v2 `hello` adds `minor`, `token`, `dataDir`, `env`, `features`,
- * `clientInstanceId`, `client` and `promptMode` — all optional so a v1 client
+ * `clientInstanceId` and `client` — all optional so a v1 client
  * (`{version:1}`) keeps its exact old shape (the daemon-side shim, arch
  * §4.3.1).
  *
@@ -157,8 +149,6 @@ export type ClientFrame =
 			clientInstanceId?: string;
 			/** Best-effort client process identity (logging, build skew). */
 			client?: HelloClientIdentity;
-			/** The window's prompt mode (`PROMPT_MODE_MISMATCH` check, §4.4). */
-			promptMode?: McodedPromptMode;
 	  }
 	| { type: 'prompt'; id?: string; message: string }
 	| { type: 'steer'; id?: string; message: string }
@@ -332,8 +322,6 @@ export type McodedErrorCode =
 	| 'DATA_DIR_MISMATCH'
 	/** v2 handshake: `hello.env` region/buildEnv disagree with the daemon's (§4.3.2, R6). */
 	| 'ENV_MISMATCH'
-	/** v2 handshake: `hello.promptMode` disagrees with the daemon's (§4.4). */
-	| 'PROMPT_MODE_MISMATCH'
 	/** v2 routing: the frame needs a `session.attach` this connection lacks (§4.5). */
 	| 'NOT_ATTACHED'
 	/** v2 approvals: the request was already resolved — first answer wins (§4.5 п.4). */
@@ -463,15 +451,6 @@ export function parseFrame(line: string): ClientFrame {
 				throw new ProtocolError('hello "clientInstanceId" must be a non-empty string', 'hello');
 			}
 			const client = parseHelloClient(record['client']);
-			const promptMode = record['promptMode'];
-			if (
-				promptMode !== undefined &&
-				promptMode !== 'tui' &&
-				promptMode !== 'coding' &&
-				promptMode !== 'work'
-			) {
-				throw new ProtocolError('hello "promptMode" must be "tui" | "coding" | "work"', 'hello');
-			}
 			return {
 				type: 'hello',
 				version: record['version'],
@@ -482,7 +461,6 @@ export function parseFrame(line: string): ClientFrame {
 				...(features !== undefined ? { features: features as string[] } : {}),
 				...(clientInstanceId !== undefined ? { clientInstanceId } : {}),
 				...(client ? { client } : {}),
-				...(promptMode !== undefined ? { promptMode } : {}),
 			};
 		}
 		case 'prompt':

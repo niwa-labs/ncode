@@ -56,8 +56,6 @@
     "_v2/AGENT_CONTEXT.md.hbs",
     "_v2/worker.md.hbs",
     "_v2/verifier.md.hbs",
-    "_v2/explore.md.hbs",
-    "_v2/coding/SYSTEM.md.hbs",
-    "_v2/work/SYSTEM.md.hbs"
+    "_v2/explore.md.hbs"
   ]
 }

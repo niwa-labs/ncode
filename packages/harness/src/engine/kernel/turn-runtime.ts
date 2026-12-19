@@ -121,7 +121,7 @@ function createToolCatalogSource(options: ToolCatalogOptions): LocalTurnToolCata
       };
       // Rendered into the first user message, which history then keeps; a trusted
       // coordinator re-injects once its namespace receipts are gone.
-      // Non-full root prompt tiers (mini, core, lightweight) omit Skills entirely.
+      // Non-full root prompt tiers (deep, core, mini) omit Skills entirely.
       const preload = nonFullContextMode
         ? undefined
         : await renderTurnSkillPreload({

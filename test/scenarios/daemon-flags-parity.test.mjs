@@ -274,38 +274,6 @@ test('BUG-17: corrupt config.yaml exit code parity across daemon and --no-daemon
   );
 });
 
-test('LATENT-8: exec --prompt-mode coding parity against live tui daemon vs --no-daemon', async (t) => {
-  await runInBothRoutes(
-    t,
-    'latent-8-exec-prompt-mode-parity',
-    {},
-    async (route, world) => {
-      world.server.llm.onPrompt(/.*/, () => ({ text: 'OK_MODE' }));
-      // In daemon mode, pre-start the default tui daemon before invoking --prompt-mode coding.
-      const warm = await runCli(world, ['exec', 'warmup tui daemon', '--max-steps', '1']);
-      assert.equal(warm.code, 0, warm.stderr);
-
-      const before = chatRequests(world.server).length;
-      const res = await runCli(world, [
-        'exec',
-        '--prompt-mode',
-        'coding',
-        'check coding prompt mode',
-        '--max-steps',
-        '1',
-      ]);
-      assert.equal(res.code, 0, `${route} exec --prompt-mode coding failed: ${res.stderr}`);
-      const req = chatRequests(world.server).slice(before).at(-1);
-      assert.ok(req, `${route}: expected LLM request`);
-      const sysPrompt = normalizeIds(systemMessageOf(req), { sandboxRoots: [world.root] });
-      return {
-        code: res.code,
-        systemPrompt: sysPrompt,
-      };
-    },
-  );
-});
-
 test('LATENT-9: provider add --use BYOK routing parity in daemon (pre-started & cold) vs --no-daemon', async (t) => {
   await runInBothRoutes(
     t,

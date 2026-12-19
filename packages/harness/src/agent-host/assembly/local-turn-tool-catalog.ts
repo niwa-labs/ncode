@@ -334,7 +334,7 @@ export interface BuildLocalTurnToolCatalogInput {
   /**
    * False: reuse the Session's Tool Search prefix window without starting one or
    * recording a notice to announce; for catalogs that never reach a user message (a
-   * standalone compaction's model context) or a model (a lightweight root Session).
+   * standalone compaction's model context).
    * See `ToolSearchWiringInput.commitWindow`.
    */
   readonly commitWindow?: boolean;
@@ -343,7 +343,7 @@ export interface BuildLocalTurnToolCatalogInput {
    * run_code names them as direct-only, like the catalog's own direct tools.
    */
   readonly appendedDirectToolNames?: readonly string[];
-  /** Non-full root Session context mode (`lightweight`, `mini`, or `core`). */
+  /** Non-full root Session context mode (`deep`, `core`, or `mini`). */
   readonly rootContextMode?: McodeContextMode;
 }
 

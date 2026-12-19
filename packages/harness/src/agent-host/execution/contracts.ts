@@ -481,7 +481,7 @@ export interface PtcScriptCatalogBlock {
 /**
  * The saved-PTC-script catalog for this Turn, split so that deciding whether
  * the catalog exists at all never reads the script directories.
- * - `disabled`: this Turn has no PTC (or runs lightweight), so copies are withdrawn
+ * - `disabled`: this Turn has no PTC, so copies are withdrawn
  *   from the request. Only the Session's tool call mode decides this.
  * - `enabled`: `load` renders the catalog, or returns undefined when no script is
  *   saved. It reads both script directories and the listed headers, so it runs

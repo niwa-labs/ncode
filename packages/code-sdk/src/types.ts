@@ -185,9 +185,8 @@ export interface Turn {
 }
 
 export type PermissionPolicy = 'smart' | 'full' | 'off';
-export type ContextMode = 'full' | 'core' | 'mini' | 'lightweight';
+export type ContextMode = 'full' | 'deep' | 'core' | 'mini';
 export type PromptTier = ContextMode;
-export type PromptMode = 'tui' | 'coding' | 'work';
 export type ContextPreset = 'standard' | 'guarded' | 'distilled';
 export type ToolOutputAdmissionMode = 'raw' | 'stub' | 'filter';
 export type WorkerCompactionStrategy = 'wire_verbatim' | 'off';
@@ -223,9 +222,8 @@ export interface ThreadOptions {
   readonly permission?: PermissionPolicy;
   /** Task mode (`--mode`), e.g. `default`, `build`, `deep`, `explore`, `fast`, or a custom mode from `modes:`. Applies to a new Thread. */
   readonly mode?: string;
-  /** System prompt tier (`--prompt`) for a new Thread: `full`, `core`, `mini`, or `lightweight`. Non-full tiers cannot be used with `resumeThread`. */
+  /** System prompt tier (`--prompt`) for a new Thread: `full`, `deep`, `core`, or `mini`. Non-full tiers cannot be used with `resumeThread`. */
   readonly prompt?: PromptTier;
-  readonly promptMode?: PromptMode;
   /** High-level context & runtime safety preset (`--context-preset`): `standard`, `guarded`, or `distilled`. Explicit flags override preset defaults. */
   readonly contextPreset?: ContextPreset;
   /** Worker context compaction strategy (`--compaction`). */

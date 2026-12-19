@@ -149,7 +149,6 @@ export function createSecretFreeModelContextAssemblyContext<
       // Secret-free advisor binding: the tool catalog offers the advisor tool only with it,
       // and the advisor tool reads its model group from it.
       ...(preparation.advisor ? { advisor: { ...preparation.advisor } } : {}),
-      ...(contextMode === 'lightweight' ? { lightweightRoot: true } : {}),
       ...(contextMode !== 'full' ? { rootContextMode: contextMode } : {}),
     },
     model,

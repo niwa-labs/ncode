@@ -22,7 +22,6 @@ import {
 import { readFrozenTaskOwner } from './frozen-task-owner.js';
 import {
   asAgentConfigServiceError,
-  createAgentPromptSelection,
   buildAgentGreetingReminder,
   readCanonicalAgentConfig,
   readCanonicalCustomAvatar,
@@ -103,7 +102,6 @@ import type {
   AgentListOptions,
   AgentNameCompatIntent,
   AgentProfileRequest,
-  AgentPromptMode,
   AgentReadScope,
   AgentStoreMeta,
   AgentStorePort,
@@ -122,7 +120,6 @@ import { type PromptConfigService } from '../../prompt-config/index.js';
 
 export type { LegacyCustomAgentMaterializationEvent } from './legacy-custom-materialization.js';
 export interface LocalAgentServiceOptions extends BuiltinCatalogOptions {
-  readonly promptMode?: AgentPromptMode;
   readonly promptVersion?: string;
   readonly repository: AgentStorePort;
   readonly nowMs?: () => number;
@@ -145,7 +142,6 @@ export class LocalAgentService extends AgentConfigDocuments {
   private readonly primaryDisplayName: string | undefined;
   protected readonly catalog: BuiltinAgentCatalog;
   private promptConfig: PromptContextSource | undefined;
-  private readonly selectPrompt: (input: AgentProfileRequest) => AgentProfileRequest;
   private readonly roleObservationKeys = new Set<string>();
   private legacyIdentityDetachPromise: Promise<void> | undefined;
   private builtinModelGroupResolver: BuiltinModelGroupResolver | undefined;
@@ -156,10 +152,9 @@ export class LocalAgentService extends AgentConfigDocuments {
     this.nowMs = options.nowMs ?? Date.now;
     this.primaryAgentName = options.primaryAgentName?.trim() || PRIMARY_AGENT_NAME;
     this.primaryDisplayName = options.primaryDisplayName?.trim() || undefined;
-    this.selectPrompt = createAgentPromptSelection(options);
     this.catalog = new BuiltinAgentCatalog({
       ...options,
-      freezeLocalPrompts: options.promptMode !== undefined || options.freezeLocalPrompts,
+      freezeLocalPrompts: options.freezeLocalPrompts,
     });
     this.promptConfig = options.promptConfig;
   }
@@ -791,7 +786,7 @@ export class LocalAgentService extends AgentConfigDocuments {
   async renderProfile(input: AgentProfileRequest): Promise<AgentExecutionProfile> {
     return renderAgentProfile(
       this.profileRendererDependencies(),
-      this.selectPrompt(input),
+      input,
       this.promptConfig,
     );
   }
@@ -814,7 +809,7 @@ export class LocalAgentService extends AgentConfigDocuments {
   ): Promise<AgentExecutionProfile> {
     return renderFrozenAgentProfile(
       this.profileRendererDependencies(),
-      this.selectPrompt(input),
+      input,
       definition,
     );
   }

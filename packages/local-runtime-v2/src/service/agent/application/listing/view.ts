@@ -52,7 +52,6 @@ export function toBuiltinRenderInput(
     agentName: context.canonicalViewName,
     surface: context.surface,
     ...(input.promptProfile === undefined ? {} : { promptProfile: input.promptProfile }),
-    promptMode: input.promptMode,
     promptVersion: input.promptVersion,
     appMode: input.appMode ?? 'coding',
     locale: input.locale ?? resolveLocale(),

@@ -56,7 +56,7 @@ npm install -g @niwa-labs/ncode
 
 ### 调整提示词、顾问和工具
 
-- **提示词档位** — `--prompt full|core|mini` 分别对应完整工具集、专注编码（均提供 `edit` 与原子化多文件 `apply_patch`）以及精简高效的极简探索。纯对话可用 `--prompt lightweight` 关闭工具。
+- **提示词档位** — `--prompt full|deep|core|mini` 分别对应完整工具集、深度验证、专注编码（`full`/`deep`/`core` 均提供 `edit` 与原子化多文件 `apply_patch`）以及精简高效的极简探索。
 - **顾问路由** — 通过 `/advisor` 为日常使用的模型搭配一个复核模型。用 `tool`、`verify`（交付前强制复核）、`proactive`、`guarded` 或 `adaptive` 控制何时征询顾问意见。
 - **并发只读与原子补丁** — 相邻的只读工具调用（`read`、`glob`、`grep`、`web_search`、`tool_search`）围绕串行写入与 Shell 屏障以最高 10 并发成波执行；`apply_patch` 会先全量校验多文件补丁（校验失败时零字节写入）再提交改动。
 - **稳健的智能 PTC** — 程序化工具调用（Programmatic Tool Calling）通过 `run_code` 在 QuickJS-WASM 沙箱中批量执行操作，中间结果无需写入提示词，并支持带类型的 `ToolCallError` 捕获恢复与失败时的干净兄弟调用取消。高推理强度下优先直接调用工具，也可用 `--ptc` 或 `--no-ptc` 手动开关。

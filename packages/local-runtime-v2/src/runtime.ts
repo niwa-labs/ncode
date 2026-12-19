@@ -414,12 +414,6 @@ async function createLocalRuntimeHostV2Internal(
       createRuntimeAgentComposition({
         db: resolvedDatabase.db,
         dataDir: options.dataDir,
-        ...(options.promptMode
-          ? {
-              promptMode: options.promptMode,
-              promptVersion: options.appVersion,
-            }
-          : {}),
         ...(options.nowMs ? { nowMs: options.nowMs } : {}),
         withAgentStorageLock: (operation) =>
           withAgentStorageLock(options.dataDir, operation),
@@ -1024,7 +1018,6 @@ function configureV1HostOptions(
     browserAdapter,
     browserToolExposure,
     promptConfigKey,
-    promptMode,
     systemPromptOverrides,
     subscriptionQuota,
     ...v1Options
@@ -1032,7 +1025,6 @@ function configureV1HostOptions(
   void browserAdapter;
   void browserToolExposure;
   void promptConfigKey;
-  void promptMode;
   void systemPromptOverrides;
   void subscriptionQuota;
   // V2 owns the channel startup point: the V1 shell must build stores, APIs,

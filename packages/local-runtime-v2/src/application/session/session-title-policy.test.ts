@@ -5,8 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CORE_SESSION_PURPOSE,
+  DEEP_SESSION_PURPOSE,
   MINI_SESSION_PURPOSE,
 } from "@mavis/shared/mcode-context-mode";
+import { decodeSessionAgentDefinition } from "../../service/session-system/sessions/repo/agent-binding.js";
 import { DatabaseClient } from "../../infra/db/client.js";
 import { initializeDatabase } from "../../infra/db/initialize.js";
 import {
@@ -333,6 +335,9 @@ describe("session promptMode mutation", () => {
       facts: { handle: vi.fn() },
     });
 
+    await records.mutateSession(rootSession.sessionId, { promptMode: "deep" });
+    expect((await sessions.get(rootSession.sessionId))?.purpose).toBe(DEEP_SESSION_PURPOSE);
+
     await records.mutateSession(rootSession.sessionId, { promptMode: "core" });
     expect((await sessions.get(rootSession.sessionId))?.purpose).toBe(CORE_SESSION_PURPOSE);
 
@@ -344,5 +349,39 @@ describe("session promptMode mutation", () => {
 
     await records.mutateSession(customPurposeSession.sessionId, { promptMode: "core" });
     expect((await sessions.get(customPurposeSession.sessionId))?.purpose).toBe("custom-owner:tag");
+
+    const legacyLightweight: SessionRecord = {
+      ...session,
+      sessionId: "prompt-mode-legacy-lightweight",
+      purpose: "context-mode:lightweight",
+    };
+    await sessions.create(legacyLightweight);
+    await records.mutateSession(legacyLightweight.sessionId, { promptMode: "full" });
+    expect((await sessions.get(legacyLightweight.sessionId))?.purpose).toBeUndefined();
+  });
+
+  it("silently coerces legacy coding and work promptSnapshot modes to canonical tui on read", () => {
+    for (const legacyMode of ["coding", "work"] as const) {
+      const decoded = decodeSessionAgentDefinition({
+        sessionId: `legacy-${legacyMode}`,
+        definitionJson: JSON.stringify({
+          definitionVersion: 1,
+          systemPrompt: "legacy system prompt",
+          promptSnapshot: {
+            mode: legacyMode,
+            version: "0.4.0",
+            template: "legacy template",
+            systemPrompt: "legacy system prompt",
+          },
+          capabilities: {
+            tools: [],
+            mcpServers: [],
+            skills: [],
+            extensionSkills: [],
+          },
+        }),
+      });
+      expect(decoded.definition.promptSnapshot?.mode).toBe("tui");
+    }
   });
 });

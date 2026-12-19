@@ -169,7 +169,6 @@ export {
   type PromptOverrideTurnFields,
 } from './agent-host/preparation/prompt-override-turn-fields.js';
 export {
-  isLightweightRootSession,
   rootSessionContextMode,
 } from './agent-host/preparation/session-read.js';
 export {
@@ -185,9 +184,11 @@ export {
 } from './agent-host/execution/context-mode-policy.js';
 export {
   CORE_SYSTEM_PROMPT,
-  LIGHTWEIGHT_SYSTEM_PROMPT,
-  LIGHTWEIGHT_TOOL_CALL_FALLBACK,
+  DEEP_SYSTEM_PROMPT,
+  DEEP_VERIFICATION_SECTION,
   MINI_SYSTEM_PROMPT,
+  buildCoreSystemPrompt,
+  buildDeepSystemPrompt,
 } from './agent-host/execution/prompt.js';
 export {
   exportSkillCatalogSession,

@@ -581,6 +581,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function decodeAgentPromptSnapshot(value: unknown): AgentPromptSnapshot {
   if (
     !isRecord(value) ||
+    // Silently accept legacy persisted `coding`/`work` snapshots on read and coerce to canonical `tui`.
     !['tui', 'coding', 'work'].includes(String(value.mode)) ||
     typeof value.template !== 'string' ||
     typeof value.systemPrompt !== 'string' ||
@@ -589,7 +590,7 @@ function decodeAgentPromptSnapshot(value: unknown): AgentPromptSnapshot {
     throw new Error('Frozen Agent Prompt snapshot is invalid.');
   }
   return Object.freeze({
-    mode: value.mode as AgentPromptSnapshot['mode'],
+    mode: 'tui',
     ...(value.version === undefined ? {} : { version: value.version as string }),
     template: value.template,
     systemPrompt: value.systemPrompt,

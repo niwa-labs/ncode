@@ -104,7 +104,7 @@ export const SessionInteractionModeView = {
 export type SessionInteractionModeView =
   (typeof SessionInteractionModeView)[keyof typeof SessionInteractionModeView];
 
-export const MCODE_CONTEXT_MODES = ['full', 'core', 'mini', 'lightweight'] as const;
+export const MCODE_CONTEXT_MODES = ['full', 'deep', 'core', 'mini'] as const;
 export type McodeContextMode = (typeof MCODE_CONTEXT_MODES)[number];
 
 export const CONTEXT_COMPRESSION_STRATEGY_IDS = [
@@ -183,9 +183,10 @@ export interface SessionContextStrategyPayload {
  * Purpose is already persisted with Sessions and intentionally does not flow
  * into child Sessions, which have their own task/side-session purpose.
  */
+export const DEEP_SESSION_PURPOSE = 'context-mode:deep';
 export const CORE_SESSION_PURPOSE = 'context-mode:core';
 export const MINI_SESSION_PURPOSE = 'context-mode:mini';
-export const LIGHTWEIGHT_SESSION_PURPOSE = 'context-mode:lightweight';
+const LEGACY_LIGHTWEIGHT_SESSION_PURPOSE = 'context-mode:lightweight';
 
 export function isMcodeContextMode(value: unknown): value is McodeContextMode {
   return (
@@ -195,12 +196,12 @@ export function isMcodeContextMode(value: unknown): value is McodeContextMode {
 
 export function sessionPurposeForContextMode(mode: McodeContextMode): string | undefined {
   switch (mode) {
+    case 'deep':
+      return DEEP_SESSION_PURPOSE;
     case 'core':
       return CORE_SESSION_PURPOSE;
     case 'mini':
       return MINI_SESSION_PURPOSE;
-    case 'lightweight':
-      return LIGHTWEIGHT_SESSION_PURPOSE;
     case 'full':
       return undefined;
   }
@@ -208,12 +209,15 @@ export function sessionPurposeForContextMode(mode: McodeContextMode): string | u
 
 export function contextModeFromSessionPurpose(purpose: string | undefined): McodeContextMode {
   switch (purpose) {
+    case DEEP_SESSION_PURPOSE:
+      return 'deep';
     case CORE_SESSION_PURPOSE:
       return 'core';
     case MINI_SESSION_PURPOSE:
       return 'mini';
-    case LIGHTWEIGHT_SESSION_PURPOSE:
-      return 'lightweight';
+    case LEGACY_LIGHTWEIGHT_SESSION_PURPOSE:
+      // Silent persistence fallback so legacy saved sessions never fail on resume.
+      return 'full';
     default:
       return 'full';
   }

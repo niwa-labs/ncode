@@ -143,7 +143,6 @@ import {
 } from '../runner/prompt-suggestion/capture.js';
 import {
   cleanupPluginHookTranscriptBestEffort,
-  lightweightToolCallFallback,
   pluginHookTranscriptCleanup,
   pluginToolContext,
   resolvePluginHookSessionOwnershipClaim,
@@ -775,8 +774,9 @@ export class LocalRuntimeTurnExecutor<
     const llm = toRunnerLlmConfig(input.preparation.llm);
     const baseSystemPrompt = readPreparedSystemPrompt(input.preparation.agentConfig);
     const contextMode = rootSessionContextMode(input.session);
-    const lightweightMode = contextMode === 'lightweight';
-    const leanCodingMode = contextMode === 'mini' || contextMode === 'core';
+    const leanCodingMode =
+      contextMode === 'mini' || contextMode === 'core' || contextMode === 'deep';
+    const interactiveSurface = input.request.provenance.sourceContext?.surface === 'interactive';
     const advisorToolActive = Boolean(
       readAdvisorToolBinding(input.preparation.advisor ?? input.preparation.agentConfig.advisor),
     );
@@ -875,6 +875,7 @@ export class LocalRuntimeTurnExecutor<
         systemPromptPrefix: input.assembly.systemPromptPrefix,
         advisorActive: advisorToolActive,
         ptcActive,
+        interactiveSurface,
       },
     );
     const genuineUserQueryText = resolveCoordinatorGenuineUserQueryText(
@@ -1092,7 +1093,6 @@ export class LocalRuntimeTurnExecutor<
             hasSuccessfulTaskOutputRead: () => readTaskOutputTaskIds.size > 0,
             readTaskIds: () => terminalTaskOutputReadIds,
           },
-          lightweightMode,
           contextMode,
           suppressed: suppressExecutionReminders,
           executionDeadlineAtMs: input.request.executionDeadlineAtMs,
@@ -1168,7 +1168,6 @@ export class LocalRuntimeTurnExecutor<
       caller,
       ...agentKindField(preparedExecution.agentKind),
       ...wakeField(preparedExecution.wake),
-      ...lightweightToolCallFallback(lightweightMode),
       ...(contextUsagePromptRanges !== undefined
         ? {
             contextUsagePromptRanges,

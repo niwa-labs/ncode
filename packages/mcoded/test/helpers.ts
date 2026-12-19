@@ -152,7 +152,6 @@ export async function setupHub(
 		...(override.handshake ? { handshake: override.handshake } : {}),
 		...(override.bridge ? { bridge: override.bridge } : {}),
 		...(override.globalEvents ? { globalEvents: override.globalEvents } : {}),
-		...(override.promptMode !== undefined ? { promptMode: override.promptMode } : {}),
 		...(override.detachedPermission !== undefined
 			? { detachedPermission: override.detachedPermission }
 			: {}),

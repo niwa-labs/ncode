@@ -54,8 +54,6 @@ export interface TuiShellState {
   agentBackgroundCount?: number;
   homeDir?: string;
   sessionTitle?: string;
-  /** Visible only when the active Session carries the exact lightweight purpose marker. */
-  lightweightMode?: boolean;
   /** Visible only when the active Session carries an exact non-full prompt-tier purpose marker. */
   contextMode?: Exclude<McodeContextMode, 'full'>;
   /** Active task mode id when chosen via `--mode` or `/mode`. */

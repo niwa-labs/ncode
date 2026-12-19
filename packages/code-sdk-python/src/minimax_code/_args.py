@@ -8,8 +8,7 @@ from .errors import MCodeInvocationError
 from .types import RunOptions, ThreadOptions
 
 _PERMISSIONS = {"smart", "full", "off"}
-_PROMPT_TIERS = {"full", "core", "mini", "lightweight"}
-_PROMPT_MODES = {"tui", "coding", "work"}
+_PROMPT_TIERS = {"full", "deep", "core", "mini"}
 _WORKER_COMPACTION_STRATEGIES = {"wire_verbatim", "off"}
 _STRATEGY_EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max"}
 _ADVISOR_MODES = {"off", "tool", "verify", "proactive"}
@@ -32,15 +31,11 @@ def validate_thread_options(options: ThreadOptions, resuming: bool) -> None:
         )
     if options.prompt is not None and options.prompt not in _PROMPT_TIERS:
         raise MCodeInvocationError(
-            f"prompt must be full, core, mini or lightweight; received {options.prompt!r}."
+            f"prompt must be full, deep, core or mini; received {options.prompt!r}."
         )
     if resuming and options.prompt is not None and options.prompt != "full":
         raise MCodeInvocationError(
             f'prompt "{options.prompt}" requires a new Thread; it cannot be resumed.'
-        )
-    if options.prompt_mode is not None and options.prompt_mode not in _PROMPT_MODES:
-        raise MCodeInvocationError(
-            f"prompt_mode must be tui, coding or work; received {options.prompt_mode!r}."
         )
     if options.compaction is not None and options.compaction not in _WORKER_COMPACTION_STRATEGIES:
         raise MCodeInvocationError(
@@ -125,7 +120,6 @@ def build_exec_args(
     push("--model", thread.model)
     push("--effort", thread.effort)
     push("--permission", thread.permission)
-    push("--prompt-mode", thread.prompt_mode)
     push("--compaction", thread.compaction)
     if thread.proactive_compaction is True:
         args.append("--proactive-compaction")

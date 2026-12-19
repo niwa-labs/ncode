@@ -73,7 +73,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
           contextLimit: 1_000_000,
           advisor: 'minimax/MiniMax-M4',
           ptc: false,
-          contextMode: 'core',
+          contextMode: 'deep',
           advisorEffort: 'max',
           advisorMode: 'verify',
         },
@@ -238,10 +238,10 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
     await program.parseAsync(['node', 'ncode', 'acp', '--mode', 'build'], { from: 'node' });
     expect(acpCall).toBeDefined();
     expect(acpCall?.[2]).toBe(false); // ptc from build mode
-    expect(acpCall?.[9]).toMatchObject({
+    expect(acpCall?.[7]).toMatchObject({
       advisorMode: 'off',
     });
-    expect(acpCall?.[10]).toEqual({
+    expect(acpCall?.[8]).toEqual({
       mode: 'build',
       prompt: 'core',
       defaultModel: 'minimax/DeepSeek-Flash',
@@ -252,7 +252,7 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
     acpCall = undefined;
     await program.parseAsync(['node', 'ncode', 'acp', '--mode', 'fast'], { from: 'node' });
     expect(acpCall?.[2]).toBe(true); // ptc explicitly enabled for fast even with mini prompt
-    expect(acpCall?.[10]).toEqual({
+    expect(acpCall?.[8]).toEqual({
       mode: 'fast',
       prompt: 'mini',
       defaultModel: 'minimax/DeepSeek-Flash',
@@ -266,8 +266,8 @@ describe('CLI --mode and --prompt flag parsing & routing', () => {
       { from: 'node' },
     );
     expect(acpCall?.[2]).toBe(true);
-    expect(acpCall?.[9]).toMatchObject({ advisorMode: 'off' });
-    expect(acpCall?.[10]).toEqual({
+    expect(acpCall?.[7]).toMatchObject({ advisorMode: 'off' });
+    expect(acpCall?.[8]).toEqual({
       mode: 'build',
       prompt: 'mini',
       defaultModel: 'minimax/DeepSeek-Flash',

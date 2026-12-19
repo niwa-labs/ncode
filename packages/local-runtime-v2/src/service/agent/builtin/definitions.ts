@@ -8,7 +8,6 @@ import type {
   AgentAppMode,
   AgentPromptChannel,
   AgentPromptProfile,
-  AgentPromptMode,
   AgentPromptSnapshot,
   AgentPromptSurface,
   AgentSurfaceFlags,
@@ -22,7 +21,6 @@ export interface BuiltinRenderInput {
   readonly agentName: string;
   readonly surface: AgentPromptSurface;
   readonly promptProfile?: AgentPromptProfile;
-  readonly promptMode?: AgentPromptMode;
   readonly promptVersion?: string;
   readonly appMode: AgentAppMode;
   readonly locale: string;
@@ -85,7 +83,6 @@ export interface BuiltinSurfaceRenderInput {
   readonly agentName: string;
   readonly surface: AgentPromptSurface;
   readonly promptProfile?: AgentPromptProfile;
-  readonly promptMode?: AgentPromptMode;
   readonly promptVersion?: string;
   readonly appMode: AgentAppMode;
   readonly locale: string;
@@ -158,7 +155,6 @@ export function toSurfaceRenderInput(input: BuiltinSurfaceRenderInput): BuiltinR
     agentName: input.agentName,
     surface: input.surface,
     ...(input.promptProfile === undefined ? {} : { promptProfile: input.promptProfile }),
-    promptMode: input.promptMode,
     promptVersion: input.promptVersion,
     appMode: input.appMode,
     locale: input.locale,

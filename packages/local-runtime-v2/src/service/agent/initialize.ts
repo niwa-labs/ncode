@@ -18,7 +18,6 @@ export interface AgentRuntimeOwner {
 
 export function createAgentRuntimeOwner(input: {
   readonly database: AppDb;
-  readonly promptMode?: 'tui' | 'coding' | 'work';
   readonly promptVersion?: string;
   readonly dataDir: string;
   readonly nowMs?: () => number;
@@ -38,9 +37,7 @@ export function createAgentRuntimeOwner(input: {
   const service = new LocalAgentService({
     repository,
     promptFileReader,
-    ...(input.promptMode
-      ? { promptMode: input.promptMode, promptVersion: input.promptVersion }
-      : {}),
+    ...(input.promptVersion ? { promptVersion: input.promptVersion } : {}),
     ...(input.nowMs ? { nowMs: input.nowMs } : {}),
     ...(input.facts ? { facts: input.facts } : {}),
     ...(input.reportIdentityDetach ? { reportIdentityDetach: input.reportIdentityDetach } : {}),

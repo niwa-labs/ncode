@@ -363,7 +363,7 @@ function buildStatusSegment(
         shrinkPriority: 60,
       });
     case 'ptc': {
-      if (state.lightweightMode || state.ptcEnabled !== true) return undefined;
+      if (state.ptcEnabled !== true) return undefined;
       const isLight = getTuiThemeSnapshot().appearance === 'light';
       const ptcOnColor = isLight ? '#009c3d' : '#4ed082';
       return createStatusSegment(
@@ -553,10 +553,9 @@ function fitStatusSegments(segments: readonly StatusSegment[], width: number): s
 }
 
 function resolveShellContextMode(
-  state: Pick<TuiShellState, 'contextMode' | 'lightweightMode'>,
-): Exclude<NonNullable<TuiShellState['contextMode']>, never> | undefined {
-  if (state.contextMode) return state.contextMode;
-  return state.lightweightMode ? 'lightweight' : undefined;
+  state: Pick<TuiShellState, 'contextMode'>,
+): NonNullable<TuiShellState['contextMode']> | undefined {
+  return state.contextMode;
 }
 
 function contextModeLabels(
@@ -565,8 +564,8 @@ function contextModeLabels(
 ): string[] {
   const isZh = getRuntimeLocaleLanguage(locale) === 'zh';
   switch (mode) {
-    case 'lightweight':
-      return isZh ? ['≡ 轻量模式', '≡ 轻量', '轻'] : ['≡ Lightweight', '≡ Light', 'Lite'];
+    case 'deep':
+      return isZh ? ['≡ 深度提示词', '≡ 深度', '深'] : ['≡ deep prompt', '≡ deep', 'deep'];
     case 'core':
       return isZh ? ['≡ 核心提示词', '≡ 核心', '核'] : ['≡ core prompt', '≡ core', 'core'];
     case 'mini':

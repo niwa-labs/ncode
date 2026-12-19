@@ -71,18 +71,16 @@ describe('status line item parsing', () => {
 });
 
 describe('TuiStatusLine default items', () => {
-  it('adds a compact lightweight indicator without changing the standard footer', () => {
+  it('adds compact prompt-tier indicators without changing the standard footer', () => {
     const standard = render(BASE_STATE);
     expect(stripAnsi(standard)).toMatchInlineSnapshot(`
       "
       ⌂ ~/repo │ ◇ Ship status line │ ⎇ feat/status-line │ ◉ Auto │ ✦ m2 Thinking On"
     `);
-    expect(render({ ...BASE_STATE, lightweightMode: false })).toBe(standard);
 
-    const lightweight = stripAnsi(render({ ...BASE_STATE, lightweightMode: true }));
-    expect(lightweight).toContain('≡ Lightweight');
-    expect(lightweight).toContain(stripAnsi(standard).trim());
-    expect(stripAnsi(render({ ...BASE_STATE, lightweightMode: true }, 12))).toContain('Lite');
+    const deep = stripAnsi(render({ ...BASE_STATE, contextMode: 'deep' }));
+    expect(deep).toContain('≡ deep prompt');
+    expect(deep).toContain(stripAnsi(standard).trim());
 
     const mini = stripAnsi(render({ ...BASE_STATE, contextMode: 'mini' }));
     expect(mini).toContain('≡ mini prompt');
@@ -222,12 +220,12 @@ describe('TuiStatusLine default items', () => {
     expect(offRendered[2]).not.toContain('verify');
   });
 
-  it('localizes the lightweight indicator for a Chinese runtime locale', () => {
+  it('localizes the prompt-tier indicator for a Chinese runtime locale', () => {
     const locale = vi
       .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
       .mockReturnValue({ locale: 'zh-CN' } as Intl.ResolvedDateTimeFormatOptions);
     try {
-      expect(stripAnsi(render({ ...BASE_STATE, lightweightMode: true }))).toContain('轻量模式');
+      expect(stripAnsi(render({ ...BASE_STATE, contextMode: 'deep' }))).toContain('≡ 深度提示词');
     } finally {
       locale.mockRestore();
     }
@@ -951,13 +949,10 @@ describe('ptc status line item', () => {
     expect(parseTuiStatusLineItem('programmatic-tool-calling')).toBe('ptc');
   });
 
-  it('shows green PTC badge when enabled and hides when disabled, unknown, or lightweight', () => {
+  it('shows green PTC badge when enabled and hides when disabled or unknown', () => {
     expect(stripAnsi(render({ ...BASE_STATE, ptcEnabled: true }))).toContain('ƒ PTC');
     expect(stripAnsi(render({ ...BASE_STATE, ptcEnabled: false }))).not.toContain('PTC');
     expect(stripAnsi(render({ ...BASE_STATE, ptcEnabled: undefined }))).not.toContain('PTC');
-    expect(
-      stripAnsi(render({ ...BASE_STATE, ptcEnabled: true, lightweightMode: true })),
-    ).not.toContain('PTC');
     expect(
       stripAnsi(render({ ...BASE_STATE, ptcEnabled: true, statusLineItems: ['current-dir', 'model'] })),
     ).not.toContain('PTC');

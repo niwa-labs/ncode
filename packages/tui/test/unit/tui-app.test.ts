@@ -49,7 +49,7 @@ import type {
 import { VirtualTerminalScreen } from "../helpers/virtual-terminal.js";
 import { VirtualTerminal } from "../pi-084-upstream/virtual-terminal.js";
 import { TuiFailure } from "../../src/failure.js";
-import { LIGHTWEIGHT_SESSION_PURPOSE } from "@mavis/protocol/local";
+import { DEEP_SESSION_PURPOSE } from "@mavis/protocol/local";
 
 const runtimeEvent = (event: RawTuiRuntimeEvent): TuiRuntimeEvent =>
   normalizeTuiRuntimeEvent(event);
@@ -10449,8 +10449,8 @@ describe("createTuiApp", () => {
 
   it.each([
     {
-      label: "lightweight",
-      purpose: LIGHTWEIGHT_SESSION_PURPOSE,
+      label: "deep",
+      purpose: DEEP_SESSION_PURPOSE,
       indicator: true,
     },
     {
@@ -10486,8 +10486,8 @@ describe("createTuiApp", () => {
         expect(app.controller.snapshot().session?.sessionId).toBe("session-resumed-mode"),
       );
       const rendered = stripAnsi(app.tui.render(120).join("\n"));
-      if (indicator) expect(rendered).toContain("Lightweight");
-      else expect(rendered).not.toContain("Lightweight");
+      if (indicator) expect(rendered).toContain("deep prompt");
+      else expect(rendered).not.toContain("deep prompt");
     } finally {
       await app.stop();
     }
@@ -16298,8 +16298,8 @@ describe("interactive model argument contract", () => {
     expect(launch).toHaveBeenCalledWith({ initialPrompt: "hello" });
   });
 
-  it("opts a new Session into lightweight, mini, or core prompt tier without changing the full contract", async () => {
-    for (const prompt of ["lightweight", "mini", "core"] as const) {
+  it("opts a new Session into deep, core, or mini prompt tier without changing the full contract", async () => {
+    for (const prompt of ["deep", "core", "mini"] as const) {
       const parsed = program();
       await parsed.command.parseAsync(["hello", "--prompt", prompt], { from: "user" });
       expect(parsed.launch).toHaveBeenCalledWith({
@@ -16311,10 +16311,22 @@ describe("interactive model argument contract", () => {
     const full = program();
     await full.command.parseAsync(["hello", "--prompt", "full"], { from: "user" });
     expect(full.launch).toHaveBeenCalledWith({ initialPrompt: "hello" });
+
+    const invalid = program();
+    invalid.command.exitOverride();
+    await expect(
+      invalid.command.parseAsync(["hello", "--prompt", "lightweight"], { from: "user" }),
+    ).rejects.toThrow("prompt must be full, deep, core, or mini");
+
+    const removedFlag = program();
+    removedFlag.command.exitOverride();
+    await expect(
+      removedFlag.command.parseAsync(["hello", "--prompt-mode", "coding"], { from: "user" }),
+    ).rejects.toThrow("unknown option '--prompt-mode'");
   });
 
   it("rejects non-full prompt tiers for resumed or selected Sessions", async () => {
-    for (const prompt of ["lightweight", "mini", "core"] as const) {
+    for (const prompt of ["deep", "core", "mini"] as const) {
       for (const args of [
         ["--continue", "--prompt", prompt],
         ["--session", "existing", "--prompt", prompt],

@@ -107,7 +107,6 @@ export interface McodedClientHandshake {
 	readonly env?: HelloEnvIdentity;
 	readonly clientInstanceId?: string;
 	readonly client?: HelloClientIdentity;
-	readonly promptMode?: 'tui' | 'coding' | 'work';
 }
 
 /** McodedClient construction options. */
@@ -785,7 +784,6 @@ export class McodedClient {
 					? { clientInstanceId: handshake.clientInstanceId }
 					: {}),
 				...(handshake.client !== undefined ? { client: handshake.client } : {}),
-				...(handshake.promptMode !== undefined ? { promptMode: handshake.promptMode } : {}),
 			} satisfies ClientFrame),
 		);
 		return new Promise<HelloData>((resolve, reject) => {

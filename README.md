@@ -56,7 +56,7 @@ These five built-in modes require a MiniMax subscription. For any provider, defi
 
 ### Tune the prompt, advisor and tools
 
-- **Prompt tiers** — `--prompt full|core|mini` selects the full toolset, a focused coding prompt (both with `edit` and atomic multi-file `apply_patch`), or a minimal prompt for lean exploration. Use `--prompt lightweight` for conversation without tools.
+- **Prompt tiers** — `--prompt full|deep|core|mini` selects the full toolset, deep verification, a focused coding prompt (`core`/`deep` and `full` provide `edit` and atomic multi-file `apply_patch`), or a minimal prompt for lean exploration.
 - **Advisor routing** — Pair your everyday model with a second reviewer via `/advisor`. Choose when to consult it with `tool`, `verify` (mandatory pre-finish check), `proactive`, `guarded` or `adaptive`.
 - **Parallel reads & atomic patches** — Contiguous read-only tool calls (`read`, `glob`, `grep`, `web_search`, `tool_search`) run concurrently up to 10-wide around sequential write/shell barriers, while `apply_patch` validates multi-file diffs up front (zero partial writes on failure) before committing.
 - **Resilient Smart PTC** — Programmatic Tool Calling batches operations inside a QuickJS-WASM sandbox with `run_code`, keeping intermediate results out of the prompt with typed `ToolCallError` recovery and clean sibling cancellation on failure. High-effort runs favor direct calls; override with `--ptc` or `--no-ptc`.

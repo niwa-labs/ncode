@@ -138,11 +138,11 @@ describe('headless invocation', () => {
     expect(readStdin).not.toHaveBeenCalled();
   });
 
-  it('opts only new exec Sessions into non-full prompt tiers (lightweight, mini, core)', async () => {
+  it('opts only new exec Sessions into non-full prompt tiers (deep, core, mini)', async () => {
     const cwd = await workspace();
     const readStdin = vi.fn(async () => 'ignored');
 
-    for (const prompt of ['lightweight', 'mini', 'core'] as const) {
+    for (const prompt of ['deep', 'core', 'mini'] as const) {
       await expect(
         resolveTuiExecInvocation('hi', { cwd, prompt }, readStdin),
       ).resolves.toMatchObject({ contextMode: prompt });
@@ -155,6 +155,9 @@ describe('headless invocation', () => {
         );
       }
     }
+    await expect(
+      resolveTuiExecInvocation('hi', { cwd, prompt: 'lightweight' }, readStdin),
+    ).rejects.toThrow('--prompt must be one of');
     await expect(
       resolveTuiExecInvocation('hi', { cwd, prompt: 'full' }, readStdin),
     ).resolves.not.toHaveProperty('contextMode');
@@ -520,20 +523,6 @@ describe('headless invocation', () => {
   });
 });
 
-describe('Prompt mode selection', () => {
-  it.each([undefined, 'tui', 'coding', 'work'])(
-    'resolves %s before runtime startup',
-    async (promptMode) => {
-      const invocation = await resolveTuiExecInvocation('hello', { promptMode }, async () => '');
-      expect(invocation.promptMode).toBe(promptMode ?? 'tui');
-    },
-  );
-  it('rejects unknown modes', async () => {
-    await expect(
-      resolveTuiExecInvocation('hello', { promptMode: 'unknown' }, async () => ''),
-    ).rejects.toThrow('--prompt-mode must be one of');
-  });
-});
 describe('System prompt overrides', () => {
   it('resolves overrides for exec and exec review', async () => {
     const cwd = await workspace();

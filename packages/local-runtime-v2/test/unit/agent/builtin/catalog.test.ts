@@ -649,7 +649,7 @@ describe('BuiltinAgentCatalog recoverable deletion ownership', () => {
       };
       const prompts = await Promise.all([
         catalog.render(common),
-        catalog.render({ ...common, promptMode: appMode }),
+        catalog.render({ ...common, promptProfile: 'tui' }),
       ]);
 
       for (const rendered of prompts) {
@@ -708,28 +708,25 @@ describe('BuiltinAgentCatalog composition', () => {
     const rendered = await catalog.render({
       agentName: 'mavis',
       surface: 'interactive',
-      promptMode: 'work',
+      promptProfile: 'tui',
       appMode: 'work',
       locale: 'zh-CN',
       promptChannel: 'online',
       capabilities: resolveAgentCapabilities({ features: { webSearch: true } }),
     });
 
-    const citationSection = extractCitationSection(rendered.corePrompt);
+    const referencesSection = rendered.corePrompt.slice(
+      rendered.corePrompt.indexOf('## References'),
+      rendered.corePrompt.indexOf('## Deliverable Files'),
+    );
     expect(rendered.corePrompt).not.toContain('Factual Freshness And Search');
     expect(rendered.corePrompt).not.toContain('Prefer primary or authoritative sources');
     expect(rendered.corePrompt).toContain(
       'For unfamiliar project-specific concepts, search the workspace with `grep` or `glob` first.',
     );
     expect(rendered.corePrompt).toContain('unfamiliarity alone does not prove non-existence');
-    expect(citationSection).toContain('Web: use the exact result/final URL.');
-    expect(citationSection).toContain('Do not cite unused calls or unsupported claims');
-    expect(citationSection).toContain(
-      'Place citations at sentence granularity; do not group multiple citations at the end of a paragraph.',
-    );
-    expect(citationSection).toContain(
-      'For tables, use a source column per row or a source line below the table.',
-    );
+    expect(referencesSection).toContain('Cite sources where they support the answer');
+    expect(referencesSection).toContain('Cite only sources you used; do not invent sources or links.');
     expect(rendered.corePrompt).not.toContain('contextual Markdown link');
     expect(rendered.corePrompt).not.toContain('Do not emit favicon');
     expect(rendered.corePrompt).not.toContain('## Tool source citations');
@@ -1079,7 +1076,7 @@ describe('BuiltinAgentCatalog TodoWrite lifecycle guidance', () => {
     const catalog = new BuiltinAgentCatalog();
     const common = {
       surface: 'interactive' as const,
-      promptMode: 'coding' as const,
+      promptProfile: 'tui' as const,
       appMode: 'coding' as const,
       locale: 'en',
       promptChannel: 'online' as const,
@@ -1096,7 +1093,6 @@ describe('BuiltinAgentCatalog TodoWrite lifecycle guidance', () => {
         ...common,
         agentName: 'mavis',
         appMode: 'work',
-        promptMode: 'work',
         capabilities: resolveAgentCapabilities(),
       }),
       catalog.render({
@@ -1131,8 +1127,8 @@ describe('BuiltinAgentCatalog session surfaces', () => {
     };
 
     const [coding, work] = await Promise.all([
-      catalog.render({ ...common, appMode: 'coding', promptMode: 'coding' }),
-      catalog.render({ ...common, appMode: 'work', promptMode: 'work' }),
+      catalog.render({ ...common, appMode: 'coding', promptProfile: 'tui' }),
+      catalog.render({ ...common, appMode: 'work', promptProfile: 'tui' }),
     ]);
 
     for (const rendered of [coding, work]) {
@@ -1144,7 +1140,6 @@ describe('BuiltinAgentCatalog session surfaces', () => {
       expect(rendered.corePrompt).toContain(
         'Indent supporting paragraphs or nested lists inside that numbered item',
       );
-      expect(rendered.corePrompt).toContain('File: source every code-file mention');
       expect(rendered.corePrompt).not.toContain('<filepath>');
       expect(rendered.corePrompt).toContain(markdownLinkPolicy);
     }
@@ -1158,7 +1153,7 @@ describe('BuiltinAgentCatalog session surfaces', () => {
     const common = {
       agentName: 'mavis',
       appMode: 'coding' as const,
-      promptMode: 'coding' as const,
+      promptProfile: 'tui' as const,
       promptChannel: 'online' as const,
       capabilities,
       memoryEnabled: false,
@@ -1188,7 +1183,9 @@ describe('BuiltinAgentCatalog session surfaces', () => {
     expect(coding.corePrompt).toContain("this agent's root session");
     expect(cli.corePrompt).toContain('# Core Judgment');
     expect(cli.persona).toBeUndefined();
-    expect(cliZh.corePrompt).toContain('You help users with software engineering tasks.');
+    expect(cliZh.corePrompt).toContain(
+      'You are a coding agent running in the MiniMax Code terminal',
+    );
     expect(cliZh.corePrompt).not.toContain('You are Mavis');
     expect(cliZh.corePrompt).not.toContain('MiniMax As a Jarvis');
     expect(cli.corePrompt).not.toContain('# Work Rules');
@@ -1207,7 +1204,7 @@ describe('BuiltinAgentCatalog session surfaces', () => {
         agentName: 'mavis',
         surface: 'interactive',
         appMode,
-        promptMode: appMode,
+        promptProfile: 'tui',
         locale: 'en',
         promptChannel: 'online',
         capabilities: resolveAgentCapabilities({
@@ -1281,8 +1278,8 @@ describe('BuiltinAgentCatalog session surfaces', () => {
       capabilities: resolveAgentCapabilities(),
     };
     const [coding, work, productSkill] = await Promise.all([
-      catalog.render({ ...common, appMode: 'coding', promptMode: 'coding' }),
-      catalog.render({ ...common, appMode: 'work', promptMode: 'work' }),
+      catalog.render({ ...common, appMode: 'coding', promptProfile: 'tui' }),
+      catalog.render({ ...common, appMode: 'work', promptProfile: 'tui' }),
       readFile(join(root, 'mavis', 'skills', 'minimax-code-product', 'SKILL.md'), 'utf8'),
     ]);
 
@@ -1323,7 +1320,7 @@ describe('BuiltinAgentCatalog Desktop V2 prompt profile', () => {
     'reads %s and child context from one remote version',
     async (appMode) => {
       const files = (version: string) => ({
-        [`_v2/${appMode}/SYSTEM.md.hbs`]: `${version} ${appMode} {{#if memory.enabled}}memory{{/if}}`,
+        '_v2/tui/SYSTEM.md.hbs': `${version} ${appMode} {{#if memory.enabled}}memory{{/if}}`,
         '_v2/worker.md.hbs': `${version} worker`,
         '_v2/AGENT_CONTEXT.md.hbs': `${version} shared context`,
       });
@@ -1343,7 +1340,7 @@ describe('BuiltinAgentCatalog Desktop V2 prompt profile', () => {
       const b = promptReadContext('b');
       const first = await catalog.render({ ...input, promptReadContext: a });
       expect(first.corePrompt).toBe(`a ${appMode} memory`);
-      expect(first.promptSnapshot?.template).toBe(files('a')[`_v2/${appMode}/SYSTEM.md.hbs`]);
+      expect(first.promptSnapshot?.template).toBe(files('a')['_v2/tui/SYSTEM.md.hbs']);
       expect((await catalog.render({ ...input, promptReadContext: b })).corePrompt).toBe(
         `b ${appMode} memory`,
       );
@@ -1518,7 +1515,7 @@ describe('BuiltinAgentCatalog persona assets', () => {
       agentName: 'mavis',
       surface: 'interactive',
       appMode: 'coding',
-      promptMode: 'coding',
+      promptProfile: 'tui',
       locale: 'en',
       promptChannel: 'online',
       capabilities: resolveAgentCapabilities(),
@@ -1559,8 +1556,8 @@ describe('BuiltinAgentCatalog citation surfaces', () => {
         memoryEnabled,
       };
       const [coding, work] = await Promise.all([
-        catalog.render({ ...common, appMode: 'coding', promptMode: 'coding' }),
-        catalog.render({ ...common, appMode: 'work', promptMode: 'work' }),
+        catalog.render({ ...common, appMode: 'coding', promptProfile: 'tui' }),
+        catalog.render({ ...common, appMode: 'work', promptProfile: 'tui' }),
       ]);
 
       const workCitations = extractCitationSection(work.corePrompt);
@@ -1570,6 +1567,7 @@ describe('BuiltinAgentCatalog citation surfaces', () => {
         const headings = [...prompt.matchAll(/^# (.+)$/gmu)].map((match) => match[1]);
         expect(headings).toEqual([
           'Harness',
+          'Web Research',
           'Core Judgment',
           ...(memoryEnabled ? ['Memory'] : []),
           'Communication & Delivery',
@@ -1588,24 +1586,13 @@ describe('BuiltinAgentCatalog citation surfaces', () => {
         expect(harness).toContain('Independent tool calls can run in parallel in one response.');
         expect(harness).toContain('Run dependent calls or conflicting writes sequentially');
         expect(harness).toContain(
-          'Text you output outside of tool use is displayed to the user as GitHub-flavored Markdown.',
+          'Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal.',
         );
-        const media = prompt.slice(
-          prompt.indexOf('## Media Output'),
-          prompt.indexOf('## Citations'),
-        );
-        expect(prompt.indexOf('## Media Output')).toBeGreaterThan(
+        expect(prompt).toContain('## References');
+        expect(prompt).toContain('## Deliverable Files');
+        expect(prompt.indexOf('## Deliverable Files')).toBeGreaterThan(
           prompt.indexOf('# Communication & Delivery'),
         );
-        expect(media).toContain('<deliver-assets>');
-        expect(media).toContain('<media type="file"');
-        expect(media).toContain('absolute local path');
-        expect(media).toContain('created or modified files must exist');
-        expect(media).toContain('file existed before this turn and is now absent');
-        expect(media).toContain('If creation or verification failed, report the failure');
-        const artifact = prompt.indexOf('## Artifact Completion Contract');
-        if (artifact >= 0)
-          expect(artifact).toBeGreaterThan(prompt.indexOf('# Communication & Delivery'));
         expect(prompt).not.toContain('MCP/App citation examples');
         expect(prompt).not.toContain('Output Conventions');
         const style = prompt.slice(
@@ -1628,36 +1615,15 @@ describe('BuiltinAgentCatalog citation surfaces', () => {
       }
 
       expect(workCitations).toBe(codingCitations);
-      expect(workCitations).toContain('MCP/App: use the exact ToolResult `Citation candidate`');
-      expect(workCitations).toContain('File: source every code-file mention');
-      expect(workCitations).toContain('git diff paths auto-resolve');
-      expect(workCitations).toContain('Never leave sourceable code paths as inline/plain text');
-      expect(workCitations).toContain('Label code `filename(line N)` or `filename(lines N-M)`');
-      expect(workCitations).toContain(
-        'always label it with the App/MCP name. Client adds its icon',
-      );
-      expect(workCitations).not.toContain('localized `Source: [App](URL)`');
-      expect(workCitations).toContain('Keep standalone sources outside lists');
-      expect(workCitations).toContain(
-        'Place citations at sentence granularity; do not group multiple citations at the end of a paragraph.',
-      );
-      expect(workCitations).toContain(
-        'For tables, use a source column per row or a source line below the table.',
-      );
-      expect(workCitations).toContain('Do not cite unused calls or unsupported claims');
-      expect(workCitations).toContain('output bare parenthesized links');
-      expect(workCitations).toContain('add trailing source/reference lists');
-      expect(workCitations.length).toBeLessThan(900);
-
       for (const prompt of [work.corePrompt, coding.corePrompt]) {
-        expect(prompt).not.toContain('file_path:line_number');
+        expect(prompt).toContain('## References');
+        expect(prompt).toContain('Cite sources where they support the answer');
+        expect(prompt).toContain('Cite only sources you used; do not invent sources or links.');
         expect(prompt).not.toContain('<filepath>');
         expect(prompt).not.toContain('### Web Citation Placement');
-        expect(prompt).not.toContain("one semantic citation link at that block's end is enough");
         expect(prompt).not.toContain('## Tool source citations');
         expect(prompt).not.toContain('Before finishing');
         expect(prompt).not.toContain('Available fetched source');
-        expect(prompt.match(/File:/gu)).toHaveLength(1);
       }
     },
   );
@@ -1686,58 +1652,55 @@ describe('BuiltinAgentCatalog prompt modes', () => {
     cronEnabled: false,
   };
 
-  it('selects one complete file per mode and evaluates inline Memory and Persona gates', async () => {
+  it('renders the single canonical TUI template and evaluates inline Memory and Persona gates', async () => {
     const catalog = new BuiltinAgentCatalog();
-    const rendered = [];
-    for (const promptMode of ['tui', 'coding', 'work'] as const) {
-      const enabled = await catalog.render({
-        ...common,
-        promptMode,
-        memoryEnabled: true,
-        capabilities: resolveAgentCapabilities(),
-      });
-      const disabled = await catalog.render({
-        ...common,
-        promptMode,
-        capabilities: resolveAgentCapabilities({ persona: { enabled: false } }),
-      });
-      expect(enabled.promptSnapshot?.mode).toBe(promptMode);
-      expect(enabled.promptSnapshot?.template).toContain('{{#if memory.enabled}}');
-      expect(enabled.corePrompt).toContain('# Memory');
-      expect(disabled.corePrompt).not.toContain('# Memory');
-      expect(disabled.corePrompt).not.toContain(enabled.corePrompt.trim().split('\n')[0]);
-      expect(enabled.corePrompt).not.toMatch(/## (Task Routing|Task Management|Factual Freshness)/);
-      const resumed = catalog.renderPromptSnapshot(
-        { ...common, promptMode, capabilities: resolveAgentCapabilities() },
-        enabled.promptSnapshot!,
-      );
-      expect(resumed.systemPrompt).not.toContain('# Memory');
-      rendered.push(enabled);
-    }
-    expect(rendered[0]?.corePrompt).toContain(
+    const enabled = await catalog.render({
+      ...common,
+      memoryEnabled: true,
+      capabilities: resolveAgentCapabilities(),
+    });
+    const disabled = await catalog.render({
+      ...common,
+      capabilities: resolveAgentCapabilities({ persona: { enabled: false } }),
+    });
+    expect(enabled.promptSnapshot?.mode).toBe('tui');
+    expect(enabled.promptSnapshot?.template).toContain('{{#if memory.enabled}}');
+    expect(enabled.corePrompt).toContain('# Memory');
+    expect(disabled.corePrompt).not.toContain('# Memory');
+    expect(disabled.corePrompt).not.toContain(enabled.corePrompt.trim().split('\n')[0]);
+    expect(enabled.corePrompt).not.toMatch(/## (Task Routing|Task Management|Factual Freshness)/);
+    expect(enabled.corePrompt).toContain(
       'You are a coding agent running in the MiniMax Code terminal',
     );
-    expect(rendered[1]?.corePrompt).toContain('You help users with software engineering tasks.');
-    expect(rendered[2]?.corePrompt).toContain(
-      'You help users research, analyze information, and create professional deliverables.',
+    expect(enabled.corePrompt).toContain(
+      '- Use facts from the task, files, and command output (dates, versions, paths, data) over assumptions.',
     );
-    expect(rendered[0]?.corePrompt).toContain('## Deliverable Files');
-    expect(rendered[1]?.corePrompt).toContain('## Media Output');
-    for (const item of rendered) {
-      expect(item.corePrompt).toContain('Speak at phase boundaries, not every step');
-      expect(item.corePrompt).not.toContain('8–12 words for quick updates');
-    }
-    expect(new Set(rendered.map((item) => item.promptSnapshot?.template)).size).toBe(3);
+    expect(enabled.corePrompt).toContain('## Deliverable Files');
+    expect(enabled.corePrompt).toContain('Speak at phase boundaries, not every step');
+    expect(enabled.corePrompt).not.toContain('8–12 words for quick updates');
+    const resumed = catalog.renderPromptSnapshot(
+      { ...common, capabilities: resolveAgentCapabilities() },
+      enabled.promptSnapshot!,
+    );
+    expect(resumed.systemPrompt).not.toContain('# Memory');
+
+    const nonInteractive = await catalog.render({
+      ...common,
+      surface: 'task-child',
+      capabilities: resolveAgentCapabilities(),
+    });
+    expect(nonInteractive.corePrompt).toContain(
+      'No one will answer questions: complete the task end-to-end, verify the result, and reply with a concise self-contained summary.',
+    );
   });
 
-  it('freezes every mode before first render, including initially disabled Memory and Workflow text', async () => {
+  it('freezes local prompt assets before first render, including initially disabled Memory and Workflow text', async () => {
     const root = await mkdtemp(join(tmpdir(), 'prompt-mode-frozen-'));
     fixtureDirectories.push(root);
     await cp(await new BuiltinAgentCatalog().resolveAssetsDir(), root, { recursive: true });
     const catalog = new BuiltinAgentCatalog({ assetsDir: root, freezeLocalPrompts: true });
     await catalog.render({
       ...common,
-      promptMode: 'tui',
       capabilities: resolveAgentCapabilities(),
     });
     const source = (await catalog.frozenPromptSource())!;
@@ -1746,21 +1709,20 @@ describe('BuiltinAgentCatalog prompt modes', () => {
     const workflow = await source.read(snapshot, workflowKey);
     await writeFile(join(root, workflowKey), 'changed workflow');
     expect(await source.read(await source.capture(), workflowKey)).toEqual(workflow);
-    await writeFile(join(root, '_v2/work/SYSTEM.md.hbs'), 'Changed Work prompt');
+    await writeFile(join(root, '_v2/tui/SYSTEM.md.hbs'), 'Changed TUI prompt');
     const input = {
       ...common,
-      promptMode: 'work' as const,
       memoryEnabled: true,
       capabilities: resolveAgentCapabilities(),
     };
     const frozen = await catalog.render(input);
     expect(frozen.corePrompt).toContain('# Memory');
-    expect(frozen.corePrompt).not.toContain('Changed Work prompt');
+    expect(frozen.corePrompt).not.toContain('Changed TUI prompt');
     const fresh = await new BuiltinAgentCatalog({ assetsDir: root }).render(input);
-    expect(fresh.corePrompt).toBe('Changed Work prompt');
+    expect(fresh.corePrompt).toBe('Changed TUI prompt');
   });
 
-  it('reads V2 without V1 feature files and rejects a missing selected mode', async () => {
+  it('reads V2 without V1 feature files and rejects a missing canonical template', async () => {
     const root = await mkdtemp(join(tmpdir(), 'prompt-mode-required-'));
     fixtureDirectories.push(root);
     await cp(await new BuiltinAgentCatalog().resolveAssetsDir(), root, { recursive: true });
@@ -1768,14 +1730,13 @@ describe('BuiltinAgentCatalog prompt modes', () => {
     await rm(join(root, 'mavis/features'), { recursive: true });
     const input = {
       ...common,
-      promptMode: 'work' as const,
       capabilities: resolveAgentCapabilities(),
     };
     await expect(catalog.render(input)).resolves.toMatchObject({
-      promptSnapshot: { mode: 'work' },
+      promptSnapshot: { mode: 'tui' },
     });
-    await rm(join(root, '_v2/work/SYSTEM.md.hbs'));
-    await expect(catalog.render(input)).rejects.toThrow('_v2/work/SYSTEM.md.hbs');
+    await rm(join(root, '_v2/tui/SYSTEM.md.hbs'));
+    await expect(catalog.render(input)).rejects.toThrow('_v2/tui/SYSTEM.md.hbs');
   });
 });
 
@@ -1938,21 +1899,6 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
       expect(on.surfacePrompt).toBe(off.surfacePrompt);
     },
   );
-
-  it('keeps the authoritative-data guidance in the Work seed with the section on', async () => {
-    const catalog = new BuiltinAgentCatalog();
-    const input = modes[2]!.input;
-    const template = (await catalog.readCanonicalTemplate(input)).systemPrompt;
-    const on = await catalog.render(
-      { ...input, ptc: { section: await catalog.renderPtcSection(input) } },
-      template,
-    );
-    // Own line: the source policy inserts the file-reference rule right after the pointer line.
-    expect(on.corePrompt).toContain(
-      'When specialized tools overlap in responsibility, prefer the one backed by the most authoritative data source.',
-    );
-    expect(on.corePrompt).not.toContain('Prefer dedicated tools over `bash` or `web_search`');
-  });
 
   it('carries the upstream Web Research harness section in the tui seed (merge-loss pin)', async () => {
     const catalog = new BuiltinAgentCatalog();

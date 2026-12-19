@@ -60,7 +60,6 @@ const FLAG_CLASSIFICATION = {
   '--permission': 'daemonParityRequired',
   '--ptc': 'daemonParityRequired',
   '--no-ptc': 'daemonParityRequired',
-  '--prompt-mode': 'daemonParityRequired',
   '--model': 'daemonParityRequired',
   '--effort': 'daemonParityRequired',
   '--advisor': 'daemonParityRequired',

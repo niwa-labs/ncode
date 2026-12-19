@@ -51,7 +51,7 @@ export const TASK_MODE_OPTION_DESCRIPTION =
   'task mode: default, build, deep, explore, fast, or a custom mode from config.yaml; explicit flags override mode defaults';
 
 export const PROMPT_TIER_OPTION_DESCRIPTION =
-  'system prompt tier: full (default), core, mini, or lightweight';
+  'system prompt tier: full (default), deep, core, or mini';
 
 export function resolveCliTaskMode(rawMode: string): TaskModeDefinition {
   const requested = rawMode.trim();
@@ -812,11 +812,6 @@ export function applyExecCliContract(
   );
   addContextStrategyCliOptions(configured);
   configured
-    .addOption(
-      new Option('--prompt-mode <mode>', 'Prompt mode: tui, coding, or work')
-        .choices(['tui', 'coding', 'work'])
-        .default('tui'),
-    )
     .addOption(new Option('--session <id>', 'run in an existing active Session'))
     .addOption(new Option('-c, --continue', 'continue the latest active Session in --cwd'))
     .addOption(
@@ -970,7 +965,7 @@ function parseTuiMode(value: string): TuiMode {
 
 export function parseContextMode(value: string): McodeContextMode {
   if (isMcodeContextMode(value)) return value;
-  throw new InvalidArgumentError('prompt must be full, core, mini, or lightweight');
+  throw new InvalidArgumentError('prompt must be full, deep, core, or mini');
 }
 
 function parseProfileCliOption(value: string): string {

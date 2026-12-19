@@ -3,7 +3,7 @@ import type { RuntimeTool, ToolExecutionContext } from '@mavis/agent-core/tools'
 import type { AssemblyResult } from '@mavis/agent-runtime';
 import {
   CORE_SESSION_PURPOSE,
-  LIGHTWEIGHT_SESSION_PURPOSE,
+  DEEP_SESSION_PURPOSE,
   MCODE_CONTEXT_MODES,
   MINI_SESSION_PURPOSE,
   contextModeFromSessionPurpose,
@@ -30,9 +30,12 @@ import { LocalRuntimeTurnExecutor } from './executor.js';
 import {
   CORE_ALLOWED_TOOL_NAMES,
   CORE_SYSTEM_PROMPT,
-  LIGHTWEIGHT_SYSTEM_PROMPT,
+  DEEP_SYSTEM_PROMPT,
+  DEEP_VERIFICATION_SECTION,
   MINI_ALLOWED_TOOL_NAMES,
   MINI_SYSTEM_PROMPT,
+  buildCoreSystemPrompt,
+  buildDeepSystemPrompt,
   filterToolsForContextMode,
   resolveProviderContextMode,
   rootSessionContextMode,
@@ -277,21 +280,27 @@ function makeExecutorOptions(
 }
 
 describe('mcode context modes contract', () => {
-  it('supports full, core, mini, and lightweight with exact immutable purposes', () => {
-    expect(MCODE_CONTEXT_MODES).toEqual(['full', 'core', 'mini', 'lightweight']);
+  it('supports full, deep, core, and mini with exact immutable purposes and silent legacy lightweight fallback', () => {
+    expect(MCODE_CONTEXT_MODES).toEqual(['full', 'deep', 'core', 'mini']);
     expect(sessionPurposeForContextMode('full')).toBeUndefined();
+    expect(sessionPurposeForContextMode('deep')).toBe(DEEP_SESSION_PURPOSE);
     expect(sessionPurposeForContextMode('core')).toBe(CORE_SESSION_PURPOSE);
     expect(sessionPurposeForContextMode('mini')).toBe(MINI_SESSION_PURPOSE);
-    expect(sessionPurposeForContextMode('lightweight')).toBe(LIGHTWEIGHT_SESSION_PURPOSE);
 
     expect(contextModeFromSessionPurpose(undefined)).toBe('full');
+    expect(contextModeFromSessionPurpose(DEEP_SESSION_PURPOSE)).toBe('deep');
     expect(contextModeFromSessionPurpose(CORE_SESSION_PURPOSE)).toBe('core');
     expect(contextModeFromSessionPurpose(MINI_SESSION_PURPOSE)).toBe('mini');
-    expect(contextModeFromSessionPurpose(LIGHTWEIGHT_SESSION_PURPOSE)).toBe('lightweight');
+    // Legacy persisted lightweight sessions silently coerce to full on read.
+    expect(contextModeFromSessionPurpose('context-mode:lightweight')).toBe('full');
+    expect(rootSessionContextMode(makeSession({ purpose: 'context-mode:lightweight' }))).toBe(
+      'full',
+    );
 
     for (const mixed of [
       'code-review:context-mode:mini',
       'context-mode:core:im',
+      'context-mode:deep:im',
       ' context-mode:mini',
       'context-mode:lightweight:suffix',
     ]) {
@@ -300,8 +309,8 @@ describe('mcode context modes contract', () => {
     }
   });
 
-  it('does not propagate mini or core mode to task or branch child Sessions', () => {
-    for (const purpose of [MINI_SESSION_PURPOSE, CORE_SESSION_PURPOSE]) {
+  it('does not propagate mini, core, or deep mode to task or branch child Sessions', () => {
+    for (const purpose of [MINI_SESSION_PURPOSE, CORE_SESSION_PURPOSE, DEEP_SESSION_PURPOSE]) {
       expect(
         rootSessionContextMode(
           makeSession({
@@ -810,7 +819,7 @@ describe('LocalRuntimeTurnExecutor mini and core context modes', () => {
     });
     expect(captured!.contextUsagePromptRanges).toEqual([]);
     expect(captured!.systemPrompt).toContain(ADVISOR_GUIDANCE);
-    expect(captured!.systemPrompt).toContain(CORE_SYSTEM_PROMPT);
+    expect(captured!.systemPrompt).toContain(buildCoreSystemPrompt(false));
     expect(captured!.systemPrompt).toContain('Working directory: /repo/core-app');
     expect(captured!.systemPrompt).toContain(
       '# Project Instructions\n\nAlways run pnpm test before finishing.',
@@ -822,24 +831,73 @@ describe('LocalRuntimeTurnExecutor mini and core context modes', () => {
     expect(memoryPrepare).not.toHaveBeenCalled();
   });
 
-  it('keeps lightweight mode 100% backward-compatible', () => {
+  it('renders core interactive vs non-interactive lead line', () => {
+    const coreSession = makeSession({ purpose: CORE_SESSION_PURPOSE, workspaceDir: '/repo/app' });
+    const baseCtx = { systemPrompt: 'full prompt', tools: [makeTool('read')] };
+    const defaultResult = resolveProviderContextMode(coreSession, baseCtx, 'turn');
+    expect(defaultResult.systemPrompt).toBe(
+      `${buildCoreSystemPrompt(true)}\n\nWorking directory: /repo/app`,
+    );
+    expect(defaultResult.systemPrompt).toContain(
+      'Complete the task end-to-end, verify the result, and give a concise factual summary; ask only when blocked by a high-impact decision.',
+    );
+
+    const nonInteractive = resolveProviderContextMode(coreSession, baseCtx, 'turn', {
+      interactiveSurface: false,
+    });
+    expect(nonInteractive.systemPrompt).toBe(
+      `${buildCoreSystemPrompt(false)}\n\nWorking directory: /repo/app`,
+    );
+    expect(nonInteractive.systemPrompt).toContain(
+      'No one will answer questions: complete the task end-to-end, verify the result, and give a concise factual summary.',
+    );
+    expect(nonInteractive.systemPrompt).not.toContain('ask only when blocked');
+  });
+
+  it('renders deep mode on top of core with Deep verification and CORE_ALLOWED_TOOL_NAMES', () => {
+    const deepSession = makeSession({
+      purpose: DEEP_SESSION_PURPOSE,
+      workspaceDir: '/repo/deep-app',
+    });
+    const tools = [makeTool('read'), makeTool('apply_patch'), makeTool('web_search'), makeTool('advisor')];
+    const result = resolveProviderContextMode(deepSession, { systemPrompt: 'full', tools }, 'turn', {
+      interactiveSurface: false,
+      advisorActive: true,
+      systemPromptPrefix: ADVISOR_GUIDANCE,
+      agentConfig: { projectInstructions: 'Run full checks.' },
+    });
+    expect(result.tools.map((tool) => tool.def.name)).toEqual(['read', 'apply_patch', 'advisor']);
+    expect(result.systemPrompt).toContain(ADVISOR_GUIDANCE);
+    expect(result.systemPrompt).toContain(buildDeepSystemPrompt(false));
+    expect(DEEP_SYSTEM_PROMPT).toContain(CORE_SYSTEM_PROMPT);
+    expect(DEEP_SYSTEM_PROMPT).toContain(DEEP_VERIFICATION_SECTION);
+    const deepIdx = result.systemPrompt.indexOf('Deep verification:');
+    const cwdIdx = result.systemPrompt.indexOf('Working directory: /repo/deep-app');
+    const instructionsIdx = result.systemPrompt.indexOf('# Project Instructions');
+    expect(deepIdx).toBeGreaterThan(0);
+    expect(cwdIdx).toBeGreaterThan(deepIdx);
+    expect(instructionsIdx).toBeGreaterThan(cwdIdx);
+  });
+
+  it('coerces legacy persisted lightweight sessions silently to full provider context', () => {
+    const fullTools = [makeTool('read'), makeTool('web_search')];
     const result = resolveProviderContextMode(
-      makeSession({ purpose: LIGHTWEIGHT_SESSION_PURPOSE }),
-      { systemPrompt: 'full prompt', tools: [makeTool('read')] },
+      makeSession({ purpose: 'context-mode:lightweight' }),
+      { systemPrompt: 'full prompt', tools: fullTools },
     );
     expect(result).toEqual({
-      systemPrompt: LIGHTWEIGHT_SYSTEM_PROMPT,
-      tools: [],
+      systemPrompt: 'full prompt',
+      tools: fullTools,
     });
   });
 });
 
-describe('assembly context, tool catalog, and input preparation in mini and core modes', () => {
-  it('sets commitWindow=false, rootContextMode, and nextStepSessionEligible=false for mini, core, and lightweight', () => {
+describe('assembly context, tool catalog, and input preparation in mini, core, and deep modes', () => {
+  it('sets commitWindow=false, rootContextMode, and nextStepSessionEligible=false for mini, core, and deep', () => {
     for (const [purpose, expectedMode] of [
       [MINI_SESSION_PURPOSE, 'mini'],
       [CORE_SESSION_PURPOSE, 'core'],
-      [LIGHTWEIGHT_SESSION_PURPOSE, 'lightweight'],
+      [DEEP_SESSION_PURPOSE, 'deep'],
     ] as const) {
       const session = makeSession({ purpose });
       const preparation = {
