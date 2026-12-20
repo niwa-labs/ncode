@@ -155,6 +155,7 @@ export function createCacheWarmUsageEntryDraft(
 
 /** Input of {@link AppendCacheWarmUsage} — what a successful refresh bills. */
 export interface AppendCacheWarmUsageInput {
+  readonly sessionId?: string;
   readonly provider: string;
   readonly model: string;
   readonly usage: Usage;
@@ -176,11 +177,16 @@ export function createDurableCacheWarmUsageSink(
   append: (draft: DurableEntryDraft) => Promise<void> | void,
   options: { readonly nextId?: () => string; readonly now?: () => number } = {},
 ): AppendCacheWarmUsage {
-  const nextId = options.nextId ?? (() => `cache-warm-usage-${randomUUID()}`);
   const now = options.now ?? Date.now;
   return async (input) => {
+    const entryId =
+      options.nextId !== undefined
+        ? options.nextId()
+        : input.sessionId !== undefined && input.sessionId.length > 0
+          ? `${input.sessionId}|cache-warm-usage-${randomUUID()}`
+          : `cache-warm-usage-${randomUUID()}`;
     const draft = createCacheWarmUsageEntryDraft(
-      nextId(),
+      entryId,
       { provider: input.provider, model: input.model },
       input.usage,
       input.note,

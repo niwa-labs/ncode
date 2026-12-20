@@ -107,6 +107,7 @@ export function createTurnExecutor<TAgent extends AgentExecutionSnapshot>(
       gatewayReviewEnabled: host.safety.gatewayReviewEnabled,
       contentSafety: policy.safety,
       contextUsage,
+      ...(policy.cacheWarming ? { cacheWarming: policy.cacheWarming } : {}),
       ...(policy.alignAssistantMessageIds === true
         ? { messageIdAllocator: createAlignedAssistantMessageIdAllocator() }
         : {}),

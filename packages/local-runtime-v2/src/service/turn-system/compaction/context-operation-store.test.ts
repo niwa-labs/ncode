@@ -7,6 +7,7 @@ import {
   type AssistantMessage,
   type Model,
 } from '@earendil-works/pi-ai';
+import { CACHE_WARM_REQUEST_PURPOSE } from '@mavis/prompt-cache';
 import {
   ContextOperationStore,
   contextDigest,
@@ -178,4 +179,47 @@ it('does not fail an already durable answer when its final receipt projection ca
       { role: 'assistant', requestReceiptId: receipt.id },
     ]),
   ).resolves.toBeUndefined();
+});
+
+it('bypasses receipt recording for cache_warm replay requests', async () => {
+  const { root, store } = await fixture();
+  await store.recover('s', []);
+  let innerCalls = 0;
+  const wrapped = withRequestReceipts(
+    async () => {
+      innerCalls += 1;
+      const stream = createAssistantMessageEventStream();
+      stream.push({
+        type: 'done',
+        reason: 'length',
+        message: {
+          role: 'assistant',
+          content: [],
+          timestamp: 1,
+          stopReason: 'length',
+          usage: { input: 0, output: 1 },
+        } as AssistantMessage,
+      });
+      stream.end();
+      return stream;
+    },
+    store,
+    's',
+    't',
+    'agent',
+  );
+  const options = {};
+  Object.defineProperty(options, Symbol.for('mavis.llm.requestPurpose'), {
+    value: CACHE_WARM_REQUEST_PURPOSE,
+    enumerable: true,
+    configurable: true,
+  });
+  const stream = await wrapped(
+    { provider: 'test', id: 'model' } as Model<'openai-completions'>,
+    { messages: [] },
+    options,
+  );
+  await stream.result();
+  expect(innerCalls).toBe(1);
+  await expect(readdir(join(root, contextDigest('s'), 'requests'))).rejects.toThrow();
 });

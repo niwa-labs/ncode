@@ -106,4 +106,33 @@ describe('createDurableHistoryCacheWarmUsageSink (W10 durable port)', () => {
       sink({ provider: 'anthropic', model: 'claude-test', usage: usage() }),
     ).resolves.toBeDefined();
   });
+
+  it('prefixes entryId with sessionId for per-session durable log routing without changing payload schema', async () => {
+    const worker = recordingWorker();
+    const sink = createDurableHistoryCacheWarmUsageSink({ worker });
+
+    await sink({
+      sessionId: 'sess-123',
+      provider: 'minimax',
+      model: 'DeepSeek-Flash',
+      usage: usage(),
+    });
+
+    expect(worker.entries).toHaveLength(1);
+    const entry = worker.entries[0]!;
+    expect(entry.entryId).toMatch(/^sess-123\|cache-warm-usage-/);
+    expect(entry.payload).not.toHaveProperty('sessionId');
+    expect(entry.payload).toMatchObject({
+      kind: 'cache_warm',
+      provider: 'minimax',
+      model: 'DeepSeek-Flash',
+    });
+
+    await sink({
+      provider: 'minimax',
+      model: 'DeepSeek-Flash',
+      usage: usage(),
+    });
+    expect(worker.entries[1]!.entryId).toMatch(/^cache-warm-usage-/);
+  });
 });

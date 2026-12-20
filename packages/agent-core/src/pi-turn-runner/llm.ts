@@ -838,7 +838,7 @@ function validReplacement(metadata: PiBeforeLlmCallReplaceMetadata): string | un
   return undefined;
 }
 
-function withCacheRetention(
+export function withCacheRetention(
   inner: StreamFn | undefined,
   cacheRetention: CacheRetention | undefined,
 ): StreamFn {

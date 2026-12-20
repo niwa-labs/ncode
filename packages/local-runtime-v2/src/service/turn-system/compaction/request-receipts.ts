@@ -1,9 +1,12 @@
 import type { StreamFn } from '@earendil-works/pi-agent-core';
+import { CACHE_WARM_REQUEST_PURPOSE } from '@mavis/prompt-cache';
 import {
   ContextOperationStore,
   contextDigest,
   responseDigest,
 } from './context-operation-store.js';
+
+const REQUEST_PURPOSE_SYMBOL = Symbol.for('mavis.llm.requestPurpose');
 
 /** One durable receipt per physical SDK invocation, shared by normal and summary requests. */
 export function withRequestReceipts(
@@ -15,6 +18,13 @@ export function withRequestReceipts(
 ): StreamFn {
   if (!store) return inner;
   return async (model, context, options) => {
+    if (
+      options &&
+      typeof options === 'object' &&
+      Reflect.get(options, REQUEST_PURPOSE_SYMBOL) === CACHE_WARM_REQUEST_PURPOSE
+    ) {
+      return inner(model, context, options);
+    }
     const receipt = await store.begin({
       sessionId,
       turnId,

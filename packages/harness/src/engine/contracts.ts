@@ -211,6 +211,8 @@ export type HarnessProductPolicy<TAgent extends AgentExecutionSnapshot = AgentEx
        * canonical identities.
        */
       readonly alignAssistantMessageIds?: boolean;
+      /** Optional session cache-warming controller composed into the runner's main stream path. */
+      readonly cacheWarming?: LocalAgentTurnRunnerOptions['cacheWarming'];
     };
 
 /**

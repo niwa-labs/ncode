@@ -30,6 +30,7 @@ import { withOpenCodeGoHeaders, withOpenRouterAttributionHeaders } from '@mavis/
 import {
   ModelLoginRequiredError,
   type LocalModelCompatOverrides,
+  type LocalModelConfig,
   type LocalModelResolveInput,
   type LocalModelResolverLike,
   type LocalModelResolverOptions,
@@ -136,6 +137,7 @@ interface FinishResolveInput extends ModelIdentity {
   readonly configHeaders?: Record<string, string>;
   readonly modelCompat?: LocalModelCompatOverrides;
   readonly catalogModel?: Model<Api>;
+  readonly configuredCost?: LocalModelConfig['cost'];
   readonly authContext?: LocalRuntimeAuthContext;
   readonly routingContext?: ManagedBackendRoutingContext;
 }
@@ -258,6 +260,9 @@ export class LocalModelResolver implements LocalModelResolverLike {
       customProvider: false,
       configHeaders: credentials.headers,
       catalogModel: lookupLocalCatalogModel(provider, modelId),
+      ...(providerConfig?.[provider]?.models?.[modelId]?.cost
+        ? { configuredCost: providerConfig[provider]!.models![modelId]!.cost }
+        : {}),
       ...(authContext ? { authContext } : {}),
       ...(routingContext ? { routingContext } : {}),
     });
@@ -736,7 +741,10 @@ function buildResolvedModel(scope: {
     reasoning: thinking.enabled || thinking.transportDisablesThinking === true,
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     input: deriveModelInput(input.modelRef),
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    cost: resolveModelCost(input),
+    ...(input.catalogModel?.promptCache
+      ? { promptCache: { ...input.catalogModel.promptCache } }
+      : {}),
     contextWindow,
     maxTokens,
     ...(compat ? { compat } : {}),
@@ -746,6 +754,50 @@ function buildResolvedModel(scope: {
     ...modelMediaFlags(capabilities),
   };
   return model;
+}
+
+function cloneModelCost(cost: Model<Api>['cost']): Model<Api>['cost'] {
+  return {
+    ...cost,
+    ...(cost.tiers ? { tiers: cost.tiers.map((tier) => ({ ...tier })) } : {}),
+  };
+}
+
+function toResolvedConfiguredCost(
+  configured: NonNullable<LocalModelConfig['cost']>,
+): Model<Api>['cost'] {
+  return {
+    input: configured.input,
+    output: configured.output,
+    cacheRead:
+      typeof configured.cache_read === 'number' && Number.isFinite(configured.cache_read)
+        ? configured.cache_read
+        : 0,
+    cacheWrite:
+      typeof configured.cache_write === 'number' && Number.isFinite(configured.cache_write)
+        ? configured.cache_write
+        : 0,
+  };
+}
+
+function resolveModelCost(input: FinishResolveInput): Model<Api>['cost'] {
+  const configured = input.configuredCost;
+  const hasConfiguredNumbers =
+    configured !== undefined &&
+    typeof configured.input === 'number' &&
+    typeof configured.output === 'number' &&
+    Number.isFinite(configured.input) &&
+    Number.isFinite(configured.output);
+  if (hasConfiguredNumbers && (configured.input > 0 || configured.output > 0)) {
+    return toResolvedConfiguredCost(configured);
+  }
+  if (input.catalogModel?.cost) {
+    return cloneModelCost(input.catalogModel.cost);
+  }
+  if (hasConfiguredNumbers) {
+    return toResolvedConfiguredCost(configured);
+  }
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 }
 
 function modelMediaFlags(

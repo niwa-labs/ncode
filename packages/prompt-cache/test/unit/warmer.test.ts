@@ -17,13 +17,19 @@ import type {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  CACHE_WARM_REQUEST_PURPOSE,
   CacheWarmer,
+  DEFAULT_OBSERVED_SHORT_CACHE_TTL_MS,
+  MIN_BACKGROUND_WARM_PROMPT_TOKENS,
+  OBSERVED_SHORT_CACHE_WARM_DELAY_MS,
   type CacheWarmingAction,
   type CacheWarmingDecision,
   type CacheWarmingDecisionEvent,
+  type CacheWarmingMode,
   type CacheWarmRequest,
   formatCacheWarmingStatus,
   getCacheWarmingDelayMs,
+  getObservedFallbackPromptCacheTtlMs,
   getPromptCacheTtlMs,
   isReplayable,
   revisionStillCurrent,
@@ -73,8 +79,10 @@ function fakeRuntime(
   options: {
     result?: (model: Model<Api>) => Promise<AssistantMessage>;
     decide?: (event: CacheWarmingDecisionEvent) => CacheWarmingAction | Promise<CacheWarmingAction>;
-    mode?: 'off' | 'streaming' | 'idle';
+    mode?: CacheWarmingMode;
     promptTokens?: number;
+    hasActiveBackgroundTasks?: boolean;
+    hasObservedPromptCache?: boolean;
   } = {},
 ) {
   const calls: Array<{ model: Model<Api>; options: SimpleStreamOptions | undefined }> = [];
@@ -83,7 +91,12 @@ function fakeRuntime(
   const warmed: CacheWarmUsageRecord[] = [];
   let inFlight = 0;
   let maxInFlight = 0;
-  const state = { mode: options.mode ?? 'idle', promptTokens: options.promptTokens ?? 100_000 };
+  const state = {
+    mode: options.mode ?? 'idle',
+    promptTokens: options.promptTokens ?? 100_000,
+    hasActiveBackgroundTasks: options.hasActiveBackgroundTasks ?? false,
+    hasObservedPromptCache: options.hasObservedPromptCache ?? false,
+  };
   const warmer = new CacheWarmer(
     {
       streamSimple: (model, _context, streamOptions) => {
@@ -100,7 +113,11 @@ function fakeRuntime(
         return { result: () => done } as unknown as AssistantMessageEventStream;
       },
     },
-    { lastPromptTokens: () => state.promptTokens },
+    {
+      lastPromptTokens: () => state.promptTokens,
+      hasActiveBackgroundTasks: () => state.hasActiveBackgroundTasks,
+      hasObservedPromptCache: () => state.hasObservedPromptCache,
+    },
     async (input) => {
       usage.push(input);
       return { kind: 'cache_warm', ...input, usage: { ...input.usage }, timestampMs: 0 };
@@ -453,5 +470,384 @@ describe('status formatting (pin parity)', () => {
     expect(formatCacheWarmingStatus({ state: 'scheduled', nextWarmAt: 222_000, decision }, 0)).toBe(
       'Decision in 3m 42s (60% continuation probability, expected savings $0.360 >= $0.050 -> warm)',
     );
+  });
+});
+
+describe('background cache warming and observed-cache fallback', () => {
+  it('computes observed fallback TTLs by retention, api, and compat flags', () => {
+    const responsesModel = {
+      ...openaiModel,
+      api: 'openai-responses' as const,
+      promptCache: undefined,
+    };
+    const explicitModeResponses = {
+      ...responsesModel,
+      compat: { supportsExplicitPromptCacheMode: true },
+    } as unknown as Model<Api>;
+    const completionsModel = {
+      ...openaiModel,
+      api: 'openai-completions' as const,
+      promptCache: undefined,
+    } as unknown as Model<Api>;
+    const noLongCompat = {
+      ...unknownModel,
+      compat: { supportsLongCacheRetention: false },
+    } as unknown as Model<Api>;
+    const bedrockModel = {
+      ...unknownModel,
+      api: 'bedrock-converse-stream',
+    } as unknown as Model<Api>;
+
+    expect(getObservedFallbackPromptCacheTtlMs(unknownModel, undefined)).toBe(
+      DEFAULT_OBSERVED_SHORT_CACHE_TTL_MS,
+    );
+    expect(getObservedFallbackPromptCacheTtlMs(unknownModel, { cacheRetention: 'none' })).toBe(
+      undefined,
+    );
+    expect(getObservedFallbackPromptCacheTtlMs(unknownModel, { cacheRetention: 'long' })).toBe(
+      3_600_000,
+    );
+    expect(getObservedFallbackPromptCacheTtlMs(bedrockModel, { cacheRetention: 'long' })).toBe(
+      3_600_000,
+    );
+    expect(getObservedFallbackPromptCacheTtlMs(noLongCompat, { cacheRetention: 'long' })).toBe(
+      DEFAULT_OBSERVED_SHORT_CACHE_TTL_MS,
+    );
+    expect(getObservedFallbackPromptCacheTtlMs(responsesModel, { cacheRetention: 'long' })).toBe(
+      86_400_000,
+    );
+    expect(
+      getObservedFallbackPromptCacheTtlMs(explicitModeResponses, { cacheRetention: 'long' }),
+    ).toBe(1_800_000);
+    expect(getObservedFallbackPromptCacheTtlMs(completionsModel, { cacheRetention: 'long' })).toBe(
+      86_400_000,
+    );
+  });
+
+  it('keeps warming in background mode only while background tasks are active', async () => {
+    vi.useFakeTimers();
+    const active = fakeRuntime({
+      mode: 'background',
+      hasActiveBackgroundTasks: true,
+    });
+    active.warmer.start(request(), current);
+    active.warmer.onAgentSettled();
+    expect(active.warmer.status.state).toBe('scheduled');
+    expect(active.warmer.status.decision).toMatchObject({
+      phase: 'background',
+      continuationProbability: 1,
+      action: 'warm',
+    });
+    expect(formatCacheWarmingStatus(active.warmer.status)).toContain(
+      '100% continuation probability while background tasks are running',
+    );
+    await vi.advanceTimersByTimeAsync(270_000);
+    expect(active.calls).toHaveLength(1);
+
+    active.state.hasActiveBackgroundTasks = false;
+    active.warmer.onBackgroundTasksChanged(0);
+    expect(active.warmer.status).toMatchObject({
+      state: 'inactive',
+      reason: 'background tasks completed',
+    });
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(active.calls).toHaveLength(1);
+
+    const idle = fakeRuntime({
+      mode: 'background',
+      hasActiveBackgroundTasks: false,
+    });
+    idle.warmer.start(request(), current);
+    idle.warmer.onAgentSettled();
+    expect(idle.warmer.status).toMatchObject({
+      state: 'inactive',
+      reason: 'agent run settled',
+    });
+  });
+
+  it('supports observed-cache fallback for untiered unpriced models with circuit breakers', async () => {
+    vi.useFakeTimers();
+    const unpricedUntiered: Model<Api> = {
+      ...unknownModel,
+      provider: 'minimax',
+      id: 'MiniMax-M4',
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+
+    const unobserved = fakeRuntime({
+      mode: 'background',
+      promptTokens: 40_000,
+      hasObservedPromptCache: false,
+    });
+    unobserved.warmer.start(request(unpricedUntiered), current);
+    expect(unobserved.warmer.status).toMatchObject({
+      state: 'inactive',
+      reason: 'no prompt cache observed',
+    });
+    await vi.advanceTimersByTimeAsync(OBSERVED_SHORT_CACHE_WARM_DELAY_MS);
+    expect(unobserved.calls).toHaveLength(0);
+    expect(unobserved.warmer.status).toMatchObject({
+      state: 'inactive',
+      reason: 'no prompt cache observed',
+    });
+
+    const tooSmall = fakeRuntime({
+      mode: 'background',
+      promptTokens: MIN_BACKGROUND_WARM_PROMPT_TOKENS - 1,
+      hasObservedPromptCache: true,
+    });
+    tooSmall.warmer.start(request(unpricedUntiered), current);
+    expect(tooSmall.warmer.status.decision).toMatchObject({
+      economicsAvailable: true,
+      action: 'stop',
+    });
+    await vi.advanceTimersByTimeAsync(OBSERVED_SHORT_CACHE_WARM_DELAY_MS);
+    expect(tooSmall.calls).toHaveLength(0);
+
+    const observed = fakeRuntime({
+      mode: 'background',
+      promptTokens: MIN_BACKGROUND_WARM_PROMPT_TOKENS,
+      hasObservedPromptCache: true,
+      hasActiveBackgroundTasks: true,
+    });
+    observed.warmer.start(request(unpricedUntiered), current);
+    expect(formatCacheWarmingStatus(observed.warmer.status)).toContain(
+      'observed prompt cache active',
+    );
+    await vi.advanceTimersByTimeAsync(OBSERVED_SHORT_CACHE_WARM_DELAY_MS - 1);
+    expect(observed.calls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(observed.calls).toHaveLength(1);
+    observed.warmer.cancel();
+
+    const missed = fakeRuntime({
+      mode: 'background',
+      promptTokens: 40_000,
+      hasObservedPromptCache: true,
+      result: async (model) => ({
+        ...response(model),
+        usage: { ...warmUsage, cacheRead: 0 },
+      }),
+    });
+    missed.warmer.start(request(unpricedUntiered), current);
+    await vi.advanceTimersByTimeAsync(OBSERVED_SHORT_CACHE_WARM_DELAY_MS);
+    expect(missed.calls).toHaveLength(1);
+    expect(missed.warmer.status).toMatchObject({
+      state: 'inactive',
+      reason: 'warm refresh missed cache',
+    });
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(missed.calls).toHaveLength(1);
+
+    const errored = fakeRuntime({
+      mode: 'background',
+      promptTokens: 40_000,
+      hasObservedPromptCache: true,
+      result: async (model) => response(model, 'error'),
+    });
+    errored.warmer.start(request(unpricedUntiered), current);
+    await vi.advanceTimersByTimeAsync(OBSERVED_SHORT_CACHE_WARM_DELAY_MS);
+    expect(errored.calls).toHaveLength(1);
+    expect(errored.warmer.status).toMatchObject({
+      state: 'inactive',
+      reason: 'warm refresh failed',
+    });
+  });
+
+  it('warms cheap priced models with positive ROI in background mode and rejects <=2x discounts', async () => {
+    vi.useFakeTimers();
+    const cheapDeepSeek: Model<Api> = {
+      ...adaptiveModel,
+      id: 'deepseek-cheap',
+      cost: { input: 0.3, output: 1.0, cacheRead: 0.006, cacheWrite: 0 },
+    };
+    const cheap = fakeRuntime({ mode: 'background', promptTokens: 100_000 });
+    cheap.warmer.start(request(cheapDeepSeek), current);
+    expect(cheap.warmer.status.decision).toMatchObject({
+      economicsAvailable: true,
+      action: 'warm',
+    });
+    expect(cheap.warmer.status.decision!.expectedSavings).toBeGreaterThan(0);
+    expect(cheap.warmer.status.decision!.expectedSavings).toBeLessThan(0.05);
+    expect(formatCacheWarmingStatus(cheap.warmer.status)).toContain('> $0.000 -> warm');
+    await vi.advanceTimersByTimeAsync(270_000);
+    expect(cheap.calls).toHaveLength(1);
+    cheap.warmer.cancel();
+
+    const halfDiscount: Model<Api> = {
+      ...adaptiveModel,
+      id: 'gpt-4o-half-discount',
+      cost: { input: 2.5, output: 10, cacheRead: 1.25, cacheWrite: 0 },
+    };
+    const unprofitable = fakeRuntime({ mode: 'background', promptTokens: 100_000 });
+    unprofitable.warmer.start(request(halfDiscount), current);
+    expect(unprofitable.warmer.status.decision).toMatchObject({
+      economicsAvailable: true,
+      action: 'stop',
+    });
+    expect(unprofitable.warmer.status.decision!.expectedSavings).toBeLessThanOrEqual(0);
+  });
+
+  it('stamps replay metadata and normalizes initial turn-phase header without mutating caller headers', async () => {
+    vi.useFakeTimers();
+    const { warmer, calls } = fakeRuntime({ mode: 'background' });
+    const headers = { 'X-Mavis-Turn-Phase': 'initial', 'X-Other': 'keep' };
+    warmer.start(request(adaptiveModel, { headers }), current);
+    await vi.advanceTimersByTimeAsync(270_000);
+
+    expect(calls).toHaveLength(1);
+    const replayOptions = calls[0]!.options!;
+    expect(replayOptions.disableContinuation).toBe(true);
+    expect(Reflect.get(replayOptions, Symbol.for('mavis.llm.requestPurpose'))).toBe(
+      CACHE_WARM_REQUEST_PURPOSE,
+    );
+    expect(replayOptions.headers).toEqual({
+      'X-Mavis-Turn-Phase': 'iteration',
+      'X-Other': 'keep',
+    });
+    expect(headers['X-Mavis-Turn-Phase']).toBe('initial');
+    warmer.cancel();
+  });
+
+  it('keeps idle mode at p=1 during background tasks and drops to idle when tasks complete', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const runtime = fakeRuntime({
+      mode: 'idle',
+      hasActiveBackgroundTasks: true,
+      promptTokens: 400_000,
+    });
+    runtime.warmer.start(request(), current);
+    runtime.warmer.onAgentSettled();
+    expect(runtime.warmer.status.decision).toMatchObject({
+      phase: 'background',
+      continuationProbability: 1,
+    });
+
+    runtime.state.hasActiveBackgroundTasks = false;
+    runtime.warmer.onBackgroundTasksChanged(0);
+    expect(runtime.warmer.status.decision).toMatchObject({
+      phase: 'idle',
+      continuationProbability: 0.15,
+    });
+
+    vi.setSystemTime(31 * 60_000);
+    runtime.state.hasActiveBackgroundTasks = true;
+    runtime.warmer.onAgentSettled();
+    runtime.state.hasActiveBackgroundTasks = false;
+    runtime.warmer.onBackgroundTasksChanged(0);
+    expect(runtime.warmer.status).toMatchObject({
+      state: 'inactive',
+      reason: '30-minute idle safety limit reached',
+    });
+  });
+
+  it('restores raw payload transform (or clears observer wrapper) on warm replay', async () => {
+    vi.useFakeTimers();
+    const rawTransform = vi.fn(async (payload: unknown) => payload);
+    const staleObserver = vi.fn(async (payload: unknown) => payload);
+    const withTransform = fakeRuntime({ mode: 'background' });
+    const optsWithTransform: SimpleStreamOptions = { onPayload: staleObserver };
+    Object.defineProperty(optsWithTransform, Symbol.for('mavis.llm.rawPayloadTransform'), {
+      value: rawTransform,
+      enumerable: true,
+      configurable: true,
+    });
+    withTransform.warmer.start(request(adaptiveModel, optsWithTransform), current);
+    await vi.advanceTimersByTimeAsync(270_000);
+    expect(withTransform.calls[0]?.options?.onPayload).toBe(rawTransform);
+    withTransform.warmer.cancel();
+
+    const withoutTransform = fakeRuntime({ mode: 'background' });
+    const optsWithoutTransform: SimpleStreamOptions = { onPayload: staleObserver };
+    Object.defineProperty(optsWithoutTransform, Symbol.for('mavis.llm.rawPayloadTransform'), {
+      value: undefined,
+      enumerable: true,
+      configurable: true,
+    });
+    withoutTransform.warmer.start(request(adaptiveModel, optsWithoutTransform), current);
+    await vi.advanceTimersByTimeAsync(270_000);
+    expect(withoutTransform.calls[0]?.options?.onPayload).toBeUndefined();
+    expect('onPayload' in withoutTransform.calls[0]!.options!).toBe(false);
+    withoutTransform.warmer.cancel();
+  });
+
+  it('reports accurate status without mutating run when background tasks finish', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const bgRuntime = fakeRuntime({
+      mode: 'background',
+      hasActiveBackgroundTasks: true,
+    });
+    bgRuntime.warmer.start(request(), current);
+    bgRuntime.warmer.onAgentSettled();
+    expect(bgRuntime.warmer.status.state).toBe('scheduled');
+    bgRuntime.state.hasActiveBackgroundTasks = false;
+    expect(bgRuntime.warmer.status).toMatchObject({
+      state: 'inactive',
+      reason: 'background tasks completed',
+    });
+    // Still side-effect-free if tasks become active again before refresh.
+    bgRuntime.state.hasActiveBackgroundTasks = true;
+    expect(bgRuntime.warmer.status.state).toBe('scheduled');
+    bgRuntime.warmer.cancel();
+
+    const idleRuntime = fakeRuntime({
+      mode: 'idle',
+      hasActiveBackgroundTasks: true,
+      promptTokens: 400_000,
+    });
+    idleRuntime.warmer.start(request(), current);
+    idleRuntime.warmer.onAgentSettled();
+    idleRuntime.state.hasActiveBackgroundTasks = false;
+    expect(idleRuntime.warmer.status.decision).toMatchObject({
+      phase: 'idle',
+      continuationProbability: 0.15,
+    });
+    vi.setSystemTime(31 * 60_000);
+    expect(idleRuntime.warmer.status).toMatchObject({
+      state: 'inactive',
+      reason: '30-minute idle safety limit reached',
+    });
+    idleRuntime.warmer.cancel();
+  });
+
+  it('does not leak call-scoped enumerable symbols onto replay options while preserving stripHeaders', async () => {
+    vi.useFakeTimers();
+    const retryIdentitySymbol = Symbol('mavis.llmRetryCallIdentity');
+    const retryObserverSymbol = Symbol('mavis.llmRetryRequestSettledObserver');
+    const stripHeadersSymbol = Symbol.for('mavis.llm.stripHeaders');
+    const opts: SimpleStreamOptions = { sessionId: 's', temperature: 0.2 };
+    Object.defineProperty(opts, retryIdentitySymbol, {
+      value: { call: 1 },
+      enumerable: true,
+      configurable: true,
+    });
+    Object.defineProperty(opts, retryObserverSymbol, {
+      value: () => {},
+      enumerable: true,
+      configurable: true,
+    });
+    Object.defineProperty(opts, stripHeadersSymbol, {
+      value: ['x-ephemeral'],
+      enumerable: true,
+      configurable: true,
+    });
+
+    const { warmer, calls } = fakeRuntime({ mode: 'background' });
+    warmer.start(request(adaptiveModel, opts), current);
+    await vi.advanceTimersByTimeAsync(270_000);
+
+    const replayOptions = calls[0]!.options!;
+    expect(replayOptions.maxTokens).toBe(1);
+    expect(replayOptions.sessionId).toBe('s');
+    expect(replayOptions.temperature).toBe(0.2);
+    expect(Object.prototype.hasOwnProperty.call(replayOptions, retryIdentitySymbol)).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(replayOptions, retryObserverSymbol)).toBe(false);
+    expect(Reflect.get(replayOptions, stripHeadersSymbol)).toEqual(['x-ephemeral']);
+    expect(Reflect.get(replayOptions, Symbol.for('mavis.llm.requestPurpose'))).toBe(
+      CACHE_WARM_REQUEST_PURPOSE,
+    );
+    warmer.cancel();
   });
 });

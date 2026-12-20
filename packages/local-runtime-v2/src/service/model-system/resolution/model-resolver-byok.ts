@@ -14,6 +14,7 @@ import { formatModelKey, parseSourceQualifiedModelKey } from './model-key.js';
 import { mergeProviderHeaders } from '../connectivity/provider-request.js';
 import {
   isModelProviderApi,
+  MANAGED_MINIMAX_PROVIDER_ID,
   MINIMAX_API_PROVIDER_ID,
 } from '../identity.js';
 import { enabledApiKeys, resolveApiKeyValue } from '../byok-keys/key-list.js';
@@ -55,6 +56,7 @@ export interface ByokResolutionPlan {
   readonly thinkingCapable?: boolean;
   readonly configHeaders?: Record<string, string>;
   readonly modelCompat?: LocalModelCompatOverrides;
+  readonly configuredCost?: LocalModelConfig['cost'];
 }
 
 export function planMinimaxApiResolution(input: {
@@ -80,6 +82,8 @@ export function planMinimaxApiResolution(input: {
   const catalogModel = minimaxApiModels({ provider: input.providerConfig, minimax_api: config })[
     input.modelId
   ];
+  const configuredCost =
+    catalogModel?.cost ?? input.providerConfig?.[MANAGED_MINIMAX_PROVIDER_ID]?.models?.[input.modelId]?.cost;
   return {
     provider: MINIMAX_API_PROVIDER_ID,
     api: 'anthropic-messages',
@@ -93,6 +97,7 @@ export function planMinimaxApiResolution(input: {
     maxTokens:
       catalogModel?.limit?.output ??
       (input.catalog.fromCatalog ? input.catalog.maxTokens : BYOK_FALLBACK_MODEL_LIMITS.maxTokens),
+    ...(configuredCost ? { configuredCost } : {}),
   };
 }
 
@@ -121,6 +126,7 @@ export function planCustomProviderResolution(input: {
     ...(modelConfig.reasoning === true ? { thinkingCapable: true } : {}),
     ...(configHeaders ? { configHeaders } : {}),
     ...(modelCompat ? { modelCompat } : {}),
+    ...(modelConfig.cost ? { configuredCost: modelConfig.cost } : {}),
   };
 }
 

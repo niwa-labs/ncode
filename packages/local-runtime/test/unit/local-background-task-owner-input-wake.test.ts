@@ -148,4 +148,46 @@ describe('bounded task_output wait releases on accepted owner input', () => {
     expect(woken.timedOut).toBe(false);
     expect(woken.releasedFromOwnerInput).toBeUndefined();
   });
+
+  it('tracks activeCountForSession and notifies listeners across create, complete, and stop', async () => {
+    const { service } = await makeService(false);
+    const events: Array<{ ownerSessionId: string; activeCount: number }> = [];
+    const unsubscribe = service.onActiveCountChange((event) => events.push(event));
+
+    await seedRunningTask(service, 'bg_s1_a');
+    await seedRunningTask(service, 'bg_s1_b');
+    await service.create({
+      taskId: 'bg_s2_a',
+      ownerSessionId: 'session-other',
+      kind: 'subagent',
+      status: 'running',
+      description: 'Other session task',
+      createdAt: NOW_MS,
+      updatedAt: NOW_MS,
+    });
+    expect(service.activeCountForSession(OWNER)).toBe(2);
+    expect(service.activeCountForSession('session-other')).toBe(1);
+
+    await service.patch('bg_s1_a', { status: 'succeeded', updatedAt: NOW_MS + 1 });
+    expect(service.activeCountForSession(OWNER)).toBe(1);
+    expect(service.activeCountForSession('session-other')).toBe(1);
+
+    await service.stop('bg_s1_b', 'cancelled');
+    expect(service.activeCountForSession(OWNER)).toBe(0);
+    expect(service.activeCountForSession('session-other')).toBe(1);
+
+    expect(events).toEqual([
+      { ownerSessionId: OWNER, activeCount: 1 },
+      { ownerSessionId: OWNER, activeCount: 2 },
+      { ownerSessionId: 'session-other', activeCount: 1 },
+      { ownerSessionId: OWNER, activeCount: 1 },
+      { ownerSessionId: OWNER, activeCount: 0 },
+    ]);
+
+    unsubscribe();
+    unsubscribe();
+    await service.patch('bg_s2_a', { status: 'failed', updatedAt: NOW_MS + 2 });
+    expect(service.activeCountForSession('session-other')).toBe(0);
+    expect(events).toHaveLength(5);
+  });
 });

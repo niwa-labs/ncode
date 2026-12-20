@@ -134,4 +134,124 @@ describe('W06 host wrapStreamFn (outermost MAIN-stream composition)', () => {
     expect(observed).toHaveLength(1);
     expect(transportArgs).toHaveLength(3);
   });
+
+  it('propagates resolved cacheRetention to wrapStreamFn before cache warming observes options', async () => {
+    for (const cacheRetention of ['none', 'long'] as const) {
+      let seenRetention: unknown;
+      const inner: StreamFn = () => {
+        const response: AssistantMessage = {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'ok' }],
+          api: 'openai-responses',
+          provider: 'openai',
+          model: 'mock',
+          usage: {
+            input: 1,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'stop',
+          timestamp: Date.now(),
+        };
+        const stream = createAssistantMessageEventStream();
+        queueMicrotask(() => {
+          stream.push({ type: 'done', reason: 'stop', message: response });
+        });
+        return stream;
+      };
+      await new PiTurnRunner().runTurn({
+        sessionId: `session-ret-${cacheRetention}`,
+        turnId: `turn-ret-${cacheRetention}`,
+        workspaceDir: '/tmp/w06',
+        systemPrompt: 'w06 retention',
+        userMessage: { text: 'hello' },
+        llm: { model, streamFn: inner, cacheRetention },
+        eventWriter: { appendEvents() {}, pushRuntime() {} },
+        toolConfig: {
+          tools: [],
+          disableBuiltinToolFallback: true,
+          context: {
+            sessionId: `session-ret-${cacheRetention}`,
+            turnId: `turn-ret-${cacheRetention}`,
+          },
+        },
+        wrapStreamFn: (base) => (requestModel, context, options) => {
+          seenRetention = options?.cacheRetention;
+          return base(requestModel, context, options);
+        },
+      });
+      expect(seenRetention).toBe(cacheRetention);
+    }
+  });
+
+  it('stamps rawPayloadTransform when onLlmCallPrepared wraps onPayload with observers', async () => {
+    let seenRawTransform: unknown = 'unset';
+    let seenHasSymbol = false;
+    const rawTransform = async (payload: unknown) => payload;
+    const inner: StreamFn = () => {
+      const response: AssistantMessage = {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'ok' }],
+        api: 'openai-responses',
+        provider: 'openai',
+        model: 'mock',
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'stop',
+        timestamp: Date.now(),
+      };
+      const stream = createAssistantMessageEventStream();
+      queueMicrotask(() => {
+        stream.push({ type: 'done', reason: 'stop', message: response });
+      });
+      return stream;
+    };
+
+    const runWithTransform = async (transform: typeof rawTransform | undefined) => {
+      seenRawTransform = 'unset';
+      seenHasSymbol = false;
+      const rawSymbol = Symbol.for('mavis.llm.rawPayloadTransform');
+      await new PiTurnRunner().runTurn({
+        sessionId: 'session-raw-payload',
+        turnId: 'turn-raw-payload',
+        workspaceDir: '/tmp/w06',
+        systemPrompt: 'w06 raw payload',
+        userMessage: { text: 'hello' },
+        llm: {
+          model,
+          streamFn: inner,
+          ...(transform ? { payloadTransform: transform } : {}),
+        },
+        hooks: {
+          onLlmCallPreparedHook: [() => ({ onPayload: () => {} })],
+        },
+        eventWriter: { appendEvents() {}, pushRuntime() {} },
+        toolConfig: {
+          tools: [],
+          disableBuiltinToolFallback: true,
+          context: { sessionId: 'session-raw-payload', turnId: 'turn-raw-payload' },
+        },
+        wrapStreamFn: (base) => (requestModel, context, options) => {
+          seenHasSymbol =
+            options !== undefined && Object.prototype.hasOwnProperty.call(options, rawSymbol);
+          seenRawTransform = options ? Reflect.get(options, rawSymbol) : 'no-options';
+          return base(requestModel, context, options);
+        },
+      });
+      expect(seenHasSymbol).toBe(true);
+      expect(seenRawTransform).toBe(transform);
+    };
+
+    await runWithTransform(undefined);
+    await runWithTransform(rawTransform);
+  });
 });

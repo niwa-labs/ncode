@@ -28,7 +28,7 @@ import type {
   PiToolExecutionStartHook,
   PiTurnFailureHook,
 } from './hooks.js';
-import { composeStreamFn, resolveHostOutputTokenCap } from './llm.js';
+import { composeStreamFn, resolveHostOutputTokenCap, withCacheRetention } from './llm.js';
 import { withLLMCallPreemption, type LLMCallPreemptionState } from './llm-preemption.js';
 import { withLLMRetry, type LLMCallScope, type LLMCallSettledEvent } from './llm-retry.js';
 import { LLM_RESUME_STALL_MS } from './llm-stream-timeout.js';
@@ -246,10 +246,15 @@ export function newTurn<TCtx extends ToolExecutionContext>(
       kind: 'compaction',
     }) ?? providerStreamFn;
   const hostStreamFn = input.wrapStreamFn ? input.wrapStreamFn(agentProvider) : agentProvider;
+  const cacheRetainedHostStreamFn =
+    input.wrapStreamFn && resolved.cacheRetention !== undefined
+      ? withCacheRetention(hostStreamFn, resolved.cacheRetention)
+      : hostStreamFn;
   // Capture real main calls outside the cache-warmer observer. Replays and
   // summary forks use the provider chain and cannot replace a main anchor.
   const composedStreamFn =
-    input.contextWire?.wrapStreamFn?.(summaryProvider, hostStreamFn) ?? hostStreamFn;
+    input.contextWire?.wrapStreamFn?.(summaryProvider, cacheRetainedHostStreamFn) ??
+    cacheRetainedHostStreamFn;
   const retryStream = (scope: LLMCallScope): StreamFn => {
     const scopedStreamFn = scope === 'agent' ? composedStreamFn : summaryProvider;
     const metricsStreamFn = deps.metrics
@@ -606,6 +611,8 @@ function withLlmCallPreparedObservers(
   }) as StreamFn;
 }
 
+const RAW_PAYLOAD_TRANSFORM_SYMBOL = Symbol.for('mavis.llm.rawPayloadTransform');
+
 /** The request's own payload transform runs first; the observers see what it returned. */
 function withPayloadObservers(
   streamOptions: Parameters<StreamFn>[2],
@@ -613,7 +620,7 @@ function withPayloadObservers(
 ): Parameters<StreamFn>[2] {
   if (observers.length === 0) return streamOptions;
   const transform = streamOptions?.onPayload;
-  return {
+  const wrappedOptions: NonNullable<Parameters<StreamFn>[2]> = {
     ...streamOptions,
     onPayload: async (payload, model) => {
       const transformed = await transform?.(payload, model);
@@ -627,6 +634,12 @@ function withPayloadObservers(
       return transformed;
     },
   };
+  Object.defineProperty(wrappedOptions, RAW_PAYLOAD_TRANSFORM_SYMBOL, {
+    value: transform,
+    enumerable: true,
+    configurable: true,
+  });
+  return wrappedOptions;
 }
 
 function withSyntheticResponse(

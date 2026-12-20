@@ -96,10 +96,30 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
   private readonly taskOutputCursors = new Map<string, number>();
   private readonly taskOutputReads = new KeyedOperationQueue();
   private readonly activeTaskIds = new Set<string>();
+  private readonly activeTaskIdsBySession = new Map<string, Set<string>>();
+  private readonly activeSessionListeners = new Set<
+    (event: { readonly ownerSessionId: string; readonly activeCount: number }) => void
+  >();
   private admissionClosed = false;
 
   activeCount(): number {
     return this.activeTaskIds.size;
+  }
+
+  activeCountForSession(ownerSessionId: string): number {
+    return this.activeTaskIdsBySession.get(ownerSessionId)?.size ?? 0;
+  }
+
+  onActiveCountChange(
+    listener: (event: { readonly ownerSessionId: string; readonly activeCount: number }) => void,
+  ): () => void {
+    this.activeSessionListeners.add(listener);
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      this.activeSessionListeners.delete(listener);
+    };
   }
 
   closeAdmission(): void {
@@ -133,6 +153,14 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
     );
     if (!isTerminalTaskStatus(created.status)) {
       this.activeTaskIds.add(created.taskId);
+      let sessionSet = this.activeTaskIdsBySession.get(created.ownerSessionId);
+      if (!sessionSet) {
+        sessionSet = new Set();
+        this.activeTaskIdsBySession.set(created.ownerSessionId, sessionSet);
+      }
+      const hadTask = sessionSet.has(created.taskId);
+      sessionSet.add(created.taskId);
+      if (!hadTask) this.notifyActiveCountChange(created.ownerSessionId);
     }
     await this.emit(created, 'created');
     return created;
@@ -549,6 +577,11 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
   ): Promise<void> {
     if (isTerminalTaskStatus(task.status) || type === 'completed') {
       this.activeTaskIds.delete(task.taskId);
+      const sessionSet = this.activeTaskIdsBySession.get(task.ownerSessionId);
+      if (sessionSet?.delete(task.taskId)) {
+        if (sessionSet.size === 0) this.activeTaskIdsBySession.delete(task.ownerSessionId);
+        this.notifyActiveCountChange(task.ownerSessionId);
+      }
     }
     try {
       try {
@@ -581,6 +614,28 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
       this.taskWaiters.notify(task.taskId);
       this.taskWaiters.notify(`session:${task.ownerSessionId}`);
       if (type === 'completed' && isTerminalTaskStatus(task.status)) this.notifyTerminal(task);
+    }
+  }
+
+  private notifyActiveCountChange(ownerSessionId: string): void {
+    const activeCount = this.activeCountForSession(ownerSessionId);
+    for (const listener of [...this.activeSessionListeners]) {
+      try {
+        listener({ ownerSessionId, activeCount });
+      } catch (error) {
+        try {
+          logger.warn(
+            {
+              ownerSessionId,
+              activeCount,
+              error: error instanceof Error ? error.message : String(error),
+            },
+            'Background task active count listener failed',
+          );
+        } catch {
+          // Listener diagnostics must never affect task lifecycle transitions.
+        }
+      }
     }
   }
 

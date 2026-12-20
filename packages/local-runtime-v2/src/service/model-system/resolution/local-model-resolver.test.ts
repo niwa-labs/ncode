@@ -2329,4 +2329,163 @@ describe('Google custom providers', () => {
       thinkingPrefixBinding: true,
     });
   });
+
+  it('preserves catalog cost and promptCache for catalog models', async () => {
+    const resolver = new LocalModelResolver({
+      providerConfig: {
+        anthropic: {
+          options: { apiKey: 'sk-ant-test', baseURL: 'https://api.anthropic.com' },
+        },
+      },
+    });
+    const resolved = await resolver.resolveModel({
+      sessionId: 'cat-s1',
+      turnId: 'turn-1',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: { provider: 'anthropic', model_id: 'claude-opus-4-6' },
+      },
+    });
+    expect(resolved.model.cost.input).toBeGreaterThan(0);
+    expect(resolved.model.cost.cacheRead).toBeGreaterThan(0);
+    expect(resolved.model.promptCache).toBeDefined();
+    expect(resolved.model.promptCache?.short).toBeGreaterThan(0);
+  });
+
+  it('falls back to configured model cost when no catalog entry exists', async () => {
+    const resolver = new LocalModelResolver({
+      byokConfigGetter: () => ({
+        custom_provider: {
+          ds: {
+            api: 'openai-completions',
+            options: { apiKey: 'sk-ds-test', baseURL: 'https://ds.example/v1' },
+            models: {
+              'ds-flash': {
+                cost: { input: 0.3, output: 1.2, cache_read: 0.03, cache_write: 0.05 },
+              },
+            },
+          },
+        },
+      }),
+    });
+    const resolved = await resolver.resolveModel({
+      sessionId: 'ds-s1',
+      turnId: 'turn-1',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: { provider: 'custom_provider:ds', model_id: 'ds-flash' },
+      },
+    });
+    expect(resolved.model.cost).toEqual({
+      input: 0.3,
+      output: 1.2,
+      cacheRead: 0.03,
+      cacheWrite: 0.05,
+    });
+  });
+
+  it('prefers positive configured cost over catalog cost and falls back to catalog for zero configured cost', async () => {
+    const overridden = await new LocalModelResolver({
+      providerConfig: {
+        anthropic: {
+          options: { apiKey: 'sk-ant-test', baseURL: 'https://api.anthropic.com' },
+          models: {
+            'claude-opus-4-6': {
+              cost: { input: 9, output: 45, cache_read: 0.9, cache_write: 11.25 },
+            },
+          },
+        },
+      },
+    }).resolveModel({
+      sessionId: 'cat-override',
+      turnId: 'turn-1',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: { provider: 'anthropic', model_id: 'claude-opus-4-6' },
+      },
+    });
+    expect(overridden.model.cost).toEqual({
+      input: 9,
+      output: 45,
+      cacheRead: 0.9,
+      cacheWrite: 11.25,
+    });
+
+    const zeroConfigured = await new LocalModelResolver({
+      providerConfig: {
+        anthropic: {
+          options: { apiKey: 'sk-ant-test', baseURL: 'https://api.anthropic.com' },
+          models: {
+            'claude-opus-4-6': {
+              cost: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+            },
+          },
+        },
+      },
+    }).resolveModel({
+      sessionId: 'cat-zero',
+      turnId: 'turn-2',
+      agentConfig: {
+        ...AGENT_CONFIG,
+        model: { provider: 'anthropic', model_id: 'claude-opus-4-6' },
+      },
+    });
+    expect(zeroConfigured.model.cost.input).toBeGreaterThan(0);
+    expect(zeroConfigured.model.cost.cacheRead).toBeGreaterThan(0);
+  });
+
+  it('never overwrites cache_warm maxTokens=1 with a cached retry budget', async () => {
+    const { LLM_RETRY_CALL_IDENTITY } = await import('@mavis/agent-core/pi-turn-runner');
+    const { withLocalDynamicMaxTokens } = await import('./dynamic-max-tokens.js');
+    const seenMaxTokens: Array<number | undefined> = [];
+    const wrapped = withLocalDynamicMaxTokens((_model, _context, options) => {
+      seenMaxTokens.push(options?.maxTokens);
+      return {} as never;
+    });
+    const model = {
+      id: 'DeepSeek-Flash',
+      name: 'DeepSeek-Flash',
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      baseUrl: 'https://example.invalid',
+      reasoning: false,
+      input: ['text'],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 200_000,
+      maxTokens: 16_384,
+    } as never;
+    const context = { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] } as never;
+    const retryIdentity = { id: 'req-2' };
+
+    const realOptions: Record<PropertyKey, unknown> = { maxTokens: 16_384 };
+    Object.defineProperty(realOptions, LLM_RETRY_CALL_IDENTITY, {
+      value: retryIdentity,
+      enumerable: true,
+      configurable: true,
+    });
+    wrapped(model, context, realOptions as never);
+
+    const warmOptions: Record<PropertyKey, unknown> = { maxTokens: 1 };
+    Object.defineProperty(warmOptions, LLM_RETRY_CALL_IDENTITY, {
+      value: retryIdentity,
+      enumerable: true,
+      configurable: true,
+    });
+    Object.defineProperty(warmOptions, Symbol.for('mavis.llm.requestPurpose'), {
+      value: 'cache_warm',
+      enumerable: true,
+      configurable: true,
+    });
+    wrapped(model, context, warmOptions as never);
+
+    const lowerRetryOptions: Record<PropertyKey, unknown> = { maxTokens: 512 };
+    Object.defineProperty(lowerRetryOptions, LLM_RETRY_CALL_IDENTITY, {
+      value: retryIdentity,
+      enumerable: true,
+      configurable: true,
+    });
+    wrapped(model, context, lowerRetryOptions as never);
+
+    expect(seenMaxTokens).toEqual([16_384, 1, 512]);
+  });
 });

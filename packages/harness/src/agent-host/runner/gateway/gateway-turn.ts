@@ -44,6 +44,7 @@ import {
   withTurnEventReporter,
   type LocalAgentTurnRunnerResult,
   type LocalPiTurnRunner,
+  type SessionCacheWarmingPort,
 } from '../turn-runner-support.js';
 import { GatewayOutputEventWriter } from './gateway-output-event-writer.js';
 import { createGatewayOutputReview } from './gateway-output-review.js';
@@ -68,6 +69,8 @@ export interface GatewayTurnDependencies {
   readonly logger?: PiTurnRunnerLogger;
   /** PTC 直接调用与输出审核的打点出口；和本地送审分支用的是同一个。 */
   readonly metricsClient?: PiTurnRunnerOptions['metricsClient'];
+  /** Optional session cache-warming controller (W06). */
+  readonly cacheWarming?: SessionCacheWarmingPort;
   readonly prepareContextUsageAttempt: (
     input: LocalRuntimeTurnRunnerInput,
     llm: LLMModelConfig,
@@ -149,7 +152,7 @@ export class GatewayTurnRunner {
     const signal = combineAbortSignals(input.signal, turnAbort.signal);
     try {
       result = await this.deps.piRunner.runTurn({
-        ...toPiRunTurnInput(input),
+        ...toPiRunTurnInput(input, this.deps.cacheWarming),
         ...observeSteering(input, state),
         ...(hooks ? { hooks } : {}),
         ...(contentReview ? { contentReview } : {}),

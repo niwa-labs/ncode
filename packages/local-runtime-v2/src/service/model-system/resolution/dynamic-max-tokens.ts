@@ -22,6 +22,7 @@ import {
   resolveDynamicMaxTokens,
 } from '@mavis/context-manager';
 
+const REQUEST_PURPOSE_SYMBOL = Symbol.for('mavis.llm.requestPurpose');
 const MIN_OUTPUT_TOKENS = 1_024;
 const PI_DEFAULT_THINKING_BUDGETS: Readonly<Record<string, number>> = {
   minimal: 1_024,
@@ -142,12 +143,28 @@ export function withLocalDynamicMaxTokens(inner?: StreamFn): StreamFn {
     const contextWindow = positive(model.contextWindow);
     const configured = positive(options?.maxTokens) || positive(model.maxTokens);
     if (!contextWindow || !configured) return base(model, context, options);
-    const retryIdentity = (
-      options as (typeof options & { [LLM_RETRY_CALL_IDENTITY]?: object }) | undefined
-    )?.[LLM_RETRY_CALL_IDENTITY];
+    const isCacheWarm =
+      options !== undefined &&
+      typeof options === 'object' &&
+      Reflect.get(options, REQUEST_PURPOSE_SYMBOL) === 'cache_warm';
+    const retryIdentity = isCacheWarm
+      ? undefined
+      : (options as (typeof options & { [LLM_RETRY_CALL_IDENTITY]?: object }) | undefined)?.[
+          LLM_RETRY_CALL_IDENTITY
+        ];
     const retryBudget = retryIdentity ? retryBudgets.get(retryIdentity) : undefined;
     if (retryBudget) {
-      return callWithBudget({ stream: base, model, context, options, budget: retryBudget });
+      const effectiveMaxTokens = Math.min(retryBudget.maxTokens, configured);
+      return callWithBudget({
+        stream: base,
+        model,
+        context,
+        options,
+        budget:
+          effectiveMaxTokens === retryBudget.maxTokens
+            ? retryBudget
+            : { ...retryBudget, maxTokens: effectiveMaxTokens },
+      });
     }
 
     const budget = resolveCallBudget({ model, context, options, contextWindow, configured });

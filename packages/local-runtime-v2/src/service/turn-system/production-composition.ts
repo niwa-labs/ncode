@@ -1158,6 +1158,7 @@ function createHostProductPolicy<TAgent extends AgentExecutionSnapshot>(
       : {}),
     ...(options.onTurnCommitted ? { onTurnCommitted: options.onTurnCommitted } : {}),
     ...(options.activeTurnPrefixes ? { activeTurnPrefixes: options.activeTurnPrefixes } : {}),
+    ...(options.cacheWarming ? { cacheWarming: options.cacheWarming } : {}),
     toolCatalog: {
       config: config().mcpToolSearch,
       env: process.env,

@@ -110,6 +110,13 @@ export class ContextUsageTurnTracker {
   wrapStreamFn(inner?: StreamFn, fetchFn?: typeof fetch): StreamFn {
     const base = inner ?? streamSimple;
     return ((model, context, options) => {
+      if (
+        options &&
+        typeof options === 'object' &&
+        Reflect.get(options, Symbol.for('mavis.llm.requestPurpose')) === 'cache_warm'
+      ) {
+        return base(model, context, options);
+      }
       const streamOptions = options as SimpleStreamOptions | undefined;
       const rawContext = toRawContext(context);
       const measurement = this.prepareMeasurement(model, rawContext, streamOptions, fetchFn);

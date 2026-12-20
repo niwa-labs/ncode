@@ -28,6 +28,7 @@ import {
  * trigger formula reserving full maxTokens, keeping both sides consistent.
  */
 
+const REQUEST_PURPOSE_SYMBOL = Symbol.for('mavis.llm.requestPurpose');
 /** Output budget floor: compact rather than shrinking output below this value. */
 export const DYNAMIC_MAX_TOKENS_FLOOR = 16_384;
 
@@ -171,14 +172,20 @@ export function withLocalDynamicMaxTokens(
         ? optionMaxTokens
         : model.maxTokens;
     if (!(contextWindow > 0) || !(configured > 0)) return base(model, context, options);
-    const retryCallIdentity = (
-      options as (typeof options & { [LLM_RETRY_CALL_IDENTITY]?: object }) | undefined
-    )?.[LLM_RETRY_CALL_IDENTITY];
+    const isCacheWarm =
+      options !== undefined &&
+      typeof options === 'object' &&
+      Reflect.get(options, REQUEST_PURPOSE_SYMBOL) === 'cache_warm';
+    const retryCallIdentity = isCacheWarm
+      ? undefined
+      : (options as (typeof options & { [LLM_RETRY_CALL_IDENTITY]?: object }) | undefined)?.[
+          LLM_RETRY_CALL_IDENTITY
+        ];
     const retryBudget = retryCallIdentity ? retryBudgets.get(retryCallIdentity) : undefined;
     if (retryBudget !== undefined) {
       return base(model, context, {
         ...(options ?? {}),
-        maxTokens: retryBudget.maxTokens,
+        maxTokens: Math.min(retryBudget.maxTokens, configured),
         ...(retryBudget.disableReasoning ? { reasoning: undefined } : {}),
       });
     }

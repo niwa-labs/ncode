@@ -1612,13 +1612,21 @@ async function initializeRuntimeTurnSystem(
   // entries ride the SAME Ш1 durable log as the canonical history and the
   // checkpoint barrier (one worker per runtime); the jsonl default keeps the
   // documented degradation (no medium, warmer logging records the spend).
-  const sessionCacheWarming = createSessionCacheWarming(
-    input.durableHistory
+  const sessionCacheWarming = createSessionCacheWarming({
+    hasActiveBackgroundTasks: (sessionId) =>
+      (input.options.compatibility.backgroundTasks.activeCountForSession?.(sessionId) ?? 0) > 0,
+    ...(input.durableHistory
       ? {
           appendUsage: createDurableHistoryCacheWarmUsageSink(input.durableHistory),
         }
-      : {},
-  );
+      : {}),
+  });
+  const unsubscribeBackgroundTaskActiveCount =
+    input.options.compatibility.backgroundTasks.onActiveCountChange?.(
+      ({ ownerSessionId, activeCount }) => {
+        sessionCacheWarming.onBackgroundTasksChanged(ownerSessionId, activeCount);
+      },
+    );
   // W10 `/session` warmer status: the owner-facing slice of the controller
   // (the application layer reads it for the usage/status inspection).
   const ownerCacheWarmingSurface = {
@@ -1646,7 +1654,11 @@ async function initializeRuntimeTurnSystem(
     contextReset: contextResetSessions(input.sessionSystem),
     harnessHistory: {
       inspectContinuation: (req) => requireHarnessHistory(agentHost?.history).inspectContinuation(req),
-      rewind: (req) => requireHarnessHistory(agentHost?.history).rewind(req),
+      rewind: async (req) => {
+        const outcome = await requireHarnessHistory(agentHost?.history).rewind(req);
+        sessionCacheWarming.cancelSession(req.sessionId);
+        return outcome;
+      },
       fork: (req) => requireHarnessHistory(agentHost?.history).fork(req),
       inspectForkBoundary: (req) => requireHarnessHistory(agentHost?.history).inspectForkBoundary(req),
     },
@@ -1919,6 +1931,16 @@ async function initializeRuntimeTurnSystem(
       // compatibility mode keeps the direct part-A host — the mode follows
       // MCODE_HISTORY_PROVIDER exactly like the history resolver (no
       // separate behavioral flag).
+      const hostWithCacheWarming = {
+        ...production.host,
+        compact: async (compactInput: Parameters<typeof production.host.compact>[0]) => {
+          const outcome = await production.host.compact(compactInput);
+          if (outcome.status === 'completed') {
+            sessionCacheWarming.cancelSession(compactInput.lease.sessionId);
+          }
+          return outcome;
+        },
+      };
       const durableStores = input.durableHistory;
       const host = durableStores
         ? withProductTurnDriver({
@@ -1927,13 +1949,13 @@ async function initializeRuntimeTurnSystem(
             // file-local), so driver checkpoints coexist across processes
             // exactly like the history files.
             rootOfSession: (sessionId) => durableStores.piOf(sessionId),
-            host: production.host,
+            host: hostWithCacheWarming,
             sessions: input.sessionSystem.sessions.repository,
             agents: input.product.agents,
             canonicalHistory: input.sessionSystem.canonicalHistory,
             ...(input.nowMs ? { nowMs: input.nowMs } : {}),
           })
-        : production.host;
+        : hostWithCacheWarming;
       return host;
     },
     disposeRuntimeSession: async (sessionId) => {
@@ -2071,6 +2093,7 @@ async function initializeRuntimeTurnSystem(
         } catch (error) {
           failure ??= error;
         }
+        unsubscribeBackgroundTaskActiveCount?.();
         sessionCacheWarming.dispose();
         if (delegationSteering) {
           try {
@@ -2083,6 +2106,7 @@ async function initializeRuntimeTurnSystem(
       },
     };
   } catch (error) {
+    unsubscribeBackgroundTaskActiveCount?.();
     if (delegationSteering) await delegationSteering.close();
     throw error;
   }

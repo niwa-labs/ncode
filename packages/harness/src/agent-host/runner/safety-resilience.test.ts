@@ -7,8 +7,10 @@ import {
 } from '@mavis/protocol';
 import { SAFETY_SCENE } from '@mavis/shared/local-runtime-safety';
 
+import { createTurnExecutor } from '../../engine/kernel/turn-executor.js';
+import { ContextUsageTurnTracker } from '../../context-usage/context-usage-turn-tracker.js';
 import type { LocalRuntimeTurnRunnerInput } from '../execution/executor.js';
-import { LocalAgentTurnRunner } from './local-agent-turn-runner.js';
+import { LocalAgentTurnRunner, type SessionCacheWarmingPort } from './local-agent-turn-runner.js';
 import { LocalOutputSafetyEventWriter } from './output/output-safety-event-writer.js';
 import { reviewInputText } from './policy/input-review.js';
 
@@ -436,5 +438,168 @@ describe('managed gateway review default routing', () => {
       SAFETY_SCENE.UserInput,
       SAFETY_SCENE.MessageOutput,
     ]);
+  });
+
+  it('wires cacheWarming wrapStreamFn, onLLMCallSettled, and onAgentSettled through GatewayTurnRunner', async () => {
+    const wrappedStream = vi.fn();
+    const wrapInner = vi.fn(() => wrappedStream as never);
+    const cacheWarming: SessionCacheWarmingPort = {
+      wrapStreamFn: vi.fn(() => wrapInner),
+      onLLMCallSettled: vi.fn(),
+      onAgentSettled: vi.fn(),
+    };
+    const priorOnCallSettled = vi.fn();
+    const settledEvent = {
+      sessionId: 'ses',
+      turnId: 'turn',
+      callId: 'c1',
+      scope: 'agent' as const,
+      provider: 'minimax',
+      model: 'test',
+      final: { outcome: 'success' as const, errorKind: 'none' as const },
+      retryTriggered: false,
+      requestAttempts: 1,
+      usage: { input: 50_000, output: 10, cacheRead: 10_000, cacheWrite: 0 },
+    };
+
+    const runner = new LocalAgentTurnRunner({
+      reviewContent: vi.fn(async () => ({ pass: true, action: 'allow' as const })),
+      gatewayReviewEnabled: () => true,
+      cacheWarming,
+      piRunner: {
+        async runTurn(input) {
+          expect(input.wrapStreamFn).toBe(wrapInner);
+          await input.llmRetry?.onCallSettled?.(settledEvent);
+          await input.eventWriter.pushRuntime(finalMessage('answer'));
+        },
+      },
+    });
+
+    await runner.runTurn(
+      makeTurnInput(makeEventWriter(), {
+        contentReviewRequired: true,
+        reviewUserInput: 'hello',
+        llmRetry: { onCallSettled: priorOnCallSettled },
+      }),
+    );
+
+    expect(cacheWarming.wrapStreamFn).toHaveBeenCalledWith('ses');
+    expect(cacheWarming.onLLMCallSettled).toHaveBeenCalledWith('ses', settledEvent);
+    expect(priorOnCallSettled).toHaveBeenCalledWith(settledEvent);
+    expect(cacheWarming.onAgentSettled).toHaveBeenCalledWith('ses');
+  });
+
+  it('forwards policy.cacheWarming through createTurnExecutor into LocalAgentTurnRunner and GatewayTurnRunner', () => {
+    const cacheWarming: SessionCacheWarmingPort = {
+      wrapStreamFn: vi.fn(() => (inner) => inner),
+      onLLMCallSettled: vi.fn(),
+      onAgentSettled: vi.fn(),
+    };
+    const executor = createTurnExecutor(
+      {
+        policy: {
+          cacheWarming,
+          toolCatalog: {
+            config: undefined,
+            env: {},
+            skillReceipts: { settlePreloadReceipts: vi.fn() },
+          },
+        },
+        compaction: {
+          compactionTriggerAt: () => undefined,
+          toolResults: () => undefined,
+          checkpointRequestMessages: (messages: unknown[]) => messages,
+        },
+        pools: { disposeSession: async () => {} },
+        limits: {},
+      } as never,
+      {
+        agent: {},
+        host: {
+          safety: {
+            check: vi.fn(async () => ({ pass: true, action: 'allow' as const })),
+            reviewContent: vi.fn(async () => ({ pass: true, action: 'allow' as const })),
+            gatewayReviewEnabled: () => true,
+          },
+          projection: {
+            attemptRecall: vi.fn(),
+            onSteeringConsumed: vi.fn(),
+          },
+          permissions: { decisions: { check: vi.fn() } },
+          input: {
+            reminders: {
+              buildBackground: vi.fn(),
+              confirmBackgroundTaskReads: vi.fn(),
+              buildSystem: vi.fn(),
+            },
+          },
+          tools: {},
+          accounting: {},
+          compaction: {},
+        },
+        artifacts: { write: vi.fn() },
+        turnDiff: { begin: vi.fn(), finalize: vi.fn(), markFailed: vi.fn() },
+        compute: { fs: {} },
+      } as never,
+      {
+        pluginHooks: {},
+        ptcPrefixBaselines: {},
+        usageAnchor: {},
+        outputLimitRecovery: { afterCompactionHook: vi.fn() },
+      } as never,
+    );
+
+    const runner = (
+      executor as unknown as {
+        options: {
+          runtime: {
+            options: { cacheWarming?: SessionCacheWarmingPort };
+            gateway?: { deps: { cacheWarming?: SessionCacheWarmingPort } };
+          };
+        };
+      }
+    ).options.runtime;
+    expect(runner.options.cacheWarming).toBe(cacheWarming);
+    expect(runner.gateway?.deps.cacheWarming).toBe(cacheWarming);
+  });
+
+  it('bypasses ContextUsageTurnTracker measurement and calibration for cache_warm replays', async () => {
+    const calibrateTools = vi.fn(async () => ({ fingerprint: 'fp', status: 'OK' as const, tokens: 10 }));
+    const tracker = new ContextUsageTurnTracker(
+      200_000,
+      [],
+      undefined,
+      {
+        calibrateTools,
+        getCachedToolCalibration: () => undefined,
+        getToolFingerprint: () => 'fp',
+      } as never,
+    );
+    const stream = { result: async () => ({ role: 'assistant', content: [], stopReason: 'length' }) };
+    const inner = vi.fn(() => stream as never);
+    const wrapped = tracker.wrapStreamFn(inner);
+    const model = { api: 'anthropic-messages', provider: 'anthropic', id: 'claude-test' } as never;
+
+    wrapped(model, { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] } as never, {});
+    const seqAfterReal = (tracker as unknown as { measurementSeq: number }).measurementSeq;
+    const latestAfterReal = (tracker as unknown as { latestMeasurement: unknown }).latestMeasurement;
+    expect(seqAfterReal).toBe(1);
+    expect(calibrateTools).toHaveBeenCalledTimes(1);
+
+    const warmOptions = {};
+    Object.defineProperty(warmOptions, Symbol.for('mavis.llm.requestPurpose'), {
+      value: 'cache_warm',
+      enumerable: true,
+      configurable: true,
+    });
+    const warmResult = wrapped(model, { messages: [] } as never, warmOptions);
+    expect(warmResult).toBe(stream);
+    expect(inner).toHaveBeenCalledTimes(2);
+    expect(inner.mock.calls[1]![2]).toBe(warmOptions);
+    expect((tracker as unknown as { measurementSeq: number }).measurementSeq).toBe(seqAfterReal);
+    expect((tracker as unknown as { latestMeasurement: unknown }).latestMeasurement).toBe(
+      latestAfterReal,
+    );
+    expect(calibrateTools).toHaveBeenCalledTimes(1);
   });
 });

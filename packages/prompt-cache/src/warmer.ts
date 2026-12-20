@@ -48,6 +48,14 @@ const log = createLogger('mcode:cache');
 export const MAX_WARMING_AGE_MS = 60 * 60_000;
 /** Idle warming uses a shorter horizon because continuation estimates become less reliable with age. */
 export const MAX_IDLE_WARMING_AGE_MS = 30 * 60_000;
+/** Default assumed TTL when a provider has no catalog `promptCache` entry but cache hits were observed. */
+export const DEFAULT_OBSERVED_SHORT_CACHE_TTL_MS = 300_000;
+/** Refresh delay for observed-cache fallback short TTL (60s safety margin before 5m expiry). */
+export const OBSERVED_SHORT_CACHE_WARM_DELAY_MS = 240_000;
+/** Minimum prompt size eligible for background-mode ROI warming. */
+export const MIN_BACKGROUND_WARM_PROMPT_TOKENS = 16_000;
+/** Request purpose tag stamped on warm replay options. */
+export const CACHE_WARM_REQUEST_PURPOSE = 'cache_warm';
 /** A refresh is sent only when it is expected to save at least this many dollars. */
 export const CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS = 0.05;
 /**
@@ -58,7 +66,14 @@ export const CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS = 0.05;
 export const IDLE_CONTINUATION_PROBABILITY = 0.15;
 
 /** Persisted warming mode (pin `settings-manager` `CacheWarmingMode`). */
-export type CacheWarmingMode = 'off' | 'streaming' | 'idle';
+export type CacheWarmingMode = 'off' | 'background' | 'streaming' | 'idle';
+
+/** Lifecycle phase of an active or decided cache-warming run. */
+export type CacheWarmingPhase = 'streaming' | 'background' | 'idle';
+
+const REQUEST_PURPOSE_SYMBOL = Symbol.for('mavis.llm.requestPurpose');
+const RAW_PAYLOAD_TRANSFORM_SYMBOL = Symbol.for('mavis.llm.rawPayloadTransform');
+const STRIP_HEADERS_SYMBOL = Symbol.for('mavis.llm.stripHeaders');
 
 /** Which side expressed the warm intention — both funnel into this one controller. */
 export type WarmIntentionSource = 'agent' | 'speculation';
@@ -85,6 +100,44 @@ export function getPromptCacheTtlMs(
 }
 
 /**
+ * Fallback cache lifetime for background warming when a model has no declared
+ * `promptCache` tiers and a real request already demonstrated prompt caching.
+ * Returns `undefined` when prompt caching is explicitly disabled.
+ */
+export function getObservedFallbackPromptCacheTtlMs(
+  model: Model<Api>,
+  options: SimpleStreamOptions | undefined,
+): number | undefined {
+  const retention = resolveCacheRetentionPolicy(options?.cacheRetention, undefined, options?.env);
+  if (retention === 'none') return undefined;
+  const compat = model.compat as
+    | {
+        readonly supportsLongCacheRetention?: boolean;
+        readonly supportsExplicitPromptCacheMode?: boolean;
+      }
+    | undefined;
+  const supportsLong = compat?.supportsLongCacheRetention !== false;
+  if (retention === 'long' && supportsLong) {
+    const api: string = model.api;
+    if (api === 'anthropic-messages' || api === 'bedrock-converse-stream') {
+      return 3_600_000;
+    }
+    if (
+      api === 'openai-responses' ||
+      api === 'openai-codex-responses' ||
+      api === 'azure-openai-responses'
+    ) {
+      return compat?.supportsExplicitPromptCacheMode === true ? 1_800_000 : 86_400_000;
+    }
+    if (api === 'openai-completions') {
+      return 86_400_000;
+    }
+    return DEFAULT_OBSERVED_SHORT_CACHE_TTL_MS;
+  }
+  return DEFAULT_OBSERVED_SHORT_CACHE_TTL_MS;
+}
+
+/**
  * Whether replaying the request with a one-token output cap leaves its cache
  * entry untouched. Anthropic's budget-based thinking (Claude models without
  * adaptive thinking) derives `budget_tokens` from `max_tokens`; the replay
@@ -100,8 +153,8 @@ export type CacheWarmingAction = 'warm' | 'stop';
 
 /** Inputs and outcome of one warm-or-stop decision, as shown by `/session`. */
 export interface CacheWarmingDecision {
-  /** "streaming" while the agent run that sent the request is still active. */
-  phase: 'streaming' | 'idle';
+  /** "streaming" while the agent run is active; "background" while background tasks run. */
+  phase: CacheWarmingPhase;
   /** Price of this refresh: a cache read of the prompt plus one output token. */
   warmCost: number;
   /** Extra price of the next real request if the cache entry is lost. */
@@ -200,6 +253,10 @@ export interface WarmModels {
 export interface WarmFacts {
   /** Prompt size of the most recent real request on the branch, as reported by the provider. */
   lastPromptTokens(): number;
+  /** Whether the owning session currently has running background tasks. */
+  hasActiveBackgroundTasks?(): boolean;
+  /** Whether a real request on the current model has already reported prompt cache reads or writes. */
+  hasObservedPromptCache?(): boolean;
 }
 
 interface ActiveRun extends CacheWarmRequest {
@@ -207,11 +264,13 @@ interface ActiveRun extends CacheWarmRequest {
   isCurrent: () => boolean;
   ttlMs: number;
   delayMs: number;
+  ttlSource: 'model' | 'observed';
+  consecutiveFailures: number;
   /** Latest safe time to send this refresh, leaving half the original expiry margin. */
   refreshDeadlineAt: number;
   startedAt: number;
   controller: AbortController;
-  phase: 'streaming' | 'idle';
+  phase: CacheWarmingPhase;
   nextWarmAt: number;
   /** Set while a refresh that an extension forced is in flight. */
   extensionOverride: boolean;
@@ -269,14 +328,35 @@ export class CacheWarmer {
   }
 
   get status(): CacheWarmingStatus {
-    if (this.getMode() === 'off') return { state: 'inactive', reason: 'cache warming disabled' };
+    const mode = this.getMode();
+    if (mode === 'off') return { state: 'inactive', reason: 'cache warming disabled' };
     const run = this.run;
     if (!run) return this.inactive;
     if (!run.isCurrent()) return { state: 'inactive', reason: 'conversation context changed' };
-    const decision = this.evaluate(run);
+    let effectivePhase = run.phase;
+    if (
+      run.phase === 'background' &&
+      this.facts.hasActiveBackgroundTasks &&
+      !this.facts.hasActiveBackgroundTasks()
+    ) {
+      if (mode === 'streaming') return { state: 'inactive', reason: 'agent run settled' };
+      if (mode !== 'idle') return { state: 'inactive', reason: 'background tasks completed' };
+      const deadline = run.startedAt + MAX_IDLE_WARMING_AGE_MS;
+      if (run.nextWarmAt > deadline || Date.now() >= deadline) {
+        return { state: 'inactive', reason: '30-minute idle safety limit reached' };
+      }
+      effectivePhase = 'idle';
+    }
+    const decision = this.evaluate(run, effectivePhase);
     const refreshing = run.timer === undefined;
     if (!decision.economicsAvailable && !refreshing) {
-      return { state: 'inactive', reason: 'cache economics unavailable' };
+      const reason =
+        run.ttlSource === 'observed' &&
+        this.facts.lastPromptTokens() > 0 &&
+        this.facts.hasObservedPromptCache?.() !== true
+          ? 'no prompt cache observed'
+          : 'cache economics unavailable';
+      return { state: 'inactive', reason };
     }
     return {
       state: refreshing ? 'refreshing' : 'scheduled',
@@ -299,8 +379,27 @@ export class CacheWarmer {
       this.stop('request cannot be replayed safely');
       return;
     }
-    const ttlMs = getPromptCacheTtlMs(request.model, request.options);
-    if (ttlMs === undefined) {
+    const explicitTtlMs = getPromptCacheTtlMs(request.model, request.options);
+    let ttlMs: number;
+    let delayMs: number | undefined;
+    let ttlSource: 'model' | 'observed';
+    if (explicitTtlMs !== undefined) {
+      ttlSource = 'model';
+      ttlMs = explicitTtlMs;
+      delayMs = getCacheWarmingDelayMs(ttlMs);
+    } else if (mode === 'background') {
+      const fallbackTtlMs = getObservedFallbackPromptCacheTtlMs(request.model, request.options);
+      if (fallbackTtlMs === undefined) {
+        this.stop('request disabled prompt caching');
+        return;
+      }
+      ttlSource = 'observed';
+      ttlMs = fallbackTtlMs;
+      delayMs =
+        fallbackTtlMs === DEFAULT_OBSERVED_SHORT_CACHE_TTL_MS
+          ? OBSERVED_SHORT_CACHE_WARM_DELAY_MS
+          : getCacheWarmingDelayMs(fallbackTtlMs);
+    } else {
       this.stop(
         request.options.cacheRetention === 'none'
           ? 'request disabled prompt caching'
@@ -308,7 +407,6 @@ export class CacheWarmer {
       );
       return;
     }
-    const delayMs = getCacheWarmingDelayMs(ttlMs);
     if (delayMs === undefined) {
       this.stop('cache lifetime unavailable');
       return;
@@ -320,6 +418,8 @@ export class CacheWarmer {
       isCurrent,
       ttlMs,
       delayMs,
+      ttlSource,
+      consecutiveFailures: 0,
       refreshDeadlineAt: 0,
       startedAt: Date.now(),
       controller: new AbortController(),
@@ -333,6 +433,7 @@ export class CacheWarmer {
       model_id: request.model.id,
       ttl_ms: ttlMs,
       delay_ms: delayMs,
+      ttl_source: ttlSource,
       ...(request.revision !== undefined
         ? { revision_head: request.revision.head, revision_edit_version: request.revision.editVersion }
         : {}),
@@ -343,8 +444,34 @@ export class CacheWarmer {
   onAgentSettled(): void {
     const run = this.run;
     if (!run) return;
-    if (this.getMode() === 'streaming') {
+    const mode = this.getMode();
+    if (mode === 'off') {
+      this.stop('cache warming disabled');
+      return;
+    }
+    if (mode === 'streaming') {
       this.stop('agent run settled');
+      return;
+    }
+    const hasBg = this.facts.hasActiveBackgroundTasks?.() === true;
+    if (mode === 'background') {
+      if (!hasBg) {
+        this.stop('agent run settled');
+        return;
+      }
+      run.phase = 'background';
+      const deadline = run.startedAt + MAX_WARMING_AGE_MS;
+      if (run.nextWarmAt > deadline || Date.now() >= deadline) {
+        this.stop('one-hour safety limit reached');
+      }
+      return;
+    }
+    if (hasBg) {
+      run.phase = 'background';
+      const deadline = run.startedAt + MAX_WARMING_AGE_MS;
+      if (run.nextWarmAt > deadline || Date.now() >= deadline) {
+        this.stop('one-hour safety limit reached');
+      }
       return;
     }
     run.phase = 'idle';
@@ -352,6 +479,24 @@ export class CacheWarmer {
     if (run.nextWarmAt > deadline || Date.now() >= deadline) {
       this.stop('30-minute idle safety limit reached');
     }
+  }
+
+  /** Reconcile an active background-phase run after the session's active task count changes. */
+  onBackgroundTasksChanged(activeCount?: number): void {
+    const run = this.run;
+    if (!run) return;
+    const hasBg =
+      activeCount !== undefined ? activeCount > 0 : this.facts.hasActiveBackgroundTasks?.() === true;
+    if (run.phase !== 'background' || hasBg) return;
+    if (this.getMode() === 'idle') {
+      run.phase = 'idle';
+      const deadline = run.startedAt + MAX_IDLE_WARMING_AGE_MS;
+      if (run.nextWarmAt > deadline || Date.now() >= deadline) {
+        this.stop('30-minute idle safety limit reached');
+      }
+      return;
+    }
+    this.stop('background tasks completed');
   }
 
   /** Reconcile an active run after the persisted warming mode changes. */
@@ -437,22 +582,53 @@ export class CacheWarmer {
         ? 'stopped by extension'
         : decision.economicsAvailable
           ? 'expected savings below threshold'
-          : 'cache economics unavailable';
+          : run.ttlSource === 'observed' &&
+              this.facts.lastPromptTokens() > 0 &&
+              this.facts.hasObservedPromptCache?.() !== true
+            ? 'no prompt cache observed'
+            : 'cache economics unavailable';
       this.stop(reason, { decision, extensionOverride, source: run.source ?? 'agent' });
       return;
     }
 
     run.extensionOverride = extensionOverride;
     try {
-      const stream = await this.models.streamSimple(run.model, run.context, {
-        ...run.options,
+      const normalizedHeaders = normalizeTurnPhaseHeaders(run.options.headers);
+      const replayOptions: SimpleStreamOptions = {
+        ...(Object.fromEntries(Object.entries(run.options)) as SimpleStreamOptions),
+        ...(normalizedHeaders ? { headers: normalizedHeaders } : {}),
         maxTokens: 1,
+        disableContinuation: true,
         maxRetries: 0,
         signal: run.controller.signal,
+      };
+      if (Object.prototype.hasOwnProperty.call(run.options, STRIP_HEADERS_SYMBOL)) {
+        Object.defineProperty(replayOptions, STRIP_HEADERS_SYMBOL, {
+          value: Reflect.get(run.options, STRIP_HEADERS_SYMBOL),
+          enumerable: true,
+          configurable: true,
+        });
+      }
+      if (Object.prototype.hasOwnProperty.call(run.options, RAW_PAYLOAD_TRANSFORM_SYMBOL)) {
+        const rawTransform = Reflect.get(run.options, RAW_PAYLOAD_TRANSFORM_SYMBOL) as
+          | SimpleStreamOptions['onPayload']
+          | undefined;
+        if (rawTransform === undefined) {
+          delete replayOptions.onPayload;
+        } else {
+          replayOptions.onPayload = rawTransform;
+        }
+      }
+      Object.defineProperty(replayOptions, REQUEST_PURPOSE_SYMBOL, {
+        value: CACHE_WARM_REQUEST_PURPOSE,
+        enumerable: true,
+        configurable: true,
       });
+      const stream = await this.models.streamSimple(run.model, run.context, replayOptions);
       const message = await stream.result();
       if (!this.validateRun(run)) return;
       if (message.stopReason !== 'error' && message.stopReason !== 'aborted') {
+        run.consecutiveFailures = 0;
         const record = await this.appendUsage({
           provider: message.provider,
           model: message.responseModel ?? message.model,
@@ -467,12 +643,35 @@ export class CacheWarmer {
           extension_override: extensionOverride,
         });
         if (record !== undefined && record !== null) this.onWarmed?.(record);
+        if (run.ttlSource === 'observed' && (message.usage?.cacheRead ?? 0) <= 0) {
+          this.stop('warm refresh missed cache', {
+            decision,
+            extensionOverride,
+            source: run.source ?? 'agent',
+          });
+          return;
+        }
+      } else if (message.stopReason === 'error') {
+        run.consecutiveFailures += 1;
+        log.debug('cache warm refresh ended without success', {
+          stop_reason: message.stopReason,
+          consecutive_failures: run.consecutiveFailures,
+        });
+        if (run.ttlSource === 'observed' || run.consecutiveFailures >= 2) {
+          this.stop('warm refresh failed');
+          return;
+        }
       } else {
         log.debug('cache warm refresh ended without success', { stop_reason: message.stopReason });
       }
     } catch (error) {
       // Cache warming is best-effort and must not affect the active agent run.
       log.warn('cache warm refresh failed', { err: error instanceof Error ? error : new Error(String(error)) });
+      run.consecutiveFailures += 1;
+      if (run.ttlSource === 'observed' || run.consecutiveFailures >= 2) {
+        this.stop('warm refresh failed');
+        return;
+      }
     }
     if (this.run === run) this.schedule(run);
   }
@@ -494,13 +693,41 @@ export class CacheWarmer {
   private getModeStopReason(run: ActiveRun): string | undefined {
     const mode = this.getMode();
     if (mode === 'off') return 'cache warming disabled';
-    if (mode === 'streaming' && run.phase === 'idle') return 'agent run settled';
+    if (mode === 'streaming' && run.phase !== 'streaming') return 'agent run settled';
+    if (mode === 'background' && run.phase === 'idle') return 'agent run settled';
+    if (
+      run.phase === 'background' &&
+      this.facts.hasActiveBackgroundTasks &&
+      !this.facts.hasActiveBackgroundTasks()
+    ) {
+      if (mode === 'idle') {
+        run.phase = 'idle';
+        const deadline = run.startedAt + MAX_IDLE_WARMING_AGE_MS;
+        if (run.nextWarmAt > deadline || Date.now() >= deadline) {
+          return '30-minute idle safety limit reached';
+        }
+      } else {
+        return 'background tasks completed';
+      }
+    }
     return undefined;
   }
 
-  private evaluate(run: ActiveRun): CacheWarmingDecision {
+  private evaluate(run: ActiveRun, phase: CacheWarmingPhase = run.phase): CacheWarmingDecision {
     const model = run.model;
     const promptTokens = this.facts.lastPromptTokens();
+    const continuationProbability = phase === 'idle' ? IDLE_CONTINUATION_PROBABILITY : 1;
+    if (run.ttlSource === 'observed' && this.facts.hasObservedPromptCache?.() !== true) {
+      return {
+        phase,
+        warmCost: 0,
+        missCost: 0,
+        continuationProbability,
+        expectedSavings: 0,
+        economicsAvailable: false,
+        action: 'stop',
+      };
+    }
     const cacheHitCost = price(model, { cacheRead: promptTokens });
     const cacheMissCost = price(
       model,
@@ -508,19 +735,53 @@ export class CacheWarmer {
     );
     const warmCost = price(model, { cacheRead: promptTokens, output: 1 });
     const missCost = Math.max(0, cacheMissCost - cacheHitCost);
-    const continuationProbability = run.phase === 'idle' ? IDLE_CONTINUATION_PROBABILITY : 1;
-    const economicsAvailable = promptTokens > 0 && (cacheHitCost > 0 || cacheMissCost > 0);
     const expectedSavings = continuationProbability * missCost - warmCost;
+    const hasPricing = cacheHitCost > 0 || cacheMissCost > 0;
+    let economicsAvailable = false;
+    let action: CacheWarmingAction = 'stop';
+    if (promptTokens > 0 && hasPricing) {
+      economicsAvailable = true;
+      const meetsDollarFloor = expectedSavings >= CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS;
+      const meetsBackgroundRoi =
+        this.getMode() === 'background' &&
+        phase !== 'idle' &&
+        promptTokens >= MIN_BACKGROUND_WARM_PROMPT_TOKENS &&
+        expectedSavings > 0;
+      action = meetsDollarFloor || meetsBackgroundRoi ? 'warm' : 'stop';
+    } else if (
+      promptTokens > 0 &&
+      !hasPricing &&
+      this.getMode() === 'background' &&
+      phase !== 'idle' &&
+      this.facts.hasObservedPromptCache?.() === true
+    ) {
+      economicsAvailable = true;
+      action = promptTokens >= MIN_BACKGROUND_WARM_PROMPT_TOKENS ? 'warm' : 'stop';
+    }
     return {
-      phase: run.phase,
+      phase,
       warmCost,
       missCost,
       continuationProbability,
       expectedSavings,
       economicsAvailable,
-      action: expectedSavings >= CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS ? 'warm' : 'stop',
+      action,
     };
   }
+}
+
+function normalizeTurnPhaseHeaders(
+  headers: SimpleStreamOptions['headers'],
+): SimpleStreamOptions['headers'] | undefined {
+  if (!headers) return undefined;
+  let normalized: Record<string, string | null> | undefined;
+  for (const [key, value] of Object.entries(headers)) {
+    if (/^x-mavis-turn-phase$/i.test(key) && value === 'initial') {
+      normalized ??= { ...headers };
+      normalized[key] = 'iteration';
+    }
+  }
+  return normalized;
 }
 
 function formatDollars(value: number): string {
@@ -533,9 +794,21 @@ function formatCacheWarmingEconomics(decision: CacheWarmingDecision): string {
   const probabilityText =
     decision.phase === 'streaming'
       ? `${probability}% continuation probability while agent is running`
-      : `${probability}% continuation probability`;
-  const comparison = decision.action === 'warm' ? '>=' : '<';
-  return `${probabilityText}, expected savings ${formatDollars(decision.expectedSavings)} ${comparison} $${CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS.toFixed(3)}`;
+      : decision.phase === 'background'
+        ? `${probability}% continuation probability while background tasks are running`
+        : `${probability}% continuation probability`;
+  if (decision.warmCost === 0 && decision.missCost === 0) {
+    return `${probabilityText}, observed prompt cache active`;
+  }
+  const threshold =
+    decision.phase !== 'idle' &&
+    decision.action === 'warm' &&
+    decision.expectedSavings > 0 &&
+    decision.expectedSavings < CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS
+      ? 0
+      : CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS;
+  const comparison = decision.action === 'warm' ? (threshold === 0 ? '>' : '>=') : '<';
+  return `${probabilityText}, expected savings ${formatDollars(decision.expectedSavings)} ${comparison} $${threshold.toFixed(3)}`;
 }
 
 function formatCacheWarmingDecisionTime(nextWarmAt: number | undefined, now: number): string {

@@ -30,12 +30,13 @@
 //     live transcript still extends the request prefix; that stronger guard
 //     needs the W03 projection revision and is the documented W07/W10 layer
 //     (`WarmRevision` / `revisionStillCurrent` are ready for it).
-//   - The warming mode is environment-driven (`MCODE_CACHE_WARMING`), product
-//     default `off` (legacy-safe; donor default `streaming` (settings-defaults.ts `cacheWarming`); an invalid
-//     value fails SAFE to `off` with a warning. For providers whose models
-//     carry no `promptCache` tiers (every bundled catalog except anthropic
-//     today) the warmer stops itself with "cache lifetime unavailable" — no
-//     warm request is ever sent for them.
+//   - The warming mode is environment-driven (`NCODE_CACHE_WARMING` /
+//     `MCODE_CACHE_WARMING`), product default `background` (keeps the prompt
+//     cache warm across long in-turn waits and while background tasks run,
+//     stopping as soon as the agent settles with no active background tasks).
+//     An invalid value fails SAFE to `off` with a warning. Models without
+//     `promptCache` tiers fall back to observed-cache warming in `background`
+//     mode only after a real request reports prompt cache reads or writes.
 //
 // The `cache_warm` usage writer: the `mcode.usage` durable medium is a
 // wire/durable-mode artifact (the compaction conversation log — the same
@@ -60,22 +61,20 @@ import {
 
 const log = createLogger('mcode:cache');
 
-/** Primary environment switch for prompt-cache warming: `off` | `streaming` | `idle`. */
+/** Primary environment switch for prompt-cache warming: `off` | `background` | `streaming` | `idle`. */
 export const NCODE_CACHE_WARMING_ENV = 'NCODE_CACHE_WARMING';
 
-/** Legacy environment switch for prompt-cache warming: `off` | `streaming` | `idle`. */
+/** Legacy environment switch for prompt-cache warming: `off` | `background` | `streaming` | `idle`. */
 export const MCODE_CACHE_WARMING_ENV = 'MCODE_CACHE_WARMING';
 
 /**
- * Product default is `off` (the wave's legacy-default invariant, on par with
- * `MCODE_CONTEXT_WIRE`/`MCODE_HISTORY_PROVIDER`): warming — including its
- * provider spend — is opt-in. The donor default (`streaming`, pin
- * settings-defaults.ts `cacheWarming`) stays reachable by setting
- * `MCODE_CACHE_WARMING=streaming` explicitly.
+ * Product default is `background`: warms during long in-turn tool waits and
+ * while background tasks remain active, and stops once settled with no active
+ * background tasks.
  */
-const DEFAULT_CACHE_WARMING_MODE: CacheWarmingMode = 'off';
+const DEFAULT_CACHE_WARMING_MODE: CacheWarmingMode = 'background';
 
-const CACHE_WARMING_MODES: ReadonlySet<string> = new Set(['off', 'streaming', 'idle']);
+const CACHE_WARMING_MODES: ReadonlySet<string> = new Set(['off', 'background', 'streaming', 'idle']);
 
 /** Warmer registry bound — a warmer holds the request transcript by reference. */
 const MAX_TRACKED_SESSIONS = 8;
@@ -97,6 +96,8 @@ export function resolveCacheWarmingMode(env: NodeJS.ProcessEnv = process.env): C
 interface SessionWarmingState {
   warmer: CacheWarmer;
   lastPromptTokens: number;
+  observedPromptCache: boolean;
+  lastModelKey?: string;
   /** Latest composed MAIN-stream fn of the session (the replay transport). */
   latestTransport?: StreamFn;
   /** Request identity of the run the warmer keeps warm (isCurrent guard). */
@@ -116,8 +117,12 @@ export interface SessionCacheWarming {
   wrapStreamFn(sessionId: string): (inner: StreamFn) => StreamFn;
   /** Feed the warmer economics from the turn's settled call usage. */
   onLLMCallSettled(sessionId: string, event: LLMCallSettledEvent): void;
-  /** Move the session's warmed run to the idle phase (agent run settled). */
+  /** Move the session's warmed run to the background or idle phase (agent run settled). */
   onAgentSettled(sessionId: string): void;
+  /** Reconcile a session's active background-phase run after active task count changes. */
+  onBackgroundTasksChanged(sessionId: string, activeCount?: number): void;
+  /** Cancel an active warm run without forgetting the session. */
+  cancelSession(sessionId: string): void;
   /** `/session`-style one-line status, `undefined` when the session is unknown. */
   describeStatus(sessionId: string): string | undefined;
   /** Structured status for observability surfaces. */
@@ -129,8 +134,10 @@ export interface SessionCacheWarming {
 }
 
 export interface SessionCacheWarmingOptions {
-  /** Warming mode supplier; absent = env-resolved (`MCODE_CACHE_WARMING`). */
+  /** Warming mode supplier; absent = env-resolved (`NCODE_CACHE_WARMING` / `MCODE_CACHE_WARMING`). */
   readonly getMode?: () => CacheWarmingMode;
+  /** Returns whether the session currently has active background tasks. */
+  readonly hasActiveBackgroundTasks?: (sessionId: string) => boolean;
   /**
    * Durable append port for the `cache_warm` billing mirror
    * (`mcode.usage` drafts — `createDurableCacheWarmUsageSink` at the
@@ -162,6 +169,7 @@ export function createSessionCacheWarming(
     if (existing) return existing;
     const state: SessionWarmingState = {
       lastPromptTokens: 0,
+      observedPromptCache: false,
       disposed: false,
       warmer: undefined as never,
     };
@@ -178,16 +186,35 @@ export function createSessionCacheWarming(
     };
     state.warmer = new CacheWarmer(
       { streamSimple: transport },
-      { lastPromptTokens: () => state.lastPromptTokens },
-      appendUsage,
+      {
+        lastPromptTokens: () => state.lastPromptTokens,
+        hasActiveBackgroundTasks: () => options.hasActiveBackgroundTasks?.(sessionId) === true,
+        hasObservedPromptCache: () => state.observedPromptCache,
+      },
+      (input) => appendUsage({ ...input, sessionId }),
       getMode,
     );
     sessions.set(sessionId, state);
     if (sessions.size > MAX_TRACKED_SESSIONS) {
-      // Map iteration order = insertion order; the FIRST key is the oldest
-      // tracked session. Cancelling it drops its transcript reference.
-      const oldest = sessions.keys().next().value;
-      if (oldest !== undefined && oldest !== sessionId) disposeEntry(oldest);
+      // Map iteration order = insertion order. Prefer evicting the oldest
+      // inactive session so an actively warming parent survives child bursts.
+      let evictKey: string | undefined;
+      for (const [candidateId, candidateState] of sessions) {
+        if (candidateId === sessionId) continue;
+        if (candidateState.warmer.status.state === 'inactive') {
+          evictKey = candidateId;
+          break;
+        }
+      }
+      if (evictKey === undefined) {
+        for (const candidateId of sessions.keys()) {
+          if (candidateId !== sessionId) {
+            evictKey = candidateId;
+            break;
+          }
+        }
+      }
+      if (evictKey !== undefined) disposeEntry(evictKey);
     }
     return state;
   };
@@ -202,6 +229,12 @@ export function createSessionCacheWarming(
         warmer: state.warmer,
         sessionId,
         isCurrent: (request) => {
+          const modelKey = `${request.model.provider}/${request.model.id}`;
+          if (state.lastModelKey !== modelKey) {
+            state.lastPromptTokens = 0;
+            state.observedPromptCache = false;
+            state.lastModelKey = modelKey;
+          }
           // Record identity at start time: the guard below then answers
           // "is this run still the session's latest request" on every tick.
           state.currentModelId = request.model.id;
@@ -209,6 +242,7 @@ export function createSessionCacheWarming(
           return () => {
             if (state.disposed || sessions.get(sessionId) !== state) return false;
             return (
+              state.lastModelKey === modelKey &&
               state.currentModelId === request.model.id &&
               state.currentContext === request.context
             );
@@ -217,13 +251,23 @@ export function createSessionCacheWarming(
       });
     },
     onLLMCallSettled: (sessionId, event) => {
+      if (event.scope !== 'agent') return;
       const state = sessions.get(sessionId);
       if (!state || state.disposed) return;
       if (event.final.outcome !== 'success' || !event.usage) return;
       state.lastPromptTokens = promptTokensOf(event.usage);
+      if ((event.usage.cacheRead ?? 0) > 0 || (event.usage.cacheWrite ?? 0) > 0) {
+        state.observedPromptCache = true;
+      }
     },
     onAgentSettled: (sessionId) => {
       sessions.get(sessionId)?.warmer.onAgentSettled();
+    },
+    onBackgroundTasksChanged: (sessionId, activeCount) => {
+      sessions.get(sessionId)?.warmer.onBackgroundTasksChanged(activeCount);
+    },
+    cancelSession: (sessionId) => {
+      sessions.get(sessionId)?.warmer.cancel();
     },
     status: (sessionId) => sessions.get(sessionId)?.warmer.status,
     describeStatus: (sessionId) => {

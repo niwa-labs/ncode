@@ -200,6 +200,7 @@ export class LocalAgentTurnRunner implements LocalRuntimeTurnRunnerPort {
             ...(options.contentSafety ? { contentSafety: options.contentSafety } : {}),
             ...(options.logger ? { logger: options.logger } : {}),
             ...(options.metricsClient ? { metricsClient: options.metricsClient } : {}),
+            ...(options.cacheWarming ? { cacheWarming: options.cacheWarming } : {}),
             prepareContextUsageAttempt: (input, llm, eventWriter) =>
               this.prepareContextUsageAttempt(input, llm, eventWriter),
           });
