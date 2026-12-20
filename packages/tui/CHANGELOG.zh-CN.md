@@ -1,5 +1,12 @@
 # Ncode 更新日志
 
+## 0.5.12 · 2026-12-20
+
+- **长耗时后台命令与工具等待期间的自动 KV 提示词缓存保活**：新增 `background` 缓存预热模式（设为 `NCODE_CACHE_WARMING` 默认值），在长耗时回合内工具调用期间以及回合结束后仍有后台任务（自动转后台或显式后台 `bash` 命令、后台子代理）持续运行时，通过旁路 1-token 刷新维持服务端提示词缓存热度；一旦会话无活跃后台任务或最后一个后台任务结束即立刻停止，避免空闲浪费。
+- **全链路缓存预热接线与安全隔离加固**：打通 `SessionCacheWarming` 贯穿 `HarnessProductPolicy`、`createTurnExecutor`、`LocalAgentTurnRunner`、`GatewayTurnRunner`、`LocalBackgroundTaskService` 会话级活跃任务计数以及 `LocalModelResolver`（保留模型目录与配置中的 `cost` 及 `promptCache` 分级）；为未声明目录 TTL 的路由（如 MiniMax 托管 `DeepSeek-Flash` / `MiniMax-M4`、OpenAI、DeepSeek、Gemini 等）增加基于实测缓存命中与正收益/Token 下限的自适应保活与自动熔断；剥离调用级内部 Symbol（含 `LLM_RETRY_CALL_IDENTITY`）防止动态输出上限放大 1-token 预热请求，使预热请求绕过持久化请求回执、上下文用量追踪与回合级 payload 观察器，并为 `cache_warm` 持久化用量条目补齐会话前缀以确保 `--no-daemon` 嵌入式运行无报错落盘。
+- **Python SDK 测试对齐**：更新 `code-sdk-python` 中缺失 CLI 报错断言以匹配 `ncode/mcode` 文案。
+- 基于 MCode 0.8.5（已同步至 `787f87af`，含精选的 0.8.6–0.8.8 功能与修复），内置 Pi 1.9.0（含 Pi `5262a58d` / 1.10.0 TUI 引擎适配）。
+
 ## 0.5.11 · 2026-12-19
 
 - **统一会话请求模板、KV 缓存架构修复与真实 HTTP 线缆验证**：引入单一不可变 `SessionRequestTemplate` 与显式的前缀共享（`deriveForkedRequest`）/ 隔离（`deriveIsolatedRequest`）构造路径，贯穿所有压缩分支、顾问咨询与辅助调用；同模型压缩完整保留当前会话推理强度（含 `xhigh`/`max`）、`cacheRetention`、系统提示词、工具列表与会话路由头，同时剥离追加压缩指令上的 `cache_control` 写入并保护预算式思考输出上限；根治 `withHeaders` 静态闭包“复活”被清理请求头的问题，确保专用压缩模型、同模型隔离压缩、验证器及带 `:advisor` 后缀的顾问请求绝不泄漏裸主会话头；在场景测试框架中新增有状态 HTTP 线缆 KV 缓存模拟预言机与 `kv-cache-invariants` 端到端回归套件（覆盖 OpenAI 与 Anthropic 线缆格式）。
