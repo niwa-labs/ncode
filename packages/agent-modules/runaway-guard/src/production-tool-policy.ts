@@ -7,10 +7,19 @@ type RunawayGuardChildStep = ReturnType<
   NonNullable<RunawayGuardToolPolicy['projectChildSteps']>
 >[number];
 
+export interface ProductionRunawayGuardToolPolicyOptions {
+  /**
+   * Optional positive integer boundary after which unchanged polling streaks for
+   * `task_query` and `task_output` restart their count at 1.
+   */
+  readonly pollingRestartCountAfter?: number;
+}
+
 /** Shared by production assembly and offline replay so typed task rules cannot drift. */
-export function createProductionRunawayGuardToolPolicies(): Readonly<
-  Record<string, RunawayGuardToolPolicy>
-> {
+export function createProductionRunawayGuardToolPolicies(
+  options: ProductionRunawayGuardToolPolicyOptions = {},
+): Readonly<Record<string, RunawayGuardToolPolicy>> {
+  const pollingRestartCountAfter = options.pollingRestartCountAfter;
   const shellSearchPolicy: RunawayGuardToolPolicy = {
     kind: 'detect',
     isExpectedResult: isExpectedShellSearchNoMatch,
@@ -27,10 +36,16 @@ export function createProductionRunawayGuardToolPolicies(): Readonly<
     task_query: {
       kind: 'polling',
       projectProgress: projectTaskQueryProgress,
+      ...(pollingRestartCountAfter !== undefined
+        ? { restartCountAfter: pollingRestartCountAfter }
+        : {}),
     },
     task_output: {
       kind: 'polling',
       projectProgress: projectTaskOutputProgress,
+      ...(pollingRestartCountAfter !== undefined
+        ? { restartCountAfter: pollingRestartCountAfter }
+        : {}),
     },
     run_code: {
       kind: 'detect',

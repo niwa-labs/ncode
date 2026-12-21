@@ -59,4 +59,14 @@ describe('production runaway-guard shell action skeleton (the live polling-loop 
     });
     expect(policies['bash']?.projectActionKey?.('not-a-record')).toBe('not-a-record');
   });
+
+  it('forwards optional pollingRestartCountAfter to task_output and task_query', () => {
+    expect(policies['task_output']?.restartCountAfter).toBeUndefined();
+    expect(policies['task_query']?.restartCountAfter).toBeUndefined();
+
+    const configured = createProductionRunawayGuardToolPolicies({ pollingRestartCountAfter: 6 });
+    expect(configured['task_output']?.restartCountAfter).toBe(6);
+    expect(configured['task_query']?.restartCountAfter).toBe(6);
+    expect(configured['bash']?.restartCountAfter).toBeUndefined();
+  });
 });

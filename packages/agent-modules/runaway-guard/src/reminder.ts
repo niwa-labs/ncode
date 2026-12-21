@@ -49,6 +49,7 @@ export function takePreferredReminder(
     if (!content) return undefined;
     state.reminderInjected = false;
     state.reminderFiredAtOccurrences = afterOccurrences;
+    state.lastReminderSignalKind = signalKind;
     state.reminderEscalation = escalation;
     return {
       content,

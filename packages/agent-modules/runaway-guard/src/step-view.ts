@@ -14,6 +14,7 @@ import { fingerprint, fingerprintWithinBudget, isRecord } from './fingerprint.js
 export interface StepView {
   readonly detectActionKeys: readonly string[];
   readonly pollingActionKeys: readonly string[];
+  readonly pollingActionRestartAfter: ReadonlyMap<string, number>;
   readonly detectResultKeys: readonly string[];
   readonly errorFamilyKeys: readonly string[];
   readonly remindableErrorFamilyKeys: ReadonlySet<string>;
@@ -32,6 +33,7 @@ interface ProgressObservationView {
   readonly continuousPolling: boolean;
   readonly reminderEligible: boolean;
   readonly cursor?: number;
+  readonly restartCountAfter?: number;
 }
 
 interface ProgressResetView {
@@ -67,6 +69,7 @@ export function projectStep(
   );
   const detectActionKeys: string[] = [];
   const pollingActionKeys: string[] = [];
+  const pollingActionRestartAfter = new Map<string, number>();
   const detectResultKeys: string[] = [];
   const errorFamilyKeys: string[] = [];
   const remindableErrorFamilyKeys = new Set<string>();
@@ -110,6 +113,7 @@ export function projectStep(
         ? projectChildSteps(configuredPolicy, toolStep, policies, state, maxBytes, progress, {
             detectActionKeys,
             pollingActionKeys,
+            pollingActionRestartAfter,
             detectResultKeys,
             errorFamilyKeys,
             remindableErrorFamilyKeys,
@@ -154,6 +158,10 @@ export function projectStep(
           observedChange =
             hasPositiveProgress(progressProjection) ||
             (pollingControl?.mode === 'continuous' && hasPositiveProgress(verifiedProgress));
+          const restartCountAfter =
+            policy === 'polling'
+              ? (pollingControl?.restartCountAfter ?? configuredPolicy?.restartCountAfter)
+              : undefined;
           progress.push({
             type: 'observation',
             kind: policy,
@@ -164,6 +172,7 @@ export function projectStep(
             reminderEligible:
               pollingControl?.mode === 'continuous' && pollingControl.reminderEligible === true,
             ...(pollingControl?.cursor === undefined ? {} : { cursor: pollingControl.cursor }),
+            ...(restartCountAfter === undefined ? {} : { restartCountAfter }),
           });
         } else {
           state.fingerprintSkippedCount += Number(!loopKey) + Number(!progressKey);
@@ -185,7 +194,16 @@ export function projectStep(
         // A real change invalidates a mechanical no-change hypothesis for this call only.
         expectedResultCallIds.add(block.id);
       } else if (policy === 'polling') {
-        if (!progressProjection) pollingActionKeys.push(actionKey);
+        if (!progressProjection) {
+          pollingActionKeys.push(actionKey);
+          if (configuredPolicy?.restartCountAfter !== undefined) {
+            recordRestartCountAfter(
+              pollingActionRestartAfter,
+              actionKey,
+              configuredPolicy.restartCountAfter,
+            );
+          }
+        }
       } else if (!pollingOnlyContainer) {
         detectActionKeys.push(actionKey);
       }
@@ -234,6 +252,7 @@ export function projectStep(
   return {
     detectActionKeys,
     pollingActionKeys,
+    pollingActionRestartAfter,
     detectResultKeys,
     errorFamilyKeys,
     remindableErrorFamilyKeys,
@@ -248,6 +267,7 @@ export function projectStep(
 interface StepKeySinks {
   readonly detectActionKeys: string[];
   readonly pollingActionKeys: string[];
+  readonly pollingActionRestartAfter: Map<string, number>;
   readonly detectResultKeys: string[];
   readonly errorFamilyKeys: string[];
   readonly remindableErrorFamilyKeys: Set<string>;
@@ -317,6 +337,8 @@ function projectChildSteps(
         if (loopKey && progressKey) {
           childObservedChange = hasPositiveProgress(childProgress);
           if (childObservedChange) hasObservedChildChange = true;
+          const restartCountAfter =
+            childPollingControl.restartCountAfter ?? childPolicy?.restartCountAfter;
           progress.push({
             type: 'observation',
             kind: 'polling',
@@ -328,6 +350,7 @@ function projectChildSteps(
             ...(childPollingControl.cursor === undefined
               ? {}
               : { cursor: childPollingControl.cursor }),
+            ...(restartCountAfter === undefined ? {} : { restartCountAfter }),
           });
         } else {
           state.fingerprintSkippedCount += Number(!loopKey) + Number(!progressKey);
@@ -341,7 +364,16 @@ function projectChildSteps(
     const keys = childActionKeys(child, childPolicy, kind, state, maxBytes);
     if (keys) {
       if (kind === 'polling') {
-        if (!childProgress) pollingActions.add(keys.actionKey);
+        if (!childProgress) {
+          pollingActions.add(keys.actionKey);
+          if (childPolicy?.restartCountAfter !== undefined) {
+            recordRestartCountAfter(
+              sinks.pollingActionRestartAfter,
+              keys.actionKey,
+              childPolicy.restartCountAfter,
+            );
+          }
+        }
       } else if (!childObservedChange) {
         detectActions.add(keys.actionKey);
         if (keys.resultKey) detectResults.add(keys.resultKey);
@@ -622,8 +654,21 @@ function validPollingControl(value: unknown): boolean {
       (value.cursor === undefined ||
         (typeof value.cursor === 'number' &&
           Number.isSafeInteger(value.cursor) &&
-          value.cursor >= 0)))
+          value.cursor >= 0)) &&
+      (value.restartCountAfter === undefined ||
+        (typeof value.restartCountAfter === 'number' &&
+          Number.isSafeInteger(value.restartCountAfter) &&
+          value.restartCountAfter >= 1)))
   );
+}
+
+function recordRestartCountAfter(
+  target: Map<string, number>,
+  actionKey: string,
+  value: number,
+): void {
+  const existing = target.get(actionKey);
+  target.set(actionKey, existing === undefined ? value : Math.min(existing, value));
 }
 
 function errorFamily(toolName: string, details: unknown, content: unknown): string | undefined {

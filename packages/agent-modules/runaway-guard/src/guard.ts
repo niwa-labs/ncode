@@ -5,6 +5,7 @@ import {
   runKey,
   snapshotTurnSummary,
   stateFor,
+  validateToolPolicies,
   type ShadowState,
 } from './state.js';
 import {
@@ -29,7 +30,7 @@ export function createRunawayGuard(options: RunawayGuardOptions = {}): RunawayGu
     options.remindAfterOccurrences === undefined
       ? undefined
       : integerAtLeast(options.remindAfterOccurrences, 3, 'remindAfterOccurrences');
-  const policies = new Map(Object.entries(options.toolPolicies ?? {}));
+  const policies = validateToolPolicies(options.toolPolicies);
   const states = new Map<string, ShadowState>();
 
   return {
