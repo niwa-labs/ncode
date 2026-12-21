@@ -8,6 +8,12 @@ import {
   currentGeneration,
   databaseFileName,
 } from '@mavis/durable-backend-sqlite-zstd';
+import {
+  EVENT_COMPACTION_REPLACE,
+  EVENT_COMPACTION_SUMMARY,
+  EVENT_REPAIR,
+  EVENT_REPLACE_ALL,
+} from '../../session-system/messages/history/history-event-log.js';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { createLogger } from '@mavis/logging';
@@ -109,14 +115,52 @@ function safeDurableGeneration(directory: string): number {
   }
 }
 
-function hasCommittedSqliteEntries(directory: string, generation: number): boolean {
+const RECOVERY_SCAN_WINDOW_BYTES = 16 * 1024 * 1024;
+const RECOVERABLE_HISTORY_ENTRY_KINDS: ReadonlySet<string> = new Set([
+  EVENT_REPLACE_ALL,
+  EVENT_COMPACTION_REPLACE,
+  EVENT_COMPACTION_SUMMARY,
+  EVENT_REPAIR,
+  'history.v1.full',
+  'history.v1.append',
+  'history.v2.seed.commit',
+]);
+
+function isRecoverableHistoryEntry(
+  entry: { readonly kind: string; readonly payload: unknown },
+  sessionId: string,
+): boolean {
+  if (!RECOVERABLE_HISTORY_ENTRY_KINDS.has(entry.kind)) return false;
+  if (typeof entry.payload !== 'object' || entry.payload === null) return false;
+  if (Reflect.get(entry.payload, 'sessionId') !== sessionId) return false;
+  if (entry.kind === 'history.v1.full' && Reflect.get(entry.payload, 'reason') === 'delete') {
+    return false;
+  }
+  return true;
+}
+
+function hasRecoverableSessionHistory(
+  directory: string,
+  generation: number,
+  sessionId: string,
+): boolean {
   if (generation < 1) return false;
   const dbPath = join(directory, databaseFileName(generation));
   if (!existsSync(dbPath)) return false;
   let backend: SqliteZstdBackend | undefined;
   try {
     backend = SqliteZstdBackend.open(directory, { readonly: true });
-    return backend.head > 0;
+    if (backend.head <= 0) return false;
+    if (!backend.hasEntriesInRange(`${sessionId}|`, `${sessionId}|\u{10FFFF}`)) return false;
+    let cursor = 0;
+    for (;;) {
+      const window = backend.readDeltaChecked(cursor, RECOVERY_SCAN_WINDOW_BYTES);
+      for (const stored of window.entries) {
+        if (isRecoverableHistoryEntry(stored, sessionId)) return true;
+      }
+      if (window.tornTail !== null || window.nextAfterSeq === null) return false;
+      cursor = window.nextAfterSeq;
+    }
   } catch {
     return false;
   } finally {
@@ -126,10 +170,11 @@ function hasCommittedSqliteEntries(directory: string, generation: number): boole
 
 /**
  * Resolves the verified on-disk immutable event-log file holding committed
- * pre-compaction history for a session: per-session `sqlite-zstd` log first,
- * then legacy monolith `sqlite-zstd` log. Live `messages.jsonl` is never
- * referenced because compaction replaces it in place. Returns `undefined` when
- * no populated pre-compaction archive is verified on disk.
+ * recoverable pre-compaction history for the requested session: per-session
+ * `sqlite-zstd` log first, then legacy monolith `sqlite-zstd` log. Live
+ * `messages.jsonl` is never referenced because compaction replaces it in place.
+ * Returns `undefined` when no recoverable history entry for `sessionId` is
+ * verified on disk.
  */
 export async function resolveSessionRecoveryEventLog(input: {
   readonly dataDir: string;
@@ -139,14 +184,14 @@ export async function resolveSessionRecoveryEventLog(input: {
   const durableDir = join(input.dataDir, 'durable-history');
   const sessionLogDir = join(durableDir, 'sessions', safeHistoryPathSegment(input.sessionId));
   const sessionGen = safeDurableGeneration(sessionLogDir);
-  if (hasCommittedSqliteEntries(sessionLogDir, sessionGen)) {
+  if (hasRecoverableSessionHistory(sessionLogDir, sessionGen, input.sessionId)) {
     return {
       path: join(sessionLogDir, databaseFileName(sessionGen)),
       format: 'sqlite-zstd',
     };
   }
   const monolithGen = safeDurableGeneration(durableDir);
-  if (hasCommittedSqliteEntries(durableDir, monolithGen)) {
+  if (hasRecoverableSessionHistory(durableDir, monolithGen, input.sessionId)) {
     return {
       path: join(durableDir, databaseFileName(monolithGen)),
       format: 'sqlite-zstd',
@@ -1306,9 +1351,13 @@ function createPreparationSummaryTransport(
             const instruction = `Summarize only the first ${coveredMessages} conversation messages of the preceding transcript (system messages are not counted). Everything after that range is retained separately: do not include it in the summary. Apply the following task to that range only.\n\n${request.fork.instruction}`;
             const stream = await candidate.request.stream(prefixLength, instruction, forkSignal, request.maxOutputTokens);
             const message = await stream.result();
-            if (!forkSignal.aborted) {
-              sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
+            if (forkSignal.aborted) {
+              log.debug('compaction request fork settled after abort; ignoring late result', {
+                session_id: sessionId,
+              });
+              throw forkSignal.reason ?? new DOMException('Compaction summary aborted', 'AbortError');
             }
+            sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
             const usage = mapUsage(message.usage);
             const forkFallbackReason = classifyForkFallback(message);
             if (forkFallbackReason) {
@@ -1441,9 +1490,13 @@ function createPreparationSummaryTransport(
         coldRequest.options,
       );
       const message = await stream.result();
-      if (!coldSignal.aborted) {
-        sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
+      if (coldSignal.aborted) {
+        log.debug('compaction cold summary settled after abort; ignoring late result', {
+          session_id: sessionId,
+        });
+        throw coldSignal.reason ?? new DOMException('Compaction summary aborted', 'AbortError');
       }
+      sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
       const usage = mapUsage(Reflect.get(message, 'usage'));
       if (usage) {
         options.onCompactionUsage?.({
