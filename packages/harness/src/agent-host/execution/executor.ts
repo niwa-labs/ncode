@@ -103,6 +103,7 @@ import {
   type LocalTurnEventWriter,
 } from '../events/runtime-event-writer.js';
 import { inputReviewRunnerOptions } from '../runner/policy/input-review-runner-options.js';
+import { isBtwSideSession } from '../runner/policy/tool-call-gate/side-session-approval.js';
 import { createLocalCuScreenshotPruner } from '../runner/local-cu-screenshot-pruner.js';
 import { applyProcessLocalToolResultPolicy } from '../runner/policy/process-local-tool-result-policy.js';
 import { checkpointBeforeLlmCallHook, withCheckpointPolicy } from './turn-checkpoint-policy.js';
@@ -774,7 +775,10 @@ export class LocalRuntimeTurnExecutor<
     input: LocalTurnExecutionInput<TAgent>,
     eventWriter: PiEventWriter,
   ): Promise<PreparedRunnerInput<TContext>> {
-    const llm = toRunnerLlmConfig(input.preparation.llm);
+    const btwSideSession = isBtwSideSession(input.session);
+    const llm = btwSideSession
+      ? { ...toRunnerLlmConfig(input.preparation.llm), cacheRetention: 'none' as const }
+      : toRunnerLlmConfig(input.preparation.llm);
     const baseSystemPrompt = readPreparedSystemPrompt(input.preparation.agentConfig);
     const contextMode = rootSessionContextMode(input.session);
     const leanCodingMode =
@@ -913,7 +917,7 @@ export class LocalRuntimeTurnExecutor<
             prompt_metadata?: Readonly<Record<string, unknown>>;
           }
         ).prompt_metadata;
-    if (!isForkChild && this.options.activeTurnPrefixes) {
+    if (!isForkChild && !btwSideSession && this.options.activeTurnPrefixes) {
       const toolDefs = tools.map((tool) => tool.def);
       const agentModel = input.preparation.agentConfig.model as
         | {
@@ -1060,7 +1064,7 @@ export class LocalRuntimeTurnExecutor<
         input.preparation.llm.model,
         input.preparation.llm.thinkingLevel,
         input.request.input.model,
-        input.preparation.llm.cacheRetention,
+        llm.cacheRetention,
       ),
     });
     const contextWireProjection = this.options.contextWire?.projection(input.lease.sessionId);

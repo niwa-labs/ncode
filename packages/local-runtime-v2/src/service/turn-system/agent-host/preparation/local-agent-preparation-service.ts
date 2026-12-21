@@ -24,6 +24,7 @@ import type { SessionContextStrategyRegistry } from '../../session-strategy.js';
 import { parsePositiveIntEnv } from '../../env-parsing.js';
 import {
   ADVISOR_TOOL_NAME,
+  isBtwSideSession,
   isLocalTurnBuiltinToolAllowed,
   readAgentProfile,
   type AgentExecutionSnapshot,
@@ -207,12 +208,15 @@ export class LocalAgentPreparationService
     const builtAgentConfig = built.agentConfig;
     const agentConfig = Object.freeze({ ...builtAgentConfig });
     const advisor = this.bindAdvisor(input, agentConfig);
+    const resolved = await this.resolveModel({
+      sessionId: input.session.sessionId,
+      turnId: input.turnId,
+      agentConfig: builtAgentConfig,
+    });
     const { llm, credential } = splitModelCredential(
-      await this.resolveModel({
-        sessionId: input.session.sessionId,
-        turnId: input.turnId,
-        agentConfig: builtAgentConfig,
-      }),
+      isBtwSideSession(input.session)
+        ? { ...resolved, cacheRetention: 'none' as const }
+        : resolved,
     );
     this.credentials.set(llm, credential);
     return {

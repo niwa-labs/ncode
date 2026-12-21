@@ -27,6 +27,7 @@ import {
   LocalTurnPermissionGate,
   createLocalTurnPermissionMarkSink,
 } from '../runner/policy/local-turn-permission-gate.js';
+import { isBtwSideSession } from '../runner/policy/tool-call-gate/side-session-approval.js';
 import { LocalTurnInputPreparer } from './local-turn-input-preparation.js';
 import { readTrustedBuiltinAgentProfileIdentity } from './local-turn-tool-catalog-source.js';
 import { isTrustedCoordinator } from './local-turn-tool-authority.js';
@@ -246,6 +247,7 @@ export class NativeLocalTurnExecutionPreparationSource<
               parentSessionId: input.execution.session.parentSessionId,
             },
             sessionKind: input.execution.session.sessionKind,
+            ...(isBtwSideSession(input.execution.session) ? { readOnlySideSession: true } : {}),
             ...(prepared.channelContext ? { channelContext: prepared.channelContext } : {}),
             ...(input.execution.pluginHooks?.length
               ? {
