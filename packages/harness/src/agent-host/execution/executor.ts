@@ -859,6 +859,7 @@ export class LocalRuntimeTurnExecutor<
       canConsumeBackgroundBashOutput: canConsumeNativeTaskOutput,
       canConsumeBackgroundTaskOutput: canConsumeNativeTaskOutput,
       ...(isForkChild ? { isForkChild: true } : {}),
+      ...(btwSideSession ? { isBtwSideSession: true } : {}),
       ...(forkBoilerplateInHistory ? { forkBoilerplateInHistory: true } : {}),
       ...ptc.context,
     } as TContext;

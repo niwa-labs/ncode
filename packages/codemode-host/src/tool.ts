@@ -162,7 +162,8 @@ export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): Runtim
     },
     impl: {
       async execute(ctx, input, signal): Promise<ToolResult> {
-        const storeSnapshot = deps.readStore ? ((await deps.readStore(ctx)) ?? {}) : undefined;
+        const storeSnapshot = deps.readStore ? await deps.readStore(ctx) : undefined;
+        const disableStore = deps.readStore !== undefined && storeSnapshot === undefined;
         const effectiveTimeoutMs = input.timeout_ms ?? deps.timeoutMs;
         const spillOutput = deps.writeReturnArtifact
           ? buildSpillWriter(ctx, toolName, deps.writeReturnArtifact)
@@ -174,6 +175,7 @@ export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): Runtim
           invoker: deps.invoker,
           signal,
           ...(storeSnapshot !== undefined ? { store: storeSnapshot } : {}),
+          ...(disableStore ? { disableStore: true } : {}),
           ...(deps.scriptRoots ? { scriptRoots: deps.scriptRoots } : {}),
           ...(deps.sandboxMode !== undefined ? { sandboxMode: deps.sandboxMode } : {}),
           ...(deps.workerUrl !== undefined ? { workerUrl: deps.workerUrl } : {}),
@@ -193,7 +195,7 @@ export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): Runtim
           ...(deps.onCallsChanged !== undefined ? { onCallsChanged: deps.onCallsChanged } : {}),
         });
         const committedStore =
-          output.storeWrites && deps.onStoreWrites
+          !disableStore && output.storeWrites && deps.onStoreWrites
             ? await deps.onStoreWrites(ctx, output.storeWrites)
             : undefined;
         const mediaBlocks = buildDefaultMediaBlocks(output);

@@ -28,7 +28,9 @@ import {
 } from '../../assembly/local-turn-tool-ptc-catalog.js';
 import type { LocalRuntimeTurnToolContext } from '../../execution/contracts.js';
 import { PTC_LIMITS } from '../../execution/ptc/contracts.js';
+import { PtcSessionStore } from '../../execution/ptc/session-store/index.js';
 import { LocalTurnPermissionGate } from '../policy/local-turn-permission-gate.js';
+import { BTW_READ_ONLY_DENY_REASON } from '../policy/tool-call-gate/side-session-approval.js';
 import type { PtcTurnObserver } from './ptc-observability.js';
 
 const model = {
@@ -1860,5 +1862,215 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
     expect(capturedResults[1]?.text).toContain('"firstStatus":"rejected"');
     expect(capturedResults[1]?.text).toContain('"secondStatus":"fulfilled"');
     expect(capturedResults[1]?.text).toContain('d ok');
+  }, 20000);
+
+  it('/btw disables PTC store() even when enabled globally and blocks real child mutations while preserving safe reads and Desktop Peek', async () => {
+    const buffers = new Map<string, Buffer>();
+    const store = new PtcSessionStore({
+      files: {
+        ensureDirectory: async () => undefined,
+        append: async (sid, chunk) => {
+          const prev = buffers.get(sid) ?? Buffer.alloc(0);
+          buffers.set(sid, Buffer.concat([prev, Buffer.from(chunk)]));
+        },
+        size: async (sid) => buffers.get(sid)?.byteLength ?? 0,
+        read: async (sid, offset, length) =>
+          (buffers.get(sid) ?? Buffer.alloc(0)).subarray(offset, offset + length).toString('utf8'),
+        truncate: async (sid, length) => {
+          buffers.set(sid, (buffers.get(sid) ?? Buffer.alloc(0)).subarray(0, length));
+        },
+        removeDirectory: async (sid) => {
+          buffers.delete(sid);
+        },
+      },
+      readSurvivingTurnIds: async () => undefined,
+    });
+    await store.commit('parent-btw', 'turn-parent', [
+      { key: 'parentKey', valueJson: JSON.stringify('keep-me') },
+    ]);
+
+    const readSpy = vi.fn(async () => ({
+      tool_name: 'read',
+      text: 'safe-file-contents',
+      content: [{ type: 'text' as const, text: 'safe-file-contents' }],
+    }));
+    const writeSpy = vi.fn(async () => ({
+      tool_name: 'write',
+      text: 'mutated',
+      content: [{ type: 'text' as const, text: 'mutated' }],
+    }));
+    const bashSpy = vi.fn(async () => ({
+      tool_name: 'bash',
+      text: 'ran-shell',
+      content: [{ type: 'text' as const, text: 'ran-shell' }],
+    }));
+    const makeTool = (name: string, execute: ReturnType<typeof vi.fn>): RuntimeTool => ({
+      def: { name, description: name, schema: Type.Object({}, { additionalProperties: true }) },
+      source: 'builtin',
+      impl: { execute },
+    });
+    const childTools = [
+      makeTool('read', readSpy),
+      makeTool('write', writeSpy),
+      makeTool('bash', bashSpy),
+    ];
+    const runCode = createPtcRunCodeTool(
+      childTools,
+      { sessionStore: store, directToolNames: [] },
+      childTools,
+    );
+
+    const btwApproval = vi.fn(async () => 'allowOnce' as const);
+    const btwCheck = vi.fn(async () => ({ behavior: 'allow' as const }));
+    const btwGate = new LocalTurnPermissionGate({
+      decisions: { check: btwCheck },
+      approval: { request: btwApproval },
+      enforceBuiltinTools: false,
+    });
+    let btwOutput = '';
+    const btwScript = `
+      const storeType = typeof store;
+      const loadType = typeof load;
+      let storeErr = '';
+      try { store('forbidden', 1); } catch (e) { storeErr = e.name || String(e); }
+      const readRes = await tools.read({ path: 'ok.txt' });
+      let writeErr = '';
+      try { await tools.write({ path: 'x.txt', content: 'bad' }); } catch (e) { writeErr = String(e); }
+      let bashErr = '';
+      try { await tools.bash({ cmd: 'echo mutate' }); } catch (e) { bashErr = String(e); }
+      return { storeType, loadType, storeErr, readRes, writeErr, bashErr };
+    `;
+    const btwProvider = scriptedProvider([
+      assistant([toolCallBlock('rc-btw', 'run_code', { code: btwScript })], 'toolUse'),
+      assistant([{ type: 'text', text: 'done' }], 'stop'),
+    ]);
+    const runner = new PiTurnRunner();
+    await runner.runTurn({
+      sessionId: 'btw-ses',
+      turnId: 'turn-btw',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'btw question' },
+      llm: { model, apiKey: 'test', streamFn: btwProvider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCode],
+        ptcTools: childTools,
+        disableBuiltinToolFallback: true,
+        context: {
+          sessionId: 'btw-ses',
+          turnId: 'turn-btw',
+          isBtwSideSession: true,
+          ptcFactCollector: createPtcToolFactCollector(),
+        } as unknown as LocalRuntimeTurnToolContext,
+      },
+      hooks: {
+        beforeToolCallHook: [
+          (toolContext, signal) =>
+            btwGate.beforeToolCall({
+              sessionId: 'btw-ses',
+              turnId: 'turn-btw',
+              agentName: 'main',
+              model: 'mock-vision',
+              readOnlySideSession: true,
+              toolContext,
+              signal,
+            }),
+        ],
+        afterToolCallHook: [
+          (ctx) => {
+            if (ctx.toolCall.name === 'run_code') {
+              btwOutput = (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '';
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+
+    expect(btwOutput).toContain('"storeType":"undefined"');
+    expect(btwOutput).toContain('"loadType":"undefined"');
+    expect(btwOutput).toContain('"storeErr":"ReferenceError"');
+    expect(btwOutput).toContain('safe-file-contents');
+    expect(btwOutput).toContain(BTW_READ_ONLY_DENY_REASON);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(bashSpy).not.toHaveBeenCalled();
+    expect(btwApproval).not.toHaveBeenCalled();
+    expect(btwCheck).not.toHaveBeenCalled();
+    expect(await store.snapshot('btw-ses')).toEqual({});
+    expect(store.sessionBytes('btw-ses')).toBe(0);
+    expect(await store.snapshot('parent-btw')).toEqual({ parentKey: 'keep-me' });
+
+    // Control: Desktop Peek keeps store() enabled and still prompts on bash instead of hard-denying.
+    const peekApproval = vi.fn(async () => 'deny' as const);
+    const peekGate = new LocalTurnPermissionGate({
+      decisions: { check: async () => ({ behavior: 'allow' as const }) },
+      approval: { request: peekApproval },
+      sideSessions: {
+        isSideSession: async () => true,
+        isReadOnlySideSession: async () => false,
+      },
+    });
+    let peekOutput = '';
+    const peekScript = `
+      const storeType = typeof store;
+      store('peekKey', 42, 'temp');
+      let bashErr = '';
+      try { await tools.bash({ cmd: 'echo peek' }); } catch (e) { bashErr = String(e); }
+      return { storeType, loaded: load('peekKey'), bashErr };
+    `;
+    const peekProvider = scriptedProvider([
+      assistant([toolCallBlock('rc-peek', 'run_code', { code: peekScript })], 'toolUse'),
+      assistant([{ type: 'text', text: 'done' }], 'stop'),
+    ]);
+    await runner.runTurn({
+      sessionId: 'peek-ses',
+      turnId: 'turn-peek',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'peek question' },
+      llm: { model, apiKey: 'test', streamFn: peekProvider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCode],
+        ptcTools: childTools,
+        disableBuiltinToolFallback: true,
+        context: {
+          sessionId: 'peek-ses',
+          turnId: 'turn-peek',
+          ptcFactCollector: createPtcToolFactCollector(),
+        },
+      },
+      hooks: {
+        beforeToolCallHook: [
+          (toolContext, signal) =>
+            peekGate.beforeToolCall({
+              sessionId: 'peek-ses',
+              turnId: 'turn-peek',
+              agentName: 'main',
+              model: 'mock-vision',
+              toolContext,
+              signal,
+            }),
+        ],
+        afterToolCallHook: [
+          (ctx) => {
+            if (ctx.toolCall.name === 'run_code') {
+              peekOutput = (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '';
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+
+    expect(peekOutput).toContain('"storeType":"function"');
+    expect(peekOutput).toContain('"loaded":42');
+    expect(peekApproval).toHaveBeenCalledTimes(1);
+    expect(bashSpy).not.toHaveBeenCalled();
+    expect(await store.snapshot('peek-ses')).toEqual({ peekKey: 42 });
+    expect(await store.snapshot('parent-btw')).toEqual({ parentKey: 'keep-me' });
+    await store.close();
   }, 20000);
 });

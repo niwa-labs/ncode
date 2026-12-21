@@ -20,7 +20,7 @@ export interface VmStartData {
 	/** Optional active JS compute budget in ms (excluding host tool/approval wait time). */
 	maxComputeMs?: number;
 	/** Snapshot for `load()`: key to JSON text. */
-	store: Record<string, string>;
+	store: Record<string, string> | null;
 	/** Optional local script roots for `import(...)` inside the VM. */
 	scriptRoots?: CodemodeScriptRoots;
 	/**

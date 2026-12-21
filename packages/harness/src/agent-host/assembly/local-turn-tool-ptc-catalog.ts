@@ -806,8 +806,12 @@ export function createPtcRunCodeTool(
           ...(scriptRoots ? { scriptRoots } : {}),
           ...(ptcStore
             ? {
-                readStore: (toolCtx) => ptcStore.snapshot(toolCtx.sessionId),
+                readStore: (toolCtx) =>
+                  isReadOnlyBtwToolContext(toolCtx)
+                    ? undefined
+                    : ptcStore.snapshot(toolCtx.sessionId),
                 onStoreWrites: async (toolCtx, writes) => {
+                  if (isReadOnlyBtwToolContext(toolCtx)) return { keys: [], bytes: 0 };
                   const commit = await ptcStore.commitCodemodeWrites(
                     toolCtx.sessionId,
                     toolCtx.turnId,
@@ -2204,5 +2208,13 @@ export function findRefusedPtcScriptImport(source: string): string | undefined {
   return (
     `Saved scripts run inside run_code, not Node.js, so they cannot import ${display}. ` +
     'Use tools.read, tools.write or tools.bash in the script instead, then save again.'
+  );
+}
+
+function isReadOnlyBtwToolContext(toolCtx: unknown): boolean {
+  return (
+    typeof toolCtx === 'object' &&
+    toolCtx !== null &&
+    (toolCtx as { readonly isBtwSideSession?: unknown }).isBtwSideSession === true
   );
 }
