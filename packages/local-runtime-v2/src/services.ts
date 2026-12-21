@@ -506,7 +506,7 @@ export interface CreateRuntimeServicesOptions
   readonly getToolResultCompactionConfig?: () =>
     | ToolResultCompactionConfig
     | undefined;
-  readonly subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number } | undefined>;
+  readonly subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number; wait?: boolean } | undefined>;
   readonly runtimeOwnerIdentity: RuntimeOwnerIdentity;
   readonly sandboxOperationsFactory?: DeferredLocalSandboxBashOperationsFactory;
   readonly sandboxConfig?: Parameters<

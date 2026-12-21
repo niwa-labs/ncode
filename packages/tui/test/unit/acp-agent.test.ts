@@ -11291,6 +11291,171 @@ it('shows subscription waiting as an ACP warning then reports automatic resumpti
   });
 });
 
+it('forwards exhausted usage_limit events without a prior waiting event and includes nextRetryAtMs', async () => {
+  const { runtime, emitRuntimeEvent } = createRuntime();
+  const updates: acp.SessionNotification[] = [];
+  const agent = createTuiAcpAgent({ runtime, version: '1.2.3' });
+  const client = acp.client({ name: 'test-client' }).onNotification(acp.methods.client.session.update, ({ params }) => updates.push(params));
+  await client.connectWith(agent, async (connection) => {
+    await connection.request(acp.methods.agent.initialize, { protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
+    const session = await connection.request(acp.methods.agent.session.new, { cwd: '/workspace', mcpServers: [] });
+    const resetAtMs = Date.now() + 300_000;
+    emitRuntimeEvent({
+      type: 'session.llm_retry',
+      timestampMs: 1,
+      source: 'runtime',
+      sessionId: session.sessionId,
+      turnId: 'turn-fast-fail',
+      callId: 'quota-call-1',
+      scope: 'agent',
+      status: 'exhausted',
+      retryAttempt: 0,
+      maxRetries: 100,
+      requestAttempt: 1,
+      nextRetryAtMs: resetAtMs,
+      error: { reason: 'usage_limit', code: 42212 },
+    });
+    await vi.waitFor(() => expect(updates.some((u) => u.update._meta?.subscriptionStatus === 'exhausted')).toBe(true));
+    const exhaustedUpdate = updates.find((u) => u.update._meta?.subscriptionStatus === 'exhausted');
+    expect(exhaustedUpdate?.update._meta).toMatchObject({
+      informational: true,
+      severity: 'info',
+      subscriptionStatus: 'exhausted',
+      nextRetryAtMs: resetAtMs,
+    });
+  });
+});
+
+it('rejects session/prompt with structured usage_limit data including resetAtMs and retryAfterMs', async () => {
+  const { runtime, emitRuntimeEvent } = createRuntime();
+  const turnId = 'turn-usage-limit-1';
+  const resetAtMs = Date.now() + 180_000;
+  runtime.getTurnStatus = async (_sessionId, requestedTurnId) => ({
+    activeTurn: null,
+    latestActivity: requestedTurnId === turnId
+      ? {
+          turnId,
+          acceptedAtMs: 10,
+          completedAtMs: 20,
+          activityAtMs: 20,
+          outcome: 'failed',
+          failureReason: '429 {"status_code":42212,"status_msg":"usage limit reached"}',
+        }
+      : null,
+  });
+  let sessionId = '';
+  vi.mocked(runtime.sendMessage).mockImplementationOnce(async function* () {
+    emitRuntimeEvent({
+      type: 'session.llm_retry',
+      timestampMs: 15,
+      source: 'runtime',
+      sessionId,
+      turnId,
+      callId: 'quota-call-2',
+      scope: 'agent',
+      status: 'exhausted',
+      retryAttempt: 0,
+      maxRetries: 100,
+      requestAttempt: 1,
+      nextRetryAtMs: resetAtMs,
+      error: { reason: 'usage_limit', code: 42212 },
+    });
+    yield { type: 'error', message: '429 {"status_code":42212,"status_msg":"usage limit reached"}' };
+    yield { type: 'done' };
+  });
+  const agent = createTuiAcpAgent({ runtime, version: '1.2.3', createTurnId: () => turnId });
+  await acp.client({ name: 'test-client' }).connectWith(agent, async (connection) => {
+    await connection.request(acp.methods.agent.initialize, {
+      protocolVersion: acp.PROTOCOL_VERSION,
+      clientCapabilities: {},
+    });
+    const session = await connection.request(acp.methods.agent.session.new, {
+      cwd: '/workspace',
+      mcpServers: [],
+    });
+    sessionId = session.sessionId;
+    const error = await connection.request(acp.methods.agent.session.prompt, {
+      sessionId,
+      prompt: [{ type: 'text', text: 'Run task' }],
+    }).catch((err: unknown) => err) as { data?: Record<string, unknown> };
+    expect(error.data).toMatchObject({
+      code: 'usage_limit',
+      reason: 'usage_limit',
+      retryable: false,
+      turnId,
+      resetAtMs,
+      providerCode: 42212,
+    });
+    expect(typeof error.data?.retryAfterMs).toBe('number');
+    expect((error.data?.retryAfterMs as number) > 0).toBe(true);
+    expect((error.data?.retryAfterMs as number) <= 180_000).toBe(true);
+  });
+});
+
+it('does not misclassify a later auth failure as usage_limit after a recovered subscription wait', async () => {
+  const { runtime, emitRuntimeEvent } = createRuntime();
+  const turnId = 'turn-auth-after-wait';
+  const reason = '401 invalid api key';
+  runtime.getTurnStatus = async (_sessionId, requestedTurnId) => ({
+    activeTurn: null,
+    latestActivity: requestedTurnId === turnId
+      ? {
+          turnId,
+          acceptedAtMs: 10,
+          completedAtMs: 20,
+          activityAtMs: 20,
+          outcome: 'failed',
+          failureReason: reason,
+        }
+      : null,
+  });
+  let sessionId = '';
+  vi.mocked(runtime.sendMessage).mockImplementationOnce(async function* () {
+    const base = {
+      type: 'session.llm_retry' as const,
+      timestampMs: 15,
+      source: 'runtime',
+      sessionId,
+      turnId,
+      callId: 'quota-call-3',
+      scope: 'agent' as const,
+      retryAttempt: 1,
+      maxRetries: 100,
+      requestAttempt: 2,
+    };
+    emitRuntimeEvent({
+      ...base,
+      status: 'waiting',
+      nextRetryAtMs: Date.now() + 60_000,
+      error: { reason: 'usage_limit', code: 42212 },
+    });
+    emitRuntimeEvent({ ...base, status: 'recovered' });
+    emitRuntimeEvent({
+      ...base,
+      status: 'exhausted',
+      error: { reason: 'auth', code: 401 },
+    });
+    yield { type: 'error', message: reason };
+    yield { type: 'done' };
+  });
+  const agent = createTuiAcpAgent({ runtime, version: '1.2.3', createTurnId: () => turnId });
+  await acp.client({ name: 'test-client' }).connectWith(agent, async (connection) => {
+    await connection.request(acp.methods.agent.initialize, {
+      protocolVersion: acp.PROTOCOL_VERSION,
+      clientCapabilities: {},
+    });
+    const session = await connection.request(acp.methods.agent.session.new, {
+      cwd: '/workspace',
+      mcpServers: [],
+    });
+    sessionId = session.sessionId;
+    await expect(connection.request(acp.methods.agent.session.prompt, {
+      sessionId,
+      prompt: [{ type: 'text', text: 'Run task' }],
+    })).rejects.toMatchObject({ data: { code: 'turn_failed', turnId, reason } });
+  });
+});
+
 describe('ACP region auth methods and API key login', () => {
   it('switches region, swaps proxy runtime, aborts old interactions and reattaches new interactions', async () => {
     const previousNcodeRegion = process.env.NCODE_REGION;

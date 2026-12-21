@@ -800,6 +800,7 @@ export async function createTuiRuntime(
     promptSuggestionSurface: options.surface === 'tui',
     partialStreamRecoverySurface:
       options.surface === 'tui' || options.surface === 'headless' || options.surface === 'acp',
+    subscriptionWait: options.surface !== 'acp',
   };
   const startupStartedAt = performance.now();
   if (ownsObservability) {

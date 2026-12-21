@@ -183,6 +183,29 @@ describe('lifecycle server-mode branch (W4 §6 п.1)', () => {
     await runtime.host.apiHost.close();
   });
 
+  it('disables subscription waiting for ACP surface and preserves it for TUI surface', async () => {
+    delete process.env['MCODE_SERVER_MODE'];
+    const acpRuntime = await createTuiRuntime(
+      { dataDir, workspaceDir: dataDir, version: 'test', surface: 'acp' },
+      stubDeps() as never,
+    );
+    expect(createEmbeddedRuntimeHost).toHaveBeenLastCalledWith(
+      expect.objectContaining({ subscriptionWait: false }),
+      expect.anything(),
+    );
+    await acpRuntime.host.apiHost.close();
+
+    const tuiRuntime = await createTuiRuntime(
+      { dataDir, workspaceDir: dataDir, version: 'test', surface: 'tui' },
+      stubDeps() as never,
+    );
+    expect(createEmbeddedRuntimeHost).toHaveBeenLastCalledWith(
+      expect.objectContaining({ subscriptionWait: true }),
+      expect.anything(),
+    );
+    await tuiRuntime.host.apiHost.close();
+  });
+
   it('--no-daemon softens the live-daemon env mismatch: warn, boot embedded', async () => {
     // A live daemon of a DIFFERENT region must not block an in-process run
     // that never talks to it (isolated/wrapper runs share the profile home).

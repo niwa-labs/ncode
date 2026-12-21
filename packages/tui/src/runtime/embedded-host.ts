@@ -42,7 +42,26 @@ export type EmbeddedRuntimeHostOptions = Omit<
   enableBunny?: boolean;
   /** Default PTC (`beta.ptc`, `ptcScripts`, `ptcStore`) on when unset in config.yaml (matches TUI/exec/ACP). */
   ptcDefaultOn?: boolean;
+  /** Allow waiting inside a turn after a confirmed subscription usage limit (disabled in ACP). */
+  subscriptionWait?: boolean;
 };
+
+const SUBSCRIPTION_QUOTA_PROBE_TIMEOUT_MS = 3_000;
+
+export function toSubscriptionQuotaResult(
+  status: {
+    readonly quotaState?: 'available' | 'not-subscribed' | 'unavailable';
+    readonly quota?: Parameters<typeof subscriptionQuotaResetAtMs>[0];
+  },
+  options: { readonly allowWait: boolean },
+): { resetAtMs?: number; wait?: boolean } | undefined {
+  if (status.quotaState !== 'available') return undefined;
+  const resetAtMs = subscriptionQuotaResetAtMs(status.quota);
+  if (!options.allowWait) {
+    return resetAtMs !== undefined ? { resetAtMs, wait: false } : { wait: false };
+  }
+  return resetAtMs !== undefined ? { resetAtMs } : {};
+}
 
 /**
  * `beta.ptcScripts` and `beta.ptcStore` for a surface that defaults PTC on: on unless config.yaml
@@ -130,8 +149,15 @@ export async function createEmbeddedRuntimeHost(
   // yet and the scan only sees leases belonging to other processes. It reports a live foreign
   // owner only with explicit `MCODE_TUI_RUNTIME_OWNER_GUARD=warn|strict`; default startup skips it.
   await guardTuiRuntimeOwner({ dataDir: options.dataDir });
-  const { productCapabilities, defaultAgentName, enableBunny, ptcDefaultOn, ...runtimeOptions } =
-    options;
+  const {
+    productCapabilities,
+    defaultAgentName,
+    enableBunny,
+    ptcDefaultOn,
+    subscriptionWait,
+    ...runtimeOptions
+  } = options;
+  const allowSubscriptionWait = subscriptionWait !== false;
   const forceBunnyInMemory = enableBunny === true || defaultAgentName === BUNNY_TUI_AGENT_NAME;
   const ptcSubfeatureDefaults = ptcDefaultOn
     ? readPtcSubfeatureDefaults(join(options.dataDir, 'config.yaml'))
@@ -142,6 +168,30 @@ export async function createEmbeddedRuntimeHost(
     region: getRuntimeRegion(), buildEnv: getRuntimeBuildEnv(),
     ...(options.routingContextGetter ? { routingContextGetter: options.routingContextGetter } : {}),
   });
+  const rawSubscriptionQuota: NonNullable<CreateLocalRuntimeHostOptions['subscriptionQuota']> =
+    options.subscriptionQuota ?? (async ({ provider, signal }) => {
+      if (provider !== 'minimax') return undefined;
+      const status = await quotaClient.getTokenPlanAccountStatus(signal, { forceRefresh: true });
+      return toSubscriptionQuotaResult(status, { allowWait: allowSubscriptionWait });
+    });
+  const subscriptionQuota: NonNullable<CreateLocalRuntimeHostOptions['subscriptionQuota']> =
+    allowSubscriptionWait
+      ? rawSubscriptionQuota
+      : async (input) => {
+          const probeSignal = input.signal
+            ? AbortSignal.any([input.signal, AbortSignal.timeout(SUBSCRIPTION_QUOTA_PROBE_TIMEOUT_MS)])
+            : AbortSignal.timeout(SUBSCRIPTION_QUOTA_PROBE_TIMEOUT_MS);
+          try {
+            const quota = await rawSubscriptionQuota({ ...input, signal: probeSignal });
+            if (!quota) return undefined;
+            return quota.resetAtMs !== undefined
+              ? { resetAtMs: quota.resetAtMs, wait: false }
+              : { wait: false };
+          } catch (error) {
+            if (input.signal?.aborted) throw error;
+            return undefined;
+          }
+        };
   const host = await factory({
     bunnyBuildVariant: {
       internalBuild: resolveMcodeBuildIdentity().isInternalBuild,
@@ -149,12 +199,7 @@ export async function createEmbeddedRuntimeHost(
     },
     ...runtimeOptions,
     appVersion: runtimeOptions.appVersion ?? MINIMAX_CODE_VERSION,
-    subscriptionQuota: options.subscriptionQuota ?? (async ({ provider, signal }) => {
-      if (provider !== 'minimax') return undefined;
-      const status = await quotaClient.getTokenPlanAccountStatus(signal, { forceRefresh: true });
-      const resetAtMs = subscriptionQuotaResetAtMs(status.quota);
-      return resetAtMs !== undefined ? { resetAtMs } : {};
-    }),
+    subscriptionQuota,
     reviewPromptDir: runtimeOptions.reviewPromptDir ?? resolveTuiReviewPromptDir(),
     configGetter: () =>
       projectEmbeddedRuntimeConfig(

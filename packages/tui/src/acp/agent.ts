@@ -1,5 +1,10 @@
 import { isAdvisorCooldownSteps, isAdvisorReviewEverySteps } from '@mavis/shared/advisor-call';
 import { detectDefaultRegion, readTrimmedNcodeEnv } from '@mavis/shared/env';
+import {
+  LLM_ERROR_CODES,
+  normalizeLLMError,
+  toLLMMetricErrorKind,
+} from '@mavis/shared/llm-error-classifier';
 import { subscriptionWaitText } from '@mavis/shared/llm-retry-event';
 import { compactionProgressText } from '@mavis/shared/global-events';
 import type { MavisRegion } from '@mavis/config';
@@ -220,6 +225,11 @@ interface AcpPendingSession extends PendingRuntimeSession {
   contextStrategy?: SessionContextStrategyPayload;
 }
 
+interface AcpUsageLimitFailure {
+  readonly resetAtMs?: number;
+  readonly providerCode?: number;
+}
+
 interface AcpSession {
   session: TuiSession;
   /** Present until the reserved Runtime Session is created; see {@link PendingRuntimeSession}. */
@@ -229,6 +239,7 @@ interface AcpSession {
   readonly attachmentController: AbortController;
   pendingModeIntent?: TuiPlanClientIntent;
   subscriptionWaitCallIds?: Set<string>;
+  usageLimitByTurn?: Map<string, AcpUsageLimitFailure>;
   /**
    * The cancellation of a slash command the Prompt is running before the
    * Turn is admitted (`executeTuiAcpCommand`). A `/compact` there is a manual
@@ -2188,6 +2199,26 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           .getTurnStatus?.(context.params.sessionId, turnId)
           .catch(() => undefined);
         const activity = status?.latestActivity;
+        const failedReason =
+          activity?.turnId === turnId && activity.outcome === 'failed'
+            ? activity.failureReason ?? undefined
+            : undefined;
+        const usageLimitData = resolveUsageLimitFailureData({
+          active,
+          turnId,
+          continuationTurnIds,
+          result,
+          failureReason: failedReason,
+        });
+        if (usageLimitData) {
+          throw acp.RequestError.internalError(
+            usageLimitData,
+            failedReason ??
+              result.error ??
+              failure?.message ??
+              'LLM usage limit reached.',
+          );
+        }
         if (activity?.turnId === turnId && activity.outcome === 'failed') {
           const reason = activity.failureReason ?? null;
           throw acp.RequestError.internalError(
@@ -2229,6 +2260,9 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         await activePrompt.cancellation;
         context.signal.removeEventListener('abort', cancel);
         active.lastPromptTurnIds = new Set([turnId, ...continuationTurnIds]);
+        for (const id of [turnId, ...continuationTurnIds]) {
+          active.usageLimitByTurn?.delete(id);
+        }
         markSessionHistoryTurnSettled(
           sessionHistorySnapshots,
           sessionHistoryActiveTurns,
@@ -2316,25 +2350,52 @@ function createRuntimeControlProjections(options: {
   const resolved = resolveAttachedRuntimeSession(options.sessions, options.event.sessionId);
   if (resolved) {
     const [acpSessionId, active] = resolved;
-    if (options.event.type === 'session.llm_retry' &&
-      ((options.event.status === 'waiting' && options.event.error?.reason === 'usage_limit') || active.subscriptionWaitCallIds?.has(options.event.callId))) {
+    if (options.event.type === 'session.llm_retry') {
       const event = options.event;
-      active.subscriptionWaitCallIds ??= new Set();
-      if (event.status === 'waiting') active.subscriptionWaitCallIds.add(event.callId);
-      else active.subscriptionWaitCallIds.delete(event.callId);
-      projections.push({
-        key: `${acpSessionId}\0subscription-wait:${event.callId}:${event.status}`,
-        run: async (signal) => {
-          if (!isCurrentAttachment(options.sessions, acpSessionId, active, signal)) return;
-          await options.client.notify(acp.methods.client.session.update, {
-            sessionId: acpSessionId,
-            update: { sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: `\n${subscriptionWaitText(event)}\n` },
-              _meta: { informational: true, severity: event.status === 'waiting' ? 'warning' : 'info',
-                subscriptionStatus: event.status, nextRetryAtMs: event.nextRetryAtMs } },
-          });
-        },
-      });
+      const isUsageLimit = event.error?.reason === 'usage_limit';
+      if (isUsageLimit && (event.status === 'waiting' || event.status === 'exhausted')) {
+        active.usageLimitByTurn ??= new Map();
+        active.usageLimitByTurn.set(event.turnId, {
+          ...(event.nextRetryAtMs !== undefined ? { resetAtMs: event.nextRetryAtMs } : {}),
+          ...(event.error?.code !== undefined ? { providerCode: event.error.code } : {}),
+        });
+      } else if (
+        event.status === 'recovered' ||
+        event.status === 'cancelled' ||
+        (event.status === 'exhausted' && !isUsageLimit)
+      ) {
+        active.usageLimitByTurn?.delete(event.turnId);
+      }
+      if (
+        (event.status === 'waiting' && isUsageLimit) ||
+        (event.status === 'exhausted' && isUsageLimit) ||
+        active.subscriptionWaitCallIds?.has(event.callId)
+      ) {
+        active.subscriptionWaitCallIds ??= new Set();
+        if (event.status === 'waiting') active.subscriptionWaitCallIds.add(event.callId);
+        else active.subscriptionWaitCallIds.delete(event.callId);
+        projections.push({
+          key: `${acpSessionId}\0subscription-wait:${event.callId}:${event.status}`,
+          run: async (signal) => {
+            if (!isCurrentAttachment(options.sessions, acpSessionId, active, signal)) return;
+            await options.client.notify(acp.methods.client.session.update, {
+              sessionId: acpSessionId,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: `\n${subscriptionWaitText(event)}\n` },
+                _meta: {
+                  informational: true,
+                  severity: event.status === 'waiting' ? 'warning' : 'info',
+                  subscriptionStatus: event.status,
+                  ...(event.nextRetryAtMs !== undefined
+                    ? { nextRetryAtMs: event.nextRetryAtMs }
+                    : {}),
+                },
+              },
+            });
+          },
+        });
+      }
     }
     if (options.event.type === 'session.compaction.progress') {
       const event = options.event;
@@ -3728,6 +3789,47 @@ function runFailureData(result: TuiRunResult): Record<string, unknown> | undefin
     return { code: 'local_session_queue_paused', retryable: false };
   }
   return undefined;
+}
+
+function resolveUsageLimitFailureData(input: {
+  readonly active: AcpSession;
+  readonly turnId: string;
+  readonly continuationTurnIds: readonly string[];
+  readonly result: TuiRunResult;
+  readonly failureReason?: string;
+}): Record<string, unknown> | undefined {
+  if (input.result.status !== 'failed') return undefined;
+  let observed: AcpUsageLimitFailure | undefined;
+  for (let i = input.continuationTurnIds.length - 1; i >= 0; i -= 1) {
+    observed = input.active.usageLimitByTurn?.get(input.continuationTurnIds[i]!);
+    if (observed) break;
+  }
+  observed ??= input.active.usageLimitByTurn?.get(input.turnId);
+  const rawCode = input.result.outcome.error?.code;
+  const codeIsUsageLimit =
+    rawCode === 'usage_limit' ||
+    rawCode === 'USAGE_LIMIT_EXCEEDED' ||
+    rawCode === String(LLM_ERROR_CODES.USAGE_LIMIT_EXCEEDED);
+  const message =
+    input.failureReason ?? input.result.error ?? input.result.outcome.error?.message;
+  const classifiedUsageLimit =
+    message !== undefined &&
+    toLLMMetricErrorKind(normalizeLLMError({ errorMessage: message }).facts) === 'usage_limit';
+  if (!observed && !codeIsUsageLimit && !classifiedUsageLimit) return undefined;
+  const resetAtMs = observed?.resetAtMs;
+  const retryAfterMs =
+    resetAtMs !== undefined && Number.isFinite(resetAtMs)
+      ? Math.max(0, Math.round(resetAtMs - Date.now()))
+      : undefined;
+  return {
+    code: 'usage_limit',
+    reason: 'usage_limit',
+    retryable: false,
+    turnId: input.turnId,
+    ...(resetAtMs !== undefined ? { resetAtMs } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    ...(observed?.providerCode !== undefined ? { providerCode: observed.providerCode } : {}),
+  };
 }
 
 async function followQuestionnaireContinuations(options: {

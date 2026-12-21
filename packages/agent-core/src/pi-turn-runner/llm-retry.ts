@@ -455,7 +455,7 @@ export interface LLMRetryOptions {
     provider: string;
     modelId: string;
     signal?: AbortSignal;
-  }) => Promise<{ resetAtMs?: number } | undefined>;
+  }) => Promise<{ resetAtMs?: number; wait?: boolean } | undefined>;
 }
 
 export interface LLMContextOverflowRecovery {
@@ -684,6 +684,8 @@ function createRetryLoop(
     // Asks spent on empty and looping replies; each is also a retry of the policy's budget.
     let emptyRetries = 0;
     let loopRetries = 0;
+    // Only allow probe-error fallback waiting after a confirmed subscription wait started in this call.
+    let subscriptionWaitActive = false;
     const wake = createSystemWakeLatch(input.networkRecovery);
     const event = (
       status: LLMRetryStatus,
@@ -823,6 +825,8 @@ function createRetryLoop(
           state.terminalErrorKind = decision.errorKind;
         }
         const failureAtMs = nowMs();
+        let usageLimitQuotaChecked = false;
+        let usageLimitNextRetryAtMs: number | undefined;
         // A subscription reset is not a network retry: preserve the exact
         // uncommitted request and do not consume the short transport retry budget.
         if (
@@ -831,7 +835,8 @@ function createRetryLoop(
           input.scope !== 'title' &&
           input.subscriptionQuota
         ) {
-          let quota: { resetAtMs?: number } | undefined;
+          usageLimitQuotaChecked = true;
+          let quota: { resetAtMs?: number; wait?: boolean } | undefined;
           try {
             quota = await input.subscriptionQuota({
               provider: model.provider,
@@ -854,13 +859,19 @@ function createRetryLoop(
               });
               throw error;
             }
-            // A temporary probe outage must not lose an already waiting turn.
-            quota = {};
+            // A temporary probe outage must not lose an already waiting turn,
+            // but an unconfirmed first-attempt failure must fail fast.
+            if (subscriptionWaitActive) quota = {};
           }
-          if (quota) {
+          const reset = quota?.resetAtMs;
+          const futureResetAtMs =
+            typeof reset === 'number' && Number.isFinite(reset) && reset > failureAtMs
+              ? reset
+              : undefined;
+          if (quota && quota.wait !== false) {
+            subscriptionWaitActive = true;
             discardAttempt(failure);
             const waitStarted = nowMs();
-            const reset = quota.resetAtMs;
             const delayMs =
               typeof reset === 'number' && Number.isFinite(reset) && reset > waitStarted
                 ? Math.min(8 * 24 * 60 * 60_000, reset - waitStarted + 2_000)
@@ -899,6 +910,7 @@ function createRetryLoop(
             requestAttempt += 1;
             continue;
           }
+          usageLimitNextRetryAtMs = futureResetAtMs;
         }
         // An offline device is waited out instead of spending the retry budget.
         // A host lease bounds the whole call by its deadline, so it keeps the
@@ -1027,7 +1039,7 @@ function createRetryLoop(
           const handedOver = owned?.kind === 'llm_empty_response';
           if (handedOver) {
             if (requestAttempt > 1) await notify(input.observer, event('recovered'));
-          } else if (preflight.kind === 'failure' || requestAttempt > 1) {
+          } else if (preflight.kind === 'failure' || requestAttempt > 1 || usageLimitQuotaChecked) {
             const cancelled = isAbortFailure(failure);
             const exhaustedReason: LLMRetryExhaustedReason | undefined = cancelled
               ? undefined
@@ -1036,9 +1048,16 @@ function createRetryLoop(
                 : retriesUsed >= policy.maxRetries
                   ? 'max_retries'
                   : 'window_expired';
+            const terminalEvent = event(
+              cancelled ? 'cancelled' : 'exhausted',
+              failure.error,
+              exhaustedReason,
+            );
             await notify(
               input.observer,
-              event(cancelled ? 'cancelled' : 'exhausted', failure.error, exhaustedReason),
+              !cancelled && usageLimitNextRetryAtMs !== undefined
+                ? { ...terminalEvent, nextRetryAtMs: usageLimitNextRetryAtMs }
+                : terminalEvent,
             );
             if (!cancelled) {
               recordLlmRetryFlight(input, {

@@ -2315,6 +2315,133 @@ describe('subscription quota waiting', () => {
     expect(inner).toHaveBeenCalledTimes(1);
     expect(observed.map((event) => event.status)).toEqual(['waiting', 'cancelled']);
   });
+
+  it('fails fast on attempt 1 when wait is disabled and preserves probed future resetAtMs', async () => {
+    const sleep = vi.fn(async () => undefined);
+    const inner = vi.fn(async () => errorStream('[Error] 429 {"status_code":42212,"status_msg":"usage limit reached"}'));
+    const observed: LLMRetryEvent[] = [];
+    const resetAtMs = 600_000;
+    const wrapped = withLLMRetry(inner as StreamFn, retryOptions({
+      nowMs: () => 1_000,
+      sleep,
+      subscriptionQuota: async () => ({ resetAtMs, wait: false }),
+      observer: (event: LLMRetryEvent) => observed.push(event),
+    }));
+    const result = await wrapped(fakeModel('minimax'), CONTEXT, {});
+    await collectEvents(result);
+    expect((await result.result()).stopReason).toBe('error');
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({
+      status: 'exhausted',
+      exhaustedReason: 'non_retryable',
+      requestAttempt: 1,
+      nextRetryAtMs: resetAtMs,
+      error: { reason: 'usage_limit' },
+    });
+  });
+
+  it('omits nextRetryAtMs when wait is disabled and probed resetAtMs is stale', async () => {
+    const sleep = vi.fn(async () => undefined);
+    const observed: LLMRetryEvent[] = [];
+    const wrapped = withLLMRetry(
+      (async () => errorStream('status_code: 42212 usage limit exceeded')) as StreamFn,
+      retryOptions({
+        nowMs: () => 5_000,
+        sleep,
+        subscriptionQuota: async () => ({ resetAtMs: 4_000, wait: false }),
+        observer: (event: LLMRetryEvent) => observed.push(event),
+      }),
+    );
+    const result = await wrapped(fakeModel('minimax'), CONTEXT, {});
+    await collectEvents(result);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({
+      status: 'exhausted',
+      exhaustedReason: 'non_retryable',
+      error: { reason: 'usage_limit' },
+    });
+    expect(observed[0]?.nextRetryAtMs).toBeUndefined();
+  });
+
+  it('fails fast on attempt 1 when subscriptionQuota throws before any confirmed wait', async () => {
+    const sleep = vi.fn(async () => undefined);
+    const inner = vi.fn(async () => errorStream('status_code: 42212 usage limit exceeded'));
+    const observed: LLMRetryEvent[] = [];
+    const wrapped = withLLMRetry(inner as StreamFn, retryOptions({
+      sleep,
+      subscriptionQuota: async () => { throw new Error('quota endpoint down'); },
+      observer: (event: LLMRetryEvent) => observed.push(event),
+    }));
+    const result = await wrapped(fakeModel('minimax'), CONTEXT, {});
+    await collectEvents(result);
+    expect((await result.result()).stopReason).toBe('error');
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({
+      status: 'exhausted',
+      exhaustedReason: 'non_retryable',
+      requestAttempt: 1,
+      error: { reason: 'usage_limit' },
+    });
+  });
+
+  it('keeps waiting when subscriptionQuota throws after a confirmed subscription wait started', async () => {
+    let attempts = 0;
+    const sleep = vi.fn(async () => undefined);
+    const subscriptionQuota = vi.fn(async () => {
+      if (subscriptionQuota.mock.calls.length === 1) return { resetAtMs: 5_000 };
+      throw new Error('temporary quota outage');
+    });
+    const wrapped = withLLMRetry((async () => {
+      attempts += 1;
+      return attempts < 3 ? errorStream('status_code: 42212 usage limit exceeded') : successStream('RECOVERED');
+    }) as StreamFn, retryOptions({ nowMs: () => 1_000, sleep, subscriptionQuota }));
+    const result = await wrapped(fakeModel('minimax'), CONTEXT, {});
+    await collectEvents(result);
+    expect((await result.result()).content).toEqual([{ type: 'text', text: 'RECOVERED' }]);
+    expect(attempts).toBe(3);
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([6_000, 300_000]);
+  });
+
+  it('fails fast on attempt 1 when subscriptionQuota returns undefined for usage_limit', async () => {
+    const sleep = vi.fn(async () => undefined);
+    const inner = vi.fn(async () => errorStream('status_code: 42212 usage limit exceeded'));
+    const observed: LLMRetryEvent[] = [];
+    const wrapped = withLLMRetry(inner as StreamFn, retryOptions({
+      sleep,
+      subscriptionQuota: async () => undefined,
+      observer: (event: LLMRetryEvent) => observed.push(event),
+    }));
+    const result = await wrapped(fakeModel('minimax'), CONTEXT, {});
+    await collectEvents(result);
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({
+      status: 'exhausted',
+      exhaustedReason: 'non_retryable',
+      error: { reason: 'usage_limit' },
+    });
+  });
+
+  it('still retries transient 429 rate_limited errors normally when subscription wait is disabled', async () => {
+    let attempts = 0;
+    const sleep = vi.fn(async () => undefined);
+    const subscriptionQuota = vi.fn(async () => ({ resetAtMs: 999_999, wait: false }));
+    const wrapped = withLLMRetry((async () => (
+      ++attempts === 1 ? errorStream('[Error] 429 rate limit exceeded') : successStream('RETRIED')
+    )) as StreamFn, retryOptions({ sleep, subscriptionQuota }));
+    const result = await wrapped(fakeModel('minimax'), CONTEXT, {});
+    await collectEvents(result);
+    expect((await result.result()).content).toEqual([{ type: 'text', text: 'RETRIED' }]);
+    expect(attempts).toBe(2);
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(subscriptionQuota).not.toHaveBeenCalled();
+  });
 });
 
 it('does not hold background title generation for subscription recovery', async () => {

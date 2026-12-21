@@ -71,7 +71,7 @@ interface LocalRuntimeProductHostOptions extends V1LocalRuntimeProductHostOption
   promptConfigKey?: Uint8Array;
   /** Launch-scoped main-Agent prompt overrides; held in process memory and never persisted. */
   systemPromptOverrides?: LocalRuntimeSystemPromptOverrides;
-  readonly subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number } | undefined>;
+  readonly subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number; wait?: boolean } | undefined>;
 }
 
 /** Runtime V2 host options after process-local compatibility wiring. */
@@ -100,7 +100,7 @@ interface CreateLocalRuntimeHostOptions extends V1CreateLocalRuntimeHostOptions 
   promptConfigKey?: Uint8Array;
   /** Launch-scoped main-Agent prompt overrides; held in process memory and never persisted. */
   systemPromptOverrides?: LocalRuntimeSystemPromptOverrides;
-  readonly subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number } | undefined>;
+  readonly subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number; wait?: boolean } | undefined>;
 }
 
 /** Runtime V2 owner host with its process-local application facade. */
