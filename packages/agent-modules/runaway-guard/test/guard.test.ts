@@ -1266,4 +1266,45 @@ describe('restartCountAfter polling policies', () => {
     expect(customProd.task_output?.restartCountAfter).toBe(5);
     expect(customProd.task_query?.restartCountAfter).toBe(5);
   });
+
+  it('does not overshoot restartCountAfter for repeated polling calls within a single batch', () => {
+    const observations: RunawayGuardObservation[] = [];
+    const guard = createRunawayGuard({
+      remindAfterOccurrences: 3,
+      toolPolicies: { custom_poll: { kind: 'polling', restartCountAfter: 2 } },
+      onSignal: (o) => { observations.push(o); },
+    });
+    const batchPollStep = (stepIdx: number, count: number): RunawayGuardReplayStep => {
+      const ids = Array.from({ length: count }, (_, i) => `bp-${stepIdx}-${i}`);
+      return {
+        message: {
+          role: 'assistant',
+          content: ids.map((id) => ({
+            type: 'toolCall' as const,
+            id,
+            name: 'custom_poll',
+            arguments: { id: 'job-1' },
+          })),
+          api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'toolUse', timestamp: 0,
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        } as never,
+        toolResults: ids.map((id) => ({
+          role: 'toolResult' as const,
+          toolCallId: id,
+          toolName: 'custom_poll',
+          content: [{ type: 'text', text: 'pending' }],
+          isError: false,
+          timestamp: 0,
+        })) as never,
+      };
+    };
+
+    // 5 calls in one step with restartCountAfter=2 -> counts 1,2,1,2,1 (max 2, 2 episodes, no overshoot).
+    expect(guard.observe(ctx, batchPollStep(1, 5), true)).toBeUndefined();
+    // Next step has 2 more calls starting from running=1 -> counts 2,1 (max still 2, 3rd episode).
+    expect(guard.observe(ctx, batchPollStep(2, 2), true)).toBeUndefined();
+    const summary = guard.finishTurn(ctx);
+    expect(summary?.signals.polling_repeat).toMatchObject({ maxOccurrences: 2, episodeCount: 3 });
+    expect(observations.filter((o) => o.signalKind === 'polling_repeat')).toHaveLength(3);
+  });
 });

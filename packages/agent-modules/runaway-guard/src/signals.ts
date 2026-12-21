@@ -203,18 +203,45 @@ function observeRepeatedKeys(
   for (const [key, count] of counts) {
     const prior = previous.get(key) ?? 0;
     const restartAfter = restartAfterByKey?.get(key);
-    const base = restartAfter !== undefined && prior >= restartAfter ? 0 : prior;
-    const occurrences = base + count;
+    if (restartAfter !== undefined) {
+      let running = prior;
+      let reminded = false;
+      for (let i = 0; i < count; i += 1) {
+        const base = running >= restartAfter ? 0 : running;
+        const occurrences = base + 1;
+        running = occurrences;
+        recordMaxOccurrences(sinks.state, signalKind, occurrences);
+        if (base < 2 && occurrences >= 2) {
+          emitObservation(sinks.observer, sinks.ctx, sinks.state, signalKind, 2);
+        }
+        if (
+          !reminded &&
+          remindAfterOccurrences !== undefined &&
+          (reminderEligibility === true ||
+            (reminderEligibility !== false && reminderEligibility.has(key))) &&
+          base < remindAfterOccurrences &&
+          occurrences >= remindAfterOccurrences
+        ) {
+          if (isReminderSignalKind(signalKind)) {
+            addReminderCandidate(reminderCandidates, signalKind);
+            reminded = true;
+          }
+        }
+      }
+      next.set(key, running);
+      continue;
+    }
+    const occurrences = prior + count;
     next.set(key, occurrences);
     recordMaxOccurrences(sinks.state, signalKind, occurrences);
-    if (base < 2 && occurrences >= 2) {
+    if (prior < 2 && occurrences >= 2) {
       emitObservation(sinks.observer, sinks.ctx, sinks.state, signalKind, 2);
     }
     if (
       remindAfterOccurrences !== undefined &&
       (reminderEligibility === true ||
         (reminderEligibility !== false && reminderEligibility.has(key))) &&
-      base < remindAfterOccurrences &&
+      prior < remindAfterOccurrences &&
       occurrences >= remindAfterOccurrences
     ) {
       if (isReminderSignalKind(signalKind)) {

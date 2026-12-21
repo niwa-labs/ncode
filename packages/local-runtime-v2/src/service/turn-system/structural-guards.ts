@@ -218,12 +218,19 @@ export interface StructuralBatchFinalizeResult {
   readonly stallEvent?: StructuralStallEvent;
 }
 
+export interface AppendedSuffixRecord {
+  readonly suffix: string;
+  readonly mode: 'joined' | 'replaced-empty' | 'block';
+}
+
 export interface LoopStreakCropOptions {
   readonly exemptTools?: ReadonlySet<string>;
   readonly maxPeriod?: number;
   readonly minSingleStepRepeats?: number;
   readonly minCycles?: number;
   readonly timestamp?: number;
+  /** Exact host-appended footer/notice suffixes keyed by `toolCallId` (never heuristic). */
+  readonly appendedSuffixes?: ReadonlyMap<string, AppendedSuffixRecord>;
 }
 
 export interface LoopStreakCropMarkerMessage {
@@ -272,6 +279,7 @@ interface SessionStructuralState {
   activeTurnId?: string;
   activeCycleKey?: string;
   readonly appliedCropIds: Set<string>;
+  readonly appendedSuffixByCallId: Map<string, AppendedSuffixRecord>;
   readonly callOutputSteps: Map<string, number[]>;
   readonly unchangedCalls: Map<string, UnchangedCallRecord>;
   readonly deniedCalls: Map<string, DeniedCallRecord>;
@@ -416,53 +424,38 @@ function isTransparentNoticeMessage(message: AgentMessage): boolean {
   );
 }
 
-function stripTrailingStructuralSuffix(text: string): {
-  readonly text: string;
-  readonly stripped: boolean;
-} {
-  let cur = text;
-  let sawFooter = false;
-  let stripped = false;
-  while (cur.length > 0) {
-    const sep = cur.lastIndexOf('\n\n');
-    const tail = sep >= 0 ? cur.slice(sep + 2) : cur;
-    const isBudgetFooter =
-      tail.startsWith('[budget] step=') &&
-      tail.includes(' edits=') &&
-      tail.includes(' repeats=') &&
-      tail.includes(' cache_hit=') &&
-      tail.endsWith('%');
-    const isGuardNotice =
-      sawFooter &&
-      tail.startsWith('[runtime-observation] Identical ') &&
-      tail.endsWith('.');
-    if (!isBudgetFooter && !isGuardNotice) break;
-    if (isBudgetFooter) sawFooter = true;
-    stripped = true;
-    cur = sep >= 0 ? cur.slice(0, sep) : '';
-  }
-  return { text: cur, stripped };
-}
+const MAX_RECORDED_APPENDED_SUFFIXES = 512;
 
-function stripStructuralFooterFromContent(content: unknown): unknown {
-  if (!Array.isArray(content) || content.length === 0) return content;
+function stripExactAppendedSuffix(
+  content: unknown,
+  record: AppendedSuffixRecord | undefined,
+): unknown {
+  if (!record || !Array.isArray(content) || content.length === 0) return content;
   const last = content[content.length - 1];
   if (!last || typeof last !== 'object') return content;
   const block = last as { readonly type?: unknown; readonly text?: unknown };
   if (block.type !== 'text' || typeof block.text !== 'string') return content;
-  const result = stripTrailingStructuralSuffix(block.text);
-  if (!result.stripped) return content;
-  if (result.text.length === 0 && content.length > 1) {
+  if (record.mode === 'block') {
+    if (block.text !== record.suffix) return content;
     return content.slice(0, -1);
   }
+  if (record.mode === 'replaced-empty') {
+    if (block.text !== record.suffix) return content;
+    const next = [...content];
+    next[next.length - 1] = { ...block, text: '' };
+    return next;
+  }
+  const trailer = `\n\n${record.suffix}`;
+  if (!block.text.endsWith(trailer)) return content;
   const next = [...content];
-  next[next.length - 1] = { ...block, text: result.text };
+  next[next.length - 1] = { ...block, text: block.text.slice(0, -trailer.length) };
   return next;
 }
 
 function groupCanonicalUnits(
   messages: readonly AgentMessage[],
   exemptTools: ReadonlySet<string>,
+  appendedSuffixes?: ReadonlyMap<string, AppendedSuffixRecord>,
 ): CanonicalUnit[] {
   const units: CanonicalUnit[] = [];
   let index = 0;
@@ -520,6 +513,22 @@ function groupCanonicalUnits(
       index = cursor;
       continue;
     }
+    const proseBlocks = message.content
+      .filter((block) => {
+        if (!block || typeof block !== 'object') return false;
+        const b = block as {
+          readonly type?: unknown;
+          readonly text?: unknown;
+          readonly thinking?: unknown;
+        };
+        if (b.type === 'toolCall') return false;
+        if (b.type === 'text') return typeof b.text === 'string' && b.text.trim().length > 0;
+        if (b.type === 'thinking') {
+          return typeof b.thinking === 'string' && b.thinking.trim().length > 0;
+        }
+        return true;
+      })
+      .map((block) => stripVolatileResultMetadata(block));
     const entries = toolCalls
       .map((call) => {
         const result = matched.get(call.id)! as {
@@ -530,17 +539,19 @@ function groupCanonicalUnits(
         const callSig = computeToolCallSignature(call.name, call.arguments);
         const outSig = computeNormalizedToolOutputId({
           isError: result.isError,
-          content: stripStructuralFooterFromContent(result.content),
+          content: stripExactAppendedSuffix(result.content, appendedSuffixes?.get(call.id)),
           details: result.details,
         });
         return `${callSig}:${outSig}`;
       })
       .sort();
+    const signaturePayload =
+      proseBlocks.length > 0 ? { prose: proseBlocks, calls: entries } : entries;
     units.push({
       kind: 'step',
       start: index,
       end: cursor,
-      signature: sha256Hex(stableJson(entries)),
+      signature: sha256Hex(stableJson(signaturePayload)),
     });
     index = cursor;
   }
@@ -575,7 +586,7 @@ export function planLoopStreakCrop(
       ? options.timestamp
       : Date.now();
 
-  const units = groupCanonicalUnits(messages, exemptTools);
+  const units = groupCanonicalUnits(messages, exemptTools, options.appendedSuffixes);
   const trailingSteps: Extract<CanonicalUnit, { kind: 'step' }>[] = [];
   for (let i = units.length - 1; i >= 0; i -= 1) {
     const unit = units[i]!;
@@ -710,6 +721,7 @@ export class StructuralGuardTracker {
         lastCacheHitPct: 0,
         lastNoticedStep: -1,
         appliedCropIds: new Set(),
+        appendedSuffixByCallId: new Map(),
         callOutputSteps: new Map(),
         unchangedCalls: new Map(),
         deniedCalls: new Map(),
@@ -752,6 +764,22 @@ export class StructuralGuardTracker {
     if (state.appliedCropIds.has(plan.replacementId)) return;
     state.appliedCropIds.add(plan.replacementId);
     state.cropCount += 1;
+  }
+
+  recordAppendedSuffix(sessionId: string, toolCallId: string, record: AppendedSuffixRecord): void {
+    if (!toolCallId) return;
+    const state = this.ensureSession(sessionId);
+    state.appendedSuffixByCallId.delete(toolCallId);
+    state.appendedSuffixByCallId.set(toolCallId, record);
+    if (state.appendedSuffixByCallId.size > MAX_RECORDED_APPENDED_SUFFIXES) {
+      const oldest = state.appendedSuffixByCallId.keys().next().value;
+      if (oldest !== undefined) state.appendedSuffixByCallId.delete(oldest);
+    }
+  }
+
+  getAppendedSuffixes(sessionId: string): ReadonlyMap<string, AppendedSuffixRecord> | undefined {
+    const map = this.sessions.get(sessionId)?.appendedSuffixByCallId;
+    return map && map.size > 0 ? map : undefined;
   }
 
   /** Records one completed assistant LLM response and updates the cached hit percentage. */
@@ -1091,7 +1119,14 @@ export class StructuralGuardTracker {
    */
   finalizeBatch(sessionId: string): StructuralBatchFinalizeResult | undefined {
     const state = this.sessions.get(sessionId);
-    if (!state || state.currentBatch.length === 0) return undefined;
+    if (!state) return undefined;
+    if (state.currentBatch.length === 0) {
+      // An empty step (pure text reply, exempt-only polling, or permission-only block)
+      // breaks contiguous cycle detection so `A, B, empty, A, B` never falsely oscillates.
+      state.recentBatches.length = 0;
+      state.activeCycleKey = undefined;
+      return undefined;
+    }
 
     const step = Math.max(1, state.stepCount);
     const sortedEntries = state.currentBatch
@@ -1207,21 +1242,22 @@ export interface StructuralGuardsExtensionDeps {
 function appendTextToToolContent(
   content: readonly { readonly type: string; readonly text?: string }[] | undefined,
   suffix: string,
-): AfterToolCallResult['content'] {
+): { readonly content: AfterToolCallResult['content']; readonly mode: AppendedSuffixRecord['mode'] } {
   const existing = Array.isArray(content) ? [...content] : [];
   if (existing.length === 0) {
-    return [{ type: 'text', text: suffix }];
+    return { content: [{ type: 'text', text: suffix }], mode: 'block' };
   }
   const last = existing[existing.length - 1]!;
   if (last.type === 'text' && typeof last.text === 'string') {
-    existing[existing.length - 1] = {
-      ...last,
-      text: last.text.length > 0 ? `${last.text}\n\n${suffix}` : suffix,
-    };
-    return existing as AfterToolCallResult['content'];
+    if (last.text.length > 0) {
+      existing[existing.length - 1] = { ...last, text: `${last.text}\n\n${suffix}` };
+      return { content: existing as AfterToolCallResult['content'], mode: 'joined' };
+    }
+    existing[existing.length - 1] = { ...last, text: suffix };
+    return { content: existing as AfterToolCallResult['content'], mode: 'replaced-empty' };
   }
   existing.push({ type: 'text', text: suffix });
-  return existing as AfterToolCallResult['content'];
+  return { content: existing as AfterToolCallResult['content'], mode: 'block' };
 }
 
 /**
@@ -1257,17 +1293,17 @@ export function createStructuralGuardsExtension(
           const plan = planLoopStreakCrop(hookInput.canonicalMessages, {
             ...(deps.loopStreakCrop ?? {}),
             exemptTools: tracker.getExemptTools(),
+            appendedSuffixes: tracker.getAppendedSuffixes(hookInput.sessionId),
             timestamp: Date.now(),
           });
           if (plan && !tracker.hasAppliedCrop(hookInput.sessionId, plan.replacementId)) {
-            tracker.recordLoopStreakCrop(hookInput.sessionId, plan);
             const markerContent = finalized?.notice
               ? `${plan.marker.content}\n\n${finalized.notice}`
               : plan.marker.content;
             const marker = { ...plan.marker, content: markerContent };
             const messages = [...plan.messages];
             messages[plan.cropStartIndex] = marker as unknown as AgentMessage;
-            log.info('structural guard applied persistent loop_streak_crop', {
+            log.info('structural guard proposed persistent loop_streak_crop', {
               sessionId: hookInput.sessionId,
               turnId: hookInput.turnId,
               replacementId: plan.replacementId,
@@ -1282,6 +1318,11 @@ export function createStructuralGuardsExtension(
               metadata: {
                 ...plan.metadata,
                 summary: markerContent,
+              },
+              // Record cropCount only after durable history replacement actually commits.
+              afterCommit: () => {
+                tracker.recordLoopStreakCrop(hookInput.sessionId, plan);
+                return undefined;
               },
             };
           }
@@ -1394,12 +1435,20 @@ export function createStructuralGuardsExtension(
         const parts = [outcome.deniedNotice, outcome.notice, outcome.budgetFooter].filter(
           (part): part is string => typeof part === 'string' && part.length > 0,
         );
-        const nextContent = appendTextToToolContent(
+        const suffix = parts.join('\n\n');
+        const appended = appendTextToToolContent(
           toolContext.result?.content as readonly { readonly type: string; readonly text?: string }[] | undefined,
-          parts.join('\n\n'),
+          suffix,
         );
+        const toolCallId = (toolContext.toolCall as { readonly id?: unknown } | undefined)?.id;
+        if (typeof toolCallId === 'string' && toolCallId.length > 0) {
+          tracker.recordAppendedSuffix(ctx.sessionId, toolCallId, {
+            suffix,
+            mode: appended.mode,
+          });
+        }
         return {
-          content: nextContent,
+          content: appended.content,
         };
       });
 

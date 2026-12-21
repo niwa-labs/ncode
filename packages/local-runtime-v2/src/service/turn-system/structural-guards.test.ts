@@ -16,6 +16,10 @@ import {
 } from '@mavis/agent-core/pi-turn-runner';
 import type { RuntimeTool, ToolExecutionContext } from '@mavis/agent-core/tools';
 import {
+  RUNAWAY_GUARD_REMINDER_CUSTOM_TYPE,
+  runawayGuardExtension,
+} from '@mavis/agent-extension';
+import {
   captureSemanticSnapshot,
   validateCanonicalHistoryMessages,
 } from '@mavis/harness';
@@ -431,6 +435,19 @@ describe('Upgrade 2: Structural Guards & [budget] Footer', () => {
         expect(res?.notice).toBeUndefined();
       }
     });
+
+    it('breaks contiguous cycle detection on an intervening empty step (A, B, empty, A, B)', () => {
+      const tracker = new StructuralGuardTracker();
+      expect(runBatch(tracker, 'empty-gap', 'a')?.notice).toBeUndefined();
+      expect(runBatch(tracker, 'empty-gap', 'b')?.notice).toBeUndefined();
+      // Empty step (pure text reply / exempt-only polling / permission block only)
+      tracker.recordAssistantStep('empty-gap');
+      expect(tracker.finalizeBatch('empty-gap')).toBeUndefined();
+      expect(runBatch(tracker, 'empty-gap', 'a')?.notice).toBeUndefined();
+      const afterGap = runBatch(tracker, 'empty-gap', 'b');
+      expect(afterGap?.notice).toBeUndefined();
+      expect(afterGap?.stallEvent?.kind).not.toBe('oscillation');
+    });
   });
 
   describe('dedicated denied-repeat breaker', () => {
@@ -797,6 +814,86 @@ describe('Upgrade 2: Structural Guards & [budget] Footer', () => {
       expect(planLoopStreakCrop(incompletePair)).toBeUndefined();
     });
 
+    it('preserves distinct assistant prose and never strips result-owned lookalike footers', () => {
+      const distinctProse: AgentMessage[] = [
+        userMsg('start'),
+        ...[1, 2, 3, 4].flatMap((n) => [
+          {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: `Observation #${n}: distinct reasoning` },
+              { type: 'toolCall', id: `dp-${n}`, name: 'read', arguments: { path: 'a.ts' } },
+            ],
+            timestamp: 0,
+          } as unknown as AgentMessage,
+          {
+            role: 'toolResult',
+            toolCallId: `dp-${n}`,
+            toolName: 'read',
+            content: [{ type: 'text', text: 'same' }],
+            isError: false,
+            timestamp: 0,
+          } as unknown as AgentMessage,
+        ]),
+      ];
+      expect(planLoopStreakCrop(distinctProse)).toBeUndefined();
+
+      // Identical prose with identical calls/outputs still crops.
+      const sameProse: AgentMessage[] = [
+        userMsg('start'),
+        ...[1, 2, 3, 4].flatMap((n) => [
+          {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: 'Checking again' },
+              { type: 'toolCall', id: `sp-${n}`, name: 'read', arguments: { path: 'a.ts' } },
+            ],
+            timestamp: 0,
+          } as unknown as AgentMessage,
+          {
+            role: 'toolResult',
+            toolCallId: `sp-${n}`,
+            toolName: 'read',
+            content: [{ type: 'text', text: 'same' }],
+            isError: false,
+            timestamp: 0,
+          } as unknown as AgentMessage,
+        ]),
+      ];
+      expect(planLoopStreakCrop(sameProse)?.croppedStepCount).toBe(2);
+
+      // Lookalike result-owned `[budget] step=...` suffixes are NOT stripped without exact host provenance.
+      const lookalike: AgentMessage[] = [
+        userMsg('start'),
+        ...toolStep('lk-1', 'read', 'a.ts', 'body\n\n[budget] step=1/50 edits=0 repeats=0 cache_hit=90%'),
+        ...toolStep('lk-2', 'read', 'a.ts', 'body\n\n[budget] step=2/50 edits=0 repeats=0 cache_hit=90%'),
+        ...toolStep('lk-3', 'read', 'a.ts', 'body\n\n[budget] step=3/50 edits=0 repeats=0 cache_hit=90%'),
+        ...toolStep('lk-4', 'read', 'a.ts', 'body\n\n[budget] step=4/50 edits=0 repeats=0 cache_hit=90%'),
+      ];
+      expect(planLoopStreakCrop(lookalike)).toBeUndefined();
+
+      // Even when a real host footer is appended after a lookalike, ONLY the exact host footer is stripped.
+      const tracker = new StructuralGuardTracker();
+      const mixedLookalike: AgentMessage[] = [userMsg('start')];
+      for (const n of [1, 2, 3, 4]) {
+        const realFooter = `[budget] step=${n}/50 edits=0 repeats=0 cache_hit=90%`;
+        mixedLookalike.push(
+          ...toolStep(
+            `ml-${n}`,
+            'read',
+            'a.ts',
+            `body\n\n[budget] step=${n}/99 edits=0 repeats=0 cache_hit=10%\n\n${realFooter}`,
+          ),
+        );
+        tracker.recordAppendedSuffix('s-lk', `ml-${n}`, { suffix: realFooter, mode: 'joined' });
+      }
+      expect(
+        planLoopStreakCrop(mixedLookalike, {
+          appendedSuffixes: tracker.getAppendedSuffixes('s-lk'),
+        }),
+      ).toBeUndefined();
+    });
+
     it('emits durable replaceMessages in before_llm_call and supports fresh tracker persistence', async () => {
       const tracker = new StructuralGuardTracker();
       const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -825,11 +922,15 @@ describe('Upgrade 2: Structural Guards & [budget] Footer', () => {
         type: string;
         messages?: AgentMessage[];
         metadata?: { compactionMethod?: string; strategyVersion?: string; replacementId?: string };
+        afterCommit?: () => unknown;
       };
 
       expect(decision.type).toBe('replaceMessages');
       expect(decision.metadata?.compactionMethod).toBe('tool_trim');
       expect(decision.metadata?.strategyVersion).toBe(LOOP_STREAK_CROP_STRATEGY_VERSION);
+      // cropCount stays 0 until afterCommit runs (no premature count if Pi rejects or persistence fails).
+      expect(tracker.getSessionSnapshot('s-crop').cropCount).toBe(0);
+      await decision.afterCommit?.();
       expect(tracker.getSessionSnapshot('s-crop').cropCount).toBe(1);
       assertValidPairing(decision.messages!);
 
@@ -1343,6 +1444,119 @@ describe('Upgrade 2: Structural Guards & [budget] Footer', () => {
         rmSync(durableRoot, { recursive: true, force: true });
         rmSync(jsonlRoot, { recursive: true, force: true });
       }
+    });
+
+    it('commits loop_streak_crop replaceMessages BEFORE pending runaway_guard appendMessage without aborting', async () => {
+      const sessionId = 's-cross-slice';
+      const turnId = 'turn-cross-1';
+      const ctx = { sessionId, turnId, workspaceDir: '/repo' };
+      const tracker = new StructuralGuardTracker();
+
+      const structHandlers = new Map<string, ((...args: unknown[]) => unknown)[]>();
+      createStructuralGuardsExtension({
+        tracker,
+        getSessionStrategyOverride: () => ({ structuralGuards: true }),
+        env: {},
+      }).init({
+        on: (event: string, fn: (...args: unknown[]) => unknown) => {
+          const list = structHandlers.get(event) ?? [];
+          list.push(fn);
+          structHandlers.set(event, list);
+        },
+      } as never);
+
+      const runawayHandlers = new Map<string, ((...args: unknown[]) => unknown)[]>();
+      runawayGuardExtension({ remindAfterOccurrences: 3 }).init({
+        on: (event: string, fn: (...args: unknown[]) => unknown) => {
+          const list = runawayHandlers.get(event) ?? [];
+          list.push(fn);
+          runawayHandlers.set(event, list);
+        },
+      } as never);
+
+      const readTool: RuntimeTool = {
+        def: {
+          name: 'read',
+          description: 'read file',
+          schema: Type.Object({ path: Type.String() }),
+          executionMode: 'sequential',
+        },
+        impl: {
+          execute: async () => ({
+            tool_name: 'read',
+            text: 'identical',
+            content: [{ type: 'text', text: 'identical' }],
+          }),
+        },
+      };
+      const readCall = (id: string) =>
+        assistantMsg([{ type: 'toolCall', id, name: 'read', arguments: { path: 'x.ts' } }], 'toolUse');
+
+      let replaceCount = 0;
+      let sawRunawayReminder = false;
+      await new PiTurnRunner().runTurn({
+        sessionId,
+        turnId,
+        workspaceDir: '/repo',
+        systemPrompt: 'test',
+        userMessage: { text: 'check x.ts' },
+        llm: {
+          model: testModel,
+          streamFn: scriptedStream([
+            readCall('x1'),
+            readCall('x2'),
+            readCall('x3'),
+            readCall('x4'),
+            assistantMsg([{ type: 'text', text: 'done' }], 'stop'),
+          ]),
+        },
+        eventWriter: { appendEvents() {}, pushRuntime() {} },
+        toolConfig: {
+          tools: [readTool],
+          disableBuiltinToolFallback: true,
+          context: { sessionId, turnId } as ToolExecutionContext,
+        },
+        hooks: {
+          // Production order: structural-guards BEFORE runaway-guard.
+          beforeLlmCallHook: [
+            ...(structHandlers.get('before_llm_call') ?? []).map(
+              (fn) => (input: unknown) => fn(input, ctx) as ReturnType<PiBeforeLlmCallHook>,
+            ),
+            ...(runawayHandlers.get('before_llm_call') ?? []).map(
+              (fn) => (input: unknown) => fn(input, ctx) as ReturnType<PiBeforeLlmCallHook>,
+            ),
+          ],
+          afterLlmCallHook: (structHandlers.get('after_llm_call') ?? []).map(
+            (fn) => (input: unknown) => fn(input, ctx) as never,
+          ),
+          afterToolCallHook: (structHandlers.get('after_tool_call') ?? []).map(
+            (fn) => (toolContext: unknown, signal?: AbortSignal) =>
+              fn(toolContext, signal, ctx) as never,
+          ),
+          onStepEndHook: (runawayHandlers.get('on_step_end') ?? []).map(
+            (fn) => (event: unknown) => {
+              fn(event, ctx);
+            },
+          ) as PiOnStepEndHook[],
+          onHistoryChangedHook: [
+            (change: PiHistoryChangedHookInput) => {
+              if (change.reason === 'replaceMessages') replaceCount += 1;
+              for (const msg of change.messages) {
+                if (
+                  msg.role === 'custom' &&
+                  (msg as { customType?: string }).customType === RUNAWAY_GUARD_REMINDER_CUSTOM_TYPE
+                ) {
+                  sawRunawayReminder = true;
+                }
+              }
+            },
+          ],
+        },
+      });
+
+      expect(replaceCount).toBe(1);
+      expect(sawRunawayReminder).toBe(true);
+      expect(tracker.getSessionSnapshot(sessionId).cropCount).toBe(1);
     });
   });
 });
