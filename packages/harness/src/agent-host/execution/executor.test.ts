@@ -43,6 +43,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { digestSafetyInput } from '../runner/input-safety.js';
 import {
+  getSessionContextEpoch,
   isPromptSectionDeltaNoticeEnvEnabled,
   observePromptSectionChange,
   renderPromptSectionDeltaNotice,
@@ -7951,6 +7952,20 @@ describe('prompt section change diff-gated delta notices', () => {
         const runnerOn = new LocalRuntimeTurnExecutor({
           ...options(async (runInput) => {
             capturedOn.push(runInput.userMessage.text);
+            for (const hook of runInput.hooks?.onHistoryChangedHook ?? []) {
+              await hook({
+                sessionId: runInput.sessionId,
+                turnId: runInput.turnId,
+                reason: 'messageDelta',
+                messages: [
+                  {
+                    role: 'user',
+                    content: [{ type: 'text', text: runInput.userMessage.text }],
+                    timestamp: runInput.userMessage.timestamp ?? Date.now(),
+                  },
+                ],
+              });
+            }
             await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
           }),
           isPromptSectionDeltaNoticeEnabled: () => true,
@@ -8031,7 +8046,7 @@ describe('prompt section change diff-gated delta notices', () => {
       expect(captured[3]).not.toContain('The active Goal has ended');
     });
 
-    it('preserves a claimed goal exit notice across pre-commit failure and confirms only after user message commit', async () => {
+    it('preserves a claimed goal exit notice across pre-commit failure and confirms only after the real history hook commits the user message', async () => {
       let pending: { notice: string; claimedByTurnId?: string } | undefined = {
         notice: '<system-reminder>\nThe active Goal has ended (status: paused).\n</system-reminder>',
       };
@@ -8052,12 +8067,22 @@ describe('prompt section change diff-gated delta notices', () => {
           if (attempt === 1) {
             throw new Error('pre-commit failure');
           }
-          // Simulate durable user message commit before terminal completion.
-          const committed = await runInput.history.commit?.({
-            turnId: runInput.turnId,
-            messages: [{ role: 'user', content: runInput.userMessage.text, timestamp: 1 }],
-          });
-          void committed;
+          if (attempt === 2) {
+            for (const hook of runInput.hooks?.onHistoryChangedHook ?? []) {
+              await hook({
+                sessionId: runInput.sessionId,
+                turnId: runInput.turnId,
+                reason: 'messageDelta',
+                messages: [
+                  {
+                    role: 'user',
+                    content: [{ type: 'text', text: runInput.userMessage.text }],
+                    timestamp: runInput.userMessage.timestamp ?? Date.now(),
+                  },
+                ],
+              });
+            }
+          }
           await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
         }),
         claimGoalExitNotice,
@@ -8070,23 +8095,24 @@ describe('prompt section change diff-gated delta notices', () => {
       expect(confirmGoalExitNotice).not.toHaveBeenCalled();
       expect(pending).toBeDefined();
 
-      // Retry of same turn still sees the pending notice.
+      // Retry of same turn receives the notice and real onHistoryChangedHook confirms delivery.
       await executor.execute(
         executionInput({ lease: { ...executionInput().lease, turnId: 'turn-fail' } }),
       );
       expect(captured[0]).toContain('The active Goal has ended (status: paused).');
       expect(captured[1]).toContain('The active Goal has ended (status: paused).');
-      // Without userMessage committed in runnerHistory, confirm does not run in this fake runner.
-      expect(confirmGoalExitNotice).not.toHaveBeenCalled();
-      // Calling confirm manually simulates history commit and clears the notice for later turns.
-      confirmGoalExitNotice('session-1', 'turn-fail');
+      expect(confirmGoalExitNotice).toHaveBeenCalledTimes(1);
+      expect(confirmGoalExitNotice).toHaveBeenCalledWith('session-1', 'turn-fail');
+      expect(pending).toBeUndefined();
+
+      // Next ordinary turn receives no exit notice.
       await executor.execute(
         executionInput({ lease: { ...executionInput().lease, turnId: 'turn-next' } }),
       );
       expect(captured[2]).not.toContain('The active Goal has ended');
     });
 
-    it('keeps prompt section delta notice baseline intact across continuation turns', async () => {
+    it('keeps prompt section delta notice baseline intact across continuation turns and pre-commit failures', async () => {
       const sessionId = 'prompt-section-continuation-session';
       resetPromptSectionBaseline(sessionId);
       try {
@@ -8112,10 +8138,34 @@ describe('prompt section change diff-gated delta notices', () => {
             },
           });
         };
+        const commitUserMessage = async (runInput: LocalRuntimeTurnRunnerInput<LocalToolContext>) => {
+          for (const hook of runInput.hooks?.onHistoryChangedHook ?? []) {
+            await hook({
+              sessionId: runInput.sessionId,
+              turnId: runInput.turnId,
+              reason: 'messageDelta',
+              messages: [
+                {
+                  role: 'user',
+                  content: [{ type: 'text', text: runInput.userMessage.text }],
+                  timestamp: runInput.userMessage.timestamp ?? Date.now(),
+                },
+              ],
+            });
+          }
+        };
         const captured: string[] = [];
+        let failTurnId: string | undefined = 'c3-fail';
         const runner = new LocalRuntimeTurnExecutor({
           ...options(async (runInput) => {
             captured.push(runInput.userMessage.text);
+            if (runInput.turnId === failTurnId) {
+              failTurnId = undefined;
+              throw new Error('ordinary pre-commit failure');
+            }
+            if (runInput.turnId !== 'c2') {
+              await commitUserMessage(runInput);
+            }
             await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
           }),
           isPromptSectionDeltaNoticeEnabled: () => true,
@@ -8123,15 +8173,84 @@ describe('prompt section change diff-gated delta notices', () => {
 
         await runner.execute(makeExecInput('c1', 'MEM_V1'));
         await runner.execute(makeExecInput('c2', 'MEM_V2', 'continuation'));
-        await runner.execute(makeExecInput('c3', 'MEM_V2'));
+        await expect(runner.execute(makeExecInput('c3-fail', 'MEM_V2'))).rejects.toThrow(
+          'ordinary pre-commit failure',
+        );
+        // Same-turn retry after pre-commit failure MUST still include the delta notice.
+        await runner.execute(makeExecInput('c3-fail', 'MEM_V2'));
         await runner.execute(makeExecInput('c4', 'MEM_V2'));
 
         expect(captured[0]).not.toContain('System prompt section update');
         expect(captured[1]).not.toContain('System prompt section update');
         expect(captured[2]).toContain('System prompt section update (across_turn): memory changed.');
-        expect(captured[3]).not.toContain('System prompt section update');
+        expect(captured[3]).toContain('System prompt section update (across_turn): memory changed.');
+        expect(captured[4]).not.toContain('System prompt section update');
       } finally {
         resetPromptSectionBaseline(sessionId);
       }
+    });
+
+    it('re-injects the full goal contract when a queued sparse continuation arrives after a compaction epoch bump', async () => {
+      const sessionId = 'goal-stale-epoch-session';
+      resetPromptSectionBaseline(sessionId);
+      const resolveStaleGoalContract = vi.fn(
+        async () => '<archon_internal_context source="goal">FULL CONTRACT</archon_internal_context>',
+      );
+      const captured: string[] = [];
+      const executor = new LocalRuntimeTurnExecutor({
+        ...options(async (runInput) => {
+          captured.push(runInput.userMessage.text);
+          await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+        }),
+        resolveStaleGoalContract,
+      });
+      const makeGoalExec = (
+        turnId: string,
+        reminderPhase: 'full' | 'sparse',
+        reminderContextEpoch: number,
+      ) => {
+        const base = executionInput({ lease: { ...executionInput().lease, sessionId, turnId } });
+        return executionInput({
+          ...base,
+          session: { ...base.session, sessionId },
+          request: {
+            ...base.request,
+            provenance: {
+              ...base.request.provenance,
+              source: 'thread-goal',
+              sourceContext: {
+                origin: {
+                  type: 'thread-goal-continuation',
+                  goalId: 'goal-1',
+                  goalUpdatedAt: 1_000,
+                  objectiveDigest: 'abc',
+                  kind: 'active',
+                  reminderPhase,
+                  reminderContextEpoch,
+                },
+              },
+            },
+          },
+        });
+      };
+
+      // Matching epoch: no extra contract injected.
+      const initialEpoch = getSessionContextEpoch(sessionId);
+      await executor.execute(makeGoalExec('g1', 'sparse', initialEpoch));
+      expect(resolveStaleGoalContract).not.toHaveBeenCalled();
+
+      // Advance epoch (simulating turn-start compaction before preflight).
+      resetPromptSectionBaseline(sessionId);
+
+      // Full message does not re-inject.
+      await executor.execute(makeGoalExec('g2', 'full', initialEpoch));
+      expect(resolveStaleGoalContract).not.toHaveBeenCalled();
+
+      // Stale sparse message re-injects full contract before first model call.
+      await executor.execute(makeGoalExec('g3', 'sparse', initialEpoch));
+      expect(resolveStaleGoalContract).toHaveBeenCalledTimes(1);
+      expect(captured[0]).not.toContain('FULL CONTRACT');
+      expect(captured[1]).not.toContain('FULL CONTRACT');
+      expect(captured[2]).toContain('FULL CONTRACT');
     });
 });

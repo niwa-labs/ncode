@@ -24,6 +24,8 @@ export interface ThreadGoalContinuationOrigin {
   goalUpdatedAt: number;
   objectiveDigest: string;
   kind: ThreadGoalContinuationKind;
+  reminderPhase?: 'full' | 'sparse' | 'exit';
+  reminderContextEpoch?: number;
 }
 
 export type ThreadGoalQueueItemIdentity = Pick<
@@ -102,6 +104,10 @@ export function buildThreadGoalContinuationMessage(
   goal: Pick<ThreadGoalState, 'goalId' | 'updatedAt' | 'objective'>,
   content: string,
   kind: ThreadGoalContinuationKind,
+  reminder?: {
+    readonly phase?: 'full' | 'sparse' | 'exit';
+    readonly contextEpoch?: number;
+  },
 ): LocalMessageInput {
   return {
     content,
@@ -112,6 +118,10 @@ export function buildThreadGoalContinuationMessage(
       goalUpdatedAt: goal.updatedAt,
       objectiveDigest: digestThreadGoalObjective(goal.objective),
       kind,
+      ...(reminder?.phase !== undefined ? { reminderPhase: reminder.phase } : {}),
+      ...(reminder?.contextEpoch !== undefined
+        ? { reminderContextEpoch: reminder.contextEpoch }
+        : {}),
     } satisfies ThreadGoalContinuationOrigin,
   };
 }
@@ -159,12 +169,26 @@ export function readThreadGoalContinuationOrigin(
     return undefined;
   }
   if (record.kind !== 'active' && record.kind !== 'budget-limit') return undefined;
+  const reminderPhase =
+    record.reminderPhase === 'full' ||
+    record.reminderPhase === 'sparse' ||
+    record.reminderPhase === 'exit'
+      ? record.reminderPhase
+      : undefined;
+  const reminderContextEpoch =
+    typeof record.reminderContextEpoch === 'number' &&
+    Number.isSafeInteger(record.reminderContextEpoch) &&
+    record.reminderContextEpoch >= 0
+      ? record.reminderContextEpoch
+      : undefined;
   return {
     type: THREAD_GOAL_CONTINUATION_ORIGIN_TYPE,
     goalId: record.goalId,
     goalUpdatedAt: record.goalUpdatedAt,
     objectiveDigest: record.objectiveDigest,
     kind: record.kind,
+    ...(reminderPhase !== undefined ? { reminderPhase } : {}),
+    ...(reminderContextEpoch !== undefined ? { reminderContextEpoch } : {}),
   };
 }
 

@@ -792,6 +792,14 @@ export interface LocalRuntimeTurnExecutorOptions<
   readonly claimGoalExitNotice?: (sessionId: string, turnId: string) => string | undefined;
   /** Confirms a claimed Goal exit notice after the turn's user message is committed to history. */
   readonly confirmGoalExitNotice?: (sessionId: string, turnId: string) => void;
+  /** Re-renders the full Goal contract when a queued sparse continuation arrives after a compaction epoch bump. */
+  readonly resolveStaleGoalContract?: (input: {
+    readonly sessionId: string;
+    readonly goalId: string;
+    readonly turnId: string;
+    readonly expectedEpoch: number;
+    readonly currentEpoch: number;
+  }) => Promise<string | undefined>;
   /**
    * The coordinator's main-conversation state (spec 8, 9): the delta block written before
    * the Turn's input and the frozen system prompt and tools. Read once per Turn, since the

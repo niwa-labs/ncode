@@ -432,6 +432,11 @@ export interface CreateLocalAgentHostOptions<
   /** Optional two-phase Goal exit notice claim/confirm hooks so pre-run failures never drop it. */
   readonly claimGoalExitNotice?: (sessionId: string, turnId: string) => string | undefined;
   readonly confirmGoalExitNotice?: (sessionId: string, turnId: string) => void;
+  /** Optional re-render of the full Goal contract if a queued sparse continuation arrives after a compaction epoch bump. */
+  readonly resolveStaleGoalContract?: LocalRuntimeTurnExecutorOptions<
+    TAgent,
+    LocalRuntimeTurnToolContext
+  >['resolveStaleGoalContract'];
   /** Binds the Goal verifier child's opt-in attempt cap to its provider requests. */
   readonly outputTokenCap?: LocalTurnOutputTokenCapResolver;
   readonly normalExtensions?: readonly AgentExtension[];
@@ -1275,6 +1280,9 @@ function createHostBinding<TAgent extends AgentExecutionSnapshot>(
         : {}),
       ...(options.confirmGoalExitNotice
         ? { confirmGoalExitNotice: options.confirmGoalExitNotice }
+        : {}),
+      ...(options.resolveStaleGoalContract
+        ? { resolveStaleGoalContract: options.resolveStaleGoalContract }
         : {}),
     },
     fileApi,

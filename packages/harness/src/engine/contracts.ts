@@ -583,6 +583,7 @@ export type HostTurnAccounting<TAgent extends AgentExecutionSnapshot = AgentExec
     | 'consumeGoalExitNotice'
     | 'claimGoalExitNotice'
     | 'confirmGoalExitNotice'
+    | 'resolveStaleGoalContract'
   >;
 
 export interface PluginHookSource<TAgent extends AgentExecutionSnapshot = AgentExecutionSnapshot> {

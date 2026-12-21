@@ -105,6 +105,7 @@ export interface V1SessionCompatibility {
     consumeExitNotice?: CreatedLocalRuntimeHost['apiHost']['consumeThreadGoalExitNotice'];
     claimExitNotice?: CreatedLocalRuntimeHost['apiHost']['claimThreadGoalExitNotice'];
     confirmExitNotice?: CreatedLocalRuntimeHost['apiHost']['confirmThreadGoalExitNotice'];
+    resolveStaleGoalContract?: CreatedLocalRuntimeHost['apiHost']['resolveStaleThreadGoalContract'];
     bindContextEpochReader?(reader: (sessionId: string) => number): void;
     pauseActiveForAbort(sessionId: string): Promise<void>;
     bindAutomationOwnerConflictReader?(
@@ -230,6 +231,7 @@ export function createV1SessionCompatibility(
       consumeExitNotice: (sessionId) => api.consumeThreadGoalExitNotice(sessionId),
       claimExitNotice: (sessionId, turnId) => api.claimThreadGoalExitNotice(sessionId, turnId),
       confirmExitNotice: (sessionId, turnId) => api.confirmThreadGoalExitNotice(sessionId, turnId),
+      resolveStaleGoalContract: (input) => api.resolveStaleThreadGoalContract(input),
       bindContextEpochReader: (reader) => api.bindThreadGoalContextEpochReader(reader),
       pauseActiveForAbort: (sessionId) => api.threadGoal.pauseActiveGoalForAbort(sessionId),
       bindAutomationOwnerConflictReader: (reader) =>
