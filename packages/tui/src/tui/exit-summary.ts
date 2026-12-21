@@ -74,9 +74,14 @@ function aggregateBySourceAndModel(
   return [...grouped.values()];
 }
 
-function alignTable(headers: readonly string[], rows: readonly (readonly string[])[]): string[] {
+function alignTable(
+  headers: readonly string[],
+  bodyRows: readonly (readonly string[])[],
+  footerRow?: readonly string[],
+): string[] {
+  const allRows = footerRow ? [...bodyRows, footerRow] : bodyRows;
   const widths = headers.map((header, index) =>
-    Math.max(header.length, ...rows.map((row) => (row[index] ?? '').length)),
+    Math.max(header.length, ...allRows.map((row) => (row[index] ?? '').length)),
   );
   const formatRow = (cells: readonly string[]): string =>
     cells
@@ -87,8 +92,6 @@ function alignTable(headers: readonly string[], rows: readonly (readonly string[
       .join('  ');
 
   const divider = widths.map((width) => '─'.repeat(width)).join('  ');
-  const bodyRows = rows.slice(0, -1);
-  const footerRow = rows[rows.length - 1];
   const lines = [formatRow(headers), divider, ...bodyRows.map(formatRow)];
   if (footerRow) {
     lines.push(divider, formatRow(footerRow));
@@ -164,15 +167,20 @@ export function formatTuiExitUsageSummary(
     return showCost ? [...base, formatCost(row.costUsd)] : base;
   });
 
-  const footerBase = [
-    'Total',
-    formatInteger(totalReqs),
-    formatInteger(totalInput),
-    formatCache(totalInput, totalCacheRead, totalCacheWrite),
-    formatInteger(totalOutput),
-  ];
-  formattedRows.push(showCost ? [...footerBase, formatCost(totalCostUsd)] : footerBase);
+  const footerRow =
+    rows.length > 1
+      ? (() => {
+          const footerBase = [
+            'Total',
+            formatInteger(totalReqs),
+            formatInteger(totalInput),
+            formatCache(totalInput, totalCacheRead, totalCacheWrite),
+            formatInteger(totalOutput),
+          ];
+          return showCost ? [...footerBase, formatCost(totalCostUsd)] : footerBase;
+        })()
+      : undefined;
 
-  const tableLines = alignTable(headers, formattedRows);
+  const tableLines = alignTable(headers, formattedRows, footerRow);
   return `\nToken usage:\n${tableLines.map((line) => `  ${line}`).join('\n')}\n`;
 }

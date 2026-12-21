@@ -391,7 +391,7 @@ function renderUsageBySourceCard(usage: TuiSessionUsage, width: number): string[
     );
   }
   const totals = usage.totalWithBuiltins ?? usage.summary;
-  if (totals?.totalTokens !== undefined && totals.totalTokens > 0) {
+  if (bySource.length > 1 && totals?.totalTokens !== undefined && totals.totalTokens > 0) {
     const cost =
       totals.costUsd !== undefined && totals.costUsd > 0
         ? ` · $${totals.costUsd.toFixed(4)}`

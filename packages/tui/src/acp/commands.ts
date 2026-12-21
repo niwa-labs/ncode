@@ -384,7 +384,7 @@ function formatUsage(usage: Awaited<ReturnType<TuiAcpRuntime['getSessionUsage']>
       const base = `${label} | ${formatInteger(entry.requests)} | ${inputCol} | ${formatInteger(entry.outputTokens)} | ${formatInteger(entry.totalTokens)}`;
       lines.push(showCost ? `${base} | $${entry.costUsd.toFixed(4)}` : base);
     }
-    if (summary) {
+    if (bySource.length > 1 && summary) {
       const totalInput =
         (summary.cacheReadTokens ?? 0) > 0
           ? `${formatInteger(summary.inputTokens ?? 0)} (${formatInteger(summary.cacheReadTokens ?? 0)} cached)`

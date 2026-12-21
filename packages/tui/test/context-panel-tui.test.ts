@@ -507,7 +507,8 @@ describe('context panel & status TUI surface', () => {
     expect(singleModel).toContain('6,000 (60%)');
     expect(singleModel).toContain('800');
     expect(singleModel).not.toContain('10,800');
-    expect(singleModel).toContain('Total');
+    expect(singleModel).not.toContain('Total');
+    expect(singleModel?.split('\n').filter((line) => line.includes('────'))).toHaveLength(1);
 
     // Zero-cache sessions still show the dedicated Cache column with 0 instead of omitting it.
     const zeroCache = formatTuiExitUsageSummary({
@@ -605,6 +606,7 @@ describe('context panel & status TUI surface', () => {
     expect(exitMessage).toContain('gpt-5 (advisor)');
     expect(exitMessage).toContain('MiniMax-M3.1-Flash (compaction)');
     expect(exitMessage).toContain('MiniMax-M3.1-Flash (subagent)');
+    expect(exitMessage).toContain('Total');
     expect(exitMessage).toContain('22,000');
     expect(exitMessage).toContain('10,000 (31%)');
     expect(exitMessage).toContain('3,800');
