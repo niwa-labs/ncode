@@ -73,6 +73,7 @@
       "packages/agent-tools/src/desktop/local-task-fork.test.ts",
       "packages/agent-tools/src/desktop/local-task-output-owner-input-release.test.ts",
       "packages/agent-tools/src/desktop/local-task-tool-reactive-honesty.test.ts",
+      "packages/agent-tools/src/desktop/nested-instructions.test.ts",
       "packages/agent-tools/src/shared/cron-schedule-input.test.ts",
       "packages/agent-tools/src/shared/edit-failure-diagnostics.test.ts",
       "packages/agent-tools/src/shared/read-error-hints.test.ts",

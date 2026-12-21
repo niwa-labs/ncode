@@ -5,6 +5,12 @@ import { describe, expect, it } from 'vitest';
 import { newRuntimeTool } from '../../../src/pi-turn-runner/tools.js';
 import { defineRuntimeTool } from '../../../src/tools/define.js';
 import {
+  HOST_TOOL_REMINDERS,
+  attachHostToolReminders,
+  readHostToolReminders,
+  type HostToolReminder,
+} from '../../../src/tools/host-reminders.js';
+import {
   coerceRuntimeToolScalars,
   expandedSchemaCost,
   formatExpectedToolParameters,
@@ -1580,5 +1586,60 @@ describe('coerceRuntimeToolScalars and newRuntimeTool scalar coercion', () => {
     });
     const input = { value: '42' };
     expect(coerceRuntimeToolScalars(unionSchema, input)).toBe(input);
+  });
+});
+
+
+describe('HOST_TOOL_REMINDERS host-private channel', () => {
+  const reminder: HostToolReminder = {
+    kind: 'test-reminder',
+    header: 'Host instruction header.',
+    sections: [{ label: '/workspace/AGENTS.md', text: 'directory rules' }],
+  };
+
+  it('attaches reminders under an enumerable unique symbol without changing text or content', () => {
+    const result = {
+      tool_name: 'read',
+      text: 'file body',
+      content: [{ type: 'text' as const, text: 'file body' }],
+      details: { host_reminders: [reminder] },
+    };
+    expect(attachHostToolReminders(result, [reminder])).toBe(result);
+    expect(readHostToolReminders(result)).toEqual([reminder]);
+    expect((result as Record<PropertyKey, unknown>)[HOST_TOOL_REMINDERS]).toEqual([reminder]);
+    expect(Object.keys(result)).toEqual(['tool_name', 'text', 'content', 'details']);
+    expect(result.text).toBe('file body');
+    expect(result.content).toEqual([{ type: 'text', text: 'file body' }]);
+
+    const spread = { ...result };
+    expect(readHostToolReminders(spread)).toEqual([reminder]);
+
+    const empty = {};
+    expect(attachHostToolReminders(empty, [])).toBe(empty);
+    expect(readHostToolReminders(empty)).toEqual([]);
+  });
+
+  it('ignores serializable look-alike details and propagates through newRuntimeTool', async () => {
+    const tool = defineRuntimeTool({
+      name: 'nested',
+      description: 'nested tool',
+      schema: Type.Object({}),
+      async execute() {
+        return attachHostToolReminders(
+          {
+            tool_name: 'nested',
+            text: 'raw output',
+            content: [{ type: 'text' as const, text: 'raw output' }],
+            details: { host_reminders: [reminder] },
+          },
+          [reminder],
+        );
+      },
+    });
+    const agentTool = newRuntimeTool(tool, { sessionId: 's', turnId: 't' });
+    const result = await agentTool.execute('call-1', {});
+    expect(readHostToolReminders(result)).toEqual([reminder]);
+    expect(result.content).toEqual([{ type: 'text', text: 'raw output' }]);
+    expect(readHostToolReminders({ ...result })).toEqual([reminder]);
   });
 });
