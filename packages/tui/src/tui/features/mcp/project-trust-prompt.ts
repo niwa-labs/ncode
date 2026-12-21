@@ -1,3 +1,4 @@
+import { mcpAuthErrorCode } from '../../../application/mcp-auth.js';
 import type { TuiProjectMcpPreview } from '../../../runtime/port.js';
 import { Key, matchesKey } from '../../engine/public.js';
 import type { Component, Focusable } from '../../rendering/component.js';
@@ -152,7 +153,11 @@ export class TuiProjectMcpTrustPrompt implements Component, Focusable {
       if (this.disposed) return;
       this.busy = false;
       this.error =
-        error instanceof Error ? error.message : 'Failed to approve project MCP servers.';
+        mcpAuthErrorCode(error) === 'MCP_PROJECT_CONFIG_CHANGED'
+          ? '.mcp.json changed on disk. Press Esc and run /mcp to review and approve the updated configuration.'
+          : error instanceof Error
+            ? error.message
+            : 'Failed to approve project MCP servers.';
       this.options.requestRender();
     }
   }

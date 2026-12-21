@@ -668,26 +668,49 @@ export class TuiProductAccess {
       .service("mcp.project.inspect")
       .inspectProjectMcp(sessionId);
   }
-  inspectProjectMcpByWorkspace(
+  async inspectProjectMcpByWorkspace(
     workspaceRoot: string,
   ): Promise<TuiProjectMcpPreview | undefined> {
-    return this.context
-      .service("mcp.project.inspect-workspace")
-      .inspectProjectMcpByWorkspace(workspaceRoot);
+    const service = this.context.service("mcp.project.inspect-workspace");
+    if (typeof service.inspectProjectMcpByWorkspace !== "function") return undefined;
+    try {
+      return await service.inspectProjectMcpByWorkspace(workspaceRoot);
+    } catch (error) {
+      if (isMethodNotAllowedError(error)) return undefined;
+      throw error;
+    }
   }
-  approveProjectMcp(
+  async approveProjectMcp(
     input: TuiProjectMcpApproveInput,
   ): Promise<TuiProjectMcpPreview> {
-    return this.context
-      .service("mcp.project.approve")
-      .approveProjectMcp(input);
+    const service = this.context.service("mcp.project.approve");
+    if (typeof service.approveProjectMcp !== "function") {
+      throw new Error("Project MCP approval requires restarting the local daemon (ncode daemon restart).");
+    }
+    try {
+      return await service.approveProjectMcp(input);
+    } catch (error) {
+      if (isMethodNotAllowedError(error)) {
+        throw new Error("Project MCP approval requires restarting the local daemon (ncode daemon restart).");
+      }
+      throw error;
+    }
   }
-  revokeProjectMcp(
+  async revokeProjectMcp(
     input: TuiProjectMcpRevokeInput,
   ): Promise<TuiProjectMcpPreview> {
-    return this.context
-      .service("mcp.project.revoke")
-      .revokeProjectMcp(input);
+    const service = this.context.service("mcp.project.revoke");
+    if (typeof service.revokeProjectMcp !== "function") {
+      throw new Error("Project MCP approval requires restarting the local daemon (ncode daemon restart).");
+    }
+    try {
+      return await service.revokeProjectMcp(input);
+    } catch (error) {
+      if (isMethodNotAllowedError(error)) {
+        throw new Error("Project MCP approval requires restarting the local daemon (ncode daemon restart).");
+      }
+      throw error;
+    }
   }
   async listMcpServers(
     keyword?: string,
@@ -834,4 +857,12 @@ function filterTuiSkills(skills: readonly TuiSkillItem[], keyword?: string): Tui
       .filter((value): value is string => typeof value === "string" && value.length > 0)
       .some((value) => value.toLocaleLowerCase().includes(normalizedKeyword)),
   );
+}
+
+function isMethodNotAllowedError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === "METHOD_NOT_ALLOWED") return true;
+  const message = (error as { message?: unknown }).message;
+  return typeof message === "string" && message.includes("METHOD_NOT_ALLOWED");
 }

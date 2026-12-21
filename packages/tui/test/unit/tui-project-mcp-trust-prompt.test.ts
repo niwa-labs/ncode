@@ -217,4 +217,128 @@ describe('TuiFeatureFlow.promptProjectMcpTrustIfNeeded', () => {
     expect(harness.approveProjectMcp).not.toHaveBeenCalled();
     expect(await harness.flow.promptProjectMcpTrustIfNeeded('s1')).toBe(false);
   });
+
+  it('suppresses prompt when another modal/surface is active, when a turn is running, or when session changed during inspect', async () => {
+    // Active surface (e.g. permission/question prompt)
+    const activeSurfaceFlow = new TuiFeatureFlow({
+      runtime: {
+        inspectProjectMcp: vi.fn(async () => pendingPreview),
+        approveProjectMcp: vi.fn(async () => pendingPreview),
+      } as never,
+      controller: {
+        snapshot: () => ({ session: { sessionId: 's1', workspaceDir: '/workspace/demo' } }),
+      } as never,
+      surface: {
+        show: vi.fn(),
+        close: vi.fn(),
+        isActive: () => true,
+      } as never,
+      surfaceHost: {} as never,
+      editor: {} as never,
+      transcript: {} as never,
+      transcriptView: {} as never,
+      workspaceDir: '/workspace/demo',
+      defaultAgentName: 'mavis',
+      terminalRows: () => 40,
+      append: vi.fn(),
+      setCompacting: vi.fn(),
+      setHint: vi.fn(),
+      onChanged: vi.fn(),
+      onNewSession: vi.fn(),
+      onOpenSession: vi.fn(async () => undefined),
+      onArchivedCurrentSession: vi.fn(async () => undefined),
+      refreshAutocomplete: vi.fn(),
+    });
+    expect(await activeSurfaceFlow.promptProjectMcpTrustIfNeeded('s1')).toBe(false);
+
+    // Active turn
+    const activeTurnFlow = new TuiFeatureFlow({
+      runtime: {
+        inspectProjectMcp: vi.fn(async () => pendingPreview),
+        approveProjectMcp: vi.fn(async () => pendingPreview),
+      } as never,
+      controller: {
+        snapshot: () => ({
+          session: { sessionId: 's1', workspaceDir: '/workspace/demo' },
+          activeTurnId: 'turn-1',
+        }),
+      } as never,
+      surface: { show: vi.fn(), close: vi.fn(), isActive: () => false } as never,
+      surfaceHost: {} as never,
+      editor: {} as never,
+      transcript: {} as never,
+      transcriptView: {} as never,
+      workspaceDir: '/workspace/demo',
+      defaultAgentName: 'mavis',
+      terminalRows: () => 40,
+      append: vi.fn(),
+      setCompacting: vi.fn(),
+      setHint: vi.fn(),
+      onChanged: vi.fn(),
+      onNewSession: vi.fn(),
+      onOpenSession: vi.fn(async () => undefined),
+      onArchivedCurrentSession: vi.fn(async () => undefined),
+      refreshAutocomplete: vi.fn(),
+    });
+    expect(await activeTurnFlow.promptProjectMcpTrustIfNeeded('s1')).toBe(false);
+
+    // Session switched during async inspect
+    let currentSessionId = 's1';
+    const shown: unknown[] = [];
+    const raceFlow = new TuiFeatureFlow({
+      runtime: {
+        inspectProjectMcp: vi.fn(async () => {
+          currentSessionId = 's2';
+          return pendingPreview;
+        }),
+        approveProjectMcp: vi.fn(async () => pendingPreview),
+      } as never,
+      controller: {
+        snapshot: () => ({ session: { sessionId: currentSessionId, workspaceDir: '/workspace/demo' } }),
+      } as never,
+      surface: {
+        show: vi.fn((p) => shown.push(p)),
+        close: vi.fn(),
+        isActive: () => false,
+      } as never,
+      surfaceHost: {} as never,
+      editor: {} as never,
+      transcript: {} as never,
+      transcriptView: {} as never,
+      workspaceDir: '/workspace/demo',
+      defaultAgentName: 'mavis',
+      terminalRows: () => 40,
+      append: vi.fn(),
+      setCompacting: vi.fn(),
+      setHint: vi.fn(),
+      onChanged: vi.fn(),
+      onNewSession: vi.fn(),
+      onOpenSession: vi.fn(async () => undefined),
+      onArchivedCurrentSession: vi.fn(async () => undefined),
+      refreshAutocomplete: vi.fn(),
+    });
+    expect(await raceFlow.promptProjectMcpTrustIfNeeded('s1')).toBe(false);
+    expect(shown).toHaveLength(0);
+  });
+
+  it('shows clean recovery message on daemon-wrapped MCP_PROJECT_CONFIG_CHANGED error', async () => {
+    const prompt = new TuiProjectMcpTrustPrompt({
+      projectPath: '/workspace/demo',
+      configPath: '/workspace/demo/.mcp.json',
+      pendingServers: pendingPreview.servers.map((s) => ({ ...s, entryDigest: s.entryDigest! })),
+      onTrust: vi.fn(async () => {
+        throw Object.assign(new Error('rejected'), {
+          code: 'RUNTIME_REJECTED',
+          data: { code: 'MCP_PROJECT_CONFIG_CHANGED', status: 409 },
+        });
+      }),
+      onSkip: vi.fn(),
+      requestRender: vi.fn(),
+      maxRows: () => 40,
+    });
+    prompt.handleInput('y');
+    await vi.waitFor(() =>
+      expect(renderPrompt(prompt)).toContain('.mcp.json changed on disk'),
+    );
+  });
 });

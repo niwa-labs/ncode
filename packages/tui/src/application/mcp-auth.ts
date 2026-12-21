@@ -53,11 +53,17 @@ export function describeMcpAuthError(code: string | undefined): string {
     : 'Authorization failed.';
 }
 
-/** Runtime error code carried by a thrown error (e.g. `McpAuthTargetError`), if any. */
+/** Runtime error code carried by a thrown error (e.g. `McpAuthTargetError` or daemon `RUNTIME_REJECTED` wrapper). */
 export function mcpAuthErrorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
-  const code = error.code;
-  return typeof code === 'string' && /^MCP_[A-Z0-9_]+$/u.test(code) ? code : undefined;
+  if (!error || typeof error !== 'object') return undefined;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === 'string' && /^MCP_[A-Z0-9_]+$/u.test(code)) return code;
+  const data = (error as { data?: unknown }).data;
+  if (data && typeof data === 'object' && 'code' in data) {
+    const nested = (data as { code?: unknown }).code;
+    if (typeof nested === 'string' && /^MCP_[A-Z0-9_]+$/u.test(nested)) return nested;
+  }
+  return undefined;
 }
 
 export function sameMcpAuthTarget(left: McpAuthTargetLike, right: McpAuthTargetLike): boolean {

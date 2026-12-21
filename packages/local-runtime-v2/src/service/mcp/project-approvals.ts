@@ -79,7 +79,7 @@ export class ProjectMcpApprovalStore {
     if (!SHA256_HEX.test(entryDigest)) {
       throw new Error('Invalid project MCP entry digest.');
     }
-    await this.withLock(async () => {
+    await this.withLock(async (assertHeld) => {
       const state = await this.readState();
       const now = this.nowMs();
       const existing: ProjectApprovalRecord = Object.hasOwn(state.projects, realRoot)
@@ -95,12 +95,13 @@ export class ProjectMcpApprovalStore {
       existing.updatedAtMs = now;
       state.projects[realRoot] = existing;
       pruneProjectsLru(state.projects);
+      assertHeld();
       await this.writeState(state);
     });
   }
 
   async revoke(realRoot: string, serverName: string): Promise<boolean> {
-    return this.withLock(async () => {
+    return this.withLock(async (assertHeld) => {
       const state = await this.readState();
       if (!Object.hasOwn(state.projects, realRoot)) return false;
       const record = state.projects[realRoot]!;
@@ -111,6 +112,7 @@ export class ProjectMcpApprovalStore {
       if (record.serverOrder.length === 0) {
         delete state.projects[realRoot];
       }
+      assertHeld();
       await this.writeState(state);
       return true;
     });
@@ -121,10 +123,13 @@ export class ProjectMcpApprovalStore {
     if (process.platform !== 'win32') await chmod(this.directory, 0o700);
   }
 
-  private async withLock<T>(operation: () => Promise<T>): Promise<T> {
+  private async withLock<T>(operation: (assertHeld: () => void) => Promise<T>): Promise<T> {
     await this.ensureDirectory();
     const target = this.filePath;
     let compromised = false;
+    const assertHeld = () => {
+      if (compromised) throw new Error('Project MCP approvals lock was lost.');
+    };
     const release = await lockfile.lock(target, {
       ...LOCK_OPTIONS,
       lockfilePath: `${target}.lock`,
@@ -136,8 +141,8 @@ export class ProjectMcpApprovalStore {
       },
     });
     try {
-      const result = await operation();
-      if (compromised) throw new Error('Project MCP approvals lock was lost.');
+      const result = await operation(assertHeld);
+      assertHeld();
       return result;
     } finally {
       try {

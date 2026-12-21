@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTuiProgram } from '../../src/cli/program.js';
+import { TuiProductAccess } from '../../src/runtime/adapters/product-access.js';
 import {
   runMcodeMcpCommand,
   type McodeMcpCliRequest,
@@ -531,6 +532,63 @@ describe('CLI ncode mcp [login|logout] routing', () => {
         serverName: 'repo-tools',
       });
       expect(revokeOut).toContain('Revoked approval');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('handles METHOD_NOT_ALLOWED on TuiProductAccess project MCP methods cleanly', async () => {
+    const methodNotAllowed = Object.assign(new Error('METHOD_NOT_ALLOWED'), {
+      code: 'METHOD_NOT_ALLOWED',
+    });
+    const access = new TuiProductAccess(
+      {
+        service: () => ({
+          inspectProjectMcpByWorkspace: async () => {
+            throw methodNotAllowed;
+          },
+          approveProjectMcp: async () => {
+            throw methodNotAllowed;
+          },
+          revokeProjectMcp: async () => {
+            throw methodNotAllowed;
+          },
+        }),
+      } as never,
+      'mavis',
+    );
+    await expect(access.inspectProjectMcpByWorkspace('/repo')).resolves.toBeUndefined();
+    await expect(
+      access.approveProjectMcp({ workspaceRoot: '/repo', serverName: 'docs' }),
+    ).rejects.toThrow('ncode daemon restart');
+    await expect(
+      access.revokeProjectMcp({ workspaceRoot: '/repo', serverName: 'docs' }),
+    ).rejects.toThrow('ncode daemon restart');
+  });
+
+  it('tolerates METHOD_NOT_ALLOWED from older daemons during mcp login --project', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mcode-mcp-old-daemon-'));
+    try {
+      const auth = createAuth();
+      auth.startMcpAuth.mockResolvedValueOnce({ status: 'already_authorized' });
+      const projectMcp = {
+        inspectProjectMcpByWorkspace: vi.fn(async () => {
+          throw Object.assign(new Error('METHOD_NOT_ALLOWED'), { code: 'METHOD_NOT_ALLOWED' });
+        }),
+      };
+      const out = await runMcodeMcpCommand({
+        request: {
+          action: 'login',
+          serverName: 'docs',
+          projectDir: root,
+          openBrowser: false,
+          setClientSecret: false,
+        },
+        version: 'test',
+        io: createIo().io,
+        createContext: async () => ({ auth, projectMcp, shutdown: async () => undefined }),
+      });
+      expect(out).toContain('already authorized');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

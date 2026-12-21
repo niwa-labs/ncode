@@ -80,7 +80,13 @@ export async function readProjectMcpConfig(workspaceRoot: string): Promise<Proje
     if (isAbsolute(child) || child === '..' || child.startsWith(`..${sep}`)) {
       throw new Error('Project MCP configuration must remain inside the workspace.');
     }
-    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const openFlags =
+      constants.O_RDONLY |
+      constants.O_NONBLOCK |
+      (process.platform !== 'win32' && typeof constants.O_NOFOLLOW === 'number'
+        ? constants.O_NOFOLLOW
+        : 0);
+    const file = await open(target, openFlags);
     let text: string;
     try {
       const stat = await file.stat();
@@ -88,9 +94,19 @@ export async function readProjectMcpConfig(workspaceRoot: string): Promise<Proje
         throw new Error('Invalid MCP file.');
       }
       const buffer = Buffer.alloc(MAX_PROJECT_MCP_BYTES + 1);
-      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-      if (bytesRead > MAX_PROJECT_MCP_BYTES) throw new Error('MCP file is too large.');
-      text = buffer.subarray(0, bytesRead).toString('utf8');
+      let totalRead = 0;
+      while (totalRead < buffer.length) {
+        const { bytesRead } = await file.read(
+          buffer,
+          totalRead,
+          buffer.length - totalRead,
+          totalRead,
+        );
+        if (bytesRead === 0) break;
+        totalRead += bytesRead;
+      }
+      if (totalRead > MAX_PROJECT_MCP_BYTES) throw new Error('MCP file is too large.');
+      text = buffer.subarray(0, totalRead).toString('utf8');
     } finally {
       await file.close();
     }
@@ -281,11 +297,14 @@ function readTemplateString(value: unknown): string {
 }
 
 function readTemplateRecord(value: unknown, envVars: Set<string>): Record<string, string> {
-  if (value === undefined) return {};
+  if (value === undefined) return Object.create(null);
   const record = readRecord(value);
   if (!record) throw new Error('MCP env and headers must be string maps.');
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   for (const [key, item] of Object.entries(record)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      throw new Error(`Reserved key "${key}" is not allowed in MCP env or headers.`);
+    }
     const text = readTemplateString(item);
     collectEnvVars(text, envVars);
     out[key] = text;

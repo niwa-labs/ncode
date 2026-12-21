@@ -151,6 +151,18 @@ it('blocks env interpolation in command, malformed/nested syntax, and internal r
   }
 });
 
+it('rejects __proto__, constructor, and prototype keys inside env and headers', async () => {
+  const raw =
+    '{"mcpServers":{"badEnv":{"command":"node","env":{"__proto__":"x"}},"badHdr":{"type":"http","url":"https://example.test/mcp","headers":{"constructor":"x"}}}}';
+  const root = await mkdtemp(join(tmpdir(), 'project-mcp-proto-'));
+  roots.push(root);
+  await writeFile(join(root, '.mcp.json'), raw);
+  const doc = await readProjectMcpConfig(root);
+  expect(doc.entries.every((entry) => !entry.template && entry.error?.includes('Reserved key'))).toBe(
+    true,
+  );
+});
+
 it('isolates bad entries, rejects reserved names, and never echoes secret values', async () => {
   const doc = await parse({
     good: { command: 'node' },

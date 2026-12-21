@@ -254,13 +254,27 @@ async function assertProjectServerApprovedForLogin(
 ): Promise<void> {
   const inspect = context.projectMcp?.inspectProjectMcpByWorkspace;
   if (!inspect) return;
-  const preview = await inspect(workspaceRoot);
+  let preview: TuiProjectMcpPreview | undefined;
+  try {
+    preview = await inspect(workspaceRoot);
+  } catch (error) {
+    if (isMethodNotAllowedError(error)) return;
+    throw error;
+  }
   const server = preview?.servers.find((entry) => entry.name === serverName);
   if (server?.status === 'pending_approval') {
     throw new Error(
       `Project MCP server "${sanitizeTerminalText(serverName)}" is pending approval. Run "ncode mcp approve ${sanitizeTerminalText(serverName)} --project" first.`,
     );
   }
+}
+
+function isMethodNotAllowedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'METHOD_NOT_ALLOWED') return true;
+  const message = (error as { message?: unknown }).message;
+  return typeof message === 'string' && message.includes('METHOD_NOT_ALLOWED');
 }
 
 async function requireProjectInspect(

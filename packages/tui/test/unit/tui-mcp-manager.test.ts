@@ -482,4 +482,71 @@ describe('TuiMcpManager', () => {
     });
     await waitFor(() => expect(screen(manager)).toContain('Revoked approval for repo-tools.'));
   });
+
+  it('recovers cleanly when daemon wraps MCP_PROJECT_CONFIG_CHANGED in RUNTIME_REJECTED', async () => {
+    const pendingPreview = {
+      root: '/repo',
+      path: '/repo/.mcp.json',
+      digest: 'd1',
+      servers: [
+        {
+          name: 'repo-tools',
+          transport: 'stdio',
+          target: 'node',
+          status: 'pending_approval' as const,
+          referencedEnvVars: [],
+          entryDigest: 'a'.repeat(64),
+        },
+      ],
+    };
+    const approve = vi.fn(async () => {
+      throw Object.assign(new Error('rejected'), {
+        code: 'RUNTIME_REJECTED',
+        data: { code: 'MCP_PROJECT_CONFIG_CHANGED', status: 409 },
+      });
+    });
+    const reload = vi.fn(async () => ({
+      servers: [
+        ...servers,
+        {
+          name: 'repo-tools',
+          enabled: false,
+          sourceKind: 'configured' as const,
+          sourceScope: 'project' as const,
+          transport: 'stdio',
+          status: 'pending_approval' as const,
+        },
+      ],
+      authStates,
+      projectPreview: pendingPreview,
+    }));
+    const { manager } = createManager({
+      servers: [
+        ...servers,
+        {
+          name: 'repo-tools',
+          enabled: false,
+          sourceKind: 'configured',
+          sourceScope: 'project',
+          transport: 'stdio',
+          status: 'pending_approval',
+        },
+      ],
+      projectPreview: pendingPreview,
+      projectMcp: {
+        sessionId: 's1',
+        workspaceRoot: '/repo',
+        preview: pendingPreview,
+        approve,
+        revoke: vi.fn(async () => pendingPreview),
+      },
+      reload,
+    });
+    manager.handleInput(ENTER);
+    manager.handleInput('y');
+    await waitFor(() =>
+      expect(screen(manager)).toContain('Project MCP configuration changed before approval.'),
+    );
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
 });

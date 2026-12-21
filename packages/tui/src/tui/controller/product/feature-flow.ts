@@ -1741,10 +1741,12 @@ export class TuiFeatureFlow {
    */
   async promptProjectMcpTrustIfNeeded(sessionId?: string): Promise<boolean> {
     if (this.isStopped()) return false;
+    if (this.hasBlockingProjectTrustUiOrTurn()) return false;
     const approve = this.options.runtime.approveProjectMcp?.bind(this.options.runtime);
     if (!approve) return false;
     const activeSessionId = sessionId ?? this.currentSessionId();
-    const workspaceDir = this.options.controller.snapshot().session?.workspaceDir ?? this.options.workspaceDir;
+    const workspaceDir =
+      this.options.controller.snapshot().session?.workspaceDir ?? this.options.workspaceDir;
     let preview;
     try {
       preview = activeSessionId
@@ -1754,6 +1756,10 @@ export class TuiFeatureFlow {
       return false;
     }
     if (this.isStopped() || !preview || preview.error) return false;
+    if (this.hasBlockingProjectTrustUiOrTurn()) return false;
+    if (activeSessionId !== undefined && this.currentSessionId() !== activeSessionId) {
+      return false;
+    }
     const pendingServers = preview.servers.filter(
       (server): server is ProjectMcpPendingServer =>
         server.status === 'pending_approval' && Boolean(server.entryDigest),
@@ -1765,7 +1771,6 @@ export class TuiFeatureFlow {
       .sort()
       .join('|')}`;
     if (this.promptedProjectMcpKeys.has(promptKey)) return false;
-    if (this.inspectionPanel) return false;
     this.promptedProjectMcpKeys.add(promptKey);
     const prompt = new TuiProjectMcpTrustPrompt({
       projectPath,
@@ -1799,6 +1804,25 @@ export class TuiFeatureFlow {
     this.projectTrustPrompt = prompt;
     this.options.onChanged();
     return true;
+  }
+
+  private hasBlockingProjectTrustUiOrTurn(): boolean {
+    if (
+      this.inspectionPanel ||
+      this.modelPicker ||
+      this.providerManager ||
+      this.codexLogin ||
+      this.providerOnboarding ||
+      this.transcriptScreen ||
+      this.pluginScreen
+    ) {
+      return true;
+    }
+    if (this.options.surface.isActive?.()) return true;
+    if (this.options.hasLiveRun?.() || this.options.controller.snapshot().activeTurnId) {
+      return true;
+    }
+    return false;
   }
 
   /** Startup hint, once per process, for servers the Runtime already knows need sign-in. */

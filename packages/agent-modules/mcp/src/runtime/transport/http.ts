@@ -157,9 +157,6 @@ function protectConfiguredHeadersOnRedirect(
       let nextUrl: URL;
       try {
         nextUrl = new URL(location, currentUrl);
-        if (privateNetworkPolicy) {
-          await assertMcpUrlAllowed(nextUrl, privateNetworkPolicy, resolveHost);
-        }
       } catch (error) {
         await releaseUnusedRequestBodies(request, redirectSource);
         await cancelResponseBody(response);
