@@ -23,7 +23,11 @@ export interface LlmRequestCacheFingerprint {
   readonly toolsHash: string;
   /** Per-tool definition hashes keyed by tool name (add/remove/change diffing). */
   readonly perToolHashes: Record<string, string>;
-  /** Hash of explicit cache-control settings and any cache_control markers in the request. */
+  /**
+   * Hash of explicit cache-control settings and any cache_control markers in the
+   * request. When the provider payload is observable through `onPayload`, the
+   * wire-injected markers replace the prepared-view markers.
+   */
   readonly cacheControlHash: string;
   readonly effort: string;
   readonly model: string;
@@ -95,17 +99,21 @@ function sha256(text: string): string {
 
 const OMIT_MESSAGE_DETAIL_KEYS: ReadonlySet<string> = new Set(['details', 'timestamp', 'usage']);
 const CACHE_CONTROL_KEYS: ReadonlySet<string> = new Set(['cache_control', 'cacheControl']);
+const CACHE_CONTROL_KEY_ORDER: readonly string[] = [...CACHE_CONTROL_KEYS].sort();
 
 function stableSerialize(value: unknown, omitMessageDetails = false): string {
   return stableJson(
     value,
     omitMessageDetails
       ? {
-          omitObjectKeys: (key, record) =>
-            typeof record.role === 'string' && OMIT_MESSAGE_DETAIL_KEYS.has(key),
+          omitObjectKeys: omitMessageDetailKey,
         }
       : undefined,
   );
+}
+
+function omitMessageDetailKey(key: string, record: Readonly<Record<string, unknown>>): boolean {
+  return typeof record.role === 'string' && OMIT_MESSAGE_DETAIL_KEYS.has(key);
 }
 
 function normalizeTool(tool: CacheBreakPrepareTool): {
@@ -120,66 +128,233 @@ function normalizeTool(tool: CacheBreakPrepareTool): {
   };
 }
 
-function computePerToolHashes(tools: readonly CacheBreakPrepareTool[]): Record<string, string> {
+function computeToolHashes(tools: readonly CacheBreakPrepareTool[]): {
+  readonly toolsHash: string;
+  readonly perToolHashes: Record<string, string>;
+} {
+  const serialized: string[] = [];
   const hashes = new Map<string, string>();
   for (const tool of tools) {
-    hashes.set(tool.name, sha256(stableSerialize(normalizeTool(tool))));
+    const toolJson = stableSerialize(normalizeTool(tool));
+    serialized.push(toolJson);
+    hashes.set(tool.name, sha256(toolJson));
   }
   const perToolHashes: Record<string, string> = {};
   for (const name of [...hashes.keys()].sort()) {
     perToolHashes[name] = hashes.get(name)!;
   }
-  return perToolHashes;
+  // `stableSerialize(tools.map(normalizeTool))` is exactly the serialized
+  // normalized tool objects in their request order; reuse those strings so
+  // the default-on path serializes every tool definition once.
+  return { toolsHash: sha256(`[${serialized.join(',')}]`), perToolHashes };
+}
+
+interface CachedShapeNodePrimitive {
+  readonly kind: 'primitive';
+  readonly value: unknown;
+}
+
+interface CachedShapeNodeArray {
+  readonly kind: 'array';
+  readonly items: readonly CachedShapeNode[];
+}
+
+interface CachedShapeNodeObject {
+  readonly kind: 'object';
+  readonly entries: readonly (readonly [string, CachedShapeNode])[];
+}
+
+type CachedShapeNode = CachedShapeNodePrimitive | CachedShapeNodeArray | CachedShapeNodeObject;
+
+interface CachedMessageDigest {
+  readonly hash: string;
+  readonly shape: CachedShapeNode;
 }
 
 /**
- * Collects cache_control markers with their structural paths, sorted by key so
- * the result is independent of property insertion order. Moving or editing a
- * marker changes the hash; prompt text is never retained.
+ * Per-message content digests keyed by message identity. Prepared history
+ * messages are immutable once committed (hooks and compaction replace arrays or
+ * messages rather than editing prior records), so an unchanged message reuses
+ * its digest instead of re-serializing and re-hashing on every call. The cached
+ * structural shape is verified before reuse, which also catches an in-place
+ * edit and recomputes the digest for the mutated message only.
  */
-function collectCacheControlMarkers(
-  tools: readonly unknown[],
-  messages: readonly unknown[],
-): readonly (readonly [string, unknown])[] {
+const messageDigestCache = new WeakMap<object, CachedMessageDigest>();
+
+function digestMessage(message: unknown): string {
+  if (message === null || typeof message !== 'object') {
+    return sha256(stableSerialize(message, true));
+  }
+  const object = message as object;
+  const cached = messageDigestCache.get(object);
+  if (cached !== undefined && shapeMatches(object, cached.shape, new Set<object>())) {
+    return cached.hash;
+  }
+  const hash = sha256(stableSerialize(object, true));
+  const shape = buildShape(object, new Set<object>());
+  if (shape === undefined) messageDigestCache.delete(object);
+  else messageDigestCache.set(object, { hash, shape });
+  return hash;
+}
+
+function buildShape(value: unknown, ancestors: Set<object>): CachedShapeNode | undefined {
+  if (value === null || typeof value !== 'object') {
+    return { kind: 'primitive', value };
+  }
+  const object = value as object;
+  if (ancestors.has(object)) return undefined;
+  ancestors.add(object);
+  try {
+    if (Array.isArray(value)) {
+      const items: CachedShapeNode[] = [];
+      for (let index = 0; index < value.length; index += 1) {
+        const item = buildShape(value[index], ancestors);
+        if (item === undefined) return undefined;
+        items.push(item);
+      }
+      return { kind: 'array', items };
+    }
+    const record = value as Record<string, unknown>;
+    const entries: Array<readonly [string, CachedShapeNode]> = [];
+    for (const key of Object.keys(record)) {
+      if (omitMessageDetailKey(key, record)) continue;
+      const entry = record[key];
+      if (entry === undefined) continue;
+      const shape = buildShape(entry, ancestors);
+      if (shape === undefined) return undefined;
+      entries.push([key, shape]);
+    }
+    return { kind: 'object', entries };
+  } finally {
+    ancestors.delete(object);
+  }
+}
+
+function shapeMatches(
+  value: unknown,
+  shape: CachedShapeNode,
+  ancestors: Set<object>,
+): boolean {
+  if (shape.kind === 'primitive') return Object.is(value, shape.value);
+  if (value === null || typeof value !== 'object') return false;
+  const object = value as object;
+  if (ancestors.has(object)) return false;
+  ancestors.add(object);
+  try {
+    if (shape.kind === 'array') {
+      if (!Array.isArray(value) || value.length !== shape.items.length) return false;
+      for (let index = 0; index < shape.items.length; index += 1) {
+        if (!shapeMatches(value[index], shape.items[index]!, ancestors)) return false;
+      }
+      return true;
+    }
+    if (Array.isArray(value)) return false;
+    const record = value as Record<string, unknown>;
+    let index = 0;
+    for (const key of Object.keys(record)) {
+      if (omitMessageDetailKey(key, record)) continue;
+      const entry = record[key];
+      if (entry === undefined) continue;
+      const expected = shape.entries[index];
+      if (expected === undefined || expected[0] !== key) return false;
+      if (!shapeMatches(entry, expected[1], ancestors)) return false;
+      index += 1;
+    }
+    return index === shape.entries.length;
+  } finally {
+    ancestors.delete(object);
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Collects cache_control markers at the structural positions a provider puts
+ * them in (system blocks, tool definitions, message records and their content
+ * blocks, including nested tool-result content). Provider-invisible metadata
+ * (`details`, `timestamp`, `usage`), base64 image payloads, tool schemas and
+ * model-produced tool arguments are never walked, so a `cache_control` key
+ * inside user/model data cannot masquerade as a breakpoint and the default-on
+ * scan stays bounded. Moving or editing a real marker changes the hash; prompt
+ * text is never retained.
+ */
+function collectCacheControlMarkers(input: {
+  readonly system?: unknown;
+  readonly tools: readonly unknown[];
+  readonly messages: readonly unknown[];
+}): readonly (readonly [string, unknown])[] {
   const markers: Array<readonly [string, unknown]> = [];
-  const ancestors = new WeakSet<object>();
-  const visit = (value: unknown, path: string): void => {
-    if (value === null || typeof value !== 'object') return;
-    const object = value as object;
-    if (ancestors.has(object)) return;
-    ancestors.add(object);
-    try {
-      if (Array.isArray(value)) {
-        for (let index = 0; index < value.length; index += 1) {
-          visit(value[index], `${path}[${index}]`);
-        }
-        return;
-      }
-      const record = value as Record<string, unknown>;
-      for (const key of Object.keys(record).sort()) {
-        const entry = record[key];
-        if (CACHE_CONTROL_KEYS.has(key)) {
-          markers.push([`${path}.${key}`, entry]);
-        } else {
-          visit(entry, `${path}.${key}`);
-        }
-      }
-    } finally {
-      ancestors.delete(object);
+  const collectRecordMarkers = (record: Record<string, unknown>, path: string): void => {
+    for (const key of CACHE_CONTROL_KEY_ORDER) {
+      if (!Object.hasOwn(record, key)) continue;
+      const entry = record[key];
+      if (entry !== undefined) markers.push([`${path}.${key}`, entry]);
     }
   };
-  visit(tools, 'tools');
-  visit(messages, 'messages');
+  const collectBlockMarkers = (blocks: unknown, path: string, depth: number): void => {
+    if (!Array.isArray(blocks) || depth > 2) return;
+    for (let index = 0; index < blocks.length; index += 1) {
+      const block = blocks[index];
+      if (!isRecord(block)) continue;
+      const blockPath = `${path}[${index}]`;
+      collectRecordMarkers(block, blockPath);
+      if (Array.isArray(block.content)) {
+        collectBlockMarkers(block.content, `${blockPath}.content`, depth + 1);
+      }
+    }
+  };
+  if (Array.isArray(input.system)) {
+    collectBlockMarkers(input.system, 'system', 0);
+  } else if (isRecord(input.system)) {
+    collectRecordMarkers(input.system, 'system');
+  }
+  for (let index = 0; index < input.tools.length; index += 1) {
+    const tool = input.tools[index];
+    if (isRecord(tool)) collectRecordMarkers(tool, `tools[${index}]`);
+  }
+  for (let index = 0; index < input.messages.length; index += 1) {
+    const message = input.messages[index];
+    if (!isRecord(message)) continue;
+    const messagePath = `messages[${index}]`;
+    collectRecordMarkers(message, messagePath);
+    if (Array.isArray(message.content)) {
+      collectBlockMarkers(message.content, `${messagePath}.content`, 0);
+    }
+  }
   return markers;
 }
 
-function computeCacheControlHash(input: CacheBreakPrepareInput): string {
+function computeCacheControlHash(input: {
+  readonly control: unknown;
+  readonly system?: unknown;
+  readonly tools: readonly unknown[];
+  readonly messages: readonly unknown[];
+}): string {
   return sha256(
     stableSerialize({
-      control: input.cacheControl ?? null,
-      markers: collectCacheControlMarkers(input.tools, input.messages),
+      control: input.control ?? null,
+      markers: collectCacheControlMarkers(input),
     }),
   );
+}
+
+/**
+ * Hash of the cache-control markers actually present on the provider payload
+ * after the request's own payload transform. Prefers the wire body over the
+ * prepared view so transform-injected or relocated breakpoints are observed.
+ */
+function computeWireCacheControlHash(control: unknown, payload: unknown): string | undefined {
+  if (!isRecord(payload)) return undefined;
+  const system = payload['system'] ?? payload['instructions'];
+  const tools = Array.isArray(payload['tools']) ? payload['tools'] : [];
+  const messages = Array.isArray(payload['messages'])
+    ? payload['messages']
+    : Array.isArray(payload['input'])
+      ? payload['input']
+      : [];
+  return computeCacheControlHash({ control, system, tools, messages });
 }
 
 export function computeLlmRequestCacheFingerprint(
@@ -187,15 +362,18 @@ export function computeLlmRequestCacheFingerprint(
   callNumber: number,
 ): LlmRequestCacheFingerprint {
   const systemHash = sha256(input.systemPrompt);
-  const toolsHash = sha256(stableSerialize(input.tools.map(normalizeTool)));
-  const perToolHashes = computePerToolHashes(input.tools);
-  const cacheControlHash = computeCacheControlHash(input);
+  const { toolsHash, perToolHashes } = computeToolHashes(input.tools);
+  const cacheControlHash = computeCacheControlHash({
+    control: input.cacheControl,
+    tools: input.tools,
+    messages: input.messages,
+  });
   const effort = input.effort?.trim() || 'default';
   const model = input.model;
   const prefixHashes: string[] = [];
   let rolling = '';
   for (const msg of input.messages) {
-    const msgHash = sha256(stableSerialize(msg, true));
+    const msgHash = digestMessage(msg);
     rolling = sha256(`${rolling}\u0000${msgHash}`);
     prefixHashes.push(rolling);
   }
@@ -353,11 +531,13 @@ interface SessionCacheState {
   previous?: LlmRequestCacheFingerprint;
   previousCacheReadTokens?: number;
   inflight?: LlmRequestCacheFingerprint;
+  inflightCacheControl?: unknown;
 }
 
 /**
  * Bounded per-session two-phase cache-break tracker shared across turns of a Session.
  * Stores ONLY cryptographic hashes and message counts — zero prompt/secret retention.
+ * The module-level digest cache is weak and holds no strong reference to a message.
  */
 export class SessionCacheBreakTracker {
   private readonly sessions = new Map<string, SessionCacheState>();
@@ -375,7 +555,23 @@ export class SessionCacheBreakTracker {
     state.callCount += 1;
     const fingerprint = computeLlmRequestCacheFingerprint(input, state.callCount);
     state.inflight = fingerprint;
+    state.inflightCacheControl = input.cacheControl;
     return fingerprint;
+  }
+
+  /**
+   * Updates the in-flight fingerprint with the cache-control markers of the
+   * provider payload after the request's own transform. No-op when the call has
+   * already settled or no payload observation is available.
+   */
+  observeWirePayload(sessionId: string, payload: unknown): void {
+    const state = this.sessions.get(sessionId);
+    if (!state?.inflight) return;
+    const cacheControlHash = computeWireCacheControlHash(state.inflightCacheControl, payload);
+    if (cacheControlHash === undefined || cacheControlHash === state.inflight.cacheControlHash) {
+      return;
+    }
+    state.inflight = { ...state.inflight, cacheControlHash };
   }
 
   settleResponse(input: {
@@ -388,25 +584,28 @@ export class SessionCacheBreakTracker {
     if (!state || !state.inflight) return undefined;
     const current = state.inflight;
     state.inflight = undefined;
+    state.inflightCacheControl = undefined;
+    if (input.isError) return undefined;
+    const cacheReadTokens = nonNegativeFinite(input.usage?.cacheReadTokens);
+    // An unmeasured response must not advance the baseline fingerprint while
+    // the cached-token sample stays behind: keep both as one measured baseline,
+    // so the next measured call compares against the same request it measures
+    // its token drop from.
+    if (cacheReadTokens === undefined) return undefined;
     const previousUsage =
       state.previousCacheReadTokens !== undefined
         ? { cacheReadTokens: state.previousCacheReadTokens }
         : undefined;
-    const diagnostic = input.isError
-      ? undefined
-      : evaluateCacheBreakDiagnostic({
-          sessionId: input.sessionId,
-          turnId: input.turnId,
-          previous: state.previous,
-          current,
-          usage: input.usage,
-          ...(previousUsage !== undefined ? { previousUsage } : {}),
-        });
-    if (!input.isError) {
-      state.previous = current;
-      const cacheReadTokens = nonNegativeFinite(input.usage?.cacheReadTokens);
-      if (cacheReadTokens !== undefined) state.previousCacheReadTokens = cacheReadTokens;
-    }
+    const diagnostic = evaluateCacheBreakDiagnostic({
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      previous: state.previous,
+      current,
+      usage: input.usage,
+      ...(previousUsage !== undefined ? { previousUsage } : {}),
+    });
+    state.previous = current;
+    state.previousCacheReadTokens = cacheReadTokens;
     return diagnostic;
   }
 

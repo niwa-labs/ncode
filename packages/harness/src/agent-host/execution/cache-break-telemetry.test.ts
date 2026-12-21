@@ -368,4 +368,256 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
       ),
     ).toBeDefined();
   });
+
+  it('keeps fingerprint and cached-token baselines paired when usage is missing', () => {
+    const tracker = new SessionCacheBreakTracker();
+    const base = makeReq();
+    tracker.prepareRequest('paired', base);
+    tracker.settleResponse({
+      sessionId: 'paired',
+      turnId: 't1',
+      usage: { inputTokens: 5_000, cacheReadTokens: 10_000 },
+    });
+
+    const changedSystem = {
+      ...base,
+      systemPrompt: `${base.systemPrompt}\nChanged while usage was missing.`,
+    };
+    // No usage at all: the baseline does not advance.
+    tracker.prepareRequest('paired', changedSystem);
+    expect(tracker.settleResponse({ sessionId: 'paired', turnId: 't1' })).toBeUndefined();
+    // Usage present but cacheRead missing: still no baseline advance.
+    tracker.prepareRequest('paired', changedSystem);
+    expect(
+      tracker.settleResponse({
+        sessionId: 'paired',
+        turnId: 't1',
+        usage: { inputTokens: 4_000 },
+      }),
+    ).toBeUndefined();
+
+    // Next measured call compares its request against the same call it measures
+    // the drop from (call 1), so the system change is not mislabeled as eviction.
+    tracker.prepareRequest('paired', changedSystem);
+    const diag = tracker.settleResponse({
+      sessionId: 'paired',
+      turnId: 't1',
+      usage: { inputTokens: 5_000, cacheReadTokens: 6_000 },
+    });
+    expect(diag).toBeDefined();
+    expect(diag!.changedPieces).toEqual(['system']);
+    expect(diag!.primaryCause).toBe('system');
+    expect(diag!.prevCacheReadTokens).toBe(10_000);
+    expect(diag!.cacheReadDropTokens).toBe(4_000);
+  });
+
+  it('skips provider-invisible metadata and noisy subtrees in the marker scan', () => {
+    const base = makeReq();
+    const explosiveDetails = Object.defineProperty({}, 'cache_control', {
+      enumerable: true,
+      get() {
+        throw new Error('details must not be scanned');
+      },
+    });
+    const withDetails = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        messages: [
+          base.messages[0]!,
+          {
+            role: 'toolResult',
+            toolCallId: 'tc',
+            toolName: 'read',
+            content: [{ type: 'text', text: 'ok' }],
+            details: { cache_control: { type: 'ephemeral' }, lines: ['x'.repeat(512)] },
+            timestamp: 123,
+          },
+        ],
+      },
+      1,
+    );
+    const otherDetails = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        messages: [
+          base.messages[0]!,
+          {
+            role: 'toolResult',
+            toolCallId: 'tc',
+            toolName: 'read',
+            content: [{ type: 'text', text: 'ok' }],
+            details: { cache_control: { type: 'ephemeral', ttl: '1h' }, lines: ['y'.repeat(1024)] },
+            timestamp: 999,
+          },
+        ],
+      },
+      1,
+    );
+    // details/timestamp are provider-invisible: neither the cache-control hash
+    // nor the history prefix observes them.
+    expect(otherDetails.cacheControlHash).toBe(withDetails.cacheControlHash);
+    expect(otherDetails.prefixHash).toBe(withDetails.prefixHash);
+    expect(() =>
+      computeLlmRequestCacheFingerprint(
+        {
+          ...base,
+          messages: [
+            {
+              role: 'toolResult',
+              toolCallId: 'tc',
+              toolName: 'read',
+              content: [{ type: 'text', text: 'ok' }],
+              details: explosiveDetails,
+            },
+          ],
+        },
+        1,
+      ),
+    ).not.toThrow();
+
+    // Model-produced tool arguments and image source payloads are not
+    // cache-control directives even when they contain a cache_control key.
+    const noisy = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        messages: [
+          {
+            role: 'assistant',
+            content: [
+              { type: 'toolCall', id: 'c1', name: 'read', arguments: { cache_control: { type: 'ephemeral' } } },
+            ],
+            timestamp: 1,
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'image',
+                data: 'aGVsbG8=',
+                mimeType: 'image/png',
+                source: { cache_control: { type: 'ephemeral' } },
+              },
+            ],
+          },
+        ],
+      },
+      1,
+    );
+    const quiet = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        messages: [
+          {
+            role: 'assistant',
+            content: [{ type: 'toolCall', id: 'c1', name: 'read', arguments: { other: true } }],
+            timestamp: 1,
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'image',
+                data: 'd29ybGQ=',
+                mimeType: 'image/png',
+                source: { other: true },
+              },
+            ],
+          },
+        ],
+      },
+      1,
+    );
+    expect(quiet.cacheControlHash).toBe(noisy.cacheControlHash);
+
+    // A real block-level marker still changes the hash.
+    const marked = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'text', text: 'Fix bug', cache_control: { type: 'ephemeral' } }],
+          },
+        ],
+      },
+      1,
+    );
+    const unmarked = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Fix bug' }] }],
+      },
+      1,
+    );
+    expect(marked.cacheControlHash).not.toBe(unmarked.cacheControlHash);
+  });
+
+  it('reuses unchanged message digests and still detects an in-place edit', () => {
+    const base = makeReq();
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'Fix bug' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Checking' }] },
+    ];
+    const first = computeLlmRequestCacheFingerprint({ ...base, messages }, 1);
+    const same = computeLlmRequestCacheFingerprint({ ...base, messages }, 2);
+    expect(same.prefixHash).toBe(first.prefixHash);
+    expect(same.prefixHashes).toEqual(first.prefixHashes);
+
+    (messages[1]!.content[0] as { text: string }).text = 'Rewritten in place';
+    const mutated = computeLlmRequestCacheFingerprint({ ...base, messages }, 3);
+    expect(mutated.prefixHashes[0]).toBe(first.prefixHashes[0]);
+    expect(mutated.prefixHashes[1]).not.toBe(first.prefixHashes[1]);
+    expect(mutated.prefixHash).not.toBe(first.prefixHash);
+  });
+
+  it('uses actual wire cache_control markers observed through onPayload', () => {
+    const tracker = new SessionCacheBreakTracker();
+    const base = makeReq();
+    const wirePayload = (ttl: string | undefined) => ({
+      model: base.model,
+      system: [
+        {
+          type: 'text',
+          text: base.systemPrompt,
+          cache_control: { type: 'ephemeral', ...(ttl === undefined ? {} : { ttl }) },
+        },
+      ],
+      tools: [
+        {
+          name: 'read',
+          description: 'Read file',
+          input_schema: { type: 'object' },
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Fix bug', cache_control: { type: 'ephemeral' } },
+          ],
+        },
+      ],
+    });
+
+    tracker.prepareRequest('wire', base);
+    tracker.observeWirePayload('wire', wirePayload('1h'));
+    tracker.settleResponse({
+      sessionId: 'wire',
+      turnId: 't1',
+      usage: { inputTokens: 5_000, cacheReadTokens: 10_000 },
+    });
+
+    tracker.prepareRequest('wire', base);
+    tracker.observeWirePayload('wire', wirePayload(undefined));
+    const diag = tracker.settleResponse({
+      sessionId: 'wire',
+      turnId: 't1',
+      usage: { inputTokens: 5_000, cacheReadTokens: 7_000 },
+    });
+    expect(diag).toBeDefined();
+    expect(diag!.primaryCause).toBe('cache_control');
+    expect(diag!.changedPieces).toEqual(['cache_control']);
+    expect(diag!.cacheControlHashPrev).not.toBe(diag!.cacheControlHashCurr);
+  });
 });
