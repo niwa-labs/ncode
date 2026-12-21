@@ -91,6 +91,14 @@ export {
   runtimeToolMcpServerOf,
   type RuntimeToolMcpProvenance,
 } from './provenance.js';
+export {
+  HOST_TOOL_REMINDERS,
+  attachHostToolReminders,
+  readHostToolReminders,
+  type HostToolReminder,
+  type HostToolReminderSection,
+} from './host-reminders.js';
+
 export { isToolSteerInterruption, steerInterruptibleSignal } from './steer-interruption.js';
 export { prepareEditArguments, type PreparedEditArguments } from './edit-prepare-arguments.js';
 export {

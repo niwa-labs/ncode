@@ -4,11 +4,24 @@ import { dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { readHostToolReminders, type ToolResult } from '@mavis/agent-core/tools';
+
 import { LocalEditTool, LocalReadTool, LocalWriteTool } from './local-pi-tools.js';
 import type { LocalRuntimeToolContext } from './types.js';
 
 const REMINDER_OPEN = '<system-reminder>';
 const REMINDER_CLOSE = '</system-reminder>';
+
+function reminderText(result: ToolResult): string {
+  return readHostToolReminders(result)
+    .map((reminder) =>
+      [
+        reminder.header,
+        ...reminder.sections.map((section) => `[${section.label}]\n${section.text}`),
+      ].join('\n'),
+    )
+    .join('\n\n');
+}
 
 function context(sessionId: string, workspaceRoots?: readonly string[]): LocalRuntimeToolContext {
   return {
@@ -58,20 +71,21 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
     const session = context('nested-ancestors');
 
     const first = await read.execute(session, { file_path: 'packages/app/src/index.ts' });
-    expect(first.text).toContain(REMINDER_OPEN);
-    expect(first.text).toContain('package ancestor rules');
-    expect(first.text).toContain('app directory rules');
-    expect(first.text.indexOf('package ancestor rules')).toBeLessThan(
-      first.text.indexOf('app directory rules'),
+    expect(readHostToolReminders(first)).toHaveLength(1);
+    expect(first.text).not.toContain(REMINDER_OPEN);
+    expect(reminderText(first)).toContain('package ancestor rules');
+    expect(reminderText(first)).toContain('app directory rules');
+    expect(reminderText(first).indexOf('package ancestor rules')).toBeLessThan(
+      reminderText(first).indexOf('app directory rules'),
     );
 
     const second = await read.execute(session, { file_path: 'packages/app/src/index.ts' });
-    expect(second.text).not.toContain('package ancestor rules');
-    expect(second.text).not.toContain('app directory rules');
-    expect(second.text).not.toContain(REMINDER_OPEN);
+    expect(reminderText(second)).not.toContain('package ancestor rules');
+    expect(reminderText(second)).not.toContain('app directory rules');
+    expect(reminderText(second)).not.toContain(REMINDER_OPEN);
 
     const sibling = await read.execute(session, { file_path: 'packages/app/other.ts' });
-    expect(sibling.text).not.toContain('app directory rules');
+    expect(reminderText(sibling)).not.toContain('app directory rules');
   });
 
   it('remembers a directory even when it has no instruction file yet', async () => {
@@ -81,11 +95,11 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
     const session = context('nested-late-file');
 
     const first = await read.execute(session, { file_path: 'late/nested/file.ts' });
-    expect(first.text).not.toContain(REMINDER_OPEN);
+    expect(reminderText(first)).not.toContain(REMINDER_OPEN);
 
     await instruction(join(workspace, 'late', 'nested'), 'AGENTS.md', 'late rules');
     const second = await read.execute(session, { file_path: 'late/nested/file.ts' });
-    expect(second.text).not.toContain('late rules');
+    expect(reminderText(second)).not.toContain('late rules');
   });
 
   it('falls back to CLAUDE.md and keeps the project instruction precedence', async () => {
@@ -99,11 +113,11 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
     const claude = await read.execute(context('nested-claude'), {
       file_path: 'claude-only/file.ts',
     });
-    expect(claude.text).toContain('legacy directory rules');
+    expect(reminderText(claude)).toContain('legacy directory rules');
 
     const both = await read.execute(context('nested-both'), { file_path: 'both/file.ts' });
-    expect(both.text).toContain('preferred legacy rules');
-    expect(both.text).not.toContain('secondary agents rules');
+    expect(reminderText(both)).toContain('preferred legacy rules');
+    expect(reminderText(both)).not.toContain('secondary agents rules');
   });
 
   it('isolates seen directories per session', async () => {
@@ -114,17 +128,17 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
     const first = await read.execute(context('nested-session-a'), {
       file_path: 'isolated/file.ts',
     });
-    expect(first.text).toContain('isolated rules');
+    expect(reminderText(first)).toContain('isolated rules');
 
     const other = await read.execute(context('nested-session-b'), {
       file_path: 'isolated/file.ts',
     });
-    expect(other.text).toContain('isolated rules');
+    expect(reminderText(other)).toContain('isolated rules');
 
     const again = await read.execute(context('nested-session-a'), {
       file_path: 'isolated/file.ts',
     });
-    expect(again.text).not.toContain('isolated rules');
+    expect(reminderText(again)).not.toContain('isolated rules');
   });
 
   it('discovers directory instructions for write and edit as well', async () => {
@@ -136,12 +150,12 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
       file_path: 'written/new.txt',
       content: 'hello',
     });
-    expect(written.text).toContain('written directory rules');
+    expect(reminderText(written)).toContain('written directory rules');
     const repeated = await write.execute(writeSession, {
       file_path: 'written/another.txt',
       content: 'hello again',
     });
-    expect(repeated.text).not.toContain('written directory rules');
+    expect(reminderText(repeated)).not.toContain('written directory rules');
 
     await instruction(join(workspace, 'edited'), 'AGENTS.md', 'edited directory rules');
     await file(join(workspace, 'edited', 'existing.txt'), 'before\n');
@@ -151,7 +165,7 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
       old_string: 'before',
       new_string: 'after',
     });
-    expect(edited.text).toContain('edited directory rules');
+    expect(reminderText(edited)).toContain('edited directory rules');
     expect(await readFile(join(workspace, 'edited', 'existing.txt'), 'utf8')).toBe('after\n');
   });
 
@@ -173,12 +187,12 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
     const result = await read.execute(context('nested-escape'), {
       file_path: 'escaped/file.ts',
     });
-    expect(result.text).toContain('Keep these literal:');
-    expect(result.text.split(REMINDER_OPEN)).toHaveLength(2);
-    expect(result.text.split(REMINDER_CLOSE)).toHaveLength(2);
-    expect(result.text).not.toContain('< /system-reminder >');
-    expect(result.text).toContain('<\\system-reminder>');
-    expect(result.text).toContain('<\\/system-reminder>');
+    expect(reminderText(result)).toContain('Keep these literal:');
+    expect(reminderText(result).split(REMINDER_OPEN)).toHaveLength(1);
+    expect(reminderText(result).split(REMINDER_CLOSE)).toHaveLength(1);
+    expect(reminderText(result)).not.toContain('< /system-reminder >');
+    expect(reminderText(result)).toContain('<\\system-reminder>');
+    expect(reminderText(result)).toContain('<\\/system-reminder>');
   });
 
   it('bounds oversized instruction files before adding them to the result', async () => {
@@ -189,8 +203,8 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
     const result = await read.execute(context('nested-oversized'), {
       file_path: 'oversized/file.ts',
     });
-    expect(result.text).toContain('content truncated by the local runtime');
-    expect(result.text.length).toBeLessThan(35 * 1024);
+    expect(reminderText(result)).toContain('content truncated by the local runtime');
+    expect(reminderText(result).length).toBeLessThan(35 * 1024);
   });
 
   it('ignores instruction files outside the workspace and its project folders', async () => {
@@ -204,8 +218,8 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
       file_path: outsideFile,
     });
     expect(result.text).toContain('target');
-    expect(result.text).not.toContain('outside secret rules');
-    expect(result.text).not.toContain(REMINDER_OPEN);
+    expect(reminderText(result)).not.toContain('outside secret rules');
+    expect(reminderText(result)).not.toContain(REMINDER_OPEN);
   });
 
   it.skipIf(process.platform === 'win32')(
@@ -224,14 +238,14 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
       const directoryLink = await read.execute(context('nested-symlink-dir'), {
         file_path: 'linked/outside/file.ts',
       });
-      expect(directoryLink.text).not.toContain('symlink outside rules');
-      expect(directoryLink.text).not.toContain(REMINDER_OPEN);
+      expect(reminderText(directoryLink)).not.toContain('symlink outside rules');
+      expect(reminderText(directoryLink)).not.toContain(REMINDER_OPEN);
 
       const fileLink = await read.execute(context('nested-symlink-file'), {
         file_path: 'linked-instruction/file.ts',
       });
-      expect(fileLink.text).not.toContain('symlink outside rules');
-      expect(fileLink.text).not.toContain(REMINDER_OPEN);
+      expect(reminderText(fileLink)).not.toContain('symlink outside rules');
+      expect(reminderText(fileLink)).not.toContain(REMINDER_OPEN);
     },
   );
 
@@ -246,17 +260,17 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
     const result = await read.execute(session, {
       file_path: join(extra, 'nested', 'file.ts'),
     });
-    expect(result.text).toContain('extra project rules');
-    expect(result.text).toContain('extra nested rules');
-    expect(result.text.indexOf('extra project rules')).toBeLessThan(
-      result.text.indexOf('extra nested rules'),
+    expect(reminderText(result)).toContain('extra project rules');
+    expect(reminderText(result)).toContain('extra nested rules');
+    expect(reminderText(result).indexOf('extra project rules')).toBeLessThan(
+      reminderText(result).indexOf('extra nested rules'),
     );
 
     const again = await read.execute(session, {
       file_path: join(extra, 'nested', 'file.ts'),
     });
-    expect(again.text).not.toContain('extra project rules');
-    expect(again.text).not.toContain('extra nested rules');
+    expect(reminderText(again)).not.toContain('extra project rules');
+    expect(reminderText(again)).not.toContain('extra nested rules');
   });
 
   it('includes the canonical instruction path in the host wrapper', async () => {
@@ -268,6 +282,6 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
       file_path: 'paths/file.ts',
     });
     const canonicalWorkspace = await realpath(workspace);
-    expect(result.text).toContain(join(canonicalWorkspace, 'paths', 'AGENTS.md'));
+    expect(reminderText(result)).toContain(join(canonicalWorkspace, 'paths', 'AGENTS.md'));
   });
 });

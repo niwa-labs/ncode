@@ -3,17 +3,22 @@
  *
  * Instructions above the Session workspace are loaded into the static prompt
  * by the Host. Files below it are found only when a `read`, `write` or `edit`
- * enters a directory, once per Session and directory, and returned as a
- * Host-owned `<system-reminder>` on the tool result. Directories are recorded
- * before reading them, so ancestors are included root-first and a directory
- * whose instructions are missing or unreadable is not retried on every call.
+ * enters a directory, once per Session and directory, and attached to the tool
+ * result under the host-private `HOST_TOOL_REMINDERS` symbol (never appended
+ * to the model-visible text or content). Ingress renders those reminders
+ * itself after escaping untrusted tool output. Directories are recorded before
+ * reading them, so ancestors are included root-first and a directory whose
+ * instructions are missing or unreadable is not retried on every call.
  */
 
 import type { Stats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import type { ToolResult, ToolResultContent } from '@mavis/agent-core/tools';
-import { wrapSystemReminderBlocks } from '@mavis/system-reminder';
+import {
+  attachHostToolReminders,
+  type HostToolReminder,
+  type ToolResult,
+} from '@mavis/agent-core/tools';
 
 import { open, realpath, stat } from '../shared/physical-fs.js';
 
@@ -24,6 +29,7 @@ const MAX_DIRECTORIES_PER_SESSION = 2048;
 
 const NESTED_INSTRUCTIONS_HEADER =
   'Directory instructions apply to files in their directory and its subdirectories; where they conflict, the deeper directory wins.';
+const NESTED_INSTRUCTIONS_REMINDER_KIND = 'nested-directory-instructions';
 
 const REMINDER_TAG_NAMES = ['system-reminder'] as const;
 const REMINDER_TAG_PATTERN = tagPattern(REMINDER_TAG_NAMES);
@@ -65,7 +71,7 @@ export async function appendNestedDirectoryInstructions(
   if (!targetPath || !scope.sessionId) return result;
   try {
     const reminder = await nestedDirectoryInstructions(scope, targetPath);
-    return reminder ? appendReminder(result, reminder) : result;
+    return reminder ? attachHostToolReminders(result, [reminder]) : result;
   } catch {
     // Instruction discovery is an enhancement; a filesystem error must not
     // turn a completed read/write/edit into a failed one.
@@ -76,7 +82,7 @@ export async function appendNestedDirectoryInstructions(
 async function nestedDirectoryInstructions(
   scope: NestedInstructionScope,
   targetPath: string,
-): Promise<string | undefined> {
+): Promise<HostToolReminder | undefined> {
   const roots = await instructionRoots(scope);
   if (roots.length === 0) return undefined;
   const directory = await targetInstructionDirectory(targetPath);
@@ -102,7 +108,14 @@ async function nestedDirectoryInstructions(
     )
   ).filter((entry): entry is NestedInstructionEntry => entry !== undefined);
   if (entries.length === 0) return undefined;
-  return renderReminder(entries);
+  return {
+    kind: NESTED_INSTRUCTIONS_REMINDER_KIND,
+    header: NESTED_INSTRUCTIONS_HEADER,
+    sections: entries.map(({ path, content }) => ({
+      label: escapeReminderContent(path),
+      text: escapeReminderContent(content),
+    })),
+  };
 }
 
 async function instructionRoots(scope: NestedInstructionScope): Promise<InstructionRoot[]> {
@@ -260,13 +273,6 @@ function decodeUtf8Prefix(source: Buffer, maxBytes: number): string {
   return '';
 }
 
-function renderReminder(entries: readonly NestedInstructionEntry[]): string {
-  const blocks = entries.map(({ path, content }) =>
-    [`[${escapeReminderContent(path)}]`, escapeReminderContent(content)].join('\n'),
-  );
-  return wrapSystemReminderBlocks([`${NESTED_INSTRUCTIONS_HEADER}\n\n${blocks.join('\n\n')}`]);
-}
-
 /** Makes every system-reminder tag in quoted file text inert. */
 function escapeReminderContent(text: string): string {
   return text.replace(new RegExp(REMINDER_TAG_PATTERN, 'giu'), '<\\$1');
@@ -275,30 +281,6 @@ function escapeReminderContent(text: string): string {
 function tagPattern(names: readonly string[]): string {
   const alternatives = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|');
   return String.raw`<(\s*\/?\s*(?:${alternatives}))(?=[\s/>]|$)`;
-}
-
-function appendReminder(result: ToolResult, reminder: string): ToolResult {
-  const text = result.text ? `${result.text}\n\n${reminder}` : reminder;
-  const content: ToolResultContent[] = [...result.content];
-  let lastTextIndex = -1;
-  for (let index = content.length - 1; index >= 0; index -= 1) {
-    if (content[index]?.type === 'text') {
-      lastTextIndex = index;
-      break;
-    }
-  }
-  if (lastTextIndex < 0) {
-    content.push({ type: 'text', text: reminder });
-  } else {
-    const block = content[lastTextIndex];
-    if (block?.type === 'text') {
-      content[lastTextIndex] = {
-        ...block,
-        text: block.text ? `${block.text}\n\n${reminder}` : reminder,
-      };
-    }
-  }
-  return { ...result, text, content };
 }
 
 function compareCandidateDepth(a: CandidateDirectory, b: CandidateDirectory): number {
