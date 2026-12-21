@@ -892,10 +892,102 @@ describe("goal reminder phases (full/sparse/exit)", () => {
       currentEpoch: 2,
     });
     expect(refreshed).toContain("<objective>\nKeep anchor\n</objective>");
-    const nextSparse = await continuation.selectPrompt((await store.getById(g0.goalId))!, {
-      turnKey: "t4",
+    // Settlement immediately enqueues the successor with the SAME `t2-start` turnId:
+    // it MUST advance to sparse instead of replaying full.
+    await continuation.enqueueActive({ sessionId: "sess-race", turnId: "t2-start" });
+    expect(enqueued[2]?.origin?.reminderPhase).toBe("sparse");
+    expect(enqueued[2]?.origin?.reminderContextEpoch).toBe(2);
+    expect(enqueued[2]?.content).not.toContain("<objective>");
+
+    // With promptSnapshots and a capacity-1 internalTurnPromptReads registry installed,
+    // resolveStaleGoalContract must NOT reserve an orphaned prompt-read slot.
+    let reservedSlots = 0;
+    const boundedRegistry = {
+      reserve: vi.fn(() => {
+        if (reservedSlots >= 1) return false;
+        reservedSlots += 1;
+        return true;
+      }),
+      remember: vi.fn(),
+      take: vi.fn(() => undefined),
+      rebind: vi.fn(),
+      discard: vi.fn(() => {
+        reservedSlots = Math.max(0, reservedSlots - 1);
+      }),
+    };
+    const snapshotSource = {
+      capture: vi.fn(async () => ({ id: "snap-1" })),
+      captureBuiltin: vi.fn(async () => ({ id: "builtin-1" })),
+      read: vi.fn(async (_snapshot: unknown, key: string) =>
+        key === "workflow/goal/continuation.md"
+          ? { kind: "found" as const, content: DEFAULT_GOAL_CONTINUATION_TEMPLATE }
+          : { kind: "missing" as const },
+      ),
+    };
+    const continuationWithSnapshots = new GoalContinuation({
+      store: () =>
+        Object.assign(store, {
+          transitionKickoffState: async (
+            goalId: string,
+            expected: ThreadGoalState["kickoffState"],
+            next: ThreadGoalState["kickoffState"],
+          ) => {
+            const current = await store.getById(goalId);
+            if (!current || current.kickoffState !== expected) return undefined;
+            return testPatch(goalId, { kickoffState: next });
+          },
+        }),
+      timeAccounting: new GoalTimeAccounting(() => 1_000),
+      turnContext: new GoalTurnContextRegistry(),
+      gates: new GoalDependencyGates(
+        {
+          isSessionBusy: () => false,
+          hasPendingQuestionnaire: async () => false,
+          hasPendingPermission: async () => false,
+          hasAutomationOwnerConflict: async () => false,
+          hasRequiredBackgroundWork: async () => false,
+        },
+        { report: vi.fn(), format: String },
+      ),
+      turnTimingReader: {
+        getBySession: () => undefined,
+        onFinished: () => () => undefined,
+      } as never,
+      promptSnapshots: () => snapshotSource as never,
+      internalTurnPromptReads: () => boundedRegistry as never,
+      getContextEpoch: () => contextEpoch,
+      runtime: {
+        isEnabled: () => true,
+        nowMs: () => 2_000,
+        publishGlobalEvent: vi.fn(),
+        emitRuntimeEvent: vi.fn(),
+        abortVerification: vi.fn(),
+      },
+      external: {
+        startContinuationTurn: vi.fn(async () => "started" as const),
+        enqueuePostTurnContinuation: vi.fn(async () => undefined),
+        enqueueInitialContinuationTurn: vi.fn(async () => undefined),
+        hasPendingInitialContinuation: vi.fn(async () => false),
+        cancelInitialContinuation: vi.fn(async () => undefined),
+        requestQueueDispatch: vi.fn(),
+        retireGoalQuestionnaire: vi.fn(async () => undefined),
+        pauseActiveGoalForRetraction: vi.fn(async () => undefined),
+        reportFailure: vi.fn(),
+        formatError: String,
+      },
     });
-    expect(nextSparse.phase).toBe("sparse");
-    expect(nextSparse.contextEpoch).toBe(2);
+    const repairedWithSnapshots = await continuationWithSnapshots.resolveStaleGoalContract({
+      sessionId: "sess-race",
+      goalId: g0.goalId,
+      turnId: "t2-repair-snap",
+      expectedEpoch: 1,
+      currentEpoch: 2,
+    });
+    expect(repairedWithSnapshots).toContain("<objective>\nKeep anchor\n</objective>");
+    expect(boundedRegistry.reserve).not.toHaveBeenCalled();
+    expect(boundedRegistry.remember).not.toHaveBeenCalled();
+    expect(reservedSlots).toBe(0);
+    // Capacity-1 registry still reserves cleanly for a real subsequent kickoff.
+    expect(boundedRegistry.reserve()).toBe(true);
   });
 });

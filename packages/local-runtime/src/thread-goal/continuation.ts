@@ -515,9 +515,15 @@ export class GoalContinuation {
     if (!this.deps.runtime.isEnabled()) return undefined;
     const goal = await this.deps.store().getBySession(input.sessionId);
     if (!goal || goal.goalId !== input.goalId || goal.status !== 'active') return undefined;
-    const prompt = await this.preparePrompt(goal, 'continuation', { phase: 'full' });
+    const prompt = await this.preparePrompt(goal, 'continuation', {
+      phase: 'full',
+      reserveInternalPromptRead: false,
+    });
+    // Use a distinct turn key so settlement's immediately following
+    // `enqueueActive({ turnId: input.turnId })` advances to `sparse` instead
+    // of replaying `full` for the same turn ID.
     this.recordPromptSubmitted(goal, 'continuation', {
-      turnKey: input.turnId,
+      turnKey: `stale-repair:${input.turnId}`,
       phase: 'full',
       contextEpoch: input.currentEpoch,
     });
@@ -557,7 +563,10 @@ export class GoalContinuation {
   preparePrompt(
     goal: ThreadGoalState,
     kind: GoalPromptKind,
-    options?: { readonly phase?: GoalReminderPhase },
+    options?: {
+      readonly phase?: GoalReminderPhase;
+      readonly reserveInternalPromptRead?: boolean;
+    },
   ): Promise<PreparedGoalPrompt> {
     const promptSnapshots = this.deps.promptSnapshots?.();
     const internalTurnPromptReads = this.deps.internalTurnPromptReads?.();
@@ -565,6 +574,9 @@ export class GoalContinuation {
       ...(promptSnapshots ? { promptSnapshots } : {}),
       ...(internalTurnPromptReads ? { internalTurnPromptReads } : {}),
       ...(options?.phase ? { phase: options.phase } : {}),
+      ...(options?.reserveInternalPromptRead !== undefined
+        ? { reserveInternalPromptRead: options.reserveInternalPromptRead }
+        : {}),
     });
   }
 
