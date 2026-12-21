@@ -13,8 +13,8 @@ Use this reference for Agent, Session, Memory, Goal, Plan, Worker, subagent, Age
 
 Use only the current region's MiniMax Code index:
 
-- `region: cn` → `https://agent.minimaxi.com/docs/llms.txt`
-- `region: en` → `https://agent.minimax.io/docs/llms.txt`
+- `region: cn` → `https://code.minimax.cn/docs/llms.txt`
+- `region: en` → `https://code.minimax.io/docs/llms.txt`
 
 Read the current `.md` pages for `/docs/code/agents/team`, `/docs/code/agents/custom-agents`, `/docs/code/agents/memory`, and `/docs/code/desktop/goal`.
 

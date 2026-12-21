@@ -17,6 +17,8 @@ export interface ResolvedProviderAuthMode {
 }
 
 const MANAGED_PROVIDER_HOSTS = [
+  'code.minimax.io',
+  'code.minimax.cn',
   'agent.minimax.io',
   'agent.minimax.cn',
   // Retain the historical China origin so existing user config migrates as managed.

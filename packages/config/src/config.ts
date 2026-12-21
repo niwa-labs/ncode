@@ -1830,12 +1830,21 @@ const PRESET_BASE_URLS: Record<PresetKey, string> = {
   "en-dev": "https://matrix-overseas-test.example.invalid/mavis/api/v1/llm/v1",
   "en-staging":
     "https://matrix-overseas-pre.example.invalid/mavis/api/v1/llm/v1",
-  "cn-prod": "https://agent.minimax.cn/mavis/api/v1/llm/v1",
+  "cn-prod": "https://code.minimax.cn/mavis/api/v1/llm/v1",
+  "en-prod": "https://code.minimax.io/mavis/api/v1/llm/v1",
+};
+
+// Keep legacy prod URLs in config.yaml on disk for downgrade/shared-file compatibility.
+const PERSISTED_PRESET_BASE_URLS: Record<PresetKey, string> = {
+  ...PRESET_BASE_URLS,
+  "cn-prod": "https://agent.minimaxi.com/mavis/api/v1/llm/v1",
   "en-prod": "https://agent.minimax.io/mavis/api/v1/llm/v1",
 };
 
 const LEGACY_MANAGED_PRESET_BASE_URLS = [
   "https://agent.minimaxi.com/mavis/api/v1/llm/v1",
+  "https://agent.minimax.cn/mavis/api/v1/llm/v1",
+  "https://agent.minimax.io/mavis/api/v1/llm/v1",
 ] as const;
 const MANAGED_PRESET_BASE_URLS = new Set([
   ...Object.values(PRESET_BASE_URLS),
@@ -1846,6 +1855,20 @@ const MANAGED_PRESET_ORIGINS = new Set(
     (baseURL) => new URL(baseURL).origin,
   ),
 );
+
+export function resolvePersistedManagedBaseUrl(
+  presetKey: PresetKey,
+  currentBaseURL: string,
+): string | undefined {
+  const persistedBaseURL = PERSISTED_PRESET_BASE_URLS[presetKey];
+  if (
+    currentBaseURL === persistedBaseURL ||
+    !isManagedPresetBaseUrl(currentBaseURL)
+  ) {
+    return undefined;
+  }
+  return persistedBaseURL;
+}
 
 function isManagedPresetBaseUrl(baseURL: string): boolean {
   if (MANAGED_PRESET_BASE_URLS.has(baseURL)) return true;
@@ -1896,15 +1919,14 @@ function syncManagedPresetBaseUrl(configPath: string): void {
   const currentBaseURL = (options as Record<string, unknown>).baseURL;
   if (typeof currentBaseURL !== "string") return;
 
-  const presetBaseURL = PRESET_BASE_URLS[getRuntimePresetKey()];
-  if (
-    currentBaseURL === presetBaseURL ||
-    !isManagedPresetBaseUrl(currentBaseURL)
-  )
-    return;
+  const persistedBaseURL = resolvePersistedManagedBaseUrl(
+    getRuntimePresetKey(),
+    currentBaseURL,
+  );
+  if (!persistedBaseURL) return;
 
   const originalContent = fs.readFileSync(configPath);
-  (options as Record<string, unknown>).baseURL = presetBaseURL;
+  (options as Record<string, unknown>).baseURL = persistedBaseURL;
   try {
     writePrivateConfigFileSync(
       configPath,
@@ -2124,9 +2146,23 @@ function defaultConfigDocument(
   withProvider = managedPresetBaseUrlSyncEnabled,
 ): Record<string, unknown> {
   const preset = DEFAULT_MODEL_PRESETS[presetKey];
+  const presetMinimax = preset.provider.minimax;
+  const persistedProvider =
+    withProvider && presetMinimax
+      ? {
+          ...preset.provider,
+          minimax: {
+            ...presetMinimax,
+            options: {
+              ...presetMinimax.options,
+              baseURL: PERSISTED_PRESET_BASE_URLS[presetKey],
+            },
+          },
+        }
+      : undefined;
   return {
     logLevel: DEFAULTS.logLevel,
-    provider: withProvider ? preset.provider : undefined,
+    provider: persistedProvider,
     defaultModel: preset.defaultModel,
     skipWindowsHardSafetyChecks: DEFAULTS.skipWindowsHardSafetyChecks,
     skipParentDeathGuard: DEFAULTS.skipParentDeathGuard,

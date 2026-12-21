@@ -781,7 +781,7 @@ describe('LocalModelResolver BYOK routing and fallback', () => {
     });
 
     expect(resolved.headers).toMatchObject({
-      'HTTP-Referer': 'https://agent.minimax.io/',
+      'HTTP-Referer': 'https://code.minimax.io/',
       'X-OpenRouter-Title': 'MiniMax Code',
       'X-OpenRouter-Categories': 'cli-agent',
       'X-Mavis-Session-Id': 'session-openrouter',

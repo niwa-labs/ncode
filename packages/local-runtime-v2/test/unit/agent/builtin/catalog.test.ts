@@ -1508,12 +1508,12 @@ describe('BuiltinAgentCatalog session surfaces', () => {
     }
     expect(productSkill).toMatch(/官方|authoritative/i);
     expect(productSkill).toMatch(/核实顺序|verification workflow|official source discovery/i);
-    expect(productSkill).toContain('https://agent.minimax.cn/docs/llms.txt');
+    expect(productSkill).toContain('https://code.minimax.cn/docs/llms.txt');
     expect(productSkill).toContain('https://platform.minimax.cn/docs/llms.txt');
-    expect(productSkill).toContain('https://agent.minimax.io/docs/llms.txt');
+    expect(productSkill).toContain('https://code.minimax.io/docs/llms.txt');
     expect(productSkill).toContain('https://platform.minimax.io/docs/llms.txt');
-    expect(productSkill).toContain('https://agent.minimax.cn/docs/changelog.md');
-    expect(productSkill).toContain('https://agent.minimax.io/docs/changelog.md');
+    expect(productSkill).toContain('https://code.minimax.cn/docs/changelog.md');
+    expect(productSkill).toContain('https://code.minimax.io/docs/changelog.md');
     expect(productSkill).toMatch(/current-region Desktop changelog[\s\S]*latest-version/i);
     expect(productSkill).toMatch(/version\/date[\s\S]*download links/i);
     expect(productSkill).not.toMatch(/latest\.yml|latest-mac\.yml/i);
@@ -1521,7 +1521,7 @@ describe('BuiltinAgentCatalog session surfaces', () => {
     expect(productSkill).not.toMatch(/https:\/\/agent\.minimaxi\.com|process\.platform/);
     expect(productSkill).not.toContain('web_fetch');
     expect(productSkill).not.toMatch(
-      /国内 Changelog[^\n]*https:\/\/agent\.minimax\.cn\/docs\/changelog(?!\.md)/i,
+      /国内 Changelog[^\n]*https:\/\/code\.minimax\.cn\/docs\/changelog(?!\.md)/i,
     );
     expect(productSkill).not.toMatch(
       /海外 Changelog[^\n]*https:\/\/agent\.minimax\.io\/docs\/changelog(?!\.md)/i,

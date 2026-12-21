@@ -79,6 +79,12 @@ import { createByokKeyLifecycle } from '../byok-keys/key-lifecycle.js';
 import { withLocalDynamicMaxTokens } from './dynamic-max-tokens.js';
 import { resolveLocalRequestBodyBytes } from './file-api-capabilities.js';
 import { resolveLocalFileApiGatewayAuth } from './file-api-gateway-auth.js';
+import {
+  DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES,
+  isLlmRequestGzipEnabled,
+  resolveRequestGzipOption,
+  wrapGzipRequestFetch,
+} from './gzip-request-fetch.js';
 
 /** Strips trailing `char` repeats in linear time (no backtracking regex). */
 function trimTrailingChar(value: string, char: string): string {
@@ -135,6 +141,7 @@ interface FinishResolveInput extends ModelIdentity {
   readonly customProvider: boolean;
   readonly runtimeProvider?: string;
   readonly configHeaders?: Record<string, string>;
+  readonly rawProviderOptions?: LocalProviderOptions;
   readonly modelCompat?: LocalModelCompatOverrides;
   readonly catalogModel?: Model<Api>;
   readonly configuredCost?: LocalModelConfig['cost'];
@@ -144,6 +151,7 @@ interface FinishResolveInput extends ModelIdentity {
 
 export class LocalModelResolver implements LocalModelResolverLike {
   private readonly defaultApi: Api;
+  private readonly requestGzipRejectedOrigins = new Set<string>();
 
   constructor(private readonly options: LocalModelResolverOptions = {}) {
     this.defaultApi = options.defaultApi ?? DEFAULT_LOCAL_PI_API;
@@ -259,6 +267,9 @@ export class LocalModelResolver implements LocalModelResolverLike {
       byokProvider: credentials.authMode === 'oauth',
       customProvider: false,
       configHeaders: credentials.headers,
+      ...(credentials.rawProviderOptions
+        ? { rawProviderOptions: credentials.rawProviderOptions }
+        : {}),
       catalogModel: lookupLocalCatalogModel(provider, modelId),
       ...(providerConfig?.[provider]?.models?.[modelId]?.cost
         ? { configuredCost: providerConfig[provider]!.models![modelId]!.cost }
@@ -287,7 +298,7 @@ export class LocalModelResolver implements LocalModelResolverLike {
     const fileApiGatewayAuth = input.managedProvider
       ? resolveLocalFileApiGatewayAuth(input.authContext, input.routingContext)
       : undefined;
-    const fetchImpl = resolveModelFetch(input, this.options);
+    const fetchImpl = resolveModelFetch(input, this.options, this.requestGzipRejectedOrigins);
     this.options.logger?.info(
       {
         sessionId: input.sessionId,
@@ -342,10 +353,24 @@ export class LocalModelResolver implements LocalModelResolverLike {
 function resolveModelFetch(
   input: FinishResolveInput,
   options: LocalModelResolverOptions,
+  rejectedOrigins: Set<string>,
 ): LocalResolvedModelConfig['fetch'] {
-  return input.managedProvider
-    ? createManagedAuthRetryFetch({ ...options, authContext: input.authContext })
-    : options.fetchImpl;
+  if (!input.managedProvider) return options.fetchImpl;
+  const fetchWithAuth = createManagedAuthRetryFetch({
+    ...options,
+    authContext: input.authContext,
+  });
+  const resolvedGzipOption = resolveRequestGzipOption(
+    options.requestGzip,
+    input.rawProviderOptions,
+  );
+  if (!isLlmRequestGzipEnabled(resolvedGzipOption, options.env ?? process.env)) {
+    return fetchWithAuth;
+  }
+  return wrapGzipRequestFetch(fetchWithAuth ?? fetch, {
+    minBytes: DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES,
+    rejectedOrigins,
+  });
 }
 
 function selectModel(

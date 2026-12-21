@@ -76,7 +76,7 @@ describe('ModelDiscoveryClient', () => {
 
     const calls = fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>;
     const headers = new Headers(calls[0]?.[1]?.headers);
-    expect(headers.get('http-referer')).toBe('https://agent.minimax.io/');
+    expect(headers.get('http-referer')).toBe('https://code.minimax.io/');
     expect(headers.get('x-openrouter-title')).toBe('MiniMax Code');
     expect(headers.get('x-openrouter-categories')).toBe('cli-agent');
   });

@@ -142,7 +142,7 @@ describe('ModelConnectionTester requests', () => {
 
     const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
     const headers = new Headers(init.headers);
-    expect(headers.get('http-referer')).toBe('https://agent.minimax.io/');
+    expect(headers.get('http-referer')).toBe('https://code.minimax.io/');
     expect(headers.get('x-openrouter-title')).toBe('MiniMax Code');
     expect(headers.get('x-openrouter-categories')).toBe('cli-agent');
   });

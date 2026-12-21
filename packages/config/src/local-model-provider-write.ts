@@ -6,7 +6,16 @@ import yaml from 'js-yaml';
 import lockfile from 'proper-lockfile';
 
 import { isAdvisorContextWindow, isModelKey, type DefaultAdvisorConfig } from './advisor-config.js';
-import { getConfig, getConfigPath, resetConfig, type Config } from './config.js';
+import {
+  getConfig,
+  getConfigPath,
+  getRuntimeBuildEnv,
+  getRuntimePresetKey,
+  isManagedRuntime,
+  resetConfig,
+  resolvePersistedManagedBaseUrl,
+  type Config,
+} from './config.js';
 import { minimaxApiModels } from './byok-config.js';
 import { serializeConfigPreservingComments } from './comment-preserving-config-write.js';
 import {
@@ -79,11 +88,24 @@ export async function replaceLocalManagedMinimaxProvider(
   }
   assertSafeConfigRecord(provider);
   return withLockedConfig(async (raw) => {
+    const snapshot = structuredClone(provider);
+    if (
+      isManagedRuntime() &&
+      getRuntimeBuildEnv() === 'prod' &&
+      isPlainRecord(snapshot.options) &&
+      typeof snapshot.options.baseURL === 'string'
+    ) {
+      const persistedBaseURL = resolvePersistedManagedBaseUrl(
+        getRuntimePresetKey(),
+        snapshot.options.baseURL,
+      );
+      if (persistedBaseURL) snapshot.options.baseURL = persistedBaseURL;
+    }
     raw.provider = {
       ...(isPlainRecord(raw.provider) ? raw.provider : {}),
-      [MANAGED_MINIMAX_PROVIDER_ID]: structuredClone(provider),
+      [MANAGED_MINIMAX_PROVIDER_ID]: snapshot,
     };
-    const replacedDefaults = replaceRetiredDefaultModels(raw, provider);
+    const replacedDefaults = replaceRetiredDefaultModels(raw, snapshot);
     return { write: true, value: replacedDefaults };
   }).then(({ config, value }) => ({ config, replacedDefaults: value }));
 }

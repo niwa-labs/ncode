@@ -5,13 +5,13 @@ import type { SubscriptionQuotaContext } from './contracts.js';
 
 const MATRIX_ORIGINS = {
   cn: {
-    prod: 'https://agent.minimax.cn',
+    prod: 'https://code.minimax.cn',
     staging: 'https://api.minimaxi.com',
     test: 'https://api.minimaxi.com',
     dev: 'https://api.minimaxi.com',
   },
   en: {
-    prod: 'https://agent.minimax.io',
+    prod: 'https://code.minimax.io',
     staging: 'https://api.minimaxi.com',
     test: 'https://api.minimaxi.com',
     dev: 'https://api.minimaxi.com',

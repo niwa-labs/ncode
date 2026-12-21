@@ -19,6 +19,9 @@ import {
 
 const secret = "synthetic-preset-sync-secret";
 const oldBaseURL = "https://agent.minimax.io/mavis/api/v1/llm/v1";
+const prodRuntimeBaseURL = "https://code.minimax.io/mavis/api/v1/llm/v1";
+const cnProdRuntimeBaseURL = "https://code.minimax.cn/mavis/api/v1/llm/v1";
+const cnProdPersistedBaseURL = "https://agent.minimaxi.com/mavis/api/v1/llm/v1";
 const presetBaseURL =
   "https://matrix-overseas-pre.example.invalid/mavis/api/v1/llm/v1";
 const original = yaml.dump({
@@ -144,7 +147,7 @@ it("honors the disabled preset synchronization policy", () => {
 });
 
 it.each([
-  ["prod", oldBaseURL],
+  ["prod", prodRuntimeBaseURL],
   ["test", presetBaseURL],
 ] as const)(
   "preserves %s provider policy after a safe sync failure",
@@ -159,6 +162,46 @@ it.each([
     const config = getConfig();
     expect(config.provider.minimax?.options?.baseURL).toBe(expectedBaseURL);
     expect(config.provider.minimax?.options?.apiKey).toBe(secret);
+  },
+);
+
+it.each([
+  ["cn", cnProdRuntimeBaseURL, cnProdPersistedBaseURL],
+  ["en", prodRuntimeBaseURL, oldBaseURL],
+] as const)(
+  "uses code.minimax runtime URLs while persisting legacy %s prod URLs on disk",
+  async (region, expectedRuntimeBaseURL, expectedPersistedBaseURL) => {
+    vi.stubEnv("MAVIS_REGION", region);
+    vi.stubEnv("MAVIS_BUILD_ENV", "prod");
+    fs.writeFileSync(
+      file,
+      yaml.dump({
+        provider: {
+          minimax: {
+            options: { baseURL: expectedRuntimeBaseURL, apiKey: secret },
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    resetConfig();
+
+    const loaded = getConfig();
+    expect(loaded.provider.minimax?.options?.baseURL).toBe(expectedRuntimeBaseURL);
+    const syncedOnDisk = yaml.load(fs.readFileSync(file, "utf8")) as {
+      provider: { minimax: { options: { baseURL: string } } };
+    };
+    expect(syncedOnDisk.provider.minimax.options.baseURL).toBe(expectedPersistedBaseURL);
+
+    await replaceLocalManagedMinimaxProvider({
+      options: { authMode: "managed-login", baseURL: expectedRuntimeBaseURL },
+      models: { "MiniMax-M4": {} },
+    });
+    const replacedOnDisk = yaml.load(fs.readFileSync(file, "utf8")) as {
+      provider: { minimax: { options: { baseURL: string } } };
+    };
+    expect(replacedOnDisk.provider.minimax.options.baseURL).toBe(expectedPersistedBaseURL);
+    expect(getConfig().provider.minimax?.options?.baseURL).toBe(expectedRuntimeBaseURL);
   },
 );
 
@@ -223,6 +266,18 @@ describe("providerKind helpers and legacy managed MiniMax recognition", () => {
     expect(isLegacyManagedMinimaxProvider("minimax-legacy-2")).toBe(true);
     expect(isLegacyManagedMinimaxProvider("custom_provider:minimax-legacy")).toBe(true);
     expect(isLegacyManagedMinimaxProvider("custom_provider:minimax-legacy-12")).toBe(true);
+    expect(
+      isLegacyManagedMinimaxProvider(
+        "minimax-legacy",
+        "https://code.minimax.io/mavis/api/v1/llm/v1",
+      ),
+    ).toBe(true);
+    expect(
+      isLegacyManagedMinimaxProvider(
+        "minimax-legacy",
+        "https://code.minimax.cn/mavis/api/v1/llm/v1",
+      ),
+    ).toBe(true);
     expect(
       isLegacyManagedMinimaxProvider(
         "minimax-legacy",

@@ -44,6 +44,12 @@ const SAFE_HOST_ENV_KEYS = [
 export const DEFAULT_WORLD_ROUTES = Object.freeze([
   { host: 'account.minimax.cn', pathPrefix: '/oauth2/' },
   { host: 'account.minimax.io', pathPrefix: '/oauth2/' },
+  { host: 'code.minimax.cn', pathPrefix: '/v1/api/' },
+  { host: 'code.minimax.cn', pathPrefix: '/matrix/api/' },
+  { host: 'code.minimax.cn', pathPrefix: '/minimax-cloud/api/' },
+  { host: 'code.minimax.io', pathPrefix: '/v1/api/' },
+  { host: 'code.minimax.io', pathPrefix: '/matrix/api/' },
+  { host: 'code.minimax.io', pathPrefix: '/minimax-cloud/api/' },
   { host: 'agent.minimaxi.com', pathPrefix: '/v1/api/' },
   { host: 'agent.minimaxi.com', pathPrefix: '/matrix/api/' },
   { host: 'agent.minimaxi.com', pathPrefix: '/minimax-cloud/api/' },
@@ -65,6 +71,8 @@ export const DEFAULT_OFFLINE_503_HOSTS = Object.freeze([
 
 // Matches both /mavis/api/v1/models and /mavis/api/v1/models-dev/catalog.
 export const DEFAULT_OFFLINE_503_ROUTES = Object.freeze([
+  { host: 'code.minimax.cn', pathPrefix: '/mavis/api/v1/models' },
+  { host: 'code.minimax.io', pathPrefix: '/mavis/api/v1/models' },
   { host: 'agent.minimax.cn', pathPrefix: '/mavis/api/v1/models' },
   { host: 'agent.minimax.io', pathPrefix: '/mavis/api/v1/models' },
   { host: 'agent.minimaxi.com', pathPrefix: '/mavis/api/v1/models' },

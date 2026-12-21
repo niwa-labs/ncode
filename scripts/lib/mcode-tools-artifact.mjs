@@ -7,7 +7,7 @@ import { Parser } from 'tar';
 import { validateEmbeddedResourceManifest } from '../../packages/mcode-tools-host/src/resource-manifest.mjs';
 
 const MCODE_TOOLS_RESOURCES = Object.freeze({
-  'cli.mjs': '40ed9f6bfb30b68c3b53834d30ed9332f5f2dbab20a0086b7ae611416a429873',
+  'cli.mjs': '2a5a9cf3589c59db2ff49d4ce15f9620416449baef11a65f02290fd9ced2d8f0',
   'native/registry-js.LICENSE': '371fcc6c09ada2d6103115f65cbe5e892893086c3abe837859753150fcfb808e',
   'native/win32-arm64/registry.node': '81081e71c8eaadab4d8d1c489a67ff1cddf7c876d409021e92b7cfc565bee3d5',
   'native/win32-ia32/registry.node': '30e04d544498ab1fba51dda5bf1471e74ae96bb8b6af058f17bcdd6b2e8dfd80',
@@ -15,10 +15,10 @@ const MCODE_TOOLS_RESOURCES = Object.freeze({
 });
 
 export const MCODE_TOOLS_ARTIFACT = Object.freeze({
-  cacheFile: 'code-0.8.3.tgz',
-  url: 'https://registry.npmjs.org/@minimax-ai/code/-/code-0.8.3.tgz',
-  integrity: 'sGHnYDVUZSRCNsy7uSqiPlgYRunMD11AlS9XtwRkCQrYb2mbBSl7NpPbehevAMiIQkj6PeQYrv1/gpRyABe6pg==',
-  version: '0.0.6',
+  cacheFile: 'code-0.9.1.tgz',
+  url: 'https://registry.npmjs.org/@minimax-ai/code/-/code-0.9.1.tgz',
+  integrity: 'mCCYnGp4zEvMIlYN9U7CUSbVptpyTUmAaS3sv8FJ0iBnr7yvCR+/qfpqzbRj+TviADVpzH9lyCKUauBJoLjGDw==',
+  version: '0.0.8',
   schemaVersion: 4,
   sha256: MCODE_TOOLS_RESOURCES['cli.mjs'],
   resources: MCODE_TOOLS_RESOURCES,

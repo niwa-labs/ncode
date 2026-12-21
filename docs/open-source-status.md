@@ -12,7 +12,7 @@ installers and registry packages.
 | Git fork base | `787f87af8420e55fb7f3c51e254db696e6eb3ab2` |
 | Earlier upstream source extraction | `9b9885e42a3cf1a3df1cfa52a46e4fdb034cfcee` in `release/extraction.json` |
 | Pi, Pi Durable and Chord | Pi v1.9.0 (`1a6ac0bd`), with fork changes noted under `third_party/` |
-| Embedded mcode-tools | 0.0.6, extracted from the pinned public npm archive (`@minimax-ai/code@0.8.3`) |
+| Embedded mcode-tools | 0.0.8, extracted from the pinned public npm archive (`@minimax-ai/code@0.9.1`) |
 
 The product version identifies the CLI interface. The build receipt records the
 source revision. See [Verification](verification.md) for the tested scope and

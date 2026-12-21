@@ -215,7 +215,7 @@ export interface McpOAuthServiceDeps {
 }
 
 export const MCP_OAUTH_CIMD_CLIENT_ID =
-  'https://agent.minimax.io/minimax-code/oauth/mcp-client.json';
+  'https://code.minimax.io/minimax-code/oauth/mcp-client-code.json';
 
 export type McpOAuthErrorCode =
   | 'MCP_AUTH_REQUIRED'

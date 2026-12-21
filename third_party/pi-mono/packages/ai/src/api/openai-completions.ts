@@ -129,6 +129,30 @@ function isImageContentBlock(block: { type: string }): block is ImageContent {
 	return block.type === "image";
 }
 
+function extractTextFromParts(value: unknown): string {
+	if (typeof value === "string") return value;
+	if (!Array.isArray(value)) return "";
+	let out = "";
+	for (const item of value) {
+		if (typeof item === "string") {
+			out += item;
+		} else if (item && typeof item === "object" && typeof (item as Record<string, unknown>).text === "string") {
+			out += (item as Record<string, unknown>).text as string;
+		}
+	}
+	return out;
+}
+
+function extractThinkingPartText(part: Record<string, unknown>): string {
+	for (const key of ["thinking", "reasoning"] as const) {
+		const text = extractTextFromParts(part[key]);
+		if (text.length > 0) return text;
+	}
+	if (typeof part.thought === "string" && part.thought.length > 0) return part.thought;
+	if (typeof part.text === "string" && part.text.length > 0) return part.text;
+	return extractTextFromParts(part.summary);
+}
+
 export interface OpenAICompletionsOptions extends StreamOptions {
 	toolChoice?: OpenAI.Chat.Completions.ChatCompletionToolChoiceOption;
 	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -547,19 +571,56 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						}
 					}
 
-					if (
-						choice.delta.content !== null &&
-						choice.delta.content !== undefined &&
-						choice.delta.content.length > 0
-					) {
+					const appendContentText = (rawText: string) => {
+						if (rawText.length === 0) return;
+						const sanitized = sanitizeSurrogates(rawText);
+						if (sanitized.length === 0) return;
 						const block = ensureTextBlock();
-						block.text += choice.delta.content;
+						block.text += sanitized;
 						stream.push({
 							type: "text_delta",
 							contentIndex: getContentIndex(block),
-							delta: choice.delta.content,
+							delta: sanitized,
 							partial: output,
 						});
+					};
+					const appendContentThinking = (rawThought: string) => {
+						if (rawThought.length === 0) return;
+						const sanitized = sanitizeSurrogates(rawThought);
+						if (sanitized.length === 0) return;
+						const block = ensureThinkingBlock("");
+						block.thinking += sanitized;
+						stream.push({
+							type: "thinking_delta",
+							contentIndex: getContentIndex(block),
+							delta: sanitized,
+							partial: output,
+						});
+					};
+
+					const deltaContent: unknown = choice.delta.content;
+					if (typeof deltaContent === "string") {
+						appendContentText(deltaContent);
+					} else if (Array.isArray(deltaContent)) {
+						for (const part of deltaContent) {
+							if (typeof part === "string") {
+								appendContentText(part);
+								continue;
+							}
+							if (!part || typeof part !== "object") continue;
+							const record = part as Record<string, unknown>;
+							const type = record.type;
+							if (
+								type === "thinking" ||
+								type === "reasoning" ||
+								type === "reasoning_text" ||
+								type === "thought"
+							) {
+								appendContentThinking(extractThinkingPartText(record));
+							} else if ((type === "text" || type === "output_text") && typeof record.text === "string") {
+								appendContentText(record.text);
+							}
+						}
 					}
 
 					if (choice?.delta?.tool_calls) {

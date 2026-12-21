@@ -101,13 +101,13 @@ const SKILL_HUB_BASE: Record<MavisRegion, Record<MavisBuildEnv, string>> = {
     dev: 'https://agent.minimax.cn/minimax-cloud/api/v1/skill-hub',
     test: 'https://agent.minimax.cn/minimax-cloud/api/v1/skill-hub',
     staging: 'https://agent.minimax.cn/minimax-cloud/api/v1/skill-hub',
-    prod: 'https://agent.minimax.cn/minimax-cloud/api/v1/skill-hub',
+    prod: 'https://code.minimax.cn/minimax-cloud/api/v1/skill-hub',
   },
   en: {
     dev: 'https://agent.minimax.io/minimax-cloud/api/v1/skill-hub',
     test: 'https://agent.minimax.io/minimax-cloud/api/v1/skill-hub',
     staging: 'https://agent.minimax.io/minimax-cloud/api/v1/skill-hub',
-    prod: 'https://agent.minimax.io/minimax-cloud/api/v1/skill-hub',
+    prod: 'https://code.minimax.io/minimax-cloud/api/v1/skill-hub',
   },
 };
 

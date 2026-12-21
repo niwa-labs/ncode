@@ -2549,6 +2549,8 @@
     "packages/local-runtime-v2/src/service/model-system/resolution/dynamic-max-tokens.ts",
     "packages/local-runtime-v2/src/service/model-system/resolution/file-api-capabilities.ts",
     "packages/local-runtime-v2/src/service/model-system/resolution/file-api-gateway-auth.ts",
+    "packages/local-runtime-v2/src/service/model-system/resolution/gzip-request-fetch.test.ts",
+    "packages/local-runtime-v2/src/service/model-system/resolution/gzip-request-fetch.ts",
     "packages/local-runtime-v2/src/service/model-system/resolution/local-model-resolver.test.ts",
     "packages/local-runtime-v2/src/service/model-system/resolution/local-model-resolver.ts",
     "packages/local-runtime-v2/src/service/model-system/resolution/model-key.ts",

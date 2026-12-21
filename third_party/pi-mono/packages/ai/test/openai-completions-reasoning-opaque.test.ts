@@ -223,3 +223,71 @@ describe("openai-completions reasoning_opaque replay", () => {
 		expect(payload).not.toHaveProperty("reasoning_text");
 	});
 });
+
+describe("openai-completions array-shaped delta.content", () => {
+	beforeEach(() => {
+		mockState.chunkSets = [];
+		mockState.payloads = [];
+	});
+
+	it("extracts thinking, reasoning, reasoning_text, thought (including summary arrays) and text parts", async () => {
+		mockState.chunkSets = [
+			[
+				chunk({
+					content: [
+						{ type: "thinking", thinking: "Step 1. " },
+						{ type: "reasoning", reasoning: [{ text: "Step 2. " }, "Step 3. "] },
+						{ type: "reasoning_text", text: "Step 4. " },
+						{ type: "thought", thought: "Step 5. " },
+						{ type: "reasoning", summary: [{ text: "Step 6." }] },
+						{ type: "text", text: "Answer " },
+						{ type: "output_text", text: "here " },
+						"bare.",
+					],
+				}),
+				chunk({}, "stop"),
+			],
+		];
+
+		const assistantMessage = await run();
+		expect(assistantMessage.content).toEqual([
+			{
+				type: "thinking",
+				thinking: "Step 1. Step 2. Step 3. Step 4. Step 5. Step 6.",
+				thinkingSignature: "",
+			},
+			{
+				type: "text",
+				text: "Answer here bare.",
+			},
+		]);
+	});
+
+	it("handles interleaved reasoning field and array delta.content with lone-surrogate sanitization", async () => {
+		mockState.chunkSets = [
+			[
+				chunk({
+					reasoning_content: "Initial plan. ",
+					content: [
+						{ type: "thinking", thinking: `Bad\uD800part. ` },
+						{ type: "text", text: `Hi\uDC00!` },
+					],
+				}),
+				chunk({}, "stop"),
+			],
+		];
+
+		const assistantMessage = await run();
+		expect(assistantMessage.content).toEqual([
+			{
+				type: "thinking",
+				thinking: "Initial plan. Badpart. ",
+				thinkingSignature: "reasoning_content",
+			},
+			{
+				type: "text",
+				text: "Hi!",
+			},
+		]);
+	});
+});

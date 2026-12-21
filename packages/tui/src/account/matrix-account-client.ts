@@ -8,13 +8,13 @@ import type { TuiTokenPlanQuota, TuiTokenPlanSummary } from '../runtime/port.js'
 
 const MATRIX_ORIGINS: Readonly<Record<MavisRegion, Record<MavisBuildEnv, string>>> = {
   cn: {
-    prod: 'https://agent.minimaxi.com',
+    prod: 'https://code.minimax.cn',
     staging: 'https://matrix-pre.example.invalid',
     test: 'https://matrix-test.example.invalid',
     dev: 'https://matrix-test.example.invalid',
   },
   en: {
-    prod: 'https://agent.minimax.io',
+    prod: 'https://code.minimax.io',
     staging: 'https://matrix-overseas-pre.example.invalid',
     test: 'https://matrix-overseas-test.example.invalid',
     dev: 'https://matrix-overseas-test.example.invalid',

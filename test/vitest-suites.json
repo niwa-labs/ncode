@@ -332,6 +332,7 @@
       "packages/local-runtime-v2/src/service/model-system/resolution/byok-error-attribution.test.ts",
       "packages/local-runtime-v2/src/service/model-system/resolution/byok-key-pool.test.ts",
       "packages/local-runtime-v2/src/service/model-system/resolution/byok-key-rotation.test.ts",
+      "packages/local-runtime-v2/src/service/model-system/resolution/gzip-request-fetch.test.ts",
       "packages/local-runtime-v2/src/service/model-system/resolution/local-model-resolver.test.ts",
       "packages/local-runtime-v2/src/service/model-system/resolution/model-ref.test.ts",
       "packages/local-runtime-v2/src/service/model-system/resolution/model-resolver-byok.test.ts",

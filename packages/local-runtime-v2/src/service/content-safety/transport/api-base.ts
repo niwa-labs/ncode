@@ -5,13 +5,13 @@ const SAFETY_API_BASE: Record<MavisRegion, Record<MavisBuildEnv, string>> = {
     dev: 'https://api.minimaxi.com',
     test: 'https://api.minimaxi.com',
     staging: 'https://api.minimaxi.com',
-    prod: 'https://agent.minimax.cn',
+    prod: 'https://code.minimax.cn',
   },
   en: {
     dev: 'https://api.minimaxi.com',
     test: 'https://api.minimaxi.com',
     staging: 'https://api.minimaxi.com',
-    prod: 'https://agent.minimax.io',
+    prod: 'https://code.minimax.io',
   },
 };
 

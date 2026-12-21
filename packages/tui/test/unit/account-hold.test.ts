@@ -49,7 +49,7 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
 
     expect(fetchImpl).toHaveBeenCalledOnce();
     const [requestUrl, requestInit] = fetchImpl.mock.calls[0] ?? [];
-    expect(String(requestUrl)).toContain('https://agent.minimax.io/minimax-cloud/api/v1/user/account-hold');
+    expect(String(requestUrl)).toContain('https://code.minimax.io/minimax-cloud/api/v1/user/account-hold');
     expect(requestInit?.method).toBe('GET');
     expect((requestInit?.headers as Record<string, string>)['Authorization']).toBe(
       'Bearer managed-token-1',

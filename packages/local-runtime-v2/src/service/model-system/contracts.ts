@@ -99,6 +99,7 @@ export interface LocalProviderOptions {
   baseURL?: string;
   authMode?: ProviderAuthMode;
   headers?: Record<string, string>;
+  requestGzip?: boolean;
   [key: string]: unknown;
 }
 
@@ -314,6 +315,8 @@ export interface LocalModelResolverOptions {
   readonly cacheRetention?: CacheRetention;
   /** Optional env view for resolving PI_CACHE_RETENTION (defaults to process.env). */
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /** Optional override for gzip compression of managed LLM request bodies. */
+  readonly requestGzip?: boolean;
 }
 
 export interface LocalModelResolveInput {
