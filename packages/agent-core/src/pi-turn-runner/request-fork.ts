@@ -37,12 +37,15 @@ export function createRequestFork(
   };
   let mainContext: typeof context | undefined = context;
   let payload: unknown;
+  let encodedTruncated = false;
   let captureClosed = false;
   let captureCount = 0;
   const transform = async (value: unknown, requestModel: typeof model) =>
     (await inherited.onPayload?.(value, requestModel)) ?? value;
   return {
     prefixLength: messages.length,
+    /** True only when neither the context nor the captured provider payload was truncated for an image. */
+    isFullPrefix: () => !encodedTruncated && messages.length === fullContextLength,
     canFork: () => {
       const field = payloadSequenceField(payload);
       if (!field) return false;
@@ -65,14 +68,19 @@ export function createRequestFork(
           captureCount += 1;
           try {
             const sequenceField = captureCount === 1 ? payloadSequenceField(prepared) : undefined;
-            if (sequenceField) {
-              const encodedItems = Reflect.get(prepared, sequenceField) as unknown[];
+            if (sequenceField && prepared && typeof prepared === 'object') {
+              const preparedRecord = prepared as Record<string, unknown>;
+              const encodedItems = preparedRecord[sequenceField] as unknown[];
               const firstImage = encodedItems.findIndex(containsImage);
+              encodedTruncated = firstImage >= 0;
               payload = structuredClone({
-                ...prepared,
+                ...preparedRecord,
                 [sequenceField]: encodedItems.slice(0, firstImage < 0 ? undefined : firstImage),
               });
-            } else payload = undefined;
+            } else {
+              encodedTruncated = false;
+              payload = undefined;
+            }
           } catch { payload = undefined; }
           return prepared;
         },
@@ -119,6 +127,11 @@ export function createRequestFork(
         signal,
         onPayload: async (value: unknown, requestModel: typeof model) => {
           const prepared = await transform(value, requestModel);
+          if (prefixLength === fullContextLength && encodedTruncated) {
+            throw new RequestForkIneligibleError(
+              'Request fork cannot preserve full live prefix truncated by an encoded image',
+            );
+          }
           preserveEncodedPrefix(payload, prepared, prefixLength === fullContextLength);
           if (containsImage(prepared)) throw new RequestForkIneligibleError('Request fork payload contains an image');
           return prepared;

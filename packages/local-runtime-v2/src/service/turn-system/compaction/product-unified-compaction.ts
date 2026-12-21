@@ -1199,6 +1199,7 @@ function createPreparationSummaryTransport(
       }
       const forkPrefixLength = candidate.request.prefixLength;
       if (
+        candidate.request.isFullPrefix() &&
         request.fork.coveredEntryIds.length > 0 &&
         coveredPrefixLength > 0 &&
         coveredPrefixLength <= forkPrefixLength &&

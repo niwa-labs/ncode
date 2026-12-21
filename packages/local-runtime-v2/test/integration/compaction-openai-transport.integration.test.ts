@@ -766,6 +766,186 @@ describe("OpenAI compaction HTTP transport", () => {
     expect(JSON.stringify(requests[1]!.messages)).toContain('Cold fallback summary prompt.');
   });
 
+  it('declines production request_fork and uses cold fallback when retained final message carries an image or encoded-only image', async () => {
+    const anthropicModel: Model<'anthropic-messages'> = {
+      ...model,
+      id: 'claude-sonnet-4-5',
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      input: ['text', 'image'],
+    };
+    const openaiModel: Model<'openai-completions'> = {
+      ...model,
+      input: ['text', 'image'],
+      compat: { cacheControlFormat: 'anthropic' as const },
+    };
+
+    for (const targetModel of [anthropicModel, openaiModel] as const) {
+      for (const variant of ['input-image', 'encoded-only-image'] as const) {
+        requests.length = 0;
+        const rawHistory: CanonicalHistoryMessage[] = [
+          { role: 'user', content: [{ type: 'text', text: 'Task 1' }], timestamp: 1 },
+          {
+            role: 'user',
+            content:
+              variant === 'input-image'
+                ? [
+                    { type: 'text', text: 'Retained final image turn' },
+                    { type: 'image', mimeType: 'image/png', data: 'AA==' },
+                  ]
+                : [{ type: 'text', text: 'Retained final turn with encoded image' }],
+            timestamp: 2,
+          },
+        ] as unknown as CanonicalHistoryMessage[];
+        let coldLookups = 0;
+        const usageEvents: { path: string; model: string }[] = [];
+        const sessionRecord = {
+          sessionId: `media-fallback-${targetModel.api}-${variant}`,
+          agentName: 'mavis',
+          workspaceDir: '/repo/app',
+          sessionType: 'root' as const,
+          sessionKind: 'conversation' as const,
+          archived: false,
+          status: 'idle' as const,
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        };
+        const unified = createProductUnifiedCompaction({
+          requestFork: true,
+          sessions: {
+            get: async () => {
+              coldLookups += 1;
+              return sessionRecord as never;
+            },
+          },
+          agents: { getExecutionSnapshot: async () => ({ agentName: 'mavis' }) } as never,
+          preparation: {
+            buildAgentConfig: async () => ({}),
+            resolveModel: async () => ({
+              model: targetModel,
+              apiKey: 'synthetic-key',
+              streamFn: streamSimple,
+            }),
+          } as never,
+          canonicalHistory: {
+            readActive: async () => ({ messages: rawHistory, identityVector: ['m0', 'm1'] }),
+            compact: async () => undefined,
+          },
+          onCompactionUsage: (event) => usageEvents.push({ path: event.path, model: event.model }),
+        });
+        const wire = createTurnContextWire(
+          variant === 'input-image'
+            ? {
+                residency: {
+                  mmu: { statusOf: () => 'resident' as const },
+                  pageOf: (entry) =>
+                    JSON.stringify(entry.payload).includes('"image"')
+                      ? ({ id: entry.id, sha256: 'a'.repeat(64), bytes: 2, slot: 0 } as never)
+                      : undefined,
+                },
+              }
+            : undefined,
+        );
+        unified.observeSeed({
+          sessionId: sessionRecord.sessionId,
+          messages: rawHistory,
+          model: {
+            provider: targetModel.provider,
+            modelId: targetModel.id,
+            contextWindowTokens: targetModel.contextWindow,
+            maxOutputTokens: targetModel.maxTokens,
+          },
+        });
+        wire.seed({ sessionId: sessionRecord.sessionId, messages: rawHistory });
+        const bound = unified.bindRequestFork(
+          sessionRecord.sessionId,
+          wire.projection(sessionRecord.sessionId)!,
+        );
+        const projected = bound.project()!;
+        const transcript = normalizeContext({
+          systemPrompt: 'Stable system prompt.',
+          messages: rawHistory as unknown as Context['messages'],
+        });
+        const wireMessages = contextWireRequestMessages(transcript.messages, projected, targetModel);
+
+        let payloadCalls = 0;
+        const mainRes = await (
+          await bound.wrapStreamFn!(streamSimple)(targetModel, { messages: wireMessages }, {
+            apiKey: 'synthetic-key',
+            sessionId: sessionRecord.sessionId,
+            cacheRetention: 'short',
+            maxTokens: 4096,
+            ...(variant === 'encoded-only-image'
+              ? {
+                  onPayload: (payload) => {
+                    payloadCalls += 1;
+                    if (payloadCalls !== 1) return payload;
+                    const copy = structuredClone(payload) as { messages: Record<string, unknown>[] };
+                    copy.messages[copy.messages.length - 1] = {
+                      role: 'user',
+                      content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }],
+                    };
+                    return copy;
+                  },
+                }
+              : {}),
+          })
+        ).result();
+        expect(mainRes.stopReason, mainRes.errorMessage).toBe('stop');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        const seam = unified.compactionFor(sessionRecord.sessionId)!;
+        const coveredEntryIds = seam.entries()
+          .filter((entry) => entry.kind === 'mcode.message')
+          .map((entry) => entry.id)
+          .slice(0, 1);
+        const result = await seam.summarizer('Cold fallback for image suffix.', {
+          coveredEntryIds,
+          instruction: 'Summarize.',
+        });
+        expect(result.text).toBe(summary);
+        expect(coldLookups).toBe(1);
+        expect(usageEvents).toEqual([
+          { path: 'cold', model: `${targetModel.provider}/${targetModel.id}` },
+        ]);
+        expect(requests).toHaveLength(2);
+        expect(JSON.stringify(requests[1]!.messages)).toContain('Cold fallback for image suffix.');
+      }
+    }
+
+    // Direct full-length fork on encoded-only image truncation must reject explicitly.
+    requests.length = 0;
+    const directContext = normalizeContext({
+      systemPrompt: 'Stable system prompt.',
+      messages: [
+        { role: 'user', content: 'Task 1', timestamp: 1 },
+        { role: 'user', content: 'Task 2', timestamp: 2 },
+      ],
+    });
+    let calls = 0;
+    const directFork = createRequestFork(streamSimple, openaiModel, directContext, {
+      apiKey: 'synthetic-key',
+      sessionId: 'direct-encoded-image-reject',
+      maxTokens: 4096,
+      onPayload: (payload) => {
+        calls += 1;
+        if (calls !== 1) return payload;
+        const copy = structuredClone(payload) as { messages: Record<string, unknown>[] };
+        copy.messages[copy.messages.length - 1] = {
+          role: 'user',
+          content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }],
+        };
+        return copy;
+      },
+    });
+    expect((await (await directFork.main()).result()).stopReason).toBe('stop');
+    expect(directFork.isFullPrefix()).toBe(false);
+    const directRes = await (await directFork.stream(directFork.prefixLength, 'Summarize.')).result();
+    expect(directRes.stopReason).toBe('error');
+    expect(directRes.errorMessage).toContain('truncated by an encoded image');
+    expect(requests).toHaveLength(1);
+  });
+
   it('forks OpenAI Responses input payloads with exact prefix parity and fails closed on drift', async () => {
     const responsesModel: Model<'openai-responses'> = {
       ...model,
