@@ -419,8 +419,13 @@ export {
   selfReminderIntervalMinutes,
 } from '../cron/tool-defs.js';
 export {
+  collapseCarriageReturnFrames,
+  DESKTOP_BASH_MAX_BYTES,
   DESKTOP_BASH_PREVIEW_BYTES,
+  limitDesktopHeadTailOutput,
   PTC_CHILD_FULL_OUTPUT_MAX_BYTES,
+  type DesktopHeadTailOutputOptions,
+  type DesktopOutputLimitResult,
 } from './output-limit.js';
 
 export * from './background-task-runtime.js';

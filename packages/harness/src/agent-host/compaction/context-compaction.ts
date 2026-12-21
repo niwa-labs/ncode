@@ -1621,7 +1621,21 @@ async function cutToTheBlockingLine(
       },
       '[local-runtime-v2] wire compaction barrier measured a blocking window after its checkpoint; cutting again',
     );
-    const next = await barrier.runBlocking(signal);
+    const runOptions =
+      pass === 1
+        ? {
+            force: true,
+            keepRecentTokens: 0,
+            fallbackToDeterministicOnOverflow: true,
+          }
+        : {
+            force: true,
+            keepRecentTokens: 0,
+            retainUserMessages: false,
+            deterministic: true,
+            fallbackToDeterministicOnOverflow: true,
+          };
+    const next = await barrier.runBlocking(signal, runOptions);
     if (next === null || next.compactionId === checkpoint.compactionId) break;
     checkpoint = next;
     if (next.deterministic === true) break;

@@ -22,10 +22,12 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { DESKTOP_BASH_MAX_BYTES } from '@mavis/agent-tools/desktop';
 import type { LLMContextOverflowRecovery } from '@mavis/agent-core/pi-turn-runner';
 import { CONTEXT_EDIT_ENTRY_KIND } from '@mavis/context-compaction';
 
 import { createLlmContextOverflowRecovery } from './llm-overflow-recovery.js';
+import type { CanonicalHistoryMessage } from '../history/contracts.js';
 import type {
   WireCompactionBarrier,
   WireCompactionCheckpoint,
@@ -288,5 +290,321 @@ describe('В1 overflow recovery — progressive compact (up to 3 passes) → rep
     expect(h.continuations).toHaveLength(0);
     expect(h.reseeds).toHaveLength(0);
     expect(h.omissions).toHaveLength(0);
+  });
+
+  it('escalates immediately to tier 2 (force, keepRecentTokens=0) when tier 1 returns null and succeeds with zero omissions', async () => {
+    const compactions: Array<Parameters<WireCompactionBarrier['runBlocking']>[1]> = [];
+    const reseeds: WireCompactionCheckpoint['replacement'][] = [];
+    const continuations: number[] = [];
+    const omissions: unknown[] = [];
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-escalate',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async (_signal, runOptions) => {
+          compactions.push(runOptions);
+          if (runOptions === undefined) return null;
+          return checkpoint([
+            { role: 'compactionSummary', summary: 'tier2', tokensBefore: 900, timestamp: 1 },
+            { role: 'user', content: 'kept', timestamp: 2 },
+            { role: 'assistant', content: [{ type: 'text', text: '' }], timestamp: 3 },
+          ] as unknown as WireCompactionCheckpoint['replacement']);
+        },
+      }),
+      reseed: (messages) => reseeds.push(messages),
+      resolveFailedAttemptEntryIds: () => ['mcode.message#failed'],
+      appendOmissionDraft: async (_id, draft) => {
+        omissions.push(draft);
+      },
+    });
+
+    await recovery.recover(
+      async () => {
+        continuations.push(1);
+      },
+      { error: overflowError() },
+    );
+
+    expect(compactions).toEqual([
+      undefined,
+      { force: true, keepRecentTokens: 0, fallbackToDeterministicOnOverflow: true },
+    ]);
+    expect(continuations).toHaveLength(1);
+    expect(reseeds).toHaveLength(1);
+    expect(omissions).toHaveLength(0);
+  });
+
+  it('emergency-shrinks a 1.5 MB trailing user message via limitDesktopHeadTailOutput when all compaction tiers return null', async () => {
+    const compactions: Array<Parameters<WireCompactionBarrier['runBlocking']>[1]> = [];
+    const reseeds: (readonly CanonicalHistoryMessage[])[] = [];
+    const continuations: number[] = [];
+    const hugeLines = [
+      '<background-task-finished>START-MARKER',
+      ...Array.from({ length: 16_000 }, (_, i) => `log-line-${i}-${'x'.repeat(90)}`),
+      'END-MARKER</background-task-finished>',
+    ].join('\n');
+    expect(Buffer.byteLength(hugeLines, 'utf8')).toBeGreaterThan(1_500_000);
+    const currentMessages = [
+      { role: 'user', content: [{ type: 'text', text: hugeLines }], timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: '' }], stopReason: 'error', timestamp: 2 },
+    ] as unknown as readonly CanonicalHistoryMessage[];
+
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-shrink',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async (_signal, runOptions) => {
+          compactions.push(runOptions);
+          return null;
+        },
+      }),
+      reseed: (messages) => reseeds.push(messages),
+      getCurrentMessages: () => currentMessages,
+      maxContextTokens: () => 200_000,
+    });
+
+    await recovery.recover(
+      async () => {
+        continuations.push(1);
+        // Force a second emergency shrink pass to verify tightening to <= DESKTOP_BASH_MAX_BYTES.
+        if (continuations.length === 1) throw overflowError();
+      },
+      { error: overflowError() },
+    );
+
+    expect(compactions).toHaveLength(3);
+    expect(continuations).toHaveLength(2);
+    expect(reseeds).toHaveLength(2);
+
+    const firstReseed = reseeds[0]!;
+    expect(firstReseed.map((m) => Reflect.get(m, 'role'))).toEqual(['user']);
+    const firstText = (Reflect.get(firstReseed[0]!, 'content') as Array<{ text: string }>)[0]!.text;
+    expect(Buffer.byteLength(firstText, 'utf8')).toBeLessThanOrEqual(96 * 1024);
+    expect(firstText).toContain('START-MARKER');
+    expect(firstText).toContain('END-MARKER');
+    expect(firstText).toContain('message truncated during context overflow recovery');
+
+    const secondText = (Reflect.get(reseeds[1]![0]!, 'content') as Array<{ text: string }>)[0]!.text;
+    expect(Buffer.byteLength(secondText, 'utf8')).toBeLessThanOrEqual(DESKTOP_BASH_MAX_BYTES);
+    expect(secondText).toContain('START-MARKER');
+    expect(secondText).toContain('END-MARKER');
+  });
+
+  it('fails with clear diagnostics when all compaction tiers return null and no oversized message can be shrunk', async () => {
+    const smallMessages = [
+      { role: 'user', content: 'short prompt', timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: '' }], stopReason: 'error', timestamp: 2 },
+    ] as unknown as readonly CanonicalHistoryMessage[];
+    const continuations: number[] = [];
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-unshrinkable',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async () => null,
+      }),
+      reseed: () => {
+        throw new Error('must not reseed when nothing shrank');
+      },
+      getCurrentMessages: () => smallMessages,
+      maxContextTokens: () => 128_000,
+    });
+
+    let err: unknown;
+    try {
+      await recovery.recover(
+        async () => {
+          continuations.push(1);
+        },
+        { error: overflowError() },
+      );
+    } catch (caught) {
+      err = caught;
+    }
+
+    expect(continuations).toHaveLength(0);
+    expect(String(err)).toContain('context overflow recovery: the compaction committed no checkpoint');
+    expect(String(err)).toContain('remaining_messages=1');
+    expect(String(err)).toContain('largest_message_bytes=12');
+  });
+
+  it('records ONE omission when pass 1 commits a checkpoint, retry overflows, and later tiers return null with nothing shrinkable', async () => {
+    const omissions: Array<{ targetIds: readonly string[]; reason: string }> = [];
+    let calls = 0;
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-omit-after-pass1',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async () => {
+          calls += 1;
+          if (calls === 1) {
+            return checkpoint([
+              { role: 'compactionSummary', summary: 'pass1', tokensBefore: 900, timestamp: 1 },
+              { role: 'user', content: 'tiny', timestamp: 2 },
+              { role: 'assistant', content: [{ type: 'text', text: '' }], timestamp: 3 },
+            ] as unknown as WireCompactionCheckpoint['replacement']);
+          }
+          return null;
+        },
+      }),
+      reseed: () => undefined,
+      getCurrentMessages: () =>
+        [{ role: 'user', content: 'tiny', timestamp: 2 }] as unknown as readonly CanonicalHistoryMessage[],
+      resolveFailedAttemptEntryIds: () => ['mcode.message#failed'],
+      appendOmissionDraft: async (_id, draft) => {
+        const payload = draft.payload as { targetIds: readonly string[]; reason: string };
+        omissions.push({ targetIds: payload.targetIds, reason: payload.reason });
+      },
+    });
+
+    let err: unknown;
+    try {
+      await recovery.recover(
+        async () => {
+          throw overflowError();
+        },
+        { error: overflowError() },
+      );
+    } catch (caught) {
+      err = caught;
+    }
+
+    expect(String(err)).toContain('context_length_exceeded');
+    expect(omissions).toHaveLength(1);
+    expect(omissions[0]!.targetIds).toEqual(['mcode.message#failed']);
+  });
+
+  it('includes the terminal failed retry entry id in the omission targets', async () => {
+    const omissions: Array<{ targetIds: readonly string[] }> = [];
+    let attemptIndex = 0;
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-terminal-target',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async () =>
+          checkpoint([
+            { role: 'compactionSummary', summary: 'pass', tokensBefore: 900, timestamp: 1 },
+            { role: 'user', content: 'kept', timestamp: 2 },
+            { role: 'assistant', content: [{ type: 'text', text: '' }], timestamp: 3 },
+          ] as unknown as WireCompactionCheckpoint['replacement']),
+      }),
+      reseed: () => undefined,
+      resolveFailedAttemptEntryIds: () => [`mcode.message#failed-${attemptIndex}`],
+      appendOmissionDraft: async (_id, draft) => {
+        const payload = draft.payload as { targetIds: readonly string[] };
+        omissions.push({ targetIds: payload.targetIds });
+      },
+    });
+
+    await expect(
+      recovery.recover(
+        async () => {
+          attemptIndex += 1;
+          throw overflowError();
+        },
+        { error: overflowError() },
+      ),
+    ).rejects.toThrow('context_length_exceeded');
+
+    expect(omissions).toHaveLength(1);
+    // Passes 1..2 captured #0..#1 after compaction, and final omission also polls #3 (terminal retry).
+    expect(omissions[0]!.targetIds).toContain('mcode.message#failed-0');
+    expect(omissions[0]!.targetIds).toContain('mcode.message#failed-3');
+  });
+
+  it('does not leak failed-attempt entry ids from an earlier successful recovery episode', async () => {
+    const omissions: Array<{ targetIds: readonly string[] }> = [];
+    let currentId = 'mcode.message#episode1';
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-episode-isolation',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async () =>
+          checkpoint([
+            { role: 'compactionSummary', summary: 'pass', tokensBefore: 900, timestamp: 1 },
+            { role: 'user', content: 'kept', timestamp: 2 },
+            { role: 'assistant', content: [{ type: 'text', text: '' }], timestamp: 3 },
+          ] as unknown as WireCompactionCheckpoint['replacement']),
+      }),
+      reseed: () => undefined,
+      resolveFailedAttemptEntryIds: () => [currentId],
+      appendOmissionDraft: async (_id, draft) => {
+        const payload = draft.payload as { targetIds: readonly string[] };
+        omissions.push({ targetIds: payload.targetIds });
+      },
+    });
+
+    // Episode 1 succeeds.
+    await recovery.recover(async () => undefined, { error: overflowError() });
+    expect(omissions).toHaveLength(0);
+
+    // Episode 2 fails terminally — must omit only episode 2's id, not episode 1's.
+    currentId = 'mcode.message#episode2';
+    await expect(
+      recovery.recover(
+        async () => {
+          throw overflowError();
+        },
+        { error: overflowError() },
+      ),
+    ).rejects.toThrow('context_length_exceeded');
+
+    expect(omissions).toHaveLength(1);
+    expect(omissions[0]!.targetIds).toEqual(['mcode.message#episode2']);
+  });
+
+  it('shrinks a 1,000 × 500-byte multi-block user message cleanly <= maxBytes while preserving non-text blocks', async () => {
+    const reseeds: (readonly CanonicalHistoryMessage[])[] = [];
+    const blocks = [
+      ...Array.from({ length: 1_000 }, (_, i) => ({
+        type: 'text',
+        text: `blk-${i}-${'m'.repeat(490)}`,
+      })),
+      { type: 'image', mimeType: 'image/png', data: 'QUFB' },
+    ];
+    const currentMessages = [
+      { role: 'user', content: blocks, timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: '' }], stopReason: 'error', timestamp: 2 },
+    ] as unknown as readonly CanonicalHistoryMessage[];
+
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-multiblock',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async () => null,
+      }),
+      reseed: (messages) => reseeds.push(messages),
+      getCurrentMessages: () => currentMessages,
+      maxContextTokens: () => 200_000,
+    });
+
+    await recovery.recover(async () => undefined, { error: overflowError() });
+
+    expect(reseeds).toHaveLength(1);
+    const content = Reflect.get(reseeds[0]![0]!, 'content') as Array<{
+      type: string;
+      text?: string;
+      data?: string;
+    }>;
+    const textBlocks = content.filter((b) => b.type === 'text');
+    const imageBlocks = content.filter((b) => b.type === 'image');
+    expect(textBlocks).toHaveLength(1);
+    expect(Buffer.byteLength(textBlocks[0]!.text!, 'utf8')).toBeLessThanOrEqual(96 * 1024);
+    expect(textBlocks[0]!.text).toContain('blk-0-');
+    expect(textBlocks[0]!.text).toContain('blk-999-');
+    expect(imageBlocks).toEqual([{ type: 'image', mimeType: 'image/png', data: 'QUFB' }]);
   });
 });

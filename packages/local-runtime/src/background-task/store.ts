@@ -413,6 +413,16 @@ export class FsLocalTaskOutputStore implements TaskOutputStore {
     return this.read(taskId, { offset, limitBytes });
   }
 
+  async statOutput(taskId: string): Promise<{ size: number; uri: string } | undefined> {
+    const file = this.outputFile(taskId);
+    try {
+      const info = await stat(file);
+      return { size: info.size, uri: file };
+    } catch {
+      return undefined;
+    }
+  }
+
   async finalize(taskId: string, summary?: string): Promise<void> {
     if (summary === undefined) return;
     const file = this.summaryFile(taskId);

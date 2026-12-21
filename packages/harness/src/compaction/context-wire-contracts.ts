@@ -116,4 +116,6 @@ export interface TurnContextWire {
   windowBytes(sessionId: string): number | undefined;
   compactionFailureStatus(sessionId: string): SchedulerFailureStatus | undefined;
   contextMeasure(sessionId: string): CompactionMeasure | undefined;
+  /** Current live canonical messages held by the wire pipeline, including when stale (for overflow recovery). */
+  currentMessages?(sessionId: string): readonly CanonicalHistoryMessage[] | undefined;
 }

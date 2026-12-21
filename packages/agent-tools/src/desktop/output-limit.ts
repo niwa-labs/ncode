@@ -166,6 +166,54 @@ export function limitDesktopPrefixLines(
   );
 }
 
+export interface DesktopHeadTailOutputOptions {
+  /** Maximum UTF-8 bytes for the returned preview (default {@link DESKTOP_BASH_MAX_BYTES}). */
+  readonly maxBytes?: number;
+  /** Exact upstream raw byte size when known (e.g. from disk stat before slicing). */
+  readonly rawBytes?: number;
+  /** Builds the single inline truncation notice placed between head and tail. */
+  readonly notice: (context: NoticeContext) => string;
+}
+
+/**
+ * Single shared head+tail output limiter for model-facing previews (desktop
+ * bash output, background-task delivery notices, context overflow recovery).
+ * Collapses terminal `\r` overwrite frames in memory (never mutating disk
+ * logs), preserves ~1/3 head and ~2/3 tail lines within `maxBytes`, and reports
+ * `Math.max(rawBytes, measuredBytes)` when an upstream byte size is known.
+ */
+export function limitDesktopHeadTailOutput(
+  text: string,
+  options: DesktopHeadTailOutputOptions,
+): DesktopOutputLimitResult {
+  const maxBytes = options.maxBytes ?? DESKTOP_BASH_MAX_BYTES;
+  const previewText = collapseCarriageReturnFrames(text);
+  const measuredBytes = byteLength(previewText);
+  const effectiveOriginalBytes =
+    options.rawBytes !== undefined ? Math.max(options.rawBytes, measuredBytes) : measuredBytes;
+  const limited = limitDesktopHeadTailLines(previewText, {
+    maxBytes,
+    notice: (info) =>
+      options.notice({
+        ...info,
+        originalBytes:
+          options.rawBytes !== undefined
+            ? Math.max(options.rawBytes, info.originalBytes)
+            : info.originalBytes,
+      }),
+  });
+  if (limited.truncation && limited.truncation.original_bytes < effectiveOriginalBytes) {
+    return {
+      ...limited,
+      truncation: {
+        ...limited.truncation,
+        original_bytes: effectiveOriginalBytes,
+      },
+    };
+  }
+  return limited;
+}
+
 export function limitDesktopHeadTailLines(
   text: string,
   options: OutputLimitOptions,

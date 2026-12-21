@@ -206,6 +206,8 @@ describe('createTurnContextWire (Ш4 turn-path bridge)', () => {
     wire.markStale(sessionId);
     expect(wire.projection(sessionId)).toBeUndefined();
     expect(wire.projection(sessionId)?.project()).toBeUndefined();
+    // Overflow recovery still needs the live tracked messages while stale.
+    expect(wire.currentMessages(sessionId)).toEqual([userMessage('привет', 1)]);
 
     // The next turn preparation rebuilds from scratch.
     wire.seed({ sessionId, messages: [userMessage('привет', 1)] });

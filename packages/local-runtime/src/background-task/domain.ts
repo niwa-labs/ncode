@@ -64,6 +64,7 @@ export interface TaskOutputStore {
   read(taskId: string, options?: TaskOutputReadOptions): Promise<TaskOutputReadResult>;
   tail(taskId: string, limitBytes?: number): Promise<TaskOutputReadResult>;
   finalize(taskId: string, summary?: string): Promise<void>;
+  statOutput?(taskId: string): Promise<{ size: number; uri: string } | undefined>;
 }
 
 export interface BackgroundTask {

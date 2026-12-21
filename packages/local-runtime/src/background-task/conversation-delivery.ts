@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { DESKTOP_BASH_MAX_BYTES, limitDesktopHeadTailOutput } from '@mavis/agent-tools/desktop';
 import {
   ConversationTurnRejectedError,
   type RuntimeConversation,
@@ -9,7 +10,12 @@ import { makeId } from '../api/host-helpers.js';
 import { observeSteerCompletion } from '../api/conversation-steer.js';
 import type { LocalTaskRunnerHostWithSessionLookup } from '../api/local-task-host.js';
 import type { BackgroundTask } from './domain.js';
+import type { TaskDeliveryOutputBody } from './service.js';
 import { reserveDeliveryActivationTurn } from './delivery-burst.js';
+
+export const CANCELED_TASK_OUTPUT_MAX_BYTES = 4 * 1024;
+export const MAX_DELIVERY_BATCH_BODY_BYTES = DESKTOP_BASH_MAX_BYTES * 2;
+const MIN_BATCH_TASK_OUTPUT_BYTES = 1024;
 
 export async function startConversationBackgroundTaskDeliveryTurn(input: {
   host: LocalTaskRunnerHostWithSessionLookup;
@@ -152,7 +158,7 @@ export function buildBackgroundTaskDeliveryInput(input: {
   observedTerminalCount: number;
   requestedTurnId: string;
   /** Result bodies keyed by taskId; the batch byte bounds still measure the metadata envelope only. */
-  outputs?: ReadonlyMap<string, string>;
+  outputs?: ReadonlyMap<string, string | TaskDeliveryOutputBody>;
 }): ConversationSteerInput {
   return {
     sessionId: input.ownerSessionId,
@@ -203,36 +209,208 @@ function deliveryRunKey(task: BackgroundTask): string {
 
 export function buildBackgroundTaskDeliveryPrompt(
   tasks: readonly BackgroundTask[],
-  outputs?: ReadonlyMap<string, string>,
+  outputs?: ReadonlyMap<string, string | TaskDeliveryOutputBody>,
 ): string {
-  const bodies = tasks.map((task) => buildDeliveryTaskElement(task, outputs?.get(task.taskId)));
+  const normalized = tasks.map((task) => normalizeDeliveryOutputBody(outputs?.get(task.taskId)));
+  const baseCaps = tasks.map((task, index) =>
+    normalized[index] === undefined
+      ? 0
+      : task.status === 'canceled'
+        ? CANCELED_TASK_OUTPUT_MAX_BYTES
+        : DESKTOP_BASH_MAX_BYTES,
+  );
+  const taskBudgets = allocateBatchOutputBudgets(
+    baseCaps,
+    MAX_DELIVERY_BATCH_BODY_BYTES,
+    MIN_BATCH_TASK_OUTPUT_BYTES,
+  );
+
+  let anyTruncated = false;
+  const bodies = tasks.map((task, index) => {
+    const body = normalized[index];
+    if (body === undefined) return null;
+    const rendered = buildDeliveryTaskElement(task, body, taskBudgets[index]!);
+    if (rendered.truncated) anyTruncated = true;
+    return rendered.xml;
+  });
   const anyBody = bodies.some((body) => body !== null);
+  const instruction = anyTruncated
+    ? 'Large task outputs were truncated to a head+tail preview; use task_output with task_id and offset (or read/grep on the saved output path shown in the notice) if you need omitted output, then report the relevant results to the user as a normal assistant reply in this conversation.'
+    : anyBody
+      ? 'Each task\'s full output is included in its <task_output> section; use task_output with a task_id only if you need output beyond what is included, then report the relevant results to the user as a normal assistant reply in this conversation.'
+      : 'Use task_output with each task_id to read the results, then report the relevant results to the user as a normal assistant reply in this conversation.';
   return [
     '<background-task-finished>',
     'Local background tasks have finished in this conversation.',
     ...bodies.map((body, index) => body ?? selfClosingTaskElement(tasks[index]!)),
-    anyBody
-      ? 'Each task\'s full output is included in its <task_output> section; use task_output with a task_id only if you need output beyond what is included, then report the relevant results to the user as a normal assistant reply in this conversation.'
-      : 'Use task_output with each task_id to read the results, then report the relevant results to the user as a normal assistant reply in this conversation.',
+    instruction,
     'Do not mention this internal notice unless it is necessary to explain the results.',
     '</background-task-finished>',
   ].join('\n');
 }
 
+function normalizeDeliveryOutputBody(
+  output: string | TaskDeliveryOutputBody | undefined,
+): TaskDeliveryOutputBody | undefined {
+  if (output === undefined) return undefined;
+  if (typeof output === 'string') {
+    if (output === '') return undefined;
+    return { content: output, rawBytes: Buffer.byteLength(output, 'utf8') };
+  }
+  if (output.content === '') return undefined;
+  return output;
+}
+
+function allocateBatchOutputBudgets(
+  baseCaps: readonly number[],
+  maxTotalBytes: number,
+  minTaskBytes: number,
+): number[] {
+  const result = baseCaps.map(() => 0);
+  const active: number[] = [];
+  let totalBase = 0;
+  for (let i = 0; i < baseCaps.length; i += 1) {
+    const cap = baseCaps[i]!;
+    if (cap > 0) {
+      active.push(i);
+      totalBase += cap;
+    }
+  }
+  if (totalBase <= maxTotalBytes) {
+    for (const i of active) result[i] = baseCaps[i]!;
+    return result;
+  }
+
+  // Iterative water-filling: pin tasks whose proportional share hits the floor
+  // to `minTaskBytes`, deduct them from the remaining pool, and re-scale the
+  // rest so sum(result) <= maxTotalBytes for every mix of task statuses.
+  let remainingBudget = maxTotalBytes;
+  let unpinned = active;
+  while (unpinned.length > 0) {
+    const unpinnedBaseSum = unpinned.reduce((sum, i) => sum + baseCaps[i]!, 0);
+    if (unpinnedBaseSum <= 0) break;
+    let pinnedAny = false;
+    const nextUnpinned: number[] = [];
+    for (const i of unpinned) {
+      const share = Math.floor((baseCaps[i]! * remainingBudget) / unpinnedBaseSum);
+      if (share <= minTaskBytes && baseCaps[i]! >= minTaskBytes) {
+        result[i] = minTaskBytes;
+        remainingBudget = Math.max(0, remainingBudget - minTaskBytes);
+        pinnedAny = true;
+      } else {
+        nextUnpinned.push(i);
+      }
+    }
+    if (!pinnedAny) {
+      for (const i of nextUnpinned) {
+        result[i] = Math.floor((baseCaps[i]! * remainingBudget) / unpinnedBaseSum);
+      }
+      break;
+    }
+    unpinned = nextUnpinned;
+  }
+  return result;
+}
+
 function buildDeliveryTaskElement(
   task: BackgroundTask,
-  output: string | undefined,
-): string | null {
-  // Owner rule: no invented truncation or size limit on the included body — an
-  // empty output simply omits the field, exactly like the previous envelope.
-  if (output === undefined || output === '') return null;
-  return [
-    `  <task${taskElementAttributes(task)}>`,
-    '    <task_output>',
-    escapeXmlText(output),
-    '    </task_output>',
-    '  </task>',
-  ].join('\n');
+  body: TaskDeliveryOutputBody,
+  maxBytes: number,
+): { readonly xml: string; readonly truncated: boolean } {
+  const formatNotice = (info: {
+    readonly originalBytes: number;
+    readonly omittedStartLine?: number;
+    readonly omittedEndLine?: number;
+    readonly omittedLines?: number;
+  }): string => {
+    const linePart =
+      !body.preSliced &&
+      info.omittedLines !== undefined &&
+      info.omittedLines > 0 &&
+      info.omittedStartLine !== undefined &&
+      info.omittedEndLine !== undefined
+        ? `; lines ${info.omittedStartLine}–${info.omittedEndLine} omitted`
+        : '';
+    const filePart = body.outputUri
+      ? ` Full output: ${body.outputUri} (inspect with read or grep).`
+      : '';
+    return `[task output truncated: original_bytes=${info.originalBytes}${linePart}; head+tail shown; use task_output with task_id="${task.taskId}" and offset to read omitted output.${filePart}]`;
+  };
+
+  const renderCandidate = (
+    budget: number,
+  ): { readonly text: string; readonly truncated: boolean; readonly originalBytes: number } => {
+    const limited = limitDesktopHeadTailOutput(body.content, {
+      maxBytes: budget,
+      rawBytes: body.rawBytes,
+      notice: formatNotice,
+    });
+    let text = limited.text;
+    let truncated = limited.truncation !== undefined;
+    let originalBytes = Math.max(body.rawBytes, limited.truncation?.original_bytes ?? 0);
+    if (!truncated && body.preSliced) {
+      truncated = true;
+      const forcedNotice = formatNotice({ originalBytes });
+      const withNotice = `${text}\n\n${forcedNotice}`;
+      if (Buffer.byteLength(withNotice, 'utf8') <= budget) {
+        text = withNotice;
+      } else {
+        // Re-fit `limited.text` (without `forcedNotice`) so only ONE truncation notice is emitted.
+        const refitBudget = Math.max(1, Math.min(budget, Buffer.byteLength(text, 'utf8') - 1));
+        const refit = limitDesktopHeadTailOutput(text, {
+          maxBytes: refitBudget,
+          rawBytes: originalBytes,
+          notice: formatNotice,
+        });
+        text = refit.text;
+        originalBytes = Math.max(originalBytes, refit.truncation?.original_bytes ?? 0);
+      }
+    }
+    return { text, truncated, originalBytes };
+  };
+
+  let budget = maxBytes;
+  let rendered = renderCandidate(budget);
+  let escaped = escapeXmlText(rendered.text);
+  let escapedBytes = Buffer.byteLength(escaped, 'utf8');
+  for (let attempt = 0; attempt < 3 && escapedBytes > maxBytes; attempt += 1) {
+    const rawBytesRendered = Math.max(1, Buffer.byteLength(rendered.text, 'utf8'));
+    const effectiveRaw = Math.min(budget, rawBytesRendered);
+    const nextBudget = Math.max(1, Math.floor((effectiveRaw * maxBytes) / escapedBytes) - 1);
+    budget = nextBudget < effectiveRaw ? nextBudget : Math.max(1, Math.floor(effectiveRaw * 0.5));
+    rendered = renderCandidate(budget);
+    escaped = escapeXmlText(rendered.text);
+    escapedBytes = Buffer.byteLength(escaped, 'utf8');
+  }
+  if (escapedBytes > maxBytes) {
+    const minimalNotice = escapeXmlText(formatNotice({ originalBytes: rendered.originalBytes }));
+    escaped =
+      Buffer.byteLength(minimalNotice, 'utf8') <= maxBytes
+        ? minimalNotice
+        : fitUtf8PrefixSafe(minimalNotice, maxBytes);
+    rendered = { ...rendered, truncated: true };
+  }
+
+  const openTag = rendered.truncated
+    ? `    <task_output truncated="true" original_bytes="${rendered.originalBytes}">`
+    : '    <task_output>';
+  return {
+    truncated: rendered.truncated,
+    xml: [
+      `  <task${taskElementAttributes(task)}>`,
+      openTag,
+      escaped,
+      '    </task_output>',
+      '  </task>',
+    ].join('\n'),
+  };
+}
+
+function fitUtf8PrefixSafe(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, 'utf8');
+  let end = Math.min(Math.max(0, maxBytes), buf.length);
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1;
+  return buf.subarray(0, end).toString('utf8');
 }
 
 function selfClosingTaskElement(task: BackgroundTask): string {
@@ -262,17 +440,21 @@ function taskElementAttributes(task: BackgroundTask): string {
 async function readTaskOutputBodies(
   host: LocalTaskRunnerHostWithSessionLookup,
   tasks: readonly BackgroundTask[],
-): Promise<Map<string, string>> {
-  const outputs = new Map<string, string>();
+): Promise<Map<string, TaskDeliveryOutputBody>> {
+  const outputs = new Map<string, TaskDeliveryOutputBody>();
   const reader = host.backgroundTaskService as Partial<{
+    readOutputForDelivery(taskId: string): Promise<TaskDeliveryOutputBody | undefined>;
     readFullOutput(taskId: string): Promise<string>;
   }>;
-  if (typeof reader.readFullOutput !== 'function') return outputs;
+  const hasBoundedReader = typeof reader.readOutputForDelivery === 'function';
+  if (!hasBoundedReader && typeof reader.readFullOutput !== 'function') return outputs;
   await Promise.all(
     tasks.map(async (task) => {
       try {
-        const body = await reader.readFullOutput!(task.taskId);
-        if (body !== '') outputs.set(task.taskId, body);
+        const body = hasBoundedReader
+          ? await reader.readOutputForDelivery!(task.taskId)
+          : normalizeDeliveryOutputBody(await reader.readFullOutput!(task.taskId));
+        if (body !== undefined && body.content !== '') outputs.set(task.taskId, body);
       } catch (error) {
         try {
           host.matrixLogger?.warn(

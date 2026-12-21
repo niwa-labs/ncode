@@ -51,9 +51,10 @@ import {
   collapseCarriageReturnFrames,
   DESKTOP_BASH_MAX_BYTES,
   isPtcChildCall,
-  limitDesktopHeadTailLines,
+  limitDesktopHeadTailOutput,
   PTC_CHILD_FULL_OUTPUT_MAX_BYTES,
   withDesktopOutputContinuation,
+  type DesktopOutputLimitResult,
 } from '../desktop/output-limit.js';
 import { readFile, stat } from '../shared/physical-fs.js';
 import { fileSpillFromHook } from '../truncation/cas-spill.js';
@@ -749,7 +750,7 @@ function limitDesktopBashOutput(
     return `[desktop bash output truncated: original_bytes=${info.originalBytes}${linePart}; ${headTailLabel}; narrow the command or redirect output to a file, then use read or grep.]`;
   };
 
-  let limited: ReturnType<typeof limitDesktopHeadTailLines>;
+  let limited: DesktopOutputLimitResult;
   const persistenceSuffix =
     !taskId && output?.persistenceError
       ? `\n\n[Output persistence failed; complete output is unavailable: ${output.persistenceError}]`
@@ -771,17 +772,12 @@ function limitDesktopBashOutput(
       };
     } else {
       // Still exceeds the desktop cap after collapsing Pi's marker: strip the
-      // marker and let limitDesktopHeadTailLines emit a single clean notice.
+      // marker and let limitDesktopHeadTailOutput emit a single clean notice.
       previewText = `${headPart}\n${tailPart}${persistenceSuffix}`;
-      limited = limitDesktopHeadTailLines(previewText, {
+      limited = limitDesktopHeadTailOutput(previewText, {
         maxBytes: DESKTOP_BASH_MAX_BYTES,
-        notice: ({ originalBytes, omittedStartLine, omittedEndLine, omittedLines }) =>
-          formatNotice({
-            originalBytes: output?.rawBytes ?? originalBytes,
-            omittedStartLine,
-            omittedEndLine,
-            omittedLines,
-          }),
+        rawBytes: output?.rawBytes,
+        notice: formatNotice,
       });
     }
   } else {
@@ -802,15 +798,10 @@ function limitDesktopBashOutput(
     } else if (persistenceSuffix) {
       previewText = `${previewText}${persistenceSuffix}`;
     }
-    limited = limitDesktopHeadTailLines(previewText, {
+    limited = limitDesktopHeadTailOutput(previewText, {
       maxBytes: DESKTOP_BASH_MAX_BYTES,
-      notice: ({ originalBytes, omittedStartLine, omittedEndLine, omittedLines }) =>
-        formatNotice({
-          originalBytes: output?.rawBytes ?? originalBytes,
-          omittedStartLine,
-          omittedEndLine,
-          omittedLines,
-        }),
+      rawBytes: output?.rawBytes,
+      notice: formatNotice,
     });
   }
 
@@ -1068,7 +1059,7 @@ function backgroundBashToolResult(
   const purpose =
     typeof details.description === 'string'
       ? `Purpose: ${
-          limitDesktopHeadTailLines(details.description, {
+          limitDesktopHeadTailOutput(details.description, {
             maxBytes: 1024,
             notice: () => '[purpose truncated]',
           }).text

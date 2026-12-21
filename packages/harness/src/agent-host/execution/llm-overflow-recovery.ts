@@ -25,6 +25,7 @@ import {
   type DurableEntryDraft,
 } from '@mavis/context-compaction';
 
+import { DESKTOP_BASH_MAX_BYTES, limitDesktopHeadTailOutput } from '@mavis/agent-tools/desktop';
 import type { LLMContextOverflowRecovery } from '@mavis/agent-core/pi-turn-runner';
 
 import type { CanonicalHistoryMessage } from '../history/contracts.js';
@@ -32,6 +33,29 @@ import type { WireCompactionBarrier } from '../../compaction/context-wire-contra
 
 /** Maximum progressive compaction-and-retry passes on context overflow. */
 export const DEFAULT_LLM_OVERFLOW_RECOVERY_MAX_RETRIES = 3;
+
+const EMERGENCY_SHRINK_MAX_PASSES = 2;
+const EMERGENCY_SHRINK_FIRST_CAP_MAX_BYTES = 96 * 1024;
+const EMERGENCY_SHRINK_MIN_CAP_BYTES = 8 * 1024;
+const EMERGENCY_SHRINK_MIN_BLOCK_BYTES = 512;
+
+const COMPACTION_TIER_OPTIONS: ReadonlyArray<
+  Parameters<WireCompactionBarrier['runBlocking']>[1]
+> = [
+  undefined,
+  {
+    force: true,
+    keepRecentTokens: 0,
+    fallbackToDeterministicOnOverflow: true,
+  },
+  {
+    force: true,
+    keepRecentTokens: 0,
+    retainUserMessages: false,
+    deterministic: true,
+    fallbackToDeterministicOnOverflow: true,
+  },
+];
 
 /** Host-owned pieces the recovery composes; all resolved per turn. */
 export interface LlmContextOverflowRecoveryDeps {
@@ -64,6 +88,13 @@ export interface LlmContextOverflowRecoveryDeps {
   readonly resolveFailedAttemptEntryIds?: (sessionId: string) => readonly string[];
   /** The durable append of the omission draft (the unified log binding). */
   readonly appendOmissionDraft?: (sessionId: string, draft: DurableEntryDraft) => Promise<void>;
+  /**
+   * Live canonical messages for emergency head+tail shrinking when every
+   * compaction tier returns `null` (e.g. a single oversized trailing message).
+   */
+  readonly getCurrentMessages?: () => readonly CanonicalHistoryMessage[] | undefined;
+  /** Session model context window in tokens, used to size emergency shrink caps. */
+  readonly maxContextTokens?: () => number | undefined;
 }
 
 /**
@@ -78,18 +109,26 @@ export interface LlmContextOverflowRecoveryDeps {
 export function createLlmContextOverflowRecovery(
   deps: LlmContextOverflowRecoveryDeps,
 ): LLMContextOverflowRecovery {
-  // Captured AFTER each recovery compaction: the compaction rebuilt the log
-  // projection, and the failed attempt's own record is its trailing entry at
-  // that moment. Accumulate across progressive passes so a terminal failure
-  // hides every failed assistant record in a single omission entry.
-  const failedAttemptTargets = new Set<string>();
   const maxRetries = deps.maxRetries ?? DEFAULT_LLM_OVERFLOW_RECOVERY_MAX_RETRIES;
+  const effectiveMaxRetries =
+    deps.getCurrentMessages !== undefined ? maxRetries + EMERGENCY_SHRINK_MAX_PASSES : maxRetries;
   return {
     isOverflowError: isContextOverflowError,
     recover: async (retry, failed) => {
+      // Scoped per recovery episode so a second recover() in the same turn
+      // never inherits failed-attempt entry IDs from an earlier episode.
+      const failedAttemptTargets = new Set<string>();
+      const captureFailedAttemptTargets = (): void => {
+        for (const id of deps.resolveFailedAttemptEntryIds?.(deps.sessionId) ?? []) {
+          failedAttemptTargets.add(id);
+        }
+      };
       let originalReplayed = false;
+      let nextTier = 1;
+      let emergencyShrinkPass = 0;
+      let lastReseeded: readonly CanonicalHistoryMessage[] | undefined;
       await runWithOverflowRecovery({
-        maxRetries,
+        maxRetries: effectiveMaxRetries,
         attempt: async () => {
           if (!originalReplayed) {
             // The original request already failed (the recovery exists
@@ -102,15 +141,30 @@ export function createLlmContextOverflowRecovery(
         },
         isOverflowError: isContextOverflowError,
         compact: async (recoveryAttempt) => {
-          const checkpoint = await runRecoveryCompaction(deps, recoveryAttempt);
-          for (const id of deps.resolveFailedAttemptEntryIds?.(deps.sessionId) ?? []) {
-            failedAttemptTargets.add(id);
+          const outcome = await runRecoveryCompaction(
+            deps,
+            Math.max(nextTier, recoveryAttempt),
+            lastReseeded,
+            emergencyShrinkPass,
+          );
+          if (outcome.kind === 'checkpoint') {
+            nextTier = outcome.tier + 1;
+            lastReseeded = dropTrailingFailedAttempt(outcome.checkpoint.replacement);
+          } else {
+            nextTier = COMPACTION_TIER_OPTIONS.length + 1;
+            emergencyShrinkPass = outcome.nextEmergencyShrinkPass;
+            lastReseeded = outcome.messages;
           }
-          deps.reseed(dropTrailingFailedAttempt(checkpoint.replacement));
+          captureFailedAttemptTargets();
+          deps.reseed(lastReseeded);
         },
         ...(deps.appendOmissionDraft !== undefined && deps.resolveFailedAttemptEntryIds !== undefined
           ? {
-              failedAttemptEntryIds: () => [...failedAttemptTargets],
+              failedAttemptEntryIds: () => {
+                // Capture the terminal failed retry's own record before omitting.
+                captureFailedAttemptTargets();
+                return [...failedAttemptTargets];
+              },
               appendEntry: (draft) => deps.appendOmissionDraft!(deps.sessionId, draft),
             }
           : {}),
@@ -119,50 +173,272 @@ export function createLlmContextOverflowRecovery(
   };
 }
 
+type RecoveryCompactionOutcome =
+  | {
+      readonly kind: 'checkpoint';
+      readonly tier: number;
+      readonly checkpoint: NonNullable<Awaited<ReturnType<WireCompactionBarrier['runBlocking']>>>;
+    }
+  | {
+      readonly kind: 'shrunk';
+      readonly messages: readonly CanonicalHistoryMessage[];
+      readonly nextEmergencyShrinkPass: number;
+    };
+
 /**
  * Progressive recovery compaction:
- * - pass 1: joins in-flight / adopts pre-compressed ready block in 0ms (or runs
+ * - tier 1: joins in-flight / adopts pre-compressed ready block in 0ms (or runs
  *   normal blocking compaction with configured `keepRecentTokens`);
- * - pass 2: forces a fresh cut right up to the latest message
+ * - tier 2: forces a fresh cut right up to the latest message
  *   (`keepRecentTokens: 0`), falling back to deterministic summary if the
  *   summarizer itself overflows;
- * - pass 3+: last-resort minimal checkpoint (`keepRecentTokens: 0`, drops
+ * - tier 3: last-resort minimal checkpoint (`keepRecentTokens: 0`, drops
  *   retained verbatim archive, uses deterministic summary when wired).
+ *
+ * If a tier returns `null` (or an empty replacement), escalate immediately to
+ * the next tighter tier instead of aborting on pass 1. When all tiers are
+ * exhausted, attempt an emergency head+tail shrink on oversized non-summary
+ * messages (`user`, `custom`, `toolResult`) using the shared desktop output
+ * limiter (`limitDesktopHeadTailOutput`).
  */
 async function runRecoveryCompaction(
   deps: LlmContextOverflowRecoveryDeps,
-  recoveryAttempt: number,
-): Promise<NonNullable<Awaited<ReturnType<WireCompactionBarrier['runBlocking']>>>> {
+  startTier: number,
+  lastReseeded: readonly CanonicalHistoryMessage[] | undefined,
+  emergencyShrinkPass: number,
+): Promise<RecoveryCompactionOutcome> {
   const barrier = deps.barrier();
   if (barrier === undefined) {
     throw new Error(
       'context overflow recovery: the unified compaction seam is unavailable for this session',
     );
   }
-  const runOptions =
-    recoveryAttempt <= 1
-      ? undefined
-      : recoveryAttempt === 2
-        ? {
-            force: true,
-            keepRecentTokens: 0,
-            fallbackToDeterministicOnOverflow: true,
-          }
-        : {
-            force: true,
-            keepRecentTokens: 0,
-            retainUserMessages: false,
-            deterministic: true,
-            fallbackToDeterministicOnOverflow: true,
-          };
-  const checkpoint =
-    runOptions === undefined
-      ? await barrier.runBlocking(deps.signal)
-      : await barrier.runBlocking(deps.signal, runOptions);
-  if (checkpoint === null || checkpoint.replacement.length === 0) {
-    throw new Error('context overflow recovery: the compaction committed no checkpoint');
+  for (let tier = Math.max(1, startTier); tier <= COMPACTION_TIER_OPTIONS.length; tier += 1) {
+    const runOptions = COMPACTION_TIER_OPTIONS[tier - 1];
+    const checkpoint =
+      runOptions === undefined
+        ? await barrier.runBlocking(deps.signal)
+        : await barrier.runBlocking(deps.signal, runOptions);
+    if (checkpoint !== null && checkpoint.replacement.length > 0) {
+      return { kind: 'checkpoint', tier, checkpoint };
+    }
   }
-  return checkpoint;
+
+  const rawCurrent = lastReseeded ?? deps.getCurrentMessages?.();
+  const workingMessages =
+    lastReseeded ?? (rawCurrent !== undefined ? dropTrailingFailedAttempt(rawCurrent) : undefined);
+
+  if (workingMessages !== undefined && emergencyShrinkPass < EMERGENCY_SHRINK_MAX_PASSES) {
+    const cap = resolveEmergencyShrinkCapBytes(deps.maxContextTokens?.(), emergencyShrinkPass);
+    const shrunk = shrinkOversizedMessagesForOverflow(workingMessages, cap);
+    if (shrunk.shrankBytes > 0) {
+      return {
+        kind: 'shrunk',
+        messages: shrunk.messages,
+        nextEmergencyShrinkPass: emergencyShrinkPass + 1,
+      };
+    }
+  }
+
+  const diagnostics = measureMessagesDiagnostics(workingMessages);
+  throw new Error(
+    `context overflow recovery: the compaction committed no checkpoint (remaining_messages=${diagnostics.messageCount}, largest_message_bytes=${diagnostics.largestMessageBytes})`,
+  );
+}
+
+function resolveEmergencyShrinkCapBytes(
+  contextWindow: number | undefined,
+  shrinkPass: number,
+): number {
+  const firstCap =
+    typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0
+      ? Math.min(
+          EMERGENCY_SHRINK_FIRST_CAP_MAX_BYTES,
+          Math.max(EMERGENCY_SHRINK_MIN_CAP_BYTES, Math.floor(contextWindow * 0.25 * 2.5)),
+        )
+      : EMERGENCY_SHRINK_FIRST_CAP_MAX_BYTES;
+  if (shrinkPass <= 0) return firstCap;
+  return Math.min(
+    DESKTOP_BASH_MAX_BYTES,
+    Math.max(EMERGENCY_SHRINK_MIN_CAP_BYTES, Math.floor(firstCap / 2)),
+  );
+}
+
+function formatOverflowShrinkNotice(info: {
+  readonly originalBytes: number;
+  readonly omittedStartLine?: number;
+  readonly omittedEndLine?: number;
+  readonly omittedLines?: number;
+}): string {
+  const linePart =
+    info.omittedLines !== undefined &&
+    info.omittedLines > 0 &&
+    info.omittedStartLine !== undefined &&
+    info.omittedEndLine !== undefined
+      ? `; lines ${info.omittedStartLine}–${info.omittedEndLine} omitted`
+      : '';
+  return `[message truncated during context overflow recovery: original_bytes=${info.originalBytes}${linePart}; head+tail shown so the request fits the model context window]`;
+}
+
+function shrinkOversizedMessagesForOverflow(
+  messages: readonly CanonicalHistoryMessage[],
+  maxBytes: number,
+): { readonly messages: readonly CanonicalHistoryMessage[]; readonly shrankBytes: number } {
+  let shrankBytes = 0;
+  const nextMessages: CanonicalHistoryMessage[] = [];
+  for (const message of messages) {
+    const role = Reflect.get(message, 'role');
+    if (role !== 'user' && role !== 'custom' && role !== 'toolResult') {
+      nextMessages.push(message);
+      continue;
+    }
+    const content = Reflect.get(message, 'content');
+    if (typeof content === 'string') {
+      const before = Buffer.byteLength(content, 'utf8');
+      if (before > maxBytes) {
+        const limited = limitDesktopHeadTailOutput(content, {
+          maxBytes,
+          notice: formatOverflowShrinkNotice,
+        });
+        const after = Buffer.byteLength(limited.text, 'utf8');
+        if (after < before) {
+          shrankBytes += before - after;
+          nextMessages.push({ ...message, content: limited.text } as CanonicalHistoryMessage);
+          continue;
+        }
+      }
+      nextMessages.push(message);
+      continue;
+    }
+    if (Array.isArray(content)) {
+      const textSizes = content.map((block) =>
+        typeof block === 'object' &&
+        block !== null &&
+        Reflect.get(block, 'type') === 'text' &&
+        typeof Reflect.get(block, 'text') === 'string'
+          ? Buffer.byteLength(Reflect.get(block, 'text') as string, 'utf8')
+          : 0,
+      );
+      const totalTextBytes = textSizes.reduce((sum, size) => sum + size, 0);
+      if (totalTextBytes > maxBytes) {
+        const textBlockCount = textSizes.filter((size) => size > 0).length;
+        if (textBlockCount > 1 && textBlockCount * EMERGENCY_SHRINK_MIN_BLOCK_BYTES > maxBytes) {
+          // Too many text blocks for the per-block floor to fit inside maxBytes:
+          // join them into one bounded text block while preserving non-text blocks.
+          const joinedText = content
+            .flatMap((block, index) =>
+              textSizes[index]! > 0 ? [Reflect.get(block, 'text') as string] : [],
+            )
+            .join('\n');
+          const limited = limitDesktopHeadTailOutput(joinedText, {
+            maxBytes,
+            rawBytes: totalTextBytes,
+            notice: formatOverflowShrinkNotice,
+          });
+          const after = Buffer.byteLength(limited.text, 'utf8');
+          if (after < totalTextBytes) {
+            const nonTextBlocks = content.filter((_block, index) => textSizes[index]! <= 0);
+            shrankBytes += totalTextBytes - after;
+            nextMessages.push({
+              ...message,
+              content: [{ type: 'text', text: limited.text }, ...nonTextBlocks],
+            } as CanonicalHistoryMessage);
+            continue;
+          }
+        } else {
+          let messageShrank = false;
+          const nextBlocks = content.map((block, index) => {
+            const blockBytes = textSizes[index]!;
+            if (blockBytes <= 0) return block;
+            const blockCap = Math.max(
+              EMERGENCY_SHRINK_MIN_BLOCK_BYTES,
+              Math.floor((blockBytes / totalTextBytes) * maxBytes),
+            );
+            if (blockBytes <= blockCap) return block;
+            const rawText = Reflect.get(block, 'text') as string;
+            const limited = limitDesktopHeadTailOutput(rawText, {
+              maxBytes: blockCap,
+              notice: formatOverflowShrinkNotice,
+            });
+            const after = Buffer.byteLength(limited.text, 'utf8');
+            if (after < blockBytes) {
+              shrankBytes += blockBytes - after;
+              messageShrank = true;
+              return { ...block, text: limited.text };
+            }
+            return block;
+          });
+          if (messageShrank) {
+            const remainingBytes = nextBlocks.reduce(
+              (sum, block) =>
+                typeof block === 'object' &&
+                block !== null &&
+                Reflect.get(block, 'type') === 'text' &&
+                typeof Reflect.get(block, 'text') === 'string'
+                  ? sum + Buffer.byteLength(Reflect.get(block, 'text') as string, 'utf8')
+                  : sum,
+              0,
+            );
+            if (textBlockCount > 1 && remainingBytes > maxBytes) {
+              const joinedText = nextBlocks
+                .flatMap((block) =>
+                  typeof block === 'object' &&
+                  block !== null &&
+                  Reflect.get(block, 'type') === 'text' &&
+                  typeof Reflect.get(block, 'text') === 'string'
+                    ? [Reflect.get(block, 'text') as string]
+                    : [],
+                )
+                .join('\n');
+              const limited = limitDesktopHeadTailOutput(joinedText, {
+                maxBytes,
+                rawBytes: totalTextBytes,
+                notice: formatOverflowShrinkNotice,
+              });
+              const nonTextBlocks = content.filter((_block, index) => textSizes[index]! <= 0);
+              shrankBytes += remainingBytes - Buffer.byteLength(limited.text, 'utf8');
+              nextMessages.push({
+                ...message,
+                content: [{ type: 'text', text: limited.text }, ...nonTextBlocks],
+              } as CanonicalHistoryMessage);
+              continue;
+            }
+            nextMessages.push({ ...message, content: nextBlocks } as CanonicalHistoryMessage);
+            continue;
+          }
+        }
+      }
+    }
+    nextMessages.push(message);
+  }
+  return { messages: shrankBytes > 0 ? nextMessages : messages, shrankBytes };
+}
+
+function measureMessagesDiagnostics(
+  messages: readonly CanonicalHistoryMessage[] | undefined,
+): { readonly messageCount: number; readonly largestMessageBytes: number } {
+  if (!messages) return { messageCount: 0, largestMessageBytes: 0 };
+  let largestMessageBytes = 0;
+  for (const message of messages) {
+    const content = Reflect.get(message, 'content');
+    let bytes = 0;
+    if (typeof content === 'string') {
+      bytes = Buffer.byteLength(content, 'utf8');
+    } else if (Array.isArray(content)) {
+      for (const block of content) {
+        if (
+          typeof block === 'object' &&
+          block !== null &&
+          Reflect.get(block, 'type') === 'text' &&
+          typeof Reflect.get(block, 'text') === 'string'
+        ) {
+          bytes += Buffer.byteLength(Reflect.get(block, 'text') as string, 'utf8');
+        }
+      }
+    }
+    if (bytes > largestMessageBytes) largestMessageBytes = bytes;
+  }
+  return { messageCount: messages.length, largestMessageBytes };
 }
 
 function isErrorAssistantMessage(message: CanonicalHistoryMessage): boolean {

@@ -1147,6 +1147,8 @@ function createHostProductPolicy<TAgent extends AgentExecutionSnapshot>(
                   ...(signal ? { signal } : {}),
                   barrier: () => contextWire.compactionBarrier(sessionId),
                   reseed: (messages) => contextWire.reseed(sessionId, messages),
+                  getCurrentMessages: () => contextWire.currentMessages?.(sessionId),
+                  maxContextTokens: () => contextWire.contextMeasure(sessionId)?.tokenBudget,
                   resolveFailedAttemptEntryIds: (id) =>
                     unifiedCompaction.resolveFailedAttemptEntryIds(id),
                   appendOmissionDraft: (id, draft) => unifiedCompaction.appendOmissionDraft(id, draft),

@@ -1347,6 +1347,8 @@ export interface TurnContextWire {
    * `undefined` without wire state or without the compaction seam.
    */
   contextMeasure(sessionId: string): CompactionMeasure | undefined;
+  /** Current live canonical messages held by the wire pipeline, if seeded and not stale. */
+  currentMessages(sessionId: string): readonly CanonicalHistoryMessage[] | undefined;
 }
 
 /** Creates the composition-owned context-wire bridge. */
@@ -1371,6 +1373,7 @@ export function createTurnContextWire(options?: TurnContextWireOptions): TurnCon
     compactionBarrier,
     compactionFailureStatus,
     contextMeasure,
+    currentMessages,
   };
 
   function seed(input: {
@@ -1411,6 +1414,7 @@ export function createTurnContextWire(options?: TurnContextWireOptions): TurnCon
       timestamps: new Map(),
       sourceIndexes: new Map(),
       assistantThinking: new Map(),
+      messages: [],
       messageIndex: 0,
       stale: false,
     };
@@ -1532,6 +1536,14 @@ export function createTurnContextWire(options?: TurnContextWireOptions): TurnCon
     return sessions.get(sessionId)?.pipeline.measure();
   }
 
+  function currentMessages(sessionId: string): readonly CanonicalHistoryMessage[] | undefined {
+    const state = sessions.get(sessionId);
+    // Keep returning the tracked messages even when `state.stale === true`
+    // (e.g. after WireBudgetExceeded/markStale), because emergency overflow
+    // recovery needs them most right then and `reseed()` clears `stale`.
+    return state ? [...state.messages] : undefined;
+  }
+
   /** Folds `messages` as the next commit of `state`'s pipeline. */
   function apply(
     state: SessionWireState,
@@ -1568,6 +1580,8 @@ export function createTurnContextWire(options?: TurnContextWireOptions): TurnCon
       // Wave-0 item 0.5: a `messageDelta` commit is CURRENT-turn material
       // (owner input, tool results, assistant output) — the residency
       // overlay tracks these entries as resident candidates.
+      state.messages =
+        foldOrigin === 'seed' ? [...messages] : [...state.messages, ...messages];
       if (foldOrigin === 'commit') residency?.observeEntries?.(sessionId, entries);
     } catch (error) {
       state.stale = true;
@@ -1592,6 +1606,8 @@ interface SessionWireState {
   readonly sourceIndexes: Map<string, number>;
   /** Canonical assistant thinking blocks (with provenance) keyed by content-addressed entryId. */
   readonly assistantThinking: Map<string, readonly ContextWireRecordThinking[]>;
+  /** Current live canonical messages tracked across seed/reseed/commit for overflow recovery. */
+  messages: CanonicalHistoryMessage[];
   messageIndex: number;
   stale: boolean;
 }

@@ -3318,4 +3318,60 @@ describe('pre-send output headroom guard (wire compaction barrier)', () => {
     expect(runBlocking).not.toHaveBeenCalled();
     expect(decision).toEqual({ type: 'continue' });
   });
+
+  it('tightens runBlocking options progressively when the window stays blocking after pass 0', async () => {
+    const optionsSeen: unknown[] = [];
+    const runBlocking = vi.fn(async (_signal?: AbortSignal, opts?: unknown) => {
+      optionsSeen.push(opts);
+      const id = `cmp_${optionsSeen.length}`;
+      return {
+        compactionId: id,
+        summary: `summary ${id}`,
+        replacement: [{ role: 'user' as const, content: `kept ${id}`, timestamp: optionsSeen.length }],
+        tokensBefore: 400_000,
+        tokensAfter: 350_000,
+        messagesBefore: 10,
+        messagesAfter: 1,
+      };
+    });
+    const evaluate = vi
+      .fn()
+      .mockReturnValueOnce({ level: 'blocking' as const, reasons: [] })
+      .mockReturnValueOnce({ level: 'blocking' as const, reasons: [] })
+      .mockReturnValueOnce({ level: 'blocking' as const, reasons: [] })
+      .mockReturnValue({ level: 'none' as const, reasons: [] });
+
+    const hook = createAutomaticContextCompactionHook(
+      {
+        lifecycle: {
+          completeCommittedHistory: vi.fn(async () => undefined),
+          failCommittedHistory: vi.fn(async () => undefined),
+        },
+        wireCompactionBarrier: () => ({
+          evaluate,
+          runBlocking,
+        }),
+      },
+      context,
+      'lease-still-blocking',
+    );
+
+    const decision = await hook(hookInput());
+    expect(decision).toMatchObject({ type: 'replaceMessages' });
+    expect(optionsSeen).toEqual([
+      undefined,
+      {
+        force: true,
+        keepRecentTokens: 0,
+        fallbackToDeterministicOnOverflow: true,
+      },
+      {
+        force: true,
+        keepRecentTokens: 0,
+        retainUserMessages: false,
+        deterministic: true,
+        fallbackToDeterministicOnOverflow: true,
+      },
+    ]);
+  });
 });

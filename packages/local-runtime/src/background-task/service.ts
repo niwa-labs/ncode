@@ -30,6 +30,19 @@ import type { LocalSessionRecord } from '../sessions/controller.js';
 import { KeyedOperationQueue } from './keyed-operation-queue.js';
 import { TaskWaiterRegistry, taskWaitAbortError } from './task-waiter-registry.js';
 
+export const DEFAULT_DELIVERY_INLINE_READ_MAX_BYTES = 512 * 1024;
+const DELIVERY_PRESLICE_HEAD_BYTES = 64 * 1024;
+const DELIVERY_PRESLICE_TAIL_BYTES = 128 * 1024;
+
+export interface TaskDeliveryOutputBody {
+  readonly content: string;
+  readonly rawBytes: number;
+  /** True when the log exceeded the inline read cap and `content` is a head+tail disk slice. */
+  readonly preSliced?: boolean;
+  /** Saved full-output file path/URI when backed by the filesystem store. */
+  readonly outputUri?: string;
+}
+
 export interface LocalBackgroundTaskServiceOptions {
   store: TaskStore;
   outputStore: TaskOutputStore;
@@ -531,6 +544,107 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
       offset = read.nextOffset;
     }
     return chunks.join('');
+  }
+
+  /**
+   * Memory-safe read for `<background-task-finished>` delivery notices. Logs
+   * up to `maxInlineReadBytes` (default 512 KiB) are read in full; larger logs
+   * read only a bounded head+tail slice directly from disk so hundreds of MB
+   * are never allocated just to build a truncated preview.
+   */
+  async readOutputForDelivery(
+    taskId: string,
+    options?: { readonly maxInlineReadBytes?: number },
+  ): Promise<TaskDeliveryOutputBody | undefined> {
+    const maxInlineReadBytes = options?.maxInlineReadBytes ?? DEFAULT_DELIVERY_INLINE_READ_MAX_BYTES;
+    if (typeof this.outputStore.statOutput === 'function') {
+      const info = await this.outputStore.statOutput(taskId);
+      if (!info || info.size <= 0) return undefined;
+      if (info.size <= maxInlineReadBytes) {
+        const content = await this.readFullOutput(taskId);
+        if (content === '') return undefined;
+        return {
+          content,
+          rawBytes: Math.max(info.size, Buffer.byteLength(content, 'utf8')),
+          preSliced: false,
+          outputUri: info.uri,
+        };
+      }
+      const headLimitBytes = Math.min(
+        DELIVERY_PRESLICE_HEAD_BYTES,
+        Math.max(1, Math.floor(maxInlineReadBytes / 3)),
+      );
+      const tailLimitBytes = Math.min(
+        DELIVERY_PRESLICE_TAIL_BYTES,
+        Math.max(1, maxInlineReadBytes - headLimitBytes),
+      );
+      const [head, tail] = await Promise.all([
+        this.outputStore.read(taskId, { offset: 0, limitBytes: headLimitBytes }),
+        this.outputStore.tail(taskId, tailLimitBytes),
+      ]);
+      const content =
+        head.content && tail.content
+          ? `${head.content}\n${tail.content}`
+          : head.content || tail.content;
+      if (content === '') return undefined;
+      return {
+        content,
+        rawBytes: info.size,
+        preSliced: true,
+        outputUri: info.uri,
+      };
+    }
+
+    const chunks: string[] = [];
+    let offset = 0;
+    let totalBytes = 0;
+    let outputUri: string | undefined;
+    let truncated = false;
+    for (;;) {
+      const remaining = maxInlineReadBytes - totalBytes;
+      if (remaining <= 0) {
+        truncated = true;
+        break;
+      }
+      const read = await this.outputStore.read(taskId, { offset, limitBytes: remaining });
+      outputUri ??= read.outputRef?.uri;
+      if (read.content) {
+        chunks.push(read.content);
+        totalBytes += Buffer.byteLength(read.content, 'utf8');
+      }
+      if (!read.truncated || read.nextOffset === undefined || read.nextOffset <= offset) break;
+      offset = read.nextOffset;
+      if (totalBytes >= maxInlineReadBytes) {
+        truncated = true;
+        break;
+      }
+    }
+    if (!truncated) {
+      const content = chunks.join('');
+      if (content === '') return undefined;
+      return {
+        content,
+        rawBytes: totalBytes,
+        preSliced: false,
+        ...(outputUri ? { outputUri } : {}),
+      };
+    }
+    const headContent = chunks.join('');
+    let tailContent = '';
+    if (typeof this.outputStore.tail === 'function') {
+      const tail = await this.outputStore.tail(taskId, DELIVERY_PRESLICE_TAIL_BYTES);
+      outputUri ??= tail.outputRef?.uri;
+      tailContent = tail.content;
+    }
+    const content =
+      headContent && tailContent ? `${headContent}\n${tailContent}` : headContent || tailContent;
+    if (content === '') return undefined;
+    return {
+      content,
+      rawBytes: totalBytes,
+      preSliced: true,
+      ...(outputUri ? { outputUri } : {}),
+    };
   }
 
   private patchStatus(
