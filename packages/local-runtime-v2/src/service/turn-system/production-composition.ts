@@ -1541,7 +1541,6 @@ function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
         reports: options.sessions.llmCalls,
         reportFailure: options.product.executor.reportFailure,
       }),
-      createHostRunawayGuardExtension(options, runs),
       createHostToolOutputAdmissionExtension(
         options,
         auxModelDeps,
@@ -1549,11 +1548,15 @@ function createHostNormalExtensions<TAgent extends AgentExecutionSnapshot>(
         toolAdmissionController,
         resolveAdmissionSessionKind,
       ),
+      // Before runaway-guard so persistent loop_streak_crop `replaceMessages` runs
+      // ahead of runaway-guard's deferred `appendMessage` (Pi rejects replace after append),
+      // and after tool-output admission so `[budget]` footers stay outside stubs.
       createStructuralGuardsExtension({
         tracker: structuralGuardTracker,
         getSessionStrategyOverride: (sessionId) =>
           options.sessionContextStrategies?.get(sessionId),
       }),
+      createHostRunawayGuardExtension(options, runs),
       // Revision 11 F1: an empty assistant response after a successful tool
       // batch gets one bounded retry; a second empty response fails the turn
       // with `terminal_empty` instead of reporting a blank success.
