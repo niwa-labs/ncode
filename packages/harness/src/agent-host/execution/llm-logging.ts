@@ -1,6 +1,7 @@
 import type {
   PiAfterLlmCallHook,
   PiEventWriter,
+  PiLlmCallPreparedObservation,
   PiLLMRequestFailureInfo,
   PiOnLlmCallPreparedHook,
 } from '@mavis/agent-core/pi-turn-runner';
@@ -50,8 +51,9 @@ export function createTurnLlmCallObservation(input: {
   readonly onCacheBreakDetected?: (event: CacheBreakDiagnosticEvent) => void;
 }): TurnLlmCallObservation {
   const state: CallTimingState = { awaitingFirstToken: false };
-  // Fingerprinting only retains cryptographic hashes, so tracking is cheap
-  // enough to run by default; diagnostics still fire only on a qualified drop.
+  // Fingerprinting reuses cached message digests and stores only hashes, so
+  // tracking is cheap enough to run by default; diagnostics still fire only on
+  // a qualified drop.
   const trackCacheBreaks = input.cacheBreakTelemetry !== false;
   const cacheBreakTracker = input.cacheBreakTracker ?? sharedCacheBreakTracker;
 
@@ -60,6 +62,7 @@ export function createTurnLlmCallObservation(input: {
     state.preparedAtMs = startedAtMs;
     state.awaitingFirstToken = true;
     state.firstTokenAtMs = undefined;
+    let cacheBreakObservation: PiLlmCallPreparedObservation | undefined;
     if (trackCacheBreaks && prepared.scope === 'agent') {
       cacheBreakTracker.prepareRequest(input.sessionId, {
         systemPrompt: prepared.systemPrompt,
@@ -69,6 +72,15 @@ export function createTurnLlmCallObservation(input: {
         model: `${prepared.model.provider}/${prepared.model.id}`,
         messages: prepared.messages,
       });
+      // Prepared hooks run before the request's wire payload transform, so the
+      // real cache_control markers are only visible on the provider payload.
+      // Observe it when the transport provides it; onPayload cannot change the
+      // request.
+      cacheBreakObservation = {
+        onPayload: (payload) => {
+          cacheBreakTracker.observeWirePayload(input.sessionId, payload);
+        },
+      };
     }
     const messages = prepared.messages.length;
     const tools = prepared.tools.length;
@@ -123,6 +135,7 @@ export function createTurnLlmCallObservation(input: {
         { sessionId: input.sessionId, turnId: input.turnId },
       );
     }
+    return cacheBreakObservation;
   };
 
   const afterLlmCall: PiAfterLlmCallHook = ({ message }) => {
@@ -159,10 +172,14 @@ export function createTurnLlmCallObservation(input: {
       log.debug('llm call settled', fields);
     }
     if (trackCacheBreaks) {
+      // Error and aborted responses are not comparable samples: aborted calls
+      // can carry partial or zero usage and still return a successful stop
+      // reason code in some transports.
+      const isNonSample = message.stopReason === 'error' || message.stopReason === 'aborted';
       const cacheBreak = cacheBreakTracker.settleResponse({
         sessionId: input.sessionId,
         turnId: input.turnId,
-        isError: message.stopReason === 'error',
+        isError: isNonSample,
         ...(usage
           ? {
               usage: {

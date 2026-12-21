@@ -306,4 +306,144 @@ describe('createTurnLlmCallObservation cache-break tracking', () => {
     expect(events[0]?.cacheReadDropTokens).toBe(2_001);
     expect(events[0]?.cacheHitRatio).toBeGreaterThan(0.8);
   });
+
+  it('skips aborted calls instead of using them as a baseline or emitting on partial usage', () => {
+    const tracker = new SessionCacheBreakTracker();
+    const events: CacheBreakDiagnosticEvent[] = [];
+    const observation = createTurnLlmCallObservation({
+      sessionId: 'session-abort',
+      turnId: 'turn-abort',
+      cacheBreakTracker: tracker,
+      onCacheBreakDetected: (event) => events.push(event),
+    });
+    const messages = [{ role: 'user', content: 'hello', timestamp: 1 }];
+    const settle = (stopReason: string, cacheRead: number, input = 1_000): void => {
+      observation.afterLlmCall({
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'ok' }],
+          api: 'anthropic-messages',
+          provider: 'minimax',
+          model: 'minimax-m2.7',
+          stopReason,
+          usage: {
+            input,
+            output: 5,
+            cacheRead,
+            cacheWrite: 0,
+            totalTokens: input + cacheRead + 5,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          timestamp: 2,
+        },
+      } as Parameters<typeof observation.afterLlmCall>[0]);
+    };
+
+    observation.onLlmCallPrepared(preparedInput(messages));
+    settle('stop', 10_000);
+    expect(events).toHaveLength(0);
+
+    // Aborted call with changed system prompt and zero cached input: silent and
+    // not stored as the next baseline.
+    observation.onLlmCallPrepared({
+      ...preparedInput(messages),
+      systemPrompt: 'You are a test.\nChanged before abort.',
+    });
+    settle('aborted', 0);
+    expect(events).toHaveLength(0);
+
+    // Next completed call measures against the last completed baseline (call 1)
+    // and reports the real system change.
+    observation.onLlmCallPrepared({
+      ...preparedInput(messages),
+      systemPrompt: 'You are a test.\nChanged before abort.',
+    });
+    settle('stop', 6_000);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.primaryCause).toBe('system');
+    expect(events[0]?.changedPieces).toEqual(['system']);
+    expect(events[0]?.prevCacheReadTokens).toBe(10_000);
+    expect(events[0]?.cacheReadDropTokens).toBe(4_000);
+  });
+
+  it('observes actual wire cache_control markers through onPayload', async () => {
+    const tracker = new SessionCacheBreakTracker();
+    const events: CacheBreakDiagnosticEvent[] = [];
+    const observation = createTurnLlmCallObservation({
+      sessionId: 'session-wire',
+      turnId: 'turn-wire',
+      cacheBreakTracker: tracker,
+      onCacheBreakDetected: (event) => events.push(event),
+    });
+    const messages = [{ role: 'user', content: 'hello', timestamp: 1 }];
+    const wirePayload = (ttl: string | undefined) => ({
+      model: 'minimax-m2.7',
+      system: [
+        {
+          type: 'text',
+          text: 'You are a test.',
+          cache_control: { type: 'ephemeral', ...(ttl === undefined ? {} : { ttl }) },
+        },
+      ],
+      tools: [
+        {
+          name: 'read',
+          description: 'Read a file.',
+          input_schema: { type: 'object' },
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'text', text: 'hello', cache_control: { type: 'ephemeral' } }],
+        },
+      ],
+    });
+    const prepare = async (ttl: string | undefined): Promise<void> => {
+      const hookResult = await Promise.resolve(
+        observation.onLlmCallPrepared({
+          ...preparedInput(messages),
+          cacheRetention: 'short',
+        }),
+      );
+      hookResult?.onPayload?.(wirePayload(ttl));
+    };
+    const settle = (cacheRead: number): void => {
+      observation.afterLlmCall({
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'ok' }],
+          api: 'anthropic-messages',
+          provider: 'minimax',
+          model: 'minimax-m2.7',
+          stopReason: 'stop',
+          usage: {
+            input: 1_000,
+            output: 5,
+            cacheRead,
+            cacheWrite: 0,
+            totalTokens: 1_000 + cacheRead + 5,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          timestamp: 2,
+        },
+      } as Parameters<typeof observation.afterLlmCall>[0]);
+    };
+
+    await prepare('1h');
+    settle(10_000);
+    await prepare('1h');
+    settle(8_001);
+    expect(events).toHaveLength(0);
+
+    // Only the wire-injected marker TTL changed; the prepared request is the
+    // same and the cached-input drop clears the gate.
+    await prepare(undefined);
+    settle(6_000);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.primaryCause).toBe('cache_control');
+    expect(events[0]?.changedPieces).toEqual(['cache_control']);
+    expect(events[0]?.cacheReadDropTokens).toBe(2_001);
+  });
 });
