@@ -10,7 +10,6 @@ import {
 } from '@mavis/durable-backend-sqlite-zstd';
 import {
   EVENT_COMPACTION_REPLACE,
-  EVENT_COMPACTION_SUMMARY,
   EVENT_REPAIR,
   EVENT_REPLACE_ALL,
 } from '../../session-system/messages/history/history-event-log.js';
@@ -116,27 +115,38 @@ function safeDurableGeneration(directory: string): number {
 }
 
 const RECOVERY_SCAN_WINDOW_BYTES = 16 * 1024 * 1024;
-const RECOVERABLE_HISTORY_ENTRY_KINDS: ReadonlySet<string> = new Set([
-  EVENT_REPLACE_ALL,
-  EVENT_COMPACTION_REPLACE,
-  EVENT_COMPACTION_SUMMARY,
-  EVENT_REPAIR,
-  'history.v1.full',
-  'history.v1.append',
-  'history.v2.seed.commit',
-]);
+
+function hasNonEmptyArray(payload: object, key: string): boolean {
+  const value = Reflect.get(payload, key);
+  return Array.isArray(value) && value.length > 0;
+}
 
 function isRecoverableHistoryEntry(
   entry: { readonly kind: string; readonly payload: unknown },
   sessionId: string,
 ): boolean {
-  if (!RECOVERABLE_HISTORY_ENTRY_KINDS.has(entry.kind)) return false;
   if (typeof entry.payload !== 'object' || entry.payload === null) return false;
   if (Reflect.get(entry.payload, 'sessionId') !== sessionId) return false;
-  if (entry.kind === 'history.v1.full' && Reflect.get(entry.payload, 'reason') === 'delete') {
-    return false;
+  switch (entry.kind) {
+    case EVENT_REPLACE_ALL:
+    case 'history.v1.append':
+      return hasNonEmptyArray(entry.payload, 'envelopes');
+    case 'history.v1.full':
+      return (
+        Reflect.get(entry.payload, 'reason') !== 'delete' &&
+        hasNonEmptyArray(entry.payload, 'envelopes')
+      );
+    case EVENT_COMPACTION_REPLACE:
+      return hasNonEmptyArray(entry.payload, 'inserted');
+    case EVENT_REPAIR:
+      return hasNonEmptyArray(entry.payload, 'appended');
+    case 'history.v2.seed.commit': {
+      const count = Reflect.get(entry.payload, 'count');
+      return typeof count === 'number' && Number.isFinite(count) && count > 0;
+    }
+    default:
+      return false;
   }
-  return true;
 }
 
 function hasRecoverableSessionHistory(
@@ -446,6 +456,8 @@ interface SessionCompactionLog {
    * signal must never kill a later background summary.
    */
   summarySignal?: AbortSignal;
+  /** Active per-request abort controllers bound to regular-turn cancellation via `setSummarySignal`. */
+  readonly activeSummaryControllers: Set<AbortController>;
   /** Elapsed wall-clock time of the most recent completed summary transport call. */
   lastSummaryDurationMs?: number;
 }
@@ -577,13 +589,20 @@ export function createProductUnifiedCompaction<
             return;
           }
           sessionLog.summarySignal = signal;
-          signal.addEventListener(
-            'abort',
-            () => {
-              if (sessionLog.summarySignal === signal) sessionLog.summarySignal = undefined;
-            },
-            { once: true },
-          );
+          const onAbort = () => {
+            if (sessionLog.summarySignal !== signal) return;
+            sessionLog.summarySignal = undefined;
+            const reason =
+              signal.reason ?? new DOMException('Compaction summary aborted', 'AbortError');
+            for (const controller of [...sessionLog.activeSummaryControllers]) {
+              controller.abort(reason);
+            }
+          };
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener('abort', onAbort, { once: true });
         },
       };
     },
@@ -730,6 +749,7 @@ function requireSessionLog(
     sessionLog = {
       entries: [],
       requestWaiters: new Set(),
+      activeSummaryControllers: new Set(),
       canonicalEntryIds: [],
       canonicalIsCustom: [],
       counts: new Map(),
@@ -1334,8 +1354,15 @@ function createPreparationSummaryTransport(
         ? options.summaryTimeoutMs
         : UNIFIED_SUMMARY_TIMEOUT_MS;
     const summaryDeadline = AbortSignal.timeout(timeoutMs);
+    const joinedTurnController = new AbortController();
+    sessionLog.activeSummaryControllers.add(joinedTurnController);
     const combinedSignal = () =>
-      combineSummarySignals(summaryDeadline, request.signal, sessionLog.summarySignal);
+      combineSummarySignals(
+        summaryDeadline,
+        joinedTurnController.signal,
+        request.signal,
+        sessionLog.summarySignal,
+      );
     const throwIfAborted = (signal: AbortSignal) => {
       if (signal.aborted) {
         throw signal.reason ?? new DOMException('Compaction summary aborted', 'AbortError');
@@ -1547,7 +1574,9 @@ function createPreparationSummaryTransport(
         usage,
       };
     };
-    return raceWithAbortSignal(execute(), combinedSignal());
+    return raceWithAbortSignal(execute(), combinedSignal()).finally(() => {
+      sessionLog.activeSummaryControllers.delete(joinedTurnController);
+    });
   };
 }
 
