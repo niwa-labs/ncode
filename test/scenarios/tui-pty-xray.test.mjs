@@ -457,3 +457,93 @@ test('TUI-PTY-5: pressing Enter while Starting server... queues and auto-submits
     await pty.close();
   }
 });
+
+test('TUI-PTY-6: bare /goal Enter opens Goal menu, /autocompact shows unified percentage tail without legacy 20k, and single-row exit omits Total', async (t) => {
+  const world = await createWorld(t, {
+    serverMode: 'off',
+    flightRecorder: true,
+    models: [
+      {
+        id: 'fixture-model',
+        limit: { context: 400000, output: 16384 },
+      },
+    ],
+  });
+
+  world.server.llm.onPrompt(/hello-pty-check/u, ({ systemPrompt }) => {
+    if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'PTY Check' };
+    return {
+      text: 'PTY_GREETING_OK',
+      usage: {
+        prompt_tokens: 21090,
+        completion_tokens: 37,
+        total_tokens: 21127,
+        prompt_tokens_details: { cached_tokens: 384 },
+      },
+    };
+  });
+
+  const pty = await spawnTuiPty(world, ['--no-daemon', '--tui-mode', 'regular'], {
+    cols: 112,
+    rows: 40,
+  });
+  try {
+    await waitForTuiReady(pty);
+
+    // 1. Run one normal turn so a live session exists and exit prints Token usage.
+    pty.write('hello-pty-check');
+    await sleep(60);
+    pty.sendKey('enter');
+    await pty.waitForScreen('PTY_GREETING_OK', 20000);
+
+    // 2. Type bare /goal and press Enter directly (with slash menu open) — must open Goal menu, never run /goal status.
+    pty.write('/goal');
+    await sleep(120);
+    pty.sendKey('enter');
+    await pty.waitForScreen(/Preset|Objective/u, 10000);
+    const goalScreen = pty.viewportLines().join('\n');
+    assert.doesNotMatch(
+      goalScreen,
+      /No Goal exists for the active Session\./u,
+      `Bare /goal + Enter must open the Goal menu rather than running /goal status:\n${pty.screenshot()}`,
+    );
+    pty.sendKey('esc');
+    await pty.waitForScreen((screen) => !/Objective/u.test(screen), 5000);
+    await sleep(80);
+
+    // 3. Type /autocompact + Enter — must render unified percentage sliders without legacy Keep recent tail / 20k base.
+    pty.write('/autocompact');
+    await sleep(120);
+    pty.sendKey('enter');
+    await pty.waitForScreen(/kept tail/u, 10000);
+    const acScreen = pty.viewportLines().join('\n');
+    assert.match(acScreen, /75%/u, `Expected 75% default bg threshold on 400k:\n${pty.screenshot()}`);
+    assert.match(acScreen, /85%/u, `Expected 85% default swap threshold on 400k:\n${pty.screenshot()}`);
+    assert.match(acScreen, /300k\/400k/u, `Expected 300k/400k on 400k:\n${pty.screenshot()}`);
+    assert.match(acScreen, /340k\/400k/u, `Expected 340k/400k on 400k:\n${pty.screenshot()}`);
+    assert.match(acScreen, /10%\s*\(40k\)/u, `Expected unified 10% (40k) raw tail:\n${pty.screenshot()}`);
+    assert.match(acScreen, /kept tail/u, `Expected single kept tail legend item:\n${pty.screenshot()}`);
+    assert.doesNotMatch(acScreen, /Keep recent tail/u, `Legacy Keep recent tail row must be gone:\n${pty.screenshot()}`);
+    assert.doesNotMatch(acScreen, /\+runway/u, `Legacy +runway split must be gone:\n${pty.screenshot()}`);
+    assert.doesNotMatch(acScreen, /20k base/u, `Legacy 20k base copy must be gone:\n${pty.screenshot()}`);
+    pty.sendKey('esc');
+    await pty.waitForScreen((screen) => !/Auto-Compaction/u.test(screen), 5000);
+    await sleep(80);
+
+    // 4. Clean exit after a single-model turn must render Token usage without a redundant Total row.
+    assertNoCrashOutput(pty, 'goal + autocompact 112x32');
+    await exitTuiCleanly(pty);
+    assertNoShutdownLogSpam(pty, 'goal + autocompact exit');
+    const cleanOut = pty.cleanOutput();
+    assert.match(cleanOut, /Token usage:/u, `Expected exit Token usage table:\n${cleanOut.slice(-1500)}`);
+    assert.match(cleanOut, /fixture-model/u, `Expected fixture-model row:\n${cleanOut.slice(-1500)}`);
+    const usageBlock = cleanOut.slice(cleanOut.lastIndexOf('Token usage:'));
+    assert.doesNotMatch(
+      usageBlock,
+      /^\s*Total\s+/mu,
+      `Single-row Token usage table must omit redundant Total row:\n${usageBlock}`,
+    );
+  } finally {
+    await pty.close();
+  }
+});
