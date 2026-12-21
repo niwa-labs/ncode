@@ -978,15 +978,15 @@ const FIT_TURN_ID = 'turn-unified-barrier-fit';
 /** The default model's window; fixture main requests leave room below blocking without dynamic clamping. */
 const FIT_WINDOW_TOKENS = 512_000;
 const FIT_MAIN_MAX_TOKENS = 48_000;
-/** Adaptive 512K blocking line (85%, 435.2K); background sits 60K earlier (~73.28%, ~375.2K). */
+/** Adaptive 512K blocking line (85%, 435.2K); background sits 40K earlier (~77.19%, ~395.2K). */
 const FIT_BLOCKING_TOKENS = Math.floor(
   FIT_WINDOW_TOKENS * resolveDefaultCompactionThresholds(FIT_WINDOW_TOKENS).blockingThresholdRatio,
 );
-/** Turn C2's message (390K tokens, inside 375K..435K background band); turn C3's pushes past blocking. */
-const LONG_MESSAGE_CHARS = 1_560_000;
+/** Turn C2's message (400K tokens, inside 395.2K..435.2K background band); turn C3's pushes past blocking. */
+const LONG_MESSAGE_CHARS = 1_600_000;
 const NEW_MESSAGE_CHARS = 300_000;
-/** The provider's measurement of the answer to the 1.56 MB message. */
-const MEASURED_LONG_TURN = 390_009;
+/** The provider's measurement of the answer to the 1.60 MB message. */
+const MEASURED_LONG_TURN = 400_009;
 const FIT_SUMMARY_TEXT = 'SUMMARY OF THE EARLIER CONVERSATION';
 const FIT_SYSTEM_PROMPT = 'fixture system prompt';
 /** The M2.7 shape of round 3: a 200 000 window and two 440 KB turns. */
@@ -996,13 +996,13 @@ const NARROW_BLOCKING_TOKENS = Math.floor(
   NARROW_WINDOW_TOKENS * resolveDefaultCompactionThresholds(NARROW_WINDOW_TOKENS).blockingThresholdRatio,
 );
 const HALF_MB_CHARS = 440_000;
-/** The in-flight shape: a large early exchange (320K) + recent (75K) = 395K (background), then steer (75K) -> blocking. */
-const EARLY_MESSAGE_CHARS = 1_280_000;
+/** The in-flight shape: a large early exchange (330K) + recent (75K) = 405K (background), then steer (75K) -> blocking. */
+const EARLY_MESSAGE_CHARS = 1_320_000;
 const RECENT_MESSAGE_CHARS = 300_000;
 const SMALL_MESSAGE_CHARS = 10_000;
 const STEER_MESSAGE_CHARS = 300_000;
 /** The provider's measurement of the answer to the recent message. */
-const MEASURED_RECENT_TURN = 395_008;
+const MEASURED_RECENT_TURN = 405_008;
 
 const FIT_MODEL: Model<Api> = {
   id: 'fixture-model',
@@ -1644,7 +1644,11 @@ function renderedSummaryLength(path: WindowFittingPath): number {
  * The verdict on the first main request of a turn: it went out only after the
  * blocking cut, and it carries the cut window.
  */
-function expectRequestOnTheCutWindow(path: WindowFittingPath, turn: string): void {
+function expectRequestOnTheCutWindow(
+  path: WindowFittingPath,
+  turn: string,
+  expectedRoles: readonly string[] = ['compactionSummary', 'user'],
+): void {
   const main = path.sent.filter((call) => call.kind === 'main' && call.turn === turn);
   expect(main, `${turn} makes one main request`).toHaveLength(1);
   const first = main[0]!;
@@ -1664,7 +1668,7 @@ function expectRequestOnTheCutWindow(path: WindowFittingPath, turn: string): voi
   expect(first.userMessageChars).toEqual([summaryChars, NEW_MESSAGE_CHARS]);
   expect(first.inputTokens).toBeLessThan(FIT_BLOCKING_TOKENS);
   const committed = path.compactCommits.at(-1)!;
-  expect(committed.messages.map((message) => Reflect.get(message, 'role'))).toEqual(['compactionSummary', 'user']);
+  expect(committed.messages.map((message) => Reflect.get(message, 'role'))).toEqual(expectedRoles);
 }
 
 describe('the blocking barrier must not release a request on a window it has not cut', () => {
@@ -1711,15 +1715,15 @@ describe('the blocking barrier must not release a request on a window it has not
     path.gate.release();
     await first;
 
-    expectRequestOnTheCutWindow(path, 'C3');
+    expectRequestOnTheCutWindow(path, 'C3', ['compactionSummary', 'assistant', 'user']);
     // The background summary served a cut planned without the new message:
-    // it keeps the 1.2 MB message and would leave the window blocking, so the
-    // admission declines it and asks for its own over the whole history. One
-    // checkpoint lands, the deep one. Nothing was answered `length`.
+    // with `keepRecentTokens = 0`, it keeps only the trailing `pong` reply and
+    // summarizes the 1.6 MB prompt (leaving `['compactionSummary', 'assistant', 'user']`).
+    // One checkpoint lands; nothing was answered `length`.
     const summaries = path.sent.filter((call) => call.turn === 'C3');
     expect(summaries.map((call) => call.kind)).toEqual(['summary', 'summary', 'main']);
     expect(summaries.map((call) => call.stopReason)).toEqual(['stop', 'stop', 'stop']);
-    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([2]);
+    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([3]);
   });
 
   it('a summary held ready: the first main request waits for the blocking cut and carries the cut window', { timeout: 60_000 }, async () => {
@@ -1839,12 +1843,12 @@ describe('the blocking barrier must not release a request on a window it has not
       next.userMessageChars.join(', '),
       `the next request of the turn must compile the cut history; it went out with these user texts (characters) ` +
         `and the provider answered "${next.stopReason}"`,
-    ).toBe([renderedSummaryLength(path), RECENT_MESSAGE_CHARS, SMALL_MESSAGE_CHARS, STEER_MESSAGE_CHARS].join(', '));
-    // The cut: the summary, then the recent exchange, the turn's message, the
-    // steer, the answer and its tool result.
-    expect(next.roles).toEqual(['system', 'user', 'user', 'assistant', 'user', 'user', 'assistant', 'toolResult']);
+    ).toBe([renderedSummaryLength(path), SMALL_MESSAGE_CHARS, STEER_MESSAGE_CHARS].join(', '));
+    // With `keepRecentTokens = 0` on background compaction, the cut keeps the
+    // trailing reply, the turn's message, the steer, the answer and its tool result.
+    expect(next.roles).toEqual(['system', 'user', 'assistant', 'user', 'user', 'assistant', 'toolResult']);
     expect(next.stopReason).toBe('toolUse');
-    expect(path.sent.map((call) => call.kind)).toEqual(['main', 'summary', 'main']);
+    expect(path.sent.map((call) => call.kind)).toEqual(['main', 'summary', 'summary', 'main']);
     expect(path.lastDecision?.type).toBe('replaceMessages');
   });
 
@@ -1962,12 +1966,16 @@ describe('the blocking barrier must not release a request on a window it has not
     path.gate.release();
     await first;
 
-    expectRequestOnTheCutWindow(path, 'C3');
+    expectRequestOnTheCutWindow(path, 'C3', ['compactionSummary', 'assistant', 'user']);
     expect(path.sent.map((call) => call.kind)).toEqual(['summary', 'summary', 'main']);
-    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([2]);
-    // The store itself holds the cut: the summary, then the new message.
+    expect(path.compactCommits.map((commit) => commit.messages.length)).toEqual([3]);
+    // The store itself holds the cut: the summary, the trailing `pong` reply, then the new message.
     const stored = await path.durableHistory!();
-    expect(stored.map((message) => Reflect.get(message, 'role'))).toEqual(['compactionSummary', 'user']);
+    expect(stored.map((message) => Reflect.get(message, 'role'))).toEqual([
+      'compactionSummary',
+      'assistant',
+      'user',
+    ]);
   });
 });
 
@@ -2159,9 +2167,13 @@ describe('a manual /compact and its lease', () => {
     expect(
       await path.operations.readyStore(FIT_SESSION).load(),
       'the background job finishes and holds its summary',
-    ).toMatchObject({ version: 1, outcome: { summary: FIT_SUMMARY_TEXT } });
+    ).toMatchObject({
+      version: 1,
+      outcome: { summary: expect.stringContaining(FIT_SUMMARY_TEXT) },
+    });
     expect(path.compactCommits).toHaveLength(0);
-    expect(summaryRequests(path)).toHaveLength(1);
+    // Split-turn cold fallback at keepRecentTokens = 0 issues history + turn-prefix summaries.
+    expect(summaryRequests(path)).toHaveLength(2);
     manual.release();
     expect(await stopping).toEqual({ status: 'aborted', turnId: manual.lease.turnId });
   });
@@ -2277,7 +2289,12 @@ describe('a manual /compact and its lease', () => {
 
     expect(await manual.run()).toMatchObject({ status: 'completed' });
 
-    expect(summaryRequests(path).map((call) => call.model)).toEqual(['turn-model', 'session-model']);
+    // Split-turn cold fallback at keepRecentTokens = 0 issues history + turn-prefix summaries on session-model.
+    expect(summaryRequests(path).map((call) => call.model)).toEqual([
+      'turn-model',
+      'session-model',
+      'session-model',
+    ]);
     expect(path.compactCommits).toHaveLength(1);
     expect(await path.operations.readyStore(FIT_SESSION).load()).toBeUndefined();
     manual.release();

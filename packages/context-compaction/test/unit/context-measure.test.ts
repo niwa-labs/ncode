@@ -67,7 +67,7 @@ describe('measure() — one number for the triggers and the status surface', () 
         expect(reason.budget).toBe(measure.tokenBudget);
       }
     }
-    expect(measure.backgroundThresholdRatio).toBe(0.5); // adaptive 100K default
+    expect(measure.backgroundThresholdRatio).toBe(0.53); // adaptive 100K default
     expect(measure.blockingThresholdRatio).toBe(0.65);
     expect(measure.bytes).toBeGreaterThan(0);
   });

@@ -36,7 +36,12 @@ function windowAtTokens(tokens: number): LogEntry[] {
 function createScheduler(
   entries: LogEntry[],
   summarizer: RecordingSummarizer,
-  overrides: { tokenBudget?: number; byteBudget?: number; gate?: ReturnType<typeof createWriterGate> } = {},
+  overrides: {
+    tokenBudget?: number;
+    byteBudget?: number;
+    keepRecentTokens?: number;
+    gate?: ReturnType<typeof createWriterGate>;
+  } = {},
 ) {
   const log = new MemoryLog();
   log.entries.push(...entries);
@@ -45,6 +50,7 @@ function createScheduler(
       tokenBudget: overrides.tokenBudget ?? 100_000,
       ...(overrides.byteBudget === undefined ? {} : { byteBudget: overrides.byteBudget }),
     },
+    ...(overrides.keepRecentTokens === undefined ? {} : { keepRecentTokens: overrides.keepRecentTokens }),
     session: {
       entries: log.entries,
       append: async (drafts) => {
@@ -194,7 +200,7 @@ describe('BackgroundCompactionScheduler triggers', () => {
   it('byte axis alone triggers: huge manifest with tiny token usage', async () => {
     const summarizer = new RecordingSummarizer('S');
     // ~40k tokens across 200 entries (~166KB bytes): the byte budget trips in
-    // the 79%..85% background band (1M token window) long before tokens do.
+    // the 81%..85% background band (1M token window) long before tokens do.
     const bigText = 'x'.repeat(800);
     const entries: LogEntry[] = Array.from({ length: 200 }, (_, i) => messageEntry(userMessage(`${bigText} ${i}`)));
     const { scheduler } = createScheduler(entries, summarizer, { tokenBudget: 1_000_000, byteBudget: 205_000 });
@@ -362,14 +368,17 @@ describe('BackgroundCompactionScheduler triggers', () => {
 
   it('resolves the job with null when the projected window has nothing to summarize', async () => {
     const summarizer = new RecordingSummarizer('S');
-    // 55% trigger from the anchor (100K window -> 50%..65% bg band), but the visible window is three tokens:
-    // nothing to summarize, the job resolves null instead of writing an
-    // empty checkpoint.
+    // 55% trigger from the anchor (100K window -> 53%..65% bg band), with an
+    // explicit kept tail that covers the entire tiny window: nothing to
+    // summarize, so the job resolves null instead of writing an empty checkpoint.
     const entries: LogEntry[] = [
       messageEntry(userMessage('tiny')),
       messageEntry(assistantMessage('x', { totalTokens: 55_000 })),
     ];
-    const { scheduler } = createScheduler(entries, summarizer, { tokenBudget: 100_000 });
+    const { scheduler } = createScheduler(entries, summarizer, {
+      tokenBudget: 100_000,
+      keepRecentTokens: 20_000,
+    });
     const notification = scheduler.notify();
     expect(notification.level).toBe('background');
     const outcome = await notification.job;
@@ -390,6 +399,7 @@ describe('BackgroundCompactionScheduler triggers', () => {
     let stored: import('../../src/index.js').ReadyCompaction | undefined;
     const scheduler = createBackgroundCompactionScheduler({
       budgets: { tokenBudget: 200_000 },
+      keepRecentTokens: 20_000,
       session: {
         entries: log.entries,
         append: async (drafts) => {
@@ -743,10 +753,10 @@ describe('a stopped admission and the job it joined', () => {
 describe('tail-share guard and strict progressive recovery passes', () => {
   it('declines a held ready summary whose appended tail exceeds 40% of the blocking budget', async () => {
     const log = new MemoryLog();
-    // 400K window: background at 70% (280K), blocking at 85% (340K), 40% tail cap = 136K.
+    // 400K window: background at 75% (300K), blocking at 85% (340K), 40% tail cap = 136K.
     log.entries.push(
       messageEntry(userMessage('initial request')),
-      messageEntry(assistantMessage(filler(1_160_000), { totalTokens: 290_000 })),
+      messageEntry(assistantMessage(filler(1_220_000), { totalTokens: 305_000 })),
     );
     const summarizer = new RecordingSummarizer('PRE_BURST_SUMMARY', 'POST_BURST_SUMMARY');
     let stored: import('../../src/index.js').ReadyCompaction | undefined;
@@ -871,7 +881,7 @@ describe('tail-share guard and strict progressive recovery passes', () => {
 
     // Clearing dynamic override restores the scheduler's default adaptive thresholds.
     dynamic = undefined;
-    expect(scheduler.measure().backgroundThresholdRatio).toBeCloseTo(0.5, 2);
+    expect(scheduler.measure().backgroundThresholdRatio).toBeCloseTo(0.53, 2);
     expect(scheduler.measure().blockingThresholdRatio).toBeCloseTo(0.65, 2);
   });
 
@@ -914,7 +924,7 @@ describe('tail-share guard and strict progressive recovery passes', () => {
     );
   });
 
-  it('matches blocking auto-compaction cut depth to bg+runway without double-counting background or overriding explicit keepRecentTokens', async () => {
+  it('uses pure percentage runway for blocking/manual cuts and 0 for background cuts without double-counting or overriding explicit keepRecentTokens', async () => {
     const build400kLog = (): MemoryLog => {
       const log = new MemoryLog();
       // 17 turns × 20K tokens = 340K tokens (85% of 400K).
@@ -927,12 +937,11 @@ describe('tail-share guard and strict progressive recovery passes', () => {
       return log;
     };
 
-    // Blocking (on-swap) auto-compaction at 85% with bg=70% keeps ~80K (20K base + 60K runway),
-    // stopping at turn 13's assistant message (~20,002 × 4 = 80K tokens kept).
+    // Default threshold-driven blocking (on-swap) auto-compaction at 85% with bg=75%
+    // keeps ~40K (pure 10% runway, zero legacy +20K), stopping at turn 15's assistant message.
     const blockingLog = build400kLog();
     const blockingScheduler = createBackgroundCompactionScheduler({
-      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.7, blockingThresholdRatio: 0.85 },
-      keepRecentTokens: 20_000,
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.75, blockingThresholdRatio: 0.85 },
       session: { entries: blockingLog.entries, append: (drafts) => blockingLog.append(drafts) },
       summarizer: new RecordingSummarizer('BLOCKING_RUNWAY').call,
     });
@@ -940,21 +949,21 @@ describe('tail-share guard and strict progressive recovery passes', () => {
     expect(blockingOutcome).not.toBeNull();
     const blockingFirstKept = blockingLog.entries.findIndex((e) => e.id === blockingOutcome!.firstKeptEntryId);
     const blockingKeptCount = blockingLog.entries.length - 1 - blockingFirstKept; // exclude appended checkpoint
-    expect(blockingKeptCount).toBe(7); // 4 assistant messages + 3 intervening user messages (~80K tokens)
+    expect(blockingKeptCount).toBe(3); // 2 assistant messages + 1 intervening user message (~40K tokens)
 
-    // Background pre-compaction at 70% (280K = 14 turns) keeps ONLY ~20K (1 assistant msg), NOT 80K.
+    // Default threshold-driven background pre-compaction at 75% (300K = 15 turns)
+    // summarizes up to the newest valid cut point (keepRecentTokens = 0).
     const bgLog = new MemoryLog();
-    for (let i = 0; i < 14; i += 1) {
+    for (let i = 0; i < 15; i += 1) {
       bgLog.entries.push(
         messageEntry(userMessage(`Turn ${String(i)} question`)),
         messageEntry(assistantMessage(`turn-${String(i)}:${filler(80_000)}`)),
       );
     }
     const bgScheduler = createBackgroundCompactionScheduler({
-      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.7, blockingThresholdRatio: 0.85 },
-      keepRecentTokens: 20_000,
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.75, blockingThresholdRatio: 0.85 },
       session: { entries: bgLog.entries, append: (drafts) => bgLog.append(drafts) },
-      summarizer: new RecordingSummarizer('BG_BASE_ONLY').call,
+      summarizer: new RecordingSummarizer('BG_ZERO_TAIL').call,
     });
     const bgNotification = bgScheduler.notify();
     expect(bgNotification.level).toBe('background');
@@ -962,13 +971,12 @@ describe('tail-share guard and strict progressive recovery passes', () => {
     expect(bgOutcome).not.toBeNull();
     const bgFirstKept = bgLog.entries.findIndex((e) => e.id === bgOutcome!.firstKeptEntryId);
     const bgKeptCount = bgLog.entries.length - 1 - bgFirstKept;
-    expect(bgKeptCount).toBe(1); // 1 assistant message (~20K tokens, no double-counted runway!)
+    expect(bgKeptCount).toBe(1); // newest valid cut point only (zero legacy +20K behind bg%)
 
     // Overflow recovery (`keepRecentTokens: 0`) stays strictly 0 (keeps only the last message).
     const recoveryLog = build400kLog();
     const recoveryScheduler = createBackgroundCompactionScheduler({
-      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.7, blockingThresholdRatio: 0.85 },
-      keepRecentTokens: 20_000,
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.75, blockingThresholdRatio: 0.85 },
       session: { entries: recoveryLog.entries, append: (drafts) => recoveryLog.append(drafts) },
       summarizer: new RecordingSummarizer('RECOVERY_ZERO').call,
     });
@@ -980,14 +988,26 @@ describe('tail-share guard and strict progressive recovery passes', () => {
     // Explicit `runOptions.keepRecentTokens` on blocking pass is honored directly without adding runway.
     const explicitLog = build400kLog();
     const explicitScheduler = createBackgroundCompactionScheduler({
-      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.7, blockingThresholdRatio: 0.85 },
-      keepRecentTokens: 20_000,
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.75, blockingThresholdRatio: 0.85 },
       session: { entries: explicitLog.entries, append: (drafts) => explicitLog.append(drafts) },
       summarizer: new RecordingSummarizer('EXPLICIT_KEEP').call,
     });
     const explicitOutcome = await explicitScheduler.runBlocking({ keepRecentTokens: 20_000 });
     expect(explicitOutcome).not.toBeNull();
     const explicitFirstKept = explicitLog.entries.findIndex((e) => e.id === explicitOutcome!.firstKeptEntryId);
-    expect(explicitLog.entries.length - 1 - explicitFirstKept).toBe(1); // exact 20K, not 80K
+    expect(explicitLog.entries.length - 1 - explicitFirstKept).toBe(1); // exact 20K, not 40K
+
+    // Explicit `policy.keepRecentTokens` (constructor option) is honored directly without adding runway.
+    const policyLog = build400kLog();
+    const policyScheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.75, blockingThresholdRatio: 0.85 },
+      keepRecentTokens: 20_000,
+      session: { entries: policyLog.entries, append: (drafts) => policyLog.append(drafts) },
+      summarizer: new RecordingSummarizer('POLICY_KEEP').call,
+    });
+    const policyOutcome = await policyScheduler.runBlocking();
+    expect(policyOutcome).not.toBeNull();
+    const policyFirstKept = policyLog.entries.findIndex((e) => e.id === policyOutcome!.firstKeptEntryId);
+    expect(policyLog.entries.length - 1 - policyFirstKept).toBe(1); // exact 20K, not 40K
   });
 });

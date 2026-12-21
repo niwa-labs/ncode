@@ -154,10 +154,10 @@ function flattenMessages(entries: readonly ProjectedEntry[], from: number, to: n
  * `keepRecentTokens` actually summarizes at least one live message AND leaves
  * the kept verbatim tail + headroom strictly below `blockingTargetTokens`.
  *
- * Used by blocking auto-compaction before adopting the expanded runway-matched
- * tail budget: when a single huge turn sits just past the expanded tail edge,
- * falling back to `baseKeepRecentTokens` avoids committing an oversized tail
- * that leaves the window still above the blocking threshold.
+ * Used by blocking auto-compaction before adopting the runway-matched
+ * tail budget: when a single huge turn sits just past the tail edge,
+ * falling back to `0` (newest valid cut point) avoids committing an oversized
+ * tail that leaves the window still above the blocking threshold.
  */
 export function canFitBlockingCut(input: {
   readonly entries: readonly LogEntry[];

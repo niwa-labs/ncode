@@ -70,7 +70,6 @@ export interface CreateTuiAppOptions extends TuiUpdateOptions {
     readonly mode: 'auto' | 'always' | 'blocking' | 'off';
     readonly backgroundPercent?: number;
     readonly blockingPercent?: number;
-    readonly keepRecentTokens?: number;
     readonly retainUserMessages?: boolean;
     readonly requestShape?: 'shared_prefix' | 'isolated';
   };
@@ -79,7 +78,6 @@ export interface CreateTuiAppOptions extends TuiUpdateOptions {
     readonly proactive?: boolean;
     readonly backgroundPercent?: number;
     readonly blockingPercent?: number;
-    readonly keepRecentTokens?: number;
     readonly retainUserMessages?: boolean;
     readonly requestShape?: 'shared_prefix' | 'isolated';
   }) => Promise<void>;

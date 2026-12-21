@@ -35,7 +35,6 @@ export async function readTuiPresentationConfig(dataDir: string): Promise<TuiPre
       compaction?.proactive !== undefined ||
       compaction?.backgroundPercent !== undefined ||
       compaction?.blockingPercent !== undefined ||
-      compaction?.keepRecentTokens !== undefined ||
       compaction?.retainUserMessages === false ||
       compaction?.requestShape === 'isolated';
     const autoCompactSettings: TuiAutoCompactSettings | undefined = hasCompactionAuto
@@ -53,9 +52,6 @@ export async function readTuiPresentationConfig(dataDir: string): Promise<TuiPre
             : {}),
           ...(compaction?.blockingPercent !== undefined
             ? { blockingPercent: compaction.blockingPercent }
-            : {}),
-          ...(compaction?.keepRecentTokens !== undefined
-            ? { keepRecentTokens: compaction.keepRecentTokens }
             : {}),
           ...(compaction?.retainUserMessages === false
             ? { retainUserMessages: false }

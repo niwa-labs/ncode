@@ -8,8 +8,6 @@ import {
   COMPACTION_BACKGROUND_PERCENT_MIN,
   COMPACTION_BLOCKING_PERCENT_MAX,
   COMPACTION_BLOCKING_PERCENT_MIN,
-  COMPACTION_KEEP_RECENT_TOKENS_MAX,
-  COMPACTION_KEEP_RECENT_TOKENS_MIN,
   type CompactionRequestShape,
 } from './compaction-config.js';
 
@@ -18,7 +16,6 @@ export interface CompactionAutoSettingsWriteInput {
   readonly proactive?: boolean;
   readonly backgroundPercent?: number;
   readonly blockingPercent?: number;
-  readonly keepRecentTokens?: number;
   readonly retainUserMessages?: boolean;
   readonly requestShape?: CompactionRequestShape;
 }
@@ -75,16 +72,8 @@ export async function writeCompactionAutoSettings(
     } else {
       delete nextCompaction.blockingPercent;
     }
-    if (
-      typeof input.keepRecentTokens === 'number' &&
-      Number.isSafeInteger(input.keepRecentTokens) &&
-      input.keepRecentTokens >= COMPACTION_KEEP_RECENT_TOKENS_MIN &&
-      input.keepRecentTokens <= COMPACTION_KEEP_RECENT_TOKENS_MAX
-    ) {
-      nextCompaction.keepRecentTokens = input.keepRecentTokens;
-    } else {
-      delete nextCompaction.keepRecentTokens;
-    }
+    // Always strip the retired `keepRecentTokens` knob so existing config.yaml files self-clean.
+    delete nextCompaction.keepRecentTokens;
     if (typeof input.retainUserMessages === 'boolean') {
       nextCompaction.retainUserMessages = input.retainUserMessages;
     } else {

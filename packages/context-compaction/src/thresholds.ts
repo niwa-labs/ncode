@@ -12,13 +12,16 @@
  *   - `512K`: **85%** (~435K — 77K headroom)
  *   - `1M`: **85%** (850K — 150K headroom)
  * - The BACKGROUND (proactive) threshold starts non-blocking summarization ahead
- *   of the blocking edge by a fixed token lead (`60K`, capped at `15%` of the
- *   window on windows below 400K):
- *   - `128K`: 50% (64K) -> 65% (83.2K)
- *   - `200K`: 55% (110K) -> 70% (140K)
- *   - `400K`: 70% (280K) -> 85% (340K) — 60K lead, 60K headroom
- *   - `512K`: 73.28% (375.2K) -> 85% (435.2K) — 60K lead, 77K headroom
- *   - `1M`: 79% (790K) -> 85% (850K) — 60K lead, 150K headroom
+ *   of the blocking edge by a fixed token lead (`40K`, capped at `12%` of the
+ *   window below 400K). With the legacy `+20K` base tail removed, the spread
+ *   `(blocking - background)` IS the full kept verbatim tail:
+ *   - `128K`: 53% (67.8K) -> 65% (83.2K) — ~15.4K tail (12%), 45K headroom
+ *   - `200K`: 58% (116K) -> 70% (140K) — 24K tail (12%), 60K headroom
+ *   - `256K`: 65% (~165K) -> 77% (~196K) — ~31K tail (12%), 60K headroom
+ *   - `262,144`: 65% (~171K) -> 77% (~202K) — ~31.5K tail (12%), 60K headroom
+ *   - `400K`: 75% (300K) -> 85% (340K) — 40K tail (10%), 60K headroom
+ *   - `512K`: 77.19% (~395.2K) -> 85% (435.2K) — 40K tail (8%), 77K headroom
+ *   - `1M`: 81% (810K) -> 85% (850K) — 40K tail (4%), 150K headroom
  *
  * Explicit env knobs (`NCODE_COMPACTION_BG_THRESHOLD` /
  * `MCODE_COMPACTION_BG_THRESHOLD`, `NCODE_COMPACTION_BLOCKING_THRESHOLD` /
@@ -53,11 +56,11 @@ export const ADAPTIVE_HEADROOM_TOKENS = 60_000;
 /** Upper bound on headroom as a share of tiny BYOK windows so blocking stays `>= 65%`. */
 export const ADAPTIVE_MAX_HEADROOM_RATIO = 0.35;
 
-/** Fixed token lead for background preparation ahead of blocking admission (matches ~30-60s burst growth). */
-export const ADAPTIVE_BACKGROUND_LEAD_TOKENS = 60_000;
+/** Fixed token lead (and full kept verbatim tail) for background preparation ahead of blocking admission. */
+export const ADAPTIVE_BACKGROUND_LEAD_TOKENS = 40_000;
 
-/** Maximum background lead as a share of the window on windows below 400K. */
-export const ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO = 0.15;
+/** Maximum background lead (and full kept verbatim tail) as a share of the window below 400K. */
+export const ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO = 0.12;
 
 /**
  * Maximum appended runway share (of the blocking budget) that a prepared
@@ -66,8 +69,8 @@ export const ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO = 0.15;
  */
 export const MAX_READY_TAIL_SHARE = 0.4;
 
-/** Window-agnostic fallback background percent (matches the 400K anchor: 85% - 15%). */
-export const DEFAULT_BACKGROUND_THRESHOLD_PERCENT = 70;
+/** Window-agnostic fallback background percent (matches the 400K anchor: 85% - 10%). */
+export const DEFAULT_BACKGROUND_THRESHOLD_PERCENT = 75;
 
 /** Window-agnostic fallback blocking percent (matches the 85% ceiling). */
 export const DEFAULT_BLOCKING_THRESHOLD_PERCENT = 85;
@@ -110,8 +113,8 @@ function roundRatio(ratio: number): number {
 /**
  * Computes the window-aware default `(background, blocking)` threshold ratios
  * following the floating headroom curve `min(0.85 * W, W - 60_000)` (headroom
- * capped at 35% of `W` for tiny windows), with a fixed 60K-token background
- * lead (capped at 15% of the window below 400K).
+ * capped at 35% of `W` for tiny windows), with a fixed 40K-token background
+ * lead (capped at 12% of the window below 400K).
  */
 export function resolveDefaultCompactionThresholds(
   contextWindowTokens?: number,
@@ -279,21 +282,26 @@ export function resolveCompactionProactiveOverride(
 
 /**
  * Computes the effective `keepRecentTokens` for blocking (on-swap) auto-compaction
- * when no prepared background buffer is ready, matching the live verbatim tail
- * that background pre-compaction would have preserved across the runway
- * `(blockingRatio - backgroundRatio) * tokenBudget`:
+ * (and manual `/compact`) from the pure percentage runway
+ * `(blockingRatio - backgroundRatio) * tokenBudget` so blocking and background
+ * pre-compaction preserve the exact same verbatim tail with no legacy `+20K` stack:
  *
- * - 400K (`70% -> 85%`, base `20K`): `20K + 60K = 80K`
- * - 1M (`79% -> 85%`, base `20K`): `20K + 60K = 80K`
- * - 200K (`55% -> 70%`, base `20K`): `20K + 30K = 50K`
- * - 128K (`50% -> 65%`, base `20K`): `20K + 19.2K = 39.2K`
+ * - 400K (`75% -> 85%`): `40K` (10%)
+ * - 1M (`81% -> 85%`): `40K` (4%)
+ * - 512K (`77.19% -> 85%`): `40K` (8%)
+ * - 256K (`64.56% -> 76.56%`): `~30.7K` (12%)
+ * - 262,144 (`65.11% -> 77.11%`): `~31.5K` (12%)
+ * - 200K (`58% -> 70%`): `24K` (12%)
+ * - 128K (`53% -> 65%`): `~15.4K` (12%)
  *
- * Caps the added runway at {@link MAX_READY_TAIL_SHARE} of the blocking edge
- * and clamps the total with {@link resolveKeepRecentTokens} against
- * `blockingThresholdRatio` so post-compaction headroom stays valid.
+ * `baseKeepRecentTokens` is optional and defaults to `0` (kept only for callers
+ * that explicitly pass a non-zero base). Caps the runway at
+ * {@link MAX_READY_TAIL_SHARE} of the blocking edge and clamps the total with
+ * {@link resolveKeepRecentTokens} against `blockingThresholdRatio` so
+ * post-compaction headroom stays valid.
  */
 export function resolveBlockingKeepRecentTokens(input: {
-  readonly baseKeepRecentTokens: number;
+  readonly baseKeepRecentTokens?: number;
   readonly tokenBudget: number;
   readonly backgroundThresholdRatio: number;
   readonly blockingThresholdRatio: number;
@@ -301,7 +309,9 @@ export function resolveBlockingKeepRecentTokens(input: {
   readonly retainedUserTokens?: number;
 }): number {
   const base =
-    Number.isFinite(input.baseKeepRecentTokens) && input.baseKeepRecentTokens > 0
+    typeof input.baseKeepRecentTokens === 'number' &&
+    Number.isFinite(input.baseKeepRecentTokens) &&
+    input.baseKeepRecentTokens > 0
       ? Math.floor(input.baseKeepRecentTokens)
       : 0;
   if (!Number.isFinite(input.tokenBudget) || input.tokenBudget <= 0) return base;

@@ -267,12 +267,13 @@ describe('the scheduler routes the open breaker through the fallback (canon §2.
     });
     const first = fixture.scheduler.notify();
     await expect(first.job).rejects.toThrow(TypeError);
+    const callsAfterFirst = fixture.providerCalls();
 
     const suppressed = fixture.scheduler.notify(); // background level → suppressed
     expect(suppressed.level).toBe('background');
     expect(suppressed.started).toBe(false);
     expect(suppressed.skippedReason).toBe('breaker-open');
-    expect(fixture.providerCalls()).toBe(1);
+    expect(fixture.providerCalls()).toBe(callsAfterFirst);
   });
 
   it('a summary request the provider rejected outright opens the breaker at once: the blocking edge cuts through the fallback with no second request', async () => {

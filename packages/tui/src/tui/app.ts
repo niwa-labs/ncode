@@ -324,7 +324,6 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
         'proactiveCompaction',
         'compactionBackgroundPercent',
         'compactionBlockingPercent',
-        'compactionKeepRecentTokens',
         'compactionRetainUserMessages',
         'compactionRequestShape',
       ] as const) {

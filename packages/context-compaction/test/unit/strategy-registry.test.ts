@@ -57,11 +57,11 @@ describe('universal context compressor registry & adaptive triggers', () => {
 
   it('evaluates adaptive thresholds consistently for 400K and 1M windows', () => {
     const small400kBg = evaluateAdaptiveCompressionTrigger({
-      usedTokens: 290_000,
+      usedTokens: 305_000,
       contextWindowTokens: 400_000,
     });
     expect(small400kBg.level).toBe('background');
-    expect(small400kBg.backgroundThresholdTokens).toBe(280_000);
+    expect(small400kBg.backgroundThresholdTokens).toBe(300_000);
     expect(small400kBg.blockingThresholdTokens).toBe(340_000);
 
     const small400kBlock = evaluateAdaptiveCompressionTrigger({
@@ -71,11 +71,11 @@ describe('universal context compressor registry & adaptive triggers', () => {
     expect(small400kBlock.level).toBe('blocking');
 
     const large1mBg = evaluateAdaptiveCompressionTrigger({
-      usedTokens: 800_000,
+      usedTokens: 815_000,
       contextWindowTokens: 1_000_000,
     });
     expect(large1mBg.level).toBe('background');
-    expect(large1mBg.backgroundThresholdTokens).toBe(790_000);
+    expect(large1mBg.backgroundThresholdTokens).toBe(810_000);
     expect(large1mBg.blockingThresholdTokens).toBe(850_000);
   });
 

@@ -871,19 +871,12 @@ export async function createLocalAgentHost<
   const resolveSessionCompactionPolicy = (sessionId: string) => {
     const strategy = options.sessionContextStrategies?.get(sessionId);
     const configCompaction = options.product.preparation.configBuilder.config().compaction;
-    const keepRecentTokens =
-      typeof strategy?.compactionKeepRecentTokens === 'number'
-        ? strategy.compactionKeepRecentTokens
-        : configCompaction?.keepRecentTokens;
     const retainUserMessages =
       typeof strategy?.compactionRetainUserMessages === 'boolean'
         ? strategy.compactionRetainUserMessages
         : configCompaction?.retainUserMessages;
-    if (keepRecentTokens === undefined && retainUserMessages === undefined) return undefined;
-    return {
-      ...(keepRecentTokens !== undefined ? { keepRecentTokens } : {}),
-      ...(retainUserMessages !== undefined ? { retainUserMessages } : {}),
-    };
+    if (retainUserMessages === undefined) return undefined;
+    return { retainUserMessages };
   };
   const isSessionCompactionRequestForkEnabled = (sessionId: string): boolean => {
     const strategy = options.sessionContextStrategies?.get(sessionId);

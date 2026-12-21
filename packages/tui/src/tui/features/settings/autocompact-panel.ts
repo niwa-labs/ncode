@@ -3,9 +3,6 @@ import {
   COMPACTION_BACKGROUND_PERCENT_MIN,
   COMPACTION_BLOCKING_PERCENT_MAX,
   COMPACTION_BLOCKING_PERCENT_MIN,
-  COMPACTION_KEEP_RECENT_TOKENS_DEFAULT,
-  COMPACTION_KEEP_RECENT_TOKENS_MAX,
-  COMPACTION_KEEP_RECENT_TOKENS_MIN,
   type CompactionAutoSettingsWriteInput,
   type CompactionRequestShape,
 } from '@mavis/config';
@@ -35,8 +32,6 @@ export interface TuiAutoCompactSettings {
   readonly backgroundPercent?: number;
   /** Custom blocking / auto-swap trigger in integer percent (50..96), or undefined for adaptive default. */
   readonly blockingPercent?: number;
-  /** Custom base recent-tail token budget kept verbatim before adding the bg→swap runway (4_000..80_000), or undefined for 20k default. */
-  readonly keepRecentTokens?: number;
   /** Deterministic verbatim user-message retention toggle across compactions. Omitted (`undefined`) = enabled (default). */
   readonly retainUserMessages?: boolean;
   /** Summary prompt request shape. Omitted (`undefined`) = `'shared_prefix'` (shared KV cache, default). */
@@ -44,8 +39,6 @@ export interface TuiAutoCompactSettings {
 }
 
 export const AUTO_COMPACT_MIN_GAP_PERCENT = 3;
-export const AUTO_COMPACT_KEEP_RECENT_STEP = 4_000;
-export const AUTO_COMPACT_KEEP_RECENT_BIG_STEP = 12_000;
 
 /**
  * Lowest `Cut depth (bg) %` whose runway `(swap - bg)` stays within the runtime's
@@ -61,13 +54,7 @@ export function resolveMinBackgroundPercentForSwap(swapPercent: number): number 
 const DEFAULT_WINDOW_TOKENS = 400_000;
 const MODE_ORDER: readonly TuiAutoCompactMode[] = ['auto', 'always', 'blocking', 'off'];
 
-type FocusedRow =
-  | 'mode'
-  | 'background'
-  | 'blocking'
-  | 'keepRecent'
-  | 'retainUsers'
-  | 'reset';
+type FocusedRow = 'mode' | 'background' | 'blocking' | 'retainUsers' | 'reset';
 
 export interface TuiAutoCompactPanelOptions {
   readonly initial: TuiAutoCompactSettings;
@@ -124,13 +111,6 @@ export function normalizeAutoCompactSettings(
           ),
         )
       : rawBackground;
-  const rawKeepRecent = clampOptionalInt(
-    input?.keepRecentTokens,
-    COMPACTION_KEEP_RECENT_TOKENS_MIN,
-    COMPACTION_KEEP_RECENT_TOKENS_MAX,
-  );
-  const keepRecentTokens =
-    rawKeepRecent === COMPACTION_KEEP_RECENT_TOKENS_DEFAULT ? undefined : rawKeepRecent;
   const retainUserMessages = input?.retainUserMessages === false ? false : undefined;
   const requestShape: CompactionRequestShape | undefined =
     input?.requestShape === 'isolated' ? 'isolated' : undefined;
@@ -138,7 +118,6 @@ export function normalizeAutoCompactSettings(
     mode,
     ...(backgroundPercent !== undefined ? { backgroundPercent } : {}),
     ...(blockingPercent !== undefined ? { blockingPercent } : {}),
-    ...(keepRecentTokens !== undefined ? { keepRecentTokens } : {}),
     ...(retainUserMessages === false ? { retainUserMessages: false } : {}),
     ...(requestShape !== undefined ? { requestShape } : {}),
   };
@@ -150,7 +129,6 @@ export function isDefaultAutoCompactSettings(settings: TuiAutoCompactSettings): 
     normalized.mode === 'auto' &&
     normalized.backgroundPercent === undefined &&
     normalized.blockingPercent === undefined &&
-    normalized.keepRecentTokens === undefined &&
     normalized.retainUserMessages === undefined &&
     normalized.requestShape === undefined
   );
@@ -189,12 +167,6 @@ export function resolveAutoCompactSettingsFromSources(input: {
       : strategy?.compactionBlockingPercent === null
         ? undefined
         : fallback?.blockingPercent;
-  const keepRecentTokens =
-    typeof strategy?.compactionKeepRecentTokens === 'number'
-      ? strategy.compactionKeepRecentTokens
-      : strategy?.compactionKeepRecentTokens === null
-        ? undefined
-        : fallback?.keepRecentTokens;
   const retainUserMessages =
     typeof strategy?.compactionRetainUserMessages === 'boolean'
       ? strategy.compactionRetainUserMessages
@@ -212,7 +184,6 @@ export function resolveAutoCompactSettingsFromSources(input: {
     mode,
     backgroundPercent,
     blockingPercent,
-    keepRecentTokens,
     retainUserMessages,
     requestShape,
   });
@@ -226,7 +197,6 @@ export function toAutoCompactStrategyPatch(
   const sharedFields = {
     compactionBackgroundPercent: normalized.backgroundPercent ?? null,
     compactionBlockingPercent: normalized.blockingPercent ?? null,
-    compactionKeepRecentTokens: normalized.keepRecentTokens ?? null,
     compactionRetainUserMessages: normalized.retainUserMessages === false ? false : null,
     compactionRequestShape: normalized.requestShape === 'isolated' ? ('isolated' as const) : null,
   };
@@ -255,7 +225,6 @@ export function toCompactionConfigWriteInput(
       proactive: undefined,
       backgroundPercent: undefined,
       blockingPercent: undefined,
-      keepRecentTokens: undefined,
       retainUserMessages: undefined,
       requestShape: undefined,
     };
@@ -268,7 +237,6 @@ export function toCompactionConfigWriteInput(
         : normalized.mode === 'always',
     backgroundPercent: normalized.backgroundPercent,
     blockingPercent: normalized.blockingPercent,
-    keepRecentTokens: normalized.keepRecentTokens,
     retainUserMessages: normalized.retainUserMessages,
     requestShape: normalized.requestShape,
   };
@@ -283,9 +251,6 @@ export function formatAutoCompactSummary(
   const bg = normalized.backgroundPercent ?? adaptive.backgroundPercent;
   const swap = normalized.blockingPercent ?? adaptive.blockingPercent;
   const extras: string[] = [];
-  if (normalized.keepRecentTokens !== undefined) {
-    extras.push(`tail ${formatCompactTokens(normalized.keepRecentTokens)}`);
-  }
   if (normalized.retainUserMessages === false) {
     extras.push('user msgs off');
   }
@@ -318,7 +283,6 @@ export function autoCompactSettingsEqual(
     na.mode === nb.mode &&
     na.backgroundPercent === nb.backgroundPercent &&
     na.blockingPercent === nb.blockingPercent &&
-    na.keepRecentTokens === nb.keepRecentTokens &&
     na.retainUserMessages === nb.retainUserMessages &&
     na.requestShape === nb.requestShape
   );
@@ -326,8 +290,8 @@ export function autoCompactSettingsEqual(
 
 /**
  * Interactive framed settings dialog for `/autocompact`: lets the user configure
- * auto-compaction mode, adaptive/custom trigger thresholds, recent-tail budget,
- * verbatim user-message preservation, summary KV-cache prompt shape, and reset
+ * auto-compaction mode, adaptive/custom trigger thresholds (whose spread defines
+ * the single verbatim kept tail), verbatim user-message preservation, and reset
  * everything back to adaptive defaults.
  */
 export class TuiAutoCompactPanel implements Component, Focusable {
@@ -444,8 +408,6 @@ export class TuiAutoCompactPanel implements Component, Focusable {
         this.adjustBackgroundPercent(step);
       } else if (this.focus === 'blocking') {
         this.adjustBlockingPercent(step);
-      } else if (this.focus === 'keepRecent') {
-        this.adjustKeepRecentTokens(step);
       }
       this.reconcileFocus();
       this.errorMessage = undefined;
@@ -480,8 +442,6 @@ export class TuiAutoCompactPanel implements Component, Focusable {
     const adaptive = resolveAdaptiveAutoCompactPercents(windowTokens);
     const effectiveBg = this.effectiveBackgroundPercent(adaptive);
     const effectiveSwap = this.effectiveBlockingPercent(adaptive);
-    const effectiveKeepRecent =
-      this.draft.keepRecentTokens ?? COMPACTION_KEEP_RECENT_TOKENS_DEFAULT;
     const isDefault = isDefaultAutoCompactSettings(this.draft);
     const meta =
       this.draft.mode === 'off'
@@ -517,7 +477,6 @@ export class TuiAutoCompactPanel implements Component, Focusable {
       detailExtra: `${formatCompactTokens(Math.max(0, windowTokens - Math.floor((windowTokens * effectiveSwap) / 100)))} reserve`,
       width: contentWidth,
     });
-    const keepRecentRow = this.renderKeepRecentRow(contentWidth, effectiveKeepRecent);
     const retainUsersRow = this.renderBooleanPillRow({
       focused: this.focus === 'retainUsers',
       label: 'Preserve user msgs',
@@ -533,7 +492,6 @@ export class TuiAutoCompactPanel implements Component, Focusable {
       modeRow,
       bgRow,
       swapRow,
-      keepRecentRow,
       retainUsersRow,
     ];
     if (rows >= 12) {
@@ -549,7 +507,6 @@ export class TuiAutoCompactPanel implements Component, Focusable {
         windowTokens,
         bgPercent: effectiveBg,
         swapPercent: effectiveSwap,
-        keepRecentTokens: effectiveKeepRecent,
         retainUserMessages: this.draft.retainUserMessages !== false,
         width: contentWidth,
         barRows: chunky ? 2 : 1,
@@ -566,17 +523,13 @@ export class TuiAutoCompactPanel implements Component, Focusable {
       if (rows >= 20 || (rows >= 14 && rows < 17)) body.push('', ...warningLines);
       else if (rows >= 18 || (rows >= 12 && rows < 14)) body.push(...warningLines);
       if (rows >= 28 && this.focus !== 'mode') {
-        const focusNote = this.describeFocusedControl(effectiveBg, effectiveSwap, effectiveKeepRecent);
+        const focusNote = this.describeFocusedControl(effectiveBg, effectiveSwap);
         if (focusNote) {
           body.push(...wrapTextWithAnsi(chalk.hex(colors.muted)(focusNote), contentWidth));
         }
       }
     } else if (rows >= 20 || (rows >= 14 && rows < 17)) {
-      const explanationText = this.describeFocusedControl(
-        effectiveBg,
-        effectiveSwap,
-        effectiveKeepRecent,
-      );
+      const explanationText = this.describeFocusedControl(effectiveBg, effectiveSwap);
       if (explanationText) {
         body.push('', ...wrapTextWithAnsi(chalk.hex(colors.muted)(explanationText), contentWidth));
       }
@@ -620,7 +573,7 @@ export class TuiAutoCompactPanel implements Component, Focusable {
   private focusableRows(): FocusedRow[] {
     const rows: FocusedRow[] = ['mode'];
     if (this.draft.mode !== 'off') rows.push('background', 'blocking');
-    rows.push('keepRecent', 'retainUsers');
+    rows.push('retainUsers');
     if (!isDefaultAutoCompactSettings(this.draft)) rows.push('reset');
     return rows;
   }
@@ -703,22 +656,6 @@ export class TuiAutoCompactPanel implements Component, Focusable {
     });
   }
 
-  private adjustKeepRecentTokens(stepUnits: number): void {
-    const tokenDelta =
-      Math.abs(stepUnits) >= 5
-        ? Math.sign(stepUnits) * AUTO_COMPACT_KEEP_RECENT_BIG_STEP
-        : Math.sign(stepUnits) * AUTO_COMPACT_KEEP_RECENT_STEP;
-    const current = this.draft.keepRecentTokens ?? COMPACTION_KEEP_RECENT_TOKENS_DEFAULT;
-    const next = Math.max(
-      COMPACTION_KEEP_RECENT_TOKENS_MIN,
-      Math.min(COMPACTION_KEEP_RECENT_TOKENS_MAX, current + tokenDelta),
-    );
-    this.draft = normalizeAutoCompactSettings({
-      ...this.draft,
-      keepRecentTokens: next === COMPACTION_KEEP_RECENT_TOKENS_DEFAULT ? undefined : next,
-    });
-  }
-
   private renderModeRow(width: number): string {
     const focused = this.focus === 'mode';
     const pointer = focused ? chalk.bold.hex(colors.signal)('›') : ' ';
@@ -793,36 +730,6 @@ export class TuiAutoCompactPanel implements Component, Focusable {
     return `${pointer} ${label}  ${valueChip}${slider}  ${metaParts.join(chalk.hex(colors.dim)(' · '))}`;
   }
 
-  private renderKeepRecentRow(width: number, tokens: number): string {
-    const focused = this.focus === 'keepRecent';
-    const pointer = focused ? chalk.bold.hex(colors.signal)('›') : ' ';
-    const label = (focused ? chalk.bold.hex(colors.signal) : chalk.hex(colors.text))(
-      'Keep recent tail  ',
-    );
-    const valueColor = focused ? colors.signal : colors.text;
-    const leftArrow = focused ? chalk.hex(colors.signal)('‹') : chalk.hex(colors.dim)('‹');
-    const rightArrow = focused ? chalk.hex(colors.signal)('›') : chalk.hex(colors.dim)('›');
-    const formatted = formatCompactTokens(tokens).padStart(3, ' ');
-    const valueChip = `${leftArrow} ${chalk.bold.hex(valueColor)(formatted)} ${rightArrow}`;
-    const ratio =
-      (tokens - COMPACTION_KEEP_RECENT_TOKENS_MIN) /
-      (COMPACTION_KEEP_RECENT_TOKENS_MAX - COMPACTION_KEEP_RECENT_TOKENS_MIN);
-    const sliderCells = width >= 76 ? 14 : width >= 60 ? 10 : 0;
-    const slider =
-      sliderCells > 0
-        ? `  ${renderFractionSlider(ratio, sliderCells, focused ? colors.signal : colors.muted)}`
-        : '';
-    const isCustom = this.draft.keepRecentTokens !== undefined;
-    const tag = isCustom
-      ? chalk.hex(colors.warning)('custom')
-      : chalk.hex(colors.dim)('default');
-    const metaParts = [
-      ...(width >= 74 ? [chalk.hex(colors.muted)('verbatim tokens')] : []),
-      tag,
-    ];
-    return `${pointer} ${label}  ${valueChip}${slider}  ${metaParts.join(chalk.hex(colors.dim)(' · '))}`;
-  }
-
   private renderBooleanPillRow(input: {
     readonly focused: boolean;
     readonly label: string;
@@ -865,24 +772,20 @@ export class TuiAutoCompactPanel implements Component, Focusable {
     return `${pointer} ${button}${hint}`;
   }
 
-  private describeFocusedControl(bgPct: number, swapPct: number, keepRecentTokens: number): string {
+  private describeFocusedControl(bgPct: number, swapPct: number): string {
     const windowTokens = this.effectiveWindowTokens();
     const retainedUserTokens =
       this.draft.retainUserMessages !== false ? resolveRetainedUserMessageBudget(windowTokens) : 0;
     const totalRawKept = resolveBlockingKeepRecentTokens({
-      baseKeepRecentTokens: keepRecentTokens,
       tokenBudget: windowTokens,
       backgroundThresholdRatio: bgPct / 100,
       blockingThresholdRatio: swapPct / 100,
       retainedUserTokens,
     });
-    const baseKept = Math.min(keepRecentTokens, totalRawKept);
-    const runwayKept = Math.max(0, totalRawKept - baseKept);
+    const tailPct = Math.round((totalRawKept / windowTokens) * 100);
+    const tailLabel = `${tailPct}% (${formatCompactTokens(totalRawKept)})`;
     if (this.focus === 'reset') {
-      return 'Restores Auto mode, adaptive window thresholds, 20k base tail, and verbatim user messages.';
-    }
-    if (this.focus === 'keepRecent') {
-      return `Base verbatim tail (${formatCompactTokens(baseKept)}) before adding the ${formatCompactTokens(runwayKept)} runway (${formatCompactTokens(totalRawKept)} total live tail kept on swap; default 20k base).`;
+      return 'Restores Auto mode, adaptive window thresholds, and verbatim user messages.';
     }
     if (this.focus === 'retainUsers') {
       return this.draft.retainUserMessages === false
@@ -891,21 +794,21 @@ export class TuiAutoCompactPanel implements Component, Focusable {
     }
     if (this.focus === 'background') {
       if (this.draft.mode === 'blocking') {
-        return `Sets the cut-depth horizon (${bgPct}%) used on swap with zero background runs. Keeps ${formatCompactTokens(baseKept)} base + ${formatCompactTokens(runwayKept)} runway = ${formatCompactTokens(totalRawKept)} raw tail.`;
+        return `Sets the cut-depth horizon (${bgPct}%) used on swap with zero background runs. The ${bgPct}% → ${swapPct}% spread keeps a single ${tailLabel} raw tail.`;
       }
       const where = this.draft.mode === 'always' ? 'everywhere' : 'in TUI only';
-      return `Sets the cut depth (${bgPct}%) and starts background prep there (${where}). Keeps ${formatCompactTokens(baseKept)} base + ${formatCompactTokens(runwayKept)} runway = ${formatCompactTokens(totalRawKept)} raw tail.`;
+      return `Sets the cut depth (${bgPct}%) and starts background prep there (${where}). The ${bgPct}% → ${swapPct}% spread keeps a single ${tailLabel} raw tail.`;
     }
     if (this.focus === 'blocking') {
-      return `Swaps in the prepared buffer (or compacts synchronously) once context reaches ${swapPct}%, keeping ${formatCompactTokens(totalRawKept)} raw tail.`;
+      return `Swaps in the prepared buffer (or compacts synchronously) once context reaches ${swapPct}%, keeping a single ${tailLabel} raw tail.`;
     }
     if (this.draft.mode === 'blocking') {
-      return `On swap: compacts synchronously at ${swapPct}% everywhere with zero wasted background runs. Keeps the same ${formatCompactTokens(totalRawKept)} live tail.`;
+      return `On swap: compacts synchronously at ${swapPct}% everywhere with zero wasted background runs. Keeps the same ${tailLabel} live tail.`;
     }
     if (this.draft.mode === 'always') {
-      return `Always bg: prepares in the background at ${bgPct}% in both interactive TUI and ACP/exec, swapping at ${swapPct}% with ${formatCompactTokens(totalRawKept)} live tail.`;
+      return `Always bg: prepares in the background at ${bgPct}% in both interactive TUI and ACP/exec, swapping at ${swapPct}% with a ${tailLabel} live tail.`;
     }
-    return `Auto (default): interactive TUI prepares in the background at ${bgPct}% for 0ms swap; ACP/exec compacts on swap at ${swapPct}% with zero wasted runs. Both keep the same ${formatCompactTokens(totalRawKept)} live tail.`;
+    return `Auto (default): interactive TUI prepares in the background at ${bgPct}% for 0ms swap; ACP/exec compacts on swap at ${swapPct}% with zero wasted runs. Both keep the same ${tailLabel} live tail.`;
   }
 
   private async save(): Promise<void> {
@@ -955,7 +858,6 @@ function renderCompressionDiagram(input: {
   readonly windowTokens: number;
   readonly bgPercent: number;
   readonly swapPercent: number;
-  readonly keepRecentTokens: number;
   readonly retainUserMessages: boolean;
   readonly width: number;
   readonly barRows: 1 | 2;
@@ -967,7 +869,7 @@ function renderCompressionDiagram(input: {
         summary: '#7c3aed',
         userMsgs: '#0284c7',
         tail: '#0d9488',
-        bgRunway: '#059669',
+        bgAccent: '#059669',
         free: '#cbd5e1',
         overflow: '#e11d48',
         overflowAfter: '#be123c',
@@ -977,7 +879,7 @@ function renderCompressionDiagram(input: {
         summary: '#a78bfa',
         userMsgs: '#38bdf8',
         tail: '#2dd4bf',
-        bgRunway: '#34d399',
+        bgAccent: '#34d399',
         free: '#2e3748',
         overflow: '#fb7185',
         overflowAfter: '#9f1239',
@@ -1038,14 +940,12 @@ function renderCompressionDiagram(input: {
     ? resolveRetainedUserMessageBudget(W)
     : 0;
   const totalRawKept = resolveBlockingKeepRecentTokens({
-    baseKeepRecentTokens: input.keepRecentTokens,
     tokenBudget: W,
     backgroundThresholdRatio: input.bgPercent / 100,
     blockingThresholdRatio: input.swapPercent / 100,
     retainedUserTokens: retainedUserBudget,
   });
-  const keptTail = Math.min(input.keepRecentTokens, totalRawKept);
-  const keptRunway = Math.max(0, totalRawKept - keptTail);
+  const tailPct = Math.round((totalRawKept / W) * 100);
   const rawRunway = Math.max(0, swapTokens - bgTokens);
   const runwayExceedsCap =
     rawRunway > Math.floor(swapTokens * MAX_READY_TAIL_SHARE);
@@ -1061,15 +961,13 @@ function renderCompressionDiagram(input: {
 
   const beforeSegments: DiagramSegment[] = [
     { tokens: summarizedBefore, color: palette.summarized, flexible: true },
-    { tokens: keptTail, color: palette.tail },
-    ...(keptRunway > 0 ? [{ tokens: keptRunway, color: palette.bgRunway }] : []),
+    ...(totalRawKept > 0 ? [{ tokens: totalRawKept, color: palette.tail }] : []),
     { tokens: reserveTokens, color: palette.free, flexible: true },
   ];
   const afterSegments: DiagramSegment[] = [
     { tokens: summaryTokens, color: palette.summary },
     ...(userMsgsTokens > 0 ? [{ tokens: userMsgsTokens, color: palette.userMsgs }] : []),
-    { tokens: keptTail, color: palette.tail },
-    ...(keptRunway > 0 ? [{ tokens: keptRunway, color: palette.bgRunway }] : []),
+    ...(totalRawKept > 0 ? [{ tokens: totalRawKept, color: palette.tail }] : []),
     { tokens: afterFree, color: palette.free, flexible: true },
   ];
 
@@ -1078,30 +976,32 @@ function renderCompressionDiagram(input: {
 
   const beforeTop = `${chalk.hex(colors.text)(`${formatCompactTokens(swapTokens)}/${formatCompactTokens(W)}`)} ${chalk.hex(colors.dim)(`(${input.swapPercent}% swap)`)}`;
   const beforeBottom = runwayExceedsCap
-    ? chalk.hex(colors.warning)(`cut @${input.bgPercent}% · runway capped at 40%`)
+    ? chalk.hex(colors.warning)(`cut @${input.bgPercent}% · tail capped at 40%`)
     : input.mode === 'always'
-      ? chalk.hex(palette.bgRunway)(
-          `bg @${input.bgPercent}% · +${formatCompactTokens(keptRunway)} runway · TUI + ACP`,
+      ? chalk.hex(palette.bgAccent)(
+          `bg @${input.bgPercent}% · ${tailPct}% (${formatCompactTokens(totalRawKept)}) tail · TUI + ACP`,
         )
       : input.mode === 'blocking'
         ? chalk.hex(colors.muted)(
-            `cut @${input.bgPercent}% · +${formatCompactTokens(keptRunway)} runway · no bg runs`,
+            `cut @${input.bgPercent}% · ${tailPct}% (${formatCompactTokens(totalRawKept)}) tail · no bg runs`,
           )
-        : chalk.hex(palette.bgRunway)(
-            `cut @${input.bgPercent}% · +${formatCompactTokens(keptRunway)} runway · bg in TUI only`,
+        : chalk.hex(palette.bgAccent)(
+            `cut @${input.bgPercent}% · ${tailPct}% (${formatCompactTokens(totalRawKept)}) tail · bg in TUI only`,
           );
 
-  const tailSummary = `${chalk.hex(colors.text)(`keeps ${formatCompactTokens(totalRawKept)} raw tail`)} ${chalk.hex(colors.dim)(`(${formatCompactTokens(keptTail)} + ${formatCompactTokens(keptRunway)} runway)`)}`;
+  const tailSummary = chalk.hex(colors.text)(
+    `keeps ${tailPct}% (${formatCompactTokens(totalRawKept)}) raw tail`,
+  );
   const arrowLine = runwayExceedsCap
-    ? `${blankPrefix}${chalk.bold.hex(colors.warning)('▼')}  ${chalk.hex(colors.warning)('runway >40% of swap (capped)')} ${chalk.hex(colors.dim)('·')} ${tailSummary}`
+    ? `${blankPrefix}${chalk.bold.hex(colors.warning)('▼')}  ${chalk.hex(colors.warning)('tail >40% of swap (capped)')} ${chalk.hex(colors.dim)('·')} ${tailSummary}`
     : input.mode === 'always'
-      ? `${blankPrefix}${chalk.bold.hex(palette.bgRunway)('▼')}  ${chalk.hex(palette.bgRunway)('0ms bg swap (TUI + ACP)')} ${chalk.hex(colors.dim)('·')} ${tailSummary}`
+      ? `${blankPrefix}${chalk.bold.hex(palette.bgAccent)('▼')}  ${chalk.hex(palette.bgAccent)('0ms bg swap (TUI + ACP)')} ${chalk.hex(colors.dim)('·')} ${tailSummary}`
       : input.mode === 'blocking'
         ? `${blankPrefix}${chalk.bold.hex(colors.warning)('▼')}  ${chalk.hex(colors.warning)('on swap (0 wasted bg runs)')} ${chalk.hex(colors.dim)('·')} ${tailSummary}`
-        : `${blankPrefix}${chalk.bold.hex(palette.bgRunway)('▼')}  ${chalk.hex(palette.bgRunway)('TUI: 0ms bg · ACP: on swap')} ${chalk.hex(colors.dim)('·')} ${tailSummary}`;
+        : `${blankPrefix}${chalk.bold.hex(palette.bgAccent)('▼')}  ${chalk.hex(palette.bgAccent)('TUI: 0ms bg · ACP: on swap')} ${chalk.hex(colors.dim)('·')} ${tailSummary}`;
 
   const afterTop = `${chalk.hex(colors.text)(`~${formatCompactTokens(afterUsed)}/${formatCompactTokens(W)}`)} ${chalk.hex(colors.dim)(`(${afterPct}% used)`)}`;
-  const afterBottom = `${chalk.hex(colors.muted)(`~${formatCompactTokens(afterFree)} free`)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(keptRunway > 0 ? palette.bgRunway : palette.tail)(`${formatCompactTokens(totalRawKept)} raw kept`)}`;
+  const afterBottom = `${chalk.hex(colors.muted)(`~${formatCompactTokens(afterFree)} free`)} ${chalk.hex(colors.dim)('·')} ${chalk.hex(palette.tail)(`${formatCompactTokens(totalRawKept)} raw kept`)}`;
 
   const legendItems = [
     `${chalk.hex(palette.summarized)('■')} ${chalk.hex(colors.muted)('summarized')}`,
@@ -1109,10 +1009,7 @@ function renderCompressionDiagram(input: {
     ...(input.retainUserMessages
       ? [`${chalk.hex(palette.userMsgs)('■')} ${chalk.hex(colors.muted)('user msgs')}`]
       : []),
-    `${chalk.hex(palette.tail)('■')} ${chalk.hex(colors.muted)('base tail')}`,
-    ...(keptRunway > 0
-      ? [`${chalk.hex(palette.bgRunway)('■')} ${chalk.hex(colors.muted)('+runway')}`]
-      : []),
+    `${chalk.hex(palette.tail)('■')} ${chalk.hex(colors.muted)('kept tail')}`,
     `${chalk.hex(palette.free)('■')} ${chalk.hex(colors.muted)('free')}`,
   ];
 

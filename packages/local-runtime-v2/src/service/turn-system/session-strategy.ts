@@ -6,8 +6,6 @@ import {
   COMPACTION_BACKGROUND_PERCENT_MIN,
   COMPACTION_BLOCKING_PERCENT_MAX,
   COMPACTION_BLOCKING_PERCENT_MIN,
-  COMPACTION_KEEP_RECENT_TOKENS_MAX,
-  COMPACTION_KEEP_RECENT_TOKENS_MIN,
   isAdvisorCooldownSteps,
   isAdvisorReviewEverySteps,
   normalizeAdvisorMode,
@@ -100,13 +98,9 @@ function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrat
     rawBackgroundPercent !== undefined && rawBlockingPercent !== undefined
       ? Math.min(rawBackgroundPercent, Math.max(COMPACTION_BACKGROUND_PERCENT_MIN, rawBlockingPercent - 1))
       : rawBackgroundPercent;
-  const compactionKeepRecentTokens = isBoundedInt(
-    entry.compactionKeepRecentTokens,
-    COMPACTION_KEEP_RECENT_TOKENS_MIN,
-    COMPACTION_KEEP_RECENT_TOKENS_MAX,
-  )
-    ? entry.compactionKeepRecentTokens
-    : undefined;
+  // Legacy `compactionKeepRecentTokens` is silently ignored on normalize so
+  // wire/file compatibility with older clients never crashes, while unified
+  // percentage thresholds serve as the single source of truth.
   const compactionRequestShape =
     entry.compactionRequestShape === 'shared_prefix' || entry.compactionRequestShape === 'isolated'
       ? entry.compactionRequestShape
@@ -125,7 +119,6 @@ function normalizeEntry(entry: SessionContextStrategyEntry): SessionContextStrat
       : {}),
     ...(compactionBackgroundPercent !== undefined ? { compactionBackgroundPercent } : {}),
     ...(rawBlockingPercent !== undefined ? { compactionBlockingPercent: rawBlockingPercent } : {}),
-    ...(compactionKeepRecentTokens !== undefined ? { compactionKeepRecentTokens } : {}),
     ...(typeof entry.compactionRetainUserMessages === 'boolean'
       ? { compactionRetainUserMessages: entry.compactionRetainUserMessages }
       : {}),
@@ -215,9 +208,7 @@ export function createSessionContextStrategyRegistry(
       if (entry.compactionBlockingPercent === null) {
         delete base.compactionBlockingPercent;
       }
-      if (entry.compactionKeepRecentTokens === null) {
-        delete base.compactionKeepRecentTokens;
-      }
+      delete base.compactionKeepRecentTokens;
       if (entry.compactionRetainUserMessages === null) {
         delete base.compactionRetainUserMessages;
       }

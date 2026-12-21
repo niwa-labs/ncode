@@ -129,20 +129,20 @@ describe('shouldCompact (pi trigger rule: reserve only decides WHEN)', () => {
 describe('resolveCompactionBudgets (per-model budgets merged with our double trigger)', () => {
   it('blocking fires exactly at the reserve boundary of the resolved model', () => {
     const window = 400_000;
-    // reserve = 25% of the window: the pi boundary (window - reserve)/window
-    // sits at 75% (below the 85% adaptive ceiling, above the 70% background line).
+    // reserve = 20% of the window: the pi boundary (window - reserve)/window
+    // sits at 80% (below the 85% adaptive ceiling, above the 75% background line).
     const budgets = resolveCompactionBudgets(
-      { enabled: true, reserveTokens: 100_000, keepRecentTokens: 20_000 },
+      { enabled: true, reserveTokens: 80_000, keepRecentTokens: 20_000 },
       { contextWindowTokens: window },
     );
     expect(budgets.tokenBudget).toBe(window);
-    expect(budgets.blockingThresholdRatio).toBeCloseTo(0.75, 12);
-    expect(budgets.backgroundThresholdRatio).toBe(0.7);
+    expect(budgets.blockingThresholdRatio).toBeCloseTo(0.8, 12);
+    expect(budgets.backgroundThresholdRatio).toBe(0.75);
     // Just below the boundary: background only.
-    expect(evaluateTriggers({ tokens: window - 100_001 }, budgets).level).toBe('background');
+    expect(evaluateTriggers({ tokens: window - 80_001 }, budgets).level).toBe('background');
     // At the boundary — the pi rule `contextTokens >= contextWindow - reserve`
     // fires — the level is blocking.
-    expect(evaluateTriggers({ tokens: window - 100_000 }, budgets).level).toBe('blocking');
+    expect(evaluateTriggers({ tokens: window - 80_000 }, budgets).level).toBe('blocking');
   });
 
   it('when the reserve boundary sits below adaptive background, background clamps to it (no band below a huge reserve)', () => {
@@ -208,7 +208,7 @@ describe('resolveCompactionBudgets (per-model budgets merged with our double tri
       { contextWindowTokens: 100_000, byteBudget: 1000 },
     );
     expect(budgets.byteBudget).toBe(1000);
-    expect(budgets.backgroundThresholdRatio).toBe(0.5);
+    expect(budgets.backgroundThresholdRatio).toBe(0.53);
     // Byte-only overflow still fires (ours, not pi's).
     expect(evaluateTriggers({ tokens: 1, bytes: 700 }, budgets).level).toBe('blocking');
     expect(evaluateTriggers({ tokens: 1, bytes: 550 }, budgets).level).toBe('background');

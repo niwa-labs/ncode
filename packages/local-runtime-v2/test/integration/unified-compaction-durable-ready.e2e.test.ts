@@ -288,7 +288,7 @@ describe("the anchored trigger through the durable ready store", () => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
-  it("prepares a summary at the adaptive background line (~45% left) and installs it at the blocking edge without another request", async () => {
+  it("prepares a summary at the adaptive background line (~42% left) and installs it at the blocking edge without another request", async () => {
     const path = composeTurnPath();
     roots.push(path.root);
     /** The meter at the first crossing of each line. */
@@ -345,7 +345,7 @@ describe("the anchored trigger through the durable ready store", () => {
 
     expect(path.calls.main).toBe(12);
     expect(prepared, "a summary is prepared at the background line").toBe(true);
-    expect(backgroundCrossingLeft).toBe(45);
+    expect(backgroundCrossingLeft).toBe(41);
     expect(summaryRequestsAtTheEdge, "one summary request from the background line to the blocking edge").toBe(1);
     expect(blockingCrossingLeft).toBe(30);
 

@@ -649,12 +649,6 @@ export function createBackgroundCompactionScheduler(
             : byteRetainedBudget !== undefined && byteRetainedBudget < tokenRetainedBudget
               ? { maxTokens: byteRetainedBudget }
               : true;
-      const baseKeepRecentTokens =
-        runOptions?.keepRecentTokens ?? policy.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;
-      // Only blocking (on-swap) auto-compaction without a prepared background buffer
-      // expands keepRecentTokens across the bg→blocking runway so it matches the live
-      // verbatim tail of a background pre-compaction swap. Background runs keep the
-      // base budget (no double-count), and manual/overflow/deterministic passes stay exact.
       const currentEval = evaluate();
       const isBlockingAutoCompaction =
         runOptions?.keepRecentTokens === undefined &&
@@ -673,25 +667,50 @@ export function createBackgroundCompactionScheduler(
               budgets.tokenBudget,
               typeof retainUserMessages === 'object' ? retainUserMessages.maxTokens : undefined,
             );
-      const expandedKeepRecentTokens = isBlockingAutoCompaction
-        ? resolveBlockingKeepRecentTokens({
-            baseKeepRecentTokens,
-            tokenBudget: budgets.tokenBudget,
-            backgroundThresholdRatio: thresholds.backgroundRatio,
-            blockingThresholdRatio: thresholds.blockingRatio,
-            retainedUserTokens: retainedUserHeadroom,
+      // Explicit caller overrides (`runOptions.keepRecentTokens`, e.g. overflow
+      // shrink ladder 70/50/35%) and explicit policy overrides (`policy.keepRecentTokens`,
+      // e.g. low-level tests) are honored directly. In the default threshold-driven
+      // mode (both undefined), the percentage spread `(blockingRatio - backgroundRatio)`
+      // IS the single verbatim tail budget — zero legacy `+20K` stacking:
+      // - background pre-compaction summarizes up to the newest valid cut at `bg%` (`0`)
+      //   so `(swap% - bg%)` of fresh verbatim steps accumulate naturally after it.
+      // - blocking / deterministic compaction keeps `runwayTail` if it fits below
+      //   the blocking target, else falls back to `0`.
+      // - manual `/compact` keeps `runwayTail` (with `compact.ts` falling back to `0`
+      //   on small sessions).
+      let keepRecentTokens: number;
+      if (runOptions?.keepRecentTokens !== undefined) {
+        keepRecentTokens = runOptions.keepRecentTokens;
+      } else if (policy.keepRecentTokens !== undefined) {
+        keepRecentTokens = policy.keepRecentTokens;
+      } else if (
+        Number.isFinite(budgets.tokenBudget) &&
+        budgets.tokenBudget > 0 &&
+        thresholds.blockingRatio > thresholds.backgroundRatio
+      ) {
+        const runwayTail = resolveBlockingKeepRecentTokens({
+          tokenBudget: budgets.tokenBudget,
+          backgroundThresholdRatio: thresholds.backgroundRatio,
+          blockingThresholdRatio: thresholds.blockingRatio,
+          retainedUserTokens: retainedUserHeadroom,
+        });
+        if (runOptions?.background === true) {
+          keepRecentTokens = 0;
+        } else if (isBlockingAutoCompaction || runOptions?.deterministic === true) {
+          keepRecentTokens = canFitBlockingCut({
+            entries,
+            keepRecentTokens: runwayTail,
+            blockingTargetTokens: thresholds.blockingRatio * budgets.tokenBudget,
+            retainedUserHeadroomTokens: retainedUserHeadroom,
           })
-        : baseKeepRecentTokens;
-      const keepRecentTokens =
-        expandedKeepRecentTokens > baseKeepRecentTokens &&
-        !canFitBlockingCut({
-          entries,
-          keepRecentTokens: expandedKeepRecentTokens,
-          blockingTargetTokens: thresholds.blockingRatio * budgets.tokenBudget,
-          retainedUserHeadroomTokens: retainedUserHeadroom,
-        })
-          ? baseKeepRecentTokens
-          : expandedKeepRecentTokens;
+            ? runwayTail
+            : 0;
+        } else {
+          keepRecentTokens = runwayTail;
+        }
+      } else {
+        keepRecentTokens = DEFAULT_KEEP_RECENT_TOKENS;
+      }
       const runCompactPass = (useDeterministic: boolean) =>
         compact({
           entries,
@@ -949,23 +968,44 @@ export function createBackgroundCompactionScheduler(
    *
    * The job planned the cut on the log it read. A message that crossed the
    * blocking line since then is not in its plan, and the cut keeps the message
-   * that crossed `keepRecentTokens` there, however large. Installed, that cut
+   * that crossed the target tail budget there, however large. Installed, that cut
    * leaves the window at the blocking line, and on the durable log a second
    * cut inside its kept tail cannot be expressed (the summary segment leads
    * the list with the highest seq; local-runtime-v2 `history-event-log.ts`,
    * `resolveSegmentRange`) — live 2026-11-29, 425 243 tokens of a 512 000
    * window, then `length`. So the cut is declined when the window it would
    * leave is still at the blocking line AND the entries appended since its
-   * snapshot reach `keepRecentTokens`: a cut over the current log then starts
-   * further on and keeps less. A cut nothing can improve — the appended tail
-   * is under `keepRecentTokens`, so a fresh pass would keep the same messages —
-   * is installed as before.
+   * snapshot reach the tail budget (the pure runway tail in default mode, or
+   * the explicit `policy.keepRecentTokens` override): a cut over the current
+   * log then starts further on and keeps less. A cut nothing can improve — the
+   * appended tail is under the tail budget — is installed as before.
    */
   function tooShallowForAdmission(outcome: CompactionOutcome, appendedTokens: number): boolean {
     if (!Number.isFinite(budgets.tokenBudget) || budgets.tokenBudget <= 0) return false;
-    const keepRecent = currentCompactionPolicy().keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;
-    if (appendedTokens < keepRecent) return false;
-    const blockingTarget = currentThresholds().blockingRatio * budgets.tokenBudget;
+    const policy = currentCompactionPolicy();
+    const thresholds = currentThresholds();
+    const retainedUserHeadroom =
+      policy.retainUserMessages === false
+        ? 0
+        : resolveRetainedUserMessageBudget(
+            budgets.tokenBudget,
+            typeof policy.retainUserMessages === 'object'
+              ? policy.retainUserMessages.maxTokens
+              : undefined,
+          );
+    const tailThreshold =
+      policy.keepRecentTokens !== undefined
+        ? policy.keepRecentTokens
+        : thresholds.blockingRatio > thresholds.backgroundRatio
+          ? resolveBlockingKeepRecentTokens({
+              tokenBudget: budgets.tokenBudget,
+              backgroundThresholdRatio: thresholds.backgroundRatio,
+              blockingThresholdRatio: thresholds.blockingRatio,
+              retainedUserTokens: retainedUserHeadroom,
+            })
+          : DEFAULT_KEEP_RECENT_TOKENS;
+    if (appendedTokens < tailThreshold) return false;
+    const blockingTarget = thresholds.blockingRatio * budgets.tokenBudget;
     return (
       outcome.estimatedTokensAfter + appendedTokens >= blockingTarget ||
       appendedTokens > blockingTarget * MAX_READY_TAIL_SHARE

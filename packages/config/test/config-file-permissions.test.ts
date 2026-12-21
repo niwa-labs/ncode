@@ -257,37 +257,37 @@ describe.skipIf(process.platform === "win32")(
       expect(fs.readFileSync(target, "utf8")).toContain(secret);
     });
 
-    it("persists and clears compaction auto settings without disturbing compaction model or secrets", async () => {
+    it("persists and clears compaction auto settings without disturbing compaction model or secrets, and strips legacy keepRecentTokens", async () => {
       fs.writeFileSync(
         configPath,
-        `${document}compaction:\n  model: minimax/MiniMax-M4\n  modelMode: always\n`,
+        `${document}compaction:\n  model: minimax/MiniMax-M4\n  modelMode: always\n  keepRecentTokens: 32000\n`,
         { mode: 0o600 },
       );
       await writeCompactionAutoSettings(dataDir, {
         autoCompact: false,
         proactive: false,
-        backgroundPercent: 70,
+        backgroundPercent: 75,
         blockingPercent: 88,
-        keepRecentTokens: 32_000,
         retainUserMessages: false,
         requestShape: "isolated",
       });
       const written = fs.readFileSync(configPath, "utf8");
       expect(written).toContain("model: minimax/MiniMax-M4");
-      expect(written).toContain("backgroundPercent: 70");
+      expect(written).toContain("backgroundPercent: 75");
       expect(written).toContain("blockingPercent: 88");
-      expect(written).toContain("keepRecentTokens: 32000");
+      expect(written).not.toContain("keepRecentTokens");
       expect(written).toContain("retainUserMessages: false");
       expect(written).toContain("requestShape: isolated");
       expect(written).toContain(secret);
       expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
 
+      // Legacy keepRecentTokens in YAML is silently tolerated and omitted from parsed output.
       const parsed = parseCompactionConfig(
         {
           model: "minimax/MiniMax-M4",
           autoCompact: false,
           proactive: false,
-          backgroundPercent: 70,
+          backgroundPercent: 75,
           blockingPercent: 88,
           keepRecentTokens: 32_000,
           retainUserMessages: false,
@@ -297,9 +297,9 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(parsed.autoCompact).toBe(false);
       expect(parsed.proactive).toBe(false);
-      expect(parsed.backgroundPercent).toBe(70);
+      expect(parsed.backgroundPercent).toBe(75);
       expect(parsed.blockingPercent).toBe(88);
-      expect(parsed.keepRecentTokens).toBe(32_000);
+      expect("keepRecentTokens" in parsed).toBe(false);
       expect(parsed.retainUserMessages).toBe(false);
       expect(parsed.requestShape).toBe("isolated");
 
@@ -308,7 +308,6 @@ describe.skipIf(process.platform === "win32")(
         proactive: undefined,
         backgroundPercent: undefined,
         blockingPercent: undefined,
-        keepRecentTokens: undefined,
         retainUserMessages: undefined,
         requestShape: undefined,
       });

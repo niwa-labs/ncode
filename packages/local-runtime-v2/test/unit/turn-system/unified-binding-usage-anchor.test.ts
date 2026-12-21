@@ -302,8 +302,8 @@ describe('the product binding projects the usage anchor of the unified compactio
   it('an answer that closed before a cut does not anchor the cut window', async () => {
     const window = 200_000;
     const { binding, wire, model, commits } = compose(window);
-    // Twenty-five-thousand-token messages: on a 200k window the unified blocking
-    // tail budget is 50_000 tokens (20k base + 30k runway), so the cut keeps the last user turn.
+    // Twenty-five-thousand-token messages: on a 200k window the unified pure
+    // runway tail budget is 24_000 tokens (58% -> 70%), so the cut keeps only the last assistant message.
     const text = 'm'.repeat(100_000);
     wire.seed({
       sessionId: 's',
@@ -325,11 +325,10 @@ describe('the product binding projects the usage anchor of the unified compactio
     expect(commits[0]!.method).toBe('llm_checkpoint');
     expect(commits[0]!.messages.map((message) => (message as { role: string }).role)).toEqual([
       'compactionSummary',
-      'user',
       'assistant',
     ]);
     // The canonical answer keeps its usage; only the log projection leaves it out.
-    expect(commits[0]!.messages[2]).toMatchObject({ usage: { totalTokens: 190_800 } });
+    expect(commits[0]!.messages[1]).toMatchObject({ usage: { totalTokens: 190_800 } });
 
     // The runner delivers the replacement; the history hook feeds the bridge.
     wire.observeCommit({ sessionId: 's', reason: 'replaceMessages', messages: checkpoint.replacement });
@@ -354,11 +353,11 @@ describe('the product binding projects the usage anchor of the unified compactio
     expect(wire.contextMeasure('s')).toMatchObject({ tokens: 30_400, estimated: false, usageAnchorTokens: 30_400 });
   });
 
-  it('the completed fact carries the estimate of the cut window when the cut summarizes one entry', async () => {
+  it('the completed fact carries the estimate of the cut window when the oversized answer triggers fallback to zero tail', async () => {
     const window = 200_000;
     const { binding, wire, model } = compose(window);
-    // The kept tail (20 000 recent tokens) reaches back into the long answer, so
-    // only the first message is summarized and the log keeps its length.
+    // The 150k-token answer exceeds the 200k window's blocking target (140k), so
+    // blocking auto-compaction tightens the tail from 24k to 0 and keeps only `'continue'`.
     wire.seed({
       sessionId: 's',
       messages: [
@@ -371,9 +370,9 @@ describe('the product binding projects the usage anchor of the unified compactio
     expect(wire.contextMeasure('s')).toMatchObject({ tokens: 190_802, estimated: false });
 
     const checkpoint = (await wire.compactionBarrier('s')!.runBlocking())!;
-    expect(checkpoint).toMatchObject({ messagesBefore: 3, messagesAfter: 3 });
+    expect(checkpoint).toMatchObject({ messagesBefore: 3, messagesAfter: 2 });
     // The binding rebuilt its log in place; the cut window includes the
-    // rendered summary (with verbatim `'start'`) plus the kept tail (150 002 tokens).
+    // rendered summary (with verbatim `'start'`) plus the kept tail (`'continue'` = 2 tokens).
     const cutWindow = estimateProjectedContextTokens(binding.compactionFor('s')!.entries()).tokens;
     const renderedSummaryTokens = estimateMessageTokens({
       role: 'user',
@@ -384,7 +383,7 @@ describe('the product binding projects the usage anchor of the unified compactio
         },
       ),
     });
-    expect(cutWindow).toBe(renderedSummaryTokens + 150_002);
+    expect(cutWindow).toBe(renderedSummaryTokens + 2);
     // The fact must not carry the pre-cut reading of the pipeline that ran the job.
     expect(checkpoint.contextUsage).toMatchObject({ usedTokens: cutWindow, totalCountSource: 'LOCAL_ESTIMATE' });
     expect(wire.contextMeasure('s')).toMatchObject({ tokens: cutWindow, estimated: true });
@@ -439,11 +438,11 @@ describe('the product binding projects the usage anchor of the unified compactio
         canonicalAnswer(2, { input: 100_000, output: 400, cacheRead: 0, cacheWrite: 0 }, text),
         canonicalUser(`second ${text}`, 3),
         canonicalAnswer(4, { input: 150_000, output: 400, cacheRead: 0, cacheWrite: 0 }, text),
-        // 5 000 then 49 500 estimated tokens: on a 200k window (50k unified
-        // blocking tail), the first cut keeps the user turn, and adding ~600
+        // 5 000 then 23 500 estimated tokens: on a 200k window (24k pure
+        // runway tail), the first cut keeps the user turn, and adding ~600
         // tokens pushes the next cut to start right on the previous tail's answer.
         canonicalUser(`third ${'u'.repeat(20_000)}`, 5),
-        canonicalAnswer(6, { input: 190_000, output: 800, cacheRead: 0, cacheWrite: 0 }, 'n'.repeat(198_000)),
+        canonicalAnswer(6, { input: 190_000, output: 800, cacheRead: 0, cacheWrite: 0 }, 'n'.repeat(94_000)),
       ],
       model,
     });

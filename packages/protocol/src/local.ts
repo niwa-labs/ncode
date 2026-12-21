@@ -152,7 +152,7 @@ export interface SessionContextStrategyPayload {
   readonly compactionBackgroundPercent?: number | null;
   /** Per-session blocking/auto-swap compaction threshold override in integer percent (50..96). Pass `null` to clear. */
   readonly compactionBlockingPercent?: number | null;
-  /** Per-session recent-tail token budget kept verbatim after compaction (4_000..80_000). Pass `null` to clear. */
+  /** @deprecated Legacy tail knob kept for wire compatibility only; ignored by current runtime in favor of `(blockingPercent - backgroundPercent)`. */
   readonly compactionKeepRecentTokens?: number | null;
   /** Per-session verbatim user-message retention toggle across compactions. Pass `null` to clear. */
   readonly compactionRetainUserMessages?: boolean | null;

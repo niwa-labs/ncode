@@ -42,8 +42,6 @@ export interface CompactionConfig {
   readonly backgroundPercent?: number;
   /** Optional custom auto-swap / blocking compaction threshold in integer percent (50..96). */
   readonly blockingPercent?: number;
-  /** Optional custom base recent-tail token budget kept verbatim before adding the bg→swap runway (4_000..80_000). */
-  readonly keepRecentTokens?: number;
   /** Optional toggle for deterministic verbatim user-message retention across compactions. Omitted: enabled (`true`). */
   readonly retainUserMessages?: boolean;
 }
@@ -61,7 +59,6 @@ export const COMPACTION_CONFIG_DEFAULTS = {
   | 'autoCompact'
   | 'backgroundPercent'
   | 'blockingPercent'
-  | 'keepRecentTokens'
   | 'retainUserMessages'
 >;
 
@@ -69,8 +66,11 @@ export const COMPACTION_BACKGROUND_PERCENT_MIN = 40;
 export const COMPACTION_BACKGROUND_PERCENT_MAX = 94;
 export const COMPACTION_BLOCKING_PERCENT_MIN = 50;
 export const COMPACTION_BLOCKING_PERCENT_MAX = 96;
+/** @deprecated Legacy tail knob retained only for export compatibility; ignored on parse and stripped on save. */
 export const COMPACTION_KEEP_RECENT_TOKENS_MIN = 4_000;
+/** @deprecated Legacy tail knob retained only for export compatibility; ignored on parse and stripped on save. */
 export const COMPACTION_KEEP_RECENT_TOKENS_MAX = 80_000;
+/** @deprecated Legacy tail knob retained only for export compatibility; ignored on parse and stripped on save. */
 export const COMPACTION_KEEP_RECENT_TOKENS_DEFAULT = 20_000;
 
 const MODEL_MODES = new Set<string>(['off', 'cache_expired', 'always']);
@@ -101,11 +101,8 @@ export function parseCompactionConfig(
     rawBackgroundPercent !== undefined && rawBlockingPercent !== undefined
       ? Math.min(rawBackgroundPercent, Math.max(COMPACTION_BACKGROUND_PERCENT_MIN, rawBlockingPercent - 1))
       : rawBackgroundPercent;
-  const keepRecentTokens = boundedSafeInteger(
-    value.keepRecentTokens,
-    COMPACTION_KEEP_RECENT_TOKENS_MIN,
-    COMPACTION_KEEP_RECENT_TOKENS_MAX,
-  );
+  // Legacy `keepRecentTokens` in config.yaml is silently ignored; tail length
+  // is now defined purely by the percentage spread (blockingPercent - backgroundPercent).
   return {
     ...(model === undefined ? {} : { model, ...compactionModelLevel(value) }),
     modelMode: MODEL_MODES.has(value.modelMode as string)
@@ -121,7 +118,6 @@ export function parseCompactionConfig(
     ...(typeof value.autoCompact === 'boolean' ? { autoCompact: value.autoCompact } : {}),
     ...(backgroundPercent !== undefined ? { backgroundPercent } : {}),
     ...(rawBlockingPercent !== undefined ? { blockingPercent: rawBlockingPercent } : {}),
-    ...(keepRecentTokens !== undefined ? { keepRecentTokens } : {}),
     ...(typeof value.retainUserMessages === 'boolean'
       ? { retainUserMessages: value.retainUserMessages }
       : {}),
