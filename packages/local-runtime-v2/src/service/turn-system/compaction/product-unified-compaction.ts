@@ -346,6 +346,8 @@ interface SessionCompactionLog {
   requestFork?: {
     readonly request: ReturnType<typeof createRequestFork>;
     readonly sources: readonly (readonly string[] | undefined)[];
+    /** `true` for every non-system wire message (including custom entries rendered as user). */
+    readonly isConversation: readonly boolean[];
     readonly generation: number;
     readonly modelKey: string;
   };
@@ -568,6 +570,7 @@ export function createProductUnifiedCompaction<
               }
               return resolved;
             }),
+            isConversation: context.messages.map((message) => message.role !== 'system'),
             generation: sessionLog.generation,
             modelKey: summarizerIdentityOf(sessionLog.model),
           } : undefined;
@@ -1289,20 +1292,29 @@ function createPreparationSummaryTransport(
         candidate.modelKey === summarizerIdentityOf(sessionLog.model)) {
       const covered = new Set(request.fork.coveredEntryIds);
       const present = new Set<string>();
-      let prefixLength = 0;
+      let coveredPrefixLength = 0;
       for (const sources of candidate.sources) {
         if (!sources || sources.some((id) => !covered.has(id))) break;
         sources.forEach((id) => present.add(id));
-        prefixLength += 1;
+        coveredPrefixLength += 1;
       }
-      if (prefixLength <= candidate.request.prefixLength && request.fork.coveredEntryIds.every((id) => present.has(id))) {
+      const forkPrefixLength = candidate.request.prefixLength;
+      if (
+        request.fork.coveredEntryIds.length > 0 &&
+        coveredPrefixLength > 0 &&
+        coveredPrefixLength <= forkPrefixLength &&
+        request.fork.coveredEntryIds.every((id) => present.has(id))
+      ) {
         const forkSignal = combinedSignal();
         try {
-          // Reuse the exact cached covered prefix. Its source certificate must
-          // include every message read by the summary, never a retained tail.
-          const coveredMessages = candidate.sources.slice(0, prefixLength).filter((sources) => sources?.length).length;
+          // Reuse the entire image-free live main prefix through the final line so
+          // the provider can reuse its cache. Bound the summary to
+          // the first `coveredMessages` non-system wire messages.
+          const coveredMessages = candidate.isConversation
+            .slice(0, coveredPrefixLength)
+            .filter(Boolean).length;
           const instruction = `Summarize only the first ${coveredMessages} conversation messages of the preceding transcript (system messages are not counted). Everything after that range is retained separately: do not include it in the summary. Apply the following task to that range only.\n\n${request.fork.instruction}`;
-          const stream = await candidate.request.stream(prefixLength, instruction, forkSignal, request.maxOutputTokens);
+          const stream = await candidate.request.stream(forkPrefixLength, instruction, forkSignal, request.maxOutputTokens);
           const message = await stream.result();
           sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
           const usage = mapUsage(message.usage);
@@ -1323,7 +1335,9 @@ function createPreparationSummaryTransport(
               });
             }
             log.info('compaction request fork completed', {
-              session_id: sessionId, prefix_messages: prefixLength, covered_prefix_messages: prefixLength,
+              session_id: sessionId,
+              prefix_messages: forkPrefixLength,
+              covered_prefix_messages: coveredPrefixLength,
               cache_read_tokens: message.usage.cacheRead,
             });
             return {
@@ -1459,11 +1473,12 @@ function createPreparationSummaryTransport(
 
 function classifyForkFallback(
   message: unknown,
-): 'tool_call' | 'input_overflow' | 'image_rejected' | undefined {
+): 'tool_call' | 'input_overflow' | 'image_rejected' | 'fork_ineligible' | undefined {
   if (hasToolCall(message)) return 'tool_call';
   const stopReason = typeof message === 'object' && message !== null ? readText(Reflect.get(message, 'stopReason')) : '';
   const errorMessage = typeof message === 'object' && message !== null ? readText(Reflect.get(message, 'errorMessage')) : '';
   if (stopReason === 'error' && errorMessage) {
+    if (/\bRequest fork\b/u.test(errorMessage)) return 'fork_ineligible';
     if (isLLMImageLimitMessage(errorMessage)) return 'image_rejected';
     if (isLLMContextOverflowMessage(errorMessage) || isLLMRequestTooLargeMessage(errorMessage)) {
       return 'input_overflow';
