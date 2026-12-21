@@ -579,6 +579,7 @@ export type HostTurnAccounting<TAgent extends AgentExecutionSnapshot = AgentExec
     | 'resolveTurnRequestControl'
     | 'resolveTurnUsageRecorder'
     | 'isCacheBreakTelemetryEnabled'
+    | 'isPromptSectionDeltaNoticeEnabled'
   >;
 
 export interface PluginHookSource<TAgent extends AgentExecutionSnapshot = AgentExecutionSnapshot> {

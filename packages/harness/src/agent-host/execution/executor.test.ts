@@ -42,6 +42,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { digestSafetyInput } from '../runner/input-safety.js';
+import {
+  isPromptSectionDeltaNoticeEnvEnabled,
+  observePromptSectionChange,
+  renderPromptSectionDeltaNotice,
+  resetPromptSectionBaseline,
+} from '../runner/observability/prompt-section-change.js';
 import type { SessionContext } from '../../contracts/session.js';
 import { ContextUsageAnchorState } from '../../compaction/execution/usage-anchor.js';
 import { createBackgroundCadenceReminder } from '../runner/reminder/background-cadence-reminder.js';
@@ -7785,4 +7791,192 @@ describe('LocalRuntimeTurnExecutor checkpoint policy wiring (SE-SW-002)', () => 
     expect(JSON.stringify(refused.details)).toContain('tool-outcome-unknown');
     expect(tool.impl.execute).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('prompt section change diff-gated delta notices', () => {
+    it('tracks baselines, suppresses unchanged churn, and reports scoped diffs without leaking prompt bytes', () => {
+      const sessionId = 'prompt-section-unit-session';
+      resetPromptSectionBaseline(sessionId);
+      const logger = { info: vi.fn() };
+      const counter = vi.fn();
+      const metricsClient = { counter };
+      try {
+        const makeInput = (turnId: string, memory: string, skills = 'SKILLS_A') => {
+          const systemPrompt = `${skills}\n${memory}\nOTHER_A`;
+          return {
+            sessionId,
+            turnId,
+            systemPrompt,
+            ranges: [
+              { kind: 'SKILLS' as const, startOffset: 0, endOffset: skills.length },
+              {
+                kind: 'MEMORY' as const,
+                startOffset: skills.length + 1,
+                endOffset: skills.length + 1 + memory.length,
+              },
+              {
+                kind: 'OTHER' as const,
+                startOffset: skills.length + 1 + memory.length + 1,
+                endOffset: systemPrompt.length,
+              },
+            ],
+          };
+        };
+
+        // First request only sets baseline.
+        expect(
+          observePromptSectionChange(makeInput('t1', 'SECRET_MEM_1'), { logger, metricsClient }),
+        ).toBeUndefined();
+        expect(logger.info).not.toHaveBeenCalled();
+
+        // Identical request produces no churn.
+        expect(
+          observePromptSectionChange(makeInput('t2', 'SECRET_MEM_1'), { logger, metricsClient }),
+        ).toBeUndefined();
+        expect(logger.info).not.toHaveBeenCalled();
+
+        // Across-turn memory change emits observation and notice without prompt text.
+        const diff = observePromptSectionChange(makeInput('t3', 'SECRET_MEM_2'), {
+          logger,
+          metricsClient,
+        });
+        expect(diff?.scope).toBe('across_turn');
+        expect(diff?.changed).toEqual(['memory']);
+        const notice = diff ? renderPromptSectionDeltaNotice(diff) : undefined;
+        expect(notice).toBeDefined();
+        expect(notice).toContain('<system-reminder>');
+        expect(notice).toContain('across_turn');
+        expect(notice).toContain('memory');
+        expect(notice).not.toContain('SECRET_MEM');
+        expect(counter).toHaveBeenCalledWith('prompt_section_change_total', 1, {
+          section: 'memory',
+          scope: 'across_turn',
+        });
+
+        // Unchanged follow-up produces no notice.
+        expect(
+          observePromptSectionChange(makeInput('t4', 'SECRET_MEM_2'), { logger, metricsClient }),
+        ).toBeUndefined();
+
+        // Within-turn skills change reports within_turn.
+        const within = observePromptSectionChange(
+          makeInput('t4', 'SECRET_MEM_2', 'SKILLS_B'),
+          { logger, metricsClient },
+        );
+        expect(within?.scope).toBe('within_turn');
+        expect(within?.changed).toEqual(['skills']);
+
+        // Missing ranges clears baseline.
+        expect(
+          observePromptSectionChange(
+            { sessionId, turnId: 't5', systemPrompt: 'flat', ranges: undefined },
+            { logger, metricsClient },
+          ),
+        ).toBeUndefined();
+        expect(
+          observePromptSectionChange(makeInput('t6', 'SECRET_MEM_3'), { logger, metricsClient }),
+        ).toBeUndefined();
+
+        // Explicit reset clears baseline.
+        resetPromptSectionBaseline(sessionId);
+        expect(
+          observePromptSectionChange(makeInput('t7', 'SECRET_MEM_4'), { logger, metricsClient }),
+        ).toBeUndefined();
+
+        expect(
+          renderPromptSectionDeltaNotice({
+            scope: 'across_turn',
+            previousTurnId: 't1',
+            changed: [],
+            previousDigests: { skills: 'a', memory: 'b', other: 'c' },
+            digests: { skills: 'a', memory: 'b', other: 'c' },
+          }),
+        ).toBeUndefined();
+        expect(isPromptSectionDeltaNoticeEnvEnabled({})).toBe(false);
+        expect(isPromptSectionDeltaNoticeEnvEnabled({ NCODE_PROMPT_SECTION_DELTA_NOTICES: '0' })).toBe(
+          false,
+        );
+        expect(isPromptSectionDeltaNoticeEnvEnabled({ NCODE_PROMPT_SECTION_DELTA_NOTICES: '1' })).toBe(
+          true,
+        );
+        expect(
+          isPromptSectionDeltaNoticeEnvEnabled({ NCODE_PROMPT_SECTION_DELTA_NOTICES: 'true' }),
+        ).toBe(true);
+      } finally {
+        resetPromptSectionBaseline(sessionId);
+      }
+    });
+
+    it('emits optional diff-gated delta notices through executor only when enabled and changed', async () => {
+      const sessionId = 'prompt-section-exec-session';
+      resetPromptSectionBaseline(sessionId);
+      try {
+        const makeExecInput = (
+          turnId: string,
+          memory: string,
+          sessionOverrides?: Partial<SessionContext>,
+        ) => {
+          const base = executionInput({ lease: { ...executionInput().lease, sessionId, turnId } });
+          const systemPrompt = memory;
+          return executionInput({
+            ...base,
+            session: { ...base.session, sessionId, ...sessionOverrides },
+            preparation: {
+              ...base.preparation,
+              agentConfig: {
+                ...base.preparation.agentConfig,
+                system_prompt: systemPrompt,
+                contextUsagePromptRanges: [
+                  { kind: 'MEMORY', startOffset: 0, endOffset: systemPrompt.length },
+                ],
+              },
+            },
+          });
+        };
+
+        // Disabled by default: no notice even on change.
+        const capturedOff: string[] = [];
+        const runnerOff = new LocalRuntimeTurnExecutor(
+          options(async (runInput) => {
+            capturedOff.push(runInput.userMessage.text);
+            await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+          }),
+        );
+        await runnerOff.execute(makeExecInput('off-1', 'MEM_OFF_ONE'));
+        await runnerOff.execute(makeExecInput('off-2', 'MEM_OFF_TWO'));
+        expect(capturedOff[0]).not.toContain('System prompt section update');
+        expect(capturedOff[1]).not.toContain('System prompt section update');
+
+        // Enabled: baseline silent, unchanged silent, changed emits once, follow-up silent, core skipped.
+        resetPromptSectionBaseline(sessionId);
+        const capturedOn: string[] = [];
+        const runnerOn = new LocalRuntimeTurnExecutor({
+          ...options(async (runInput) => {
+            capturedOn.push(runInput.userMessage.text);
+            await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+          }),
+          isPromptSectionDeltaNoticeEnabled: () => true,
+        });
+        await runnerOn.execute(makeExecInput('on-1', 'MEM_SECRET_ALPHA'));
+        await runnerOn.execute(makeExecInput('on-2', 'MEM_SECRET_ALPHA'));
+        await runnerOn.execute(makeExecInput('on-3', 'MEM_SECRET_BETA'));
+        await runnerOn.execute(makeExecInput('on-4', 'MEM_SECRET_BETA'));
+        await runnerOn.execute(
+          makeExecInput('on-5', 'MEM_SECRET_GAMMA', {
+            sessionKind: 'conversation',
+            parentSessionId: null,
+            purpose: 'context-mode:core',
+          }),
+        );
+
+        expect(capturedOn[0]).not.toContain('System prompt section update');
+        expect(capturedOn[1]).not.toContain('System prompt section update');
+        expect(capturedOn[2]).toContain('System prompt section update (across_turn): memory changed.');
+        expect(capturedOn[2]).not.toContain('MEM_SECRET_BETA');
+        expect(capturedOn[3]).not.toContain('System prompt section update');
+        expect(capturedOn[4]).not.toContain('System prompt section update');
+      } finally {
+        resetPromptSectionBaseline(sessionId);
+      }
+    });
 });

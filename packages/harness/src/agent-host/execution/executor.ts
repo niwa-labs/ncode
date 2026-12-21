@@ -65,7 +65,10 @@ import {
   createSkillCatalogContextHook,
   createSkillCatalogResponseHook,
 } from '../tools/skill-catalog-window.js';
-import { observePromptSectionChange } from '../runner/observability/prompt-section-change.js';
+import {
+  observePromptSectionChange,
+  renderPromptSectionDeltaNotice,
+} from '../runner/observability/prompt-section-change.js';
 import {
   createLocalPluginHookEventReporter,
   LocalPluginHooks,
@@ -945,7 +948,7 @@ export class LocalRuntimeTurnExecutor<
       systemPrompt,
       tools,
     });
-    observePromptSectionChange(
+    const promptSectionChange = observePromptSectionChange(
       {
         sessionId: input.lease.sessionId,
         turnId: input.lease.turnId,
@@ -1007,11 +1010,21 @@ export class LocalRuntimeTurnExecutor<
       emitStaticFirstMessage && preparedExecution.staticReminderBlock
         ? [toPiUserMessage({ text: preparedExecution.staticReminderBlock })]
         : [];
-    const effectiveReminderBlocks = leanCodingMode
+    const promptSectionDeltaNotice =
+      !isForkedChildFirstTurn &&
+      contextMode === 'full' &&
+      this.options.isPromptSectionDeltaNoticeEnabled?.(input.lease.sessionId) === true &&
+      promptSectionChange
+        ? renderPromptSectionDeltaNotice(promptSectionChange)
+        : undefined;
+    const baseReminderBlocks = leanCodingMode
       ? preparedExecution.reminderBlocks
       : !emitStaticFirstMessage && preparedExecution.staticReminderBlock
         ? [preparedExecution.staticReminderBlock, ...preparedExecution.reminderBlocks]
         : preparedExecution.reminderBlocks;
+    const effectiveReminderBlocks = promptSectionDeltaNotice
+      ? [...baseReminderBlocks, promptSectionDeltaNotice]
+      : baseReminderBlocks;
     const userPromptPrefix = isForkedChildFirstTurn
       ? ''
       : turnUserPromptPrefix(input, effectiveReminderBlocks, { finalTools: tools });

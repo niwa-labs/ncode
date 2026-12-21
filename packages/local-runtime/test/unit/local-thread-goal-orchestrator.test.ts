@@ -25,6 +25,11 @@ import {
   createThreadGoalContinuationOrchestrator,
   type ThreadGoalTurnStatus,
 } from "../../src/thread-goal/orchestrator.js";
+import { GoalPromptCoordinator } from "../../src/thread-goal/prompt-coordinator.js";
+import {
+  renderGoalModeExitNotice,
+  selectGoalReminderPhase,
+} from "../../src/thread-goal/reminder-policy.js";
 
 class InMemoryThreadGoalStore implements ThreadGoalStore {
   private bySession = new Map<string, ThreadGoalState>();
@@ -373,5 +378,115 @@ describe("ThreadGoalContinuationOrchestrator", () => {
     });
     expect(outcome.outcome).toBe("goal-finalized");
     expect(runOneTurn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("goal reminder phases (full/sparse/exit)", () => {
+  const makeGoal = (
+    overrides?: Partial<ThreadGoalState>,
+  ): ThreadGoalState => ({
+    goalId: "goal-1",
+    sessionId: "session-1",
+    objective: "Ship the feature",
+    status: "active",
+    epoch: 1,
+    turnsUsed: 0,
+    noProgressStreak: 0,
+    noToolStreak: 0,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    kickoffState: "consumed",
+    ...overrides,
+  });
+
+  it("transitions full -> sparse -> full (change/recovery/audit) -> exit -> none without churn", () => {
+    const emitRuntimeEvent = vi.fn();
+    const coordinator = new GoalPromptCoordinator({
+      nowMs: () => 2_000,
+      emitRuntimeEvent,
+    });
+
+    // Inactive baseline produces no phase (no churn).
+    expect(coordinator.selectPhase(makeGoal({ status: "paused" }))).toBeUndefined();
+    expect(coordinator.consumeExitPhase("goal-1")).toBeUndefined();
+
+    // First active turn -> full; same turnKey remains full (idempotent).
+    const g0 = makeGoal({ turnsUsed: 0 });
+    expect(coordinator.selectPhase(g0, { turnKey: "t1" })).toBe("full");
+    coordinator.recordSubmitted(g0, "kickoff", { turnKey: "t1" });
+    expect(coordinator.selectPhase(g0, { turnKey: "t1" })).toBe("full");
+
+    // Next active turn with same objective -> sparse; same turnKey stays sparse (no churn).
+    const g1 = makeGoal({ turnsUsed: 1 });
+    expect(coordinator.selectPhase(g1, { turnKey: "t2" })).toBe("sparse");
+    coordinator.recordSubmitted(g1, "continuation", { turnKey: "t2" });
+    expect(coordinator.selectPhase(g1, { turnKey: "t2" })).toBe("sparse");
+
+    // Objective change -> full.
+    const g2 = makeGoal({ turnsUsed: 2, objective: "Ship the updated feature" });
+    expect(coordinator.selectPhase(g2, { turnKey: "t3" })).toBe("full");
+    coordinator.recordSubmitted(g2, "objective-updated", { turnKey: "t3" });
+    expect(coordinator.selectPhase(g2, { turnKey: "t3" })).toBe("full");
+
+    // Next active turn with same updated objective -> sparse.
+    const g3 = makeGoal({ turnsUsed: 3, objective: "Ship the updated feature" });
+    expect(coordinator.selectPhase(g3, { turnKey: "t4" })).toBe("sparse");
+
+    // Armed recovery -> full.
+    coordinator.armRecovery(g3.goalId);
+    expect(coordinator.selectPhase(g3, { turnKey: "t4-rec" })).toBe("full");
+    coordinator.recordSubmitted(g3, "recovery", { turnKey: "t4-rec" });
+
+    // Scheduled terminal audit (turn 5) -> full.
+    const g5 = makeGoal({ turnsUsed: 5, objective: "Ship the updated feature" });
+    expect(coordinator.selectPhase(g5, { turnKey: "t5" })).toBe("full");
+    coordinator.recordSubmitted(g5, "terminal-audit", { turnKey: "t5" });
+    expect(emitRuntimeEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "goal.reminder_injected" }),
+    );
+
+    // Goal isolation: goal-2 starts fresh in full.
+    expect(coordinator.selectPhase(makeGoal({ goalId: "goal-2", turnsUsed: 3 }))).toBe("full");
+
+    // Exit transition is one-shot per turnKey, then none (no churn).
+    expect(coordinator.selectPhase(makeGoal({ status: "complete", turnsUsed: 6 }), { turnKey: "exit-1" })).toBe("exit");
+    expect(coordinator.consumeExitPhase("goal-1", "exit-1")).toBe("exit");
+    expect(coordinator.consumeExitPhase("goal-1", "exit-1")).toBe("exit");
+    expect(coordinator.consumeExitPhase("goal-1", "exit-2")).toBeUndefined();
+    expect(coordinator.selectPhase(makeGoal({ status: "complete", turnsUsed: 7 }), { turnKey: "exit-3" })).toBeUndefined();
+
+    // Re-activating after exit -> full again.
+    const g7 = makeGoal({ status: "active", turnsUsed: 7 });
+    expect(coordinator.selectPhase(g7, { turnKey: "t7" })).toBe("full");
+
+    // Budget-limit transitions active goal to exited and leaves no second exit notice.
+    coordinator.recordSubmitted(g7, "continuation", { turnKey: "t7" });
+    coordinator.recordSubmitted(g7, "budget-limit", { turnKey: "t-budget" });
+    expect(coordinator.getPhaseState("goal-1")?.phase).toBe("exited");
+    expect(coordinator.consumeExitPhase("goal-1")).toBeUndefined();
+
+    const gActiveAgain = makeGoal({ turnsUsed: 8 });
+    coordinator.recordSubmitted(gActiveAgain, "continuation", { turnKey: "t8" });
+    expect(coordinator.consumeExitPhase("goal-1")).toBe("exit");
+    expect(coordinator.consumeExitPhase("goal-1")).toBeUndefined();
+
+    // Pure selector + exit notice format.
+    const exited = selectGoalReminderPhase({
+      goal: makeGoal({ status: "paused", turnsUsed: 2 }),
+      previous: {
+        goalId: "goal-1",
+        objectiveKey: "abc",
+        phase: "active",
+        lastTurnKey: "t1",
+        lastEmittedPhase: "sparse",
+      },
+    });
+    expect(exited.phase).toBe("exit");
+    expect(exited.nextState?.phase).toBe("exited");
+
+    const notice = renderGoalModeExitNotice({ goalId: "goal-1", status: "complete" });
+    expect(notice.startsWith("<system-reminder>")).toBe(true);
+    expect(notice.endsWith("</system-reminder>")).toBe(true);
+    expect(notice).toContain("status: complete");
   });
 });
