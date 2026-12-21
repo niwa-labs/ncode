@@ -1636,6 +1636,7 @@ describe('the blocking barrier must not release a request on a window it has not
   afterEach(async () => {
     // A job the unfixed barrier leaves behind must finish before its store goes.
     for (const path of paths.splice(0)) {
+      path.gate.release();
       await path.contextWire.whenCompactionIdle(FIT_SESSION).catch(() => undefined);
       await path.dispose?.();
       rmSync(path.root, { recursive: true, force: true });
@@ -1947,6 +1948,7 @@ describe('a manual /compact and its lease', () => {
   const paths: WindowFittingPath[] = [];
   afterEach(async () => {
     for (const path of paths.splice(0)) {
+      path.gate.release();
       await path.contextWire.whenCompactionIdle(FIT_SESSION).catch(() => undefined);
       await path.dispose?.();
       rmSync(path.root, { recursive: true, force: true });
@@ -2019,15 +2021,17 @@ describe('a manual /compact and its lease', () => {
 
     const compacting = manual.run();
     await path.gate.requested;
-    expect(summaryRequests(path)[0]!.signal, 'the summary request carries the lease signal').toBe(
-      manual.lease.signal,
-    );
+    const ownSignal = summaryRequests(path)[0]!.signal;
+    expect(ownSignal, 'the summary request carries a combined timeout+lease signal').toBeDefined();
+    expect(ownSignal!.aborted).toBe(false);
 
     const stopping = manual.stop();
     const stoppedAtMs = Date.now();
     const outcome = await compacting;
 
     expect(Date.now() - stoppedAtMs, 'the surface returns within the user-stop budget').toBeLessThan(2_000);
+    expect(ownSignal!.aborted, 'stopping the manual lease aborts its own summary request').toBe(true);
+    expect(ownSignal!.reason).toBe(manual.lease.signal.reason);
     expect(outcome).toEqual({ status: 'aborted', reason: 'compaction_cancel' });
     expect(path.compactCommits).toHaveLength(0);
     path.gate.release();
@@ -2052,7 +2056,9 @@ describe('a manual /compact and its lease', () => {
     path.feed([second]);
     await path.gate.requested;
     expect(summaryRequests(path)).toHaveLength(1);
-    expect(summaryRequests(path)[0]!.signal).toBeUndefined();
+    const joinedSignal = summaryRequests(path)[0]!.signal;
+    expect(joinedSignal, 'the background job carries only the wall-clock timeout signal').toBeDefined();
+    expect(joinedSignal!.aborted).toBe(false);
     const manual = manualCompaction(path);
 
     // Let the manual call reach the barrier: it joins the in-flight job and
@@ -2071,6 +2077,7 @@ describe('a manual /compact and its lease', () => {
     const outcome = await compacting;
 
     expect(Date.now() - stoppedAtMs, 'the wait ends at once').toBeLessThan(2_000);
+    expect(joinedSignal!.aborted, 'stopping the manual call must not abort the joined background job').toBe(false);
     expect(outcome).toEqual({ status: 'aborted', reason: 'compaction_cancel' });
     expect(summaryRequests(path), 'the manual admission made no request of its own').toHaveLength(1);
     path.gate.release();
@@ -2103,13 +2110,13 @@ describe('a manual /compact and its lease', () => {
 
     const compacting = manual.run();
     await path.gate.requested;
-    expect(
-      summaryRequests(path)[0]!.signal,
-      'a joined job does not make its request under the manual lease',
-    ).toBeUndefined();
+    const parkedSignal = summaryRequests(path)[0]!.signal;
+    expect(parkedSignal, 'a joined job carries only the wall-clock timeout signal').toBeDefined();
+    expect(parkedSignal!.aborted).toBe(false);
 
     const stopping = manual.stop();
     const outcome = await compacting;
+    expect(parkedSignal!.aborted, 'stopping the manual call must not abort the joined background job').toBe(false);
     expect(outcome).toEqual({ status: 'aborted', reason: 'compaction_cancel' });
     path.gate.release();
     await path.contextWire.whenCompactionIdle(FIT_SESSION);

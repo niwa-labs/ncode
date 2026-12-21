@@ -1374,17 +1374,16 @@ function createPreparationSummaryTransport(
           }
         }
       }
-      const coldSignal = combinedSignal();
-      throwIfAborted(coldSignal);
+      throwIfAborted(combinedSignal());
       log.info('compaction cold request fallback', {
         session_id: sessionId,
         reason: forkEnabled ? 'no-compatible-image-free-prefix' : 'isolated-request-shape',
       });
       const session = await options.sessions.get(sessionId);
-      throwIfAborted(coldSignal);
+      throwIfAborted(combinedSignal());
       if (!session) throw new Error(`Unified compaction transport: session ${sessionId} not found`);
       const agent = await readSessionAgentExecutionSnapshot(options.agents, session);
-      throwIfAborted(coldSignal);
+      throwIfAborted(combinedSignal());
       if (!agent) throw new Error(`Unified compaction transport: agent of ${sessionId} not found`);
       const selection = sessionLog.model?.selection;
       const agentConfig = await options.preparation.buildAgentConfig({
@@ -1405,13 +1404,14 @@ function createPreparationSummaryTransport(
               },
             }),
       });
-      throwIfAborted(coldSignal);
+      throwIfAborted(combinedSignal());
       const coldTurnId = `unified-compaction:${request.sessionId}`;
       const resolved = await options.preparation.resolveModel({
         sessionId,
         turnId: coldTurnId,
         agentConfig,
       });
+      const coldSignal = combinedSignal();
       throwIfAborted(coldSignal);
       const baseStreamFn = resolved.streamFn;
       if (!baseStreamFn) {
