@@ -56,6 +56,9 @@ export interface CreateRuntimeAgentProductOptions {
   readonly browserUse: BrowserUseService;
   readonly globalInstructions: Pick<GlobalInstructions, 'readForPrompt'>;
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
+  readonly sessionToolPolicy?: {
+    get(sessionId: string): { readonly allow: ReadonlySet<string> } | undefined;
+  };
   /**
    * The model access extension authoring tool. Offered on Electron-owned interactive turns only:
    * it needs the Desktop approval surface and runs on the local runtime (never over SSH).
@@ -192,11 +195,13 @@ export function createRuntimeAgentProduct(
         ...(promptSnapshots ? { promptSnapshots } : {}),
         ...(implicitCustomProviderThinking ? { implicitCustomProviderThinking: true } : {}),
         systemPromptOverrides,
+        ...(options.sessionToolPolicy ? { sessionToolPolicy: options.sessionToolPolicy } : {}),
         profile: createV2AgentProfileSource(
           agentService,
           modelConfig.read,
           runtimeOwnerKind,
           capabilityProfile,
+          options.sessionToolPolicy ? { sessionToolPolicy: options.sessionToolPolicy } : undefined,
         ),
       },
       modelResolver: {

@@ -32,6 +32,8 @@ import {
 } from '@mavis/config';
 import type { IAgentConfig } from '@mavis/protocol';
 import { isCoordinatorAgent } from '@mavis/shared/agent-coordination';
+import { isForkedTaskSession } from '@mavis/shared';
+import { isTrustedBuiltinCreationSource } from '@mavis/agent-tools/desktop/subagent-roles';
 import {
   isPromptSnapshotInvalidError,
   PromptSnapshotInvalidError,
@@ -158,6 +160,10 @@ export interface LocalAgentConfigBuilderOptions {
   readonly ptcStoreRequested?: () => boolean;
   /** Per-session PTC override registry (explicit `--ptc` / `--no-ptc` or RPC toggle). */
   readonly sessionPtcModes?: Pick<SessionPtcModeRegistry, 'get'>;
+  /** Per-session built-in tool policy read by the static prompt fallback. */
+  readonly sessionToolPolicy?: {
+    get(sessionId: string): { readonly allow: ReadonlySet<string> } | undefined;
+  };
   /** Captures the single prompt snapshot used by profile and extension assembly. */
   readonly promptSnapshots?: PromptSnapshotSource;
   /** Applied to every surface except hidden task children; never persisted. */
@@ -833,9 +839,14 @@ async function loadPromptLayers(parameters: {
   });
   // The Agent owner already rendered core/surface prompts for this turn, so the
   // static asset layers only run for hosts without an injected profile source.
+  const sessionPolicy = options.sessionToolPolicy?.get(input.session.sessionId);
   const staticIdentity = profile
     ? Promise.resolve({ basePrompt: '', sessionPrompt: '' })
-    : readStaticIdentity(input, runtimeFacts, staticPrompts, capabilityOptions);
+    : readStaticIdentity(input, runtimeFacts, staticPrompts, capabilityOptions, {
+      ...(sessionPolicy ? { builtinToolAllowlist: sessionPolicy.allow } : {}),
+      externalToolsOnly: noBuiltinToolsFromEnv(process.env),
+      advisorBound: input.session.advisor?.enabled === true,
+    });
   const loaded = await Promise.all([
     staticIdentity,
     isCoordinatorProfile(profile)
@@ -1085,13 +1096,34 @@ async function readStaticIdentity(
     readonly memoryReadEnabled: boolean;
     readonly memoryWriteEnabled: boolean;
   },
+  admission: {
+    readonly builtinToolAllowlist?: ReadonlySet<string>;
+    readonly externalToolsOnly?: boolean;
+    readonly advisorBound?: boolean;
+  },
 ): Promise<{ readonly basePrompt: string; readonly sessionPrompt: string }> {
   const surface = resolveAgentPromptSurface(input.session, undefined);
+  const metadata = input.agent.metadata;
+  const trustedBuiltin = isTrustedBuiltinCreationSource(metadata?.creationSource);
+  const canonicalRole =
+    typeof metadata?.canonicalViewName === 'string'
+      ? metadata.canonicalViewName
+      : runtimeFacts.resourceAgentName;
   const admittedToolNames = capabilityOptions.builtinCapabilities
     ? resolveAdmittedPromptToolNames({
         capabilities: capabilityOptions.builtinCapabilities,
         surface,
-        trustedBuiltin: false,
+        trustedBuiltin,
+        ...(trustedBuiltin ? { canonicalRole } : {}),
+        excludeAgentResources: metadata?.creationSource !== undefined && !trustedBuiltin,
+        isForkedTask: isForkedTaskSession(input.session),
+        ...(admission.builtinToolAllowlist === undefined
+          ? {}
+          : { builtinToolAllowlist: admission.builtinToolAllowlist }),
+        ...(admission.externalToolsOnly === undefined
+          ? {}
+          : { externalToolsOnly: admission.externalToolsOnly }),
+        ...(admission.advisorBound === undefined ? {} : { advisorBound: admission.advisorBound }),
         memoryEnabled: capabilityOptions.memoryEnabled,
         memoryReadEnabled: capabilityOptions.memoryReadEnabled,
         memoryWriteEnabled: capabilityOptions.memoryWriteEnabled,

@@ -2,6 +2,7 @@ import {
   currentBetaResolutionContext,
   isMemoryV2Enabled,
   getRuntimePresetKey,
+  noBuiltinToolsFromEnv,
   resolveBetaFeature,
   resolveModelAvailability,
 } from '@mavis/config';
@@ -681,10 +682,15 @@ function profileRequest(
           features: { ...configuredCapabilities?.features, mavis: false },
         }
       : configuredCapabilities;
+  const policy = options.sessionToolPolicy?.get(session.sessionId);
   return {
     promptProfile: options.runtimeOwnerKind === 'tui' ? ('tui' as const) : ('desktop' as const),
     appMode: appMode ?? session.appMode ?? 'coding',
     capabilities,
+    isForkedTask: isForkedTaskSession(session),
+    ...(policy ? { builtinToolAllowlist: policy.allow } : {}),
+    externalToolsOnly: noBuiltinToolsFromEnv(process.env),
+    advisorBound: session.advisor?.enabled === true,
     memoryEnabled:
       !isCommandLineRuntimeOwner(options.runtimeOwnerKind) &&
       !isMemoryV2Enabled(config.memory) &&

@@ -9,7 +9,9 @@ import {
   isLegacyMemoryRecallEnabled,
   isLocalSourceProvenanceEnabled,
   normalizePluginName,
+  noBuiltinToolsFromEnv,
 } from '@mavis/config';
+import { isForkedTaskSession } from '@mavis/shared';
 import {
   omitManagedSourceCitationInstructions,
   restoreLegacyFileReferenceInstructions,
@@ -33,6 +35,11 @@ export function createV2AgentProfileSource(
   configGetter: () => LocalConversationRuntimeConfig,
   runtimeOwnerKind: string | undefined,
   capabilityProfile: 'cli' | undefined,
+  admission?: {
+    readonly sessionToolPolicy?: {
+      get(sessionId: string): { readonly allow: ReadonlySet<string> } | undefined;
+    };
+  },
 ): LocalAgentProfileSource {
   // Frozen plugin tasks retain their definition, but startup policy still gates new turns.
   const forbiddenPluginNames = new Set(
@@ -64,12 +71,17 @@ export function createV2AgentProfileSource(
       const requestRef = frozenOwner
         ? `agent:${frozenOwner}`
         : readMetadataRequestRef(metadata.requestRef);
+      const policy = admission?.sessionToolPolicy?.get(session.sessionId);
       const request = {
         // Execution behavior follows the frozen canonical owner, while the
         // persisted Session may retain a legacy primary-family storage owner.
         exactOwnerName: frozenOwner ?? agent.executionOwnerName ?? agent.agentName,
         ...(requestRef === undefined ? {} : { requestRef }),
         surface: resolveAgentPromptSurface(session, runtimeOwnerKind),
+        isForkedTask: isForkedTaskSession(session),
+        ...(policy ? { builtinToolAllowlist: policy.allow } : {}),
+        externalToolsOnly: noBuiltinToolsFromEnv(process.env),
+        advisorBound: session.advisor?.enabled === true,
         promptProfile: runtimeOwnerKind === 'tui' ? 'tui' : 'desktop',
         appMode: session.appMode ?? 'coding',
         capabilities,

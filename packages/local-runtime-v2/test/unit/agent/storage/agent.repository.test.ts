@@ -3421,7 +3421,7 @@ it("conditionally clears a removed session reference without overwriting a new M
 describe("production profile prompt admission matrix", () => {
   it("wires real admitted tool names, task authority, and memory policy into full profiles", async () => {
     const { repository } = await createRepository();
-    const service = new LocalAgentService({
+    const service = createTestAgentService({
       repository,
       nowMs: () => 10,
       promptVersion: "0.4.1",
@@ -3496,18 +3496,98 @@ describe("production profile prompt admission matrix", () => {
     expect(taskChild.corePrompt).not.toContain("# Memory");
     expect(taskChild.corePrompt).not.toContain("## Preamble messages");
 
-    // The legacy surface template still passes task admission: the primary
-    // built-in owner admits `task`, while a custom Agent's selector does not.
-    const legacyMavis = await service.renderProfile({
-      exactOwnerName: "mavis",
-      surface: "interactive",
-      appMode: "coding",
-      locale: "en",
-      promptChannel: "online",
-      memoryEnabled: false,
-      cronEnabled: false,
+    // Production Mavis reads its persisted canonical template, so replace the
+    // body with a probe to observe the actual task/memory/tool admissions.
+    const mavisDocument = await service.getConfigDocument("mavis");
+    const frontmatter = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/u.exec(mavisDocument.content);
+    expect(frontmatter).not.toBeNull();
+    await service.putConfigDocument({
+      requestRef: "mavis",
+      content:
+        `${frontmatter?.[0] ?? ""}` +
+        "{{#if tools.task}}TASK_ADMITTED{{/if}}\n" +
+        "{{#if tools.memory}}MEMORY_ADMITTED{{/if}}\n" +
+        "{{#if tools.read}}READ_ADMITTED{{/if}}\n" +
+        "{{#if tools.bash}}BASH_ADMITTED{{/if}}\n" +
+        "{{#if tools.grep}}GREP_ADMITTED{{/if}}\n" +
+        "{{#if tools.edit}}EDIT_ADMITTED{{/if}}",
+      expectedRevision: mavisDocument.revision,
     });
-    expect(legacyMavis.corePrompt).toContain("Task Routing");
+    const probeCapabilities = {
+      tools: ["read", "bash"] as ["read", "bash"],
+      features: { mavis: false, delegation: true, webSearch: false },
+    };
+    const { memoryEnabled: _memoryEnabled, ...baseWithoutMemory } = base;
+    const [
+      taskInteractive,
+      taskChildProbe,
+      noDelegation,
+      forkedTask,
+      allowlisted,
+      externalOnly,
+      defaultMemoryOn,
+    ] = await Promise.all([
+      service.renderProfile({ ...base, capabilities: probeCapabilities }),
+      service.renderProfile({
+        ...base,
+        surface: "task-child",
+        capabilities: probeCapabilities,
+      }),
+      service.renderProfile({
+        ...base,
+        capabilities: {
+          ...probeCapabilities,
+          features: { ...probeCapabilities.features, delegation: false },
+        },
+      }),
+      service.renderProfile({
+        ...base,
+        surface: "task-child",
+        isForkedTask: true,
+        capabilities: probeCapabilities,
+      }),
+      service.renderProfile({
+        ...base,
+        builtinToolAllowlist: new Set(["read"]),
+        capabilities: probeCapabilities,
+      }),
+      service.renderProfile({
+        ...base,
+        externalToolsOnly: true,
+        capabilities: probeCapabilities,
+      }),
+      service.renderProfile({
+        ...baseWithoutMemory,
+        capabilities: {
+          ...probeCapabilities,
+          features: { ...probeCapabilities.features, mavis: true },
+        },
+      }),
+    ]);
+    expect(taskInteractive.corePrompt).toContain("TASK_ADMITTED");
+    expect(taskInteractive.corePrompt).toContain("MEMORY_ADMITTED");
+    expect(taskInteractive.corePrompt).toContain("READ_ADMITTED");
+    expect(taskInteractive.corePrompt).toContain("BASH_ADMITTED");
+    expect(taskInteractive.corePrompt).not.toContain("GREP_ADMITTED");
+    expect(taskInteractive.corePrompt).not.toContain("EDIT_ADMITTED");
+    expect(taskChildProbe.corePrompt).not.toContain("TASK_ADMITTED");
+    expect(taskChildProbe.corePrompt).not.toContain("MEMORY_ADMITTED");
+    expect(taskChildProbe.corePrompt).toContain("READ_ADMITTED");
+    expect(taskChildProbe.corePrompt).toContain("BASH_ADMITTED");
+    expect(noDelegation.corePrompt).not.toContain("TASK_ADMITTED");
+    expect(noDelegation.corePrompt).toContain("MEMORY_ADMITTED");
+    expect(forkedTask.corePrompt).toContain("TASK_ADMITTED");
+    expect(forkedTask.corePrompt).toContain("MEMORY_ADMITTED");
+    expect(forkedTask.corePrompt).toContain("BASH_ADMITTED");
+    expect(allowlisted.corePrompt).toContain("READ_ADMITTED");
+    expect(allowlisted.corePrompt).not.toContain("BASH_ADMITTED");
+    expect(allowlisted.corePrompt).not.toContain("TASK_ADMITTED");
+    expect(allowlisted.corePrompt).not.toContain("MEMORY_ADMITTED");
+    expect(externalOnly.corePrompt).not.toContain("READ_ADMITTED");
+    expect(externalOnly.corePrompt).not.toContain("BASH_ADMITTED");
+    expect(externalOnly.corePrompt).not.toContain("TASK_ADMITTED");
+    expect(externalOnly.corePrompt).not.toContain("MEMORY_ADMITTED");
+    expect(defaultMemoryOn.corePrompt).toContain("MEMORY_ADMITTED");
 
     await repository.insert({
       name: "restricted",
