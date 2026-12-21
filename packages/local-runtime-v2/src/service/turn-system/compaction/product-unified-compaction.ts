@@ -9,6 +9,14 @@ import {
   databaseFileName,
 } from '@mavis/durable-backend-sqlite-zstd';
 import {
+  createSeedScan,
+  isSeedKind,
+  SEED_COMMIT_KIND,
+  stitchSeedImport,
+} from '@mavis/legacy-history';
+import { decodeCanonicalHistoryEnvelope } from '../../../infra/file/canonical-history.js';
+import { canonicalActiveHistoryRevision } from '../../session-system/sessions/representation/canonical-history-contract.js';
+import {
   EVENT_COMPACTION_REPLACE,
   EVENT_REPAIR,
   EVENT_REPLACE_ALL,
@@ -140,10 +148,6 @@ function isRecoverableHistoryEntry(
       return hasNonEmptyArray(entry.payload, 'inserted');
     case EVENT_REPAIR:
       return hasNonEmptyArray(entry.payload, 'appended');
-    case 'history.v2.seed.commit': {
-      const count = Reflect.get(entry.payload, 'count');
-      return typeof count === 'number' && Number.isFinite(count) && count > 0;
-    }
     default:
       return false;
   }
@@ -162,10 +166,35 @@ function hasRecoverableSessionHistory(
     backend = SqliteZstdBackend.open(directory, { readonly: true });
     if (backend.head <= 0) return false;
     if (!backend.hasEntriesInRange(`${sessionId}|`, `${sessionId}|\u{10FFFF}`)) return false;
+    const seedScan = createSeedScan();
     let cursor = 0;
     for (;;) {
       const window = backend.readDeltaChecked(cursor, RECOVERY_SCAN_WINDOW_BYTES);
       for (const stored of window.entries) {
+        if (typeof stored.payload !== 'object' || stored.payload === null) continue;
+        if (Reflect.get(stored.payload, 'sessionId') !== sessionId) continue;
+        if (isSeedKind(stored.kind)) {
+          try {
+            seedScan.onEntry({ id: stored.id, kind: stored.kind, payload: stored.payload });
+            if (stored.kind === SEED_COMMIT_KIND) {
+              const last = seedScan.scan.last;
+              if (!last?.commit) continue;
+              const records = stitchSeedImport(last).map((record) =>
+                decodeCanonicalHistoryEnvelope(record),
+              );
+              if (
+                records.length > 0 &&
+                last.commit.activeRevision === canonicalActiveHistoryRevision(records)
+              ) {
+                return true;
+              }
+            }
+          } catch {
+            // Malformed, orphaned, or incomplete seed receipt is not recoverable history.
+            continue;
+          }
+          continue;
+        }
         if (isRecoverableHistoryEntry(stored, sessionId)) return true;
       }
       if (window.tornTail !== null || window.nextAfterSeq === null) return false;
