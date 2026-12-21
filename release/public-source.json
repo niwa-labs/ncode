@@ -1203,6 +1203,7 @@
     "packages/harness/src/agent-host/assembly/payload/local-turn-payload-transform.ts",
     "packages/harness/src/agent-host/assembly/payload/messages-file-api-patcher.ts",
     "packages/harness/src/agent-host/assembly/payload/peer-session-envelope.ts",
+    "packages/harness/src/agent-host/assembly/prompt-tool-admission.ts",
     "packages/harness/src/agent-host/assembly/scoped-extension.ts",
     "packages/harness/src/agent-host/assembly/skill-preload-receipts.ts",
     "packages/harness/src/agent-host/assembly/skill-preload.test.ts",
