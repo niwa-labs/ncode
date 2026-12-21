@@ -715,9 +715,28 @@ describe("OpenAI compaction HTTP transport", () => {
     expect(driftedRes.stopReason).toBe('error');
     expect(driftedRes.errorMessage).toContain('changed the encoded input prefix');
     expect(requests).toHaveLength(1);
+
+    // Fail closed if a full-length Responses fork silently drops the final input item.
+    requests.length = 0;
+    calls = 0;
+    const truncatedFork = createRequestFork(streamSimple, responsesModel, context, {
+      ...options,
+      onPayload: (payload) => {
+        calls += 1;
+        if (calls === 1) return payload;
+        const copy = structuredClone(payload) as { input: Record<string, unknown>[] };
+        copy.input.splice(copy.input.length - 2, 1);
+        return copy;
+      },
+    });
+    await (await truncatedFork.main()).result();
+    const truncatedRes = await (await truncatedFork.stream(truncatedFork.prefixLength, 'Summarize.')).result();
+    expect(truncatedRes.stopReason).toBe('error');
+    expect(truncatedRes.errorMessage).toContain('changed the full encoded input prefix length');
+    expect(requests).toHaveLength(1);
   });
 
-  it('preserves Anthropic trailing mid-convo system updates after the appended user turn and fails closed on drift', async () => {
+  it('rejects Anthropic trailing mid-convo system updates cleanly (fail-closed) without moving system after user', async () => {
     const anthropicModel: Model<'anthropic-messages'> = {
       ...model,
       id: 'claude-sonnet-4-5',
@@ -744,45 +763,19 @@ describe("OpenAI compaction HTTP transport", () => {
     };
     const fork = createRequestFork(streamSimple, anthropicModel, context, options);
     expect((await (await fork.main()).result()).stopReason).toBe('stop');
+    // Anthropic forbids system before user (#11091), so last serialized item cannot be user
+    // while keeping the trailing system update in the prefix. Must fail closed.
+    expect(fork.canFork()).toBe(false);
     const forkRes = await (
       await fork.stream(fork.prefixLength, 'Summarize the preceding transcript.', undefined, 1024)
     ).result();
-    expect(forkRes.stopReason, forkRes.errorMessage).toBe('stop');
-    expect(requests).toHaveLength(2);
-    const mainMessages = requests[0]!.messages as Record<string, unknown>[];
-    const forkMessages = requests[1]!.messages as Record<string, unknown>[];
-    expect(mainMessages.at(-1)?.role).toBe('system');
-    // Anthropic forbids system immediately before user (#11091): trailing system stays last.
-    expect(forkMessages).toHaveLength(mainMessages.length + 1);
-    expect(JSON.stringify(forkMessages.slice(0, -2))).toBe(JSON.stringify(mainMessages.slice(0, -1)));
-    expect(forkMessages.at(-2)?.role).toBe('user');
-    expect(JSON.stringify(forkMessages.at(-2))).toContain('Summarize the preceding transcript');
-    expect(JSON.stringify(forkMessages.at(-2))).not.toContain('cache_control');
-    expect(forkMessages.at(-1)?.role).toBe('system');
-    expect(JSON.stringify(forkMessages.at(-1))).toBe(JSON.stringify(mainMessages.at(-1)));
-
-    // Fail closed if the trailing system message mutates.
-    requests.length = 0;
-    let calls = 0;
-    const driftedFork = createRequestFork(streamSimple, anthropicModel, context, {
-      ...options,
-      onPayload: (payload) => {
-        calls += 1;
-        if (calls === 1) return payload;
-        const copy = structuredClone(payload) as { messages: { role: string; content: { text?: string }[] }[] };
-        const last = copy.messages.at(-1)!;
-        last.content = [{ ...last.content[0], text: 'tampered system update' } as never];
-        return copy;
-      },
-    });
-    await (await driftedFork.main()).result();
-    const driftedRes = await (await driftedFork.stream(driftedFork.prefixLength, 'Summarize.')).result();
-    expect(driftedRes.stopReason).toBe('error');
-    expect(driftedRes.errorMessage).toContain('changed the encoded message prefix');
+    expect(forkRes.stopReason).toBe('error');
+    expect(forkRes.errorMessage).toContain('final serialized item must be a user message');
     expect(requests).toHaveLength(1);
+    expect((requests[0]!.messages as { role: string }[]).at(-1)?.role).toBe('system');
   });
 
-  it('preserves Anthropic trailing output_config.effort marker on full and partial forks and fails closed on drift', async () => {
+  it('rejects Anthropic trailing output_config.effort marker forks cleanly (fail-closed) on full and partial forks', async () => {
     const effortModel: Model<'anthropic-messages'> = {
       ...model,
       id: 'claude-opus-4-7',
@@ -822,44 +815,86 @@ describe("OpenAI compaction HTTP transport", () => {
     const fork = createRequestFork(streamSimple, effortModel, context, options);
     const mainRes = await (await fork.main()).result();
     expect(mainRes.stopReason, mainRes.errorMessage).toBe('stop');
-    // Full prefix fork
+    // Anthropic appends trailing effort marker after the final user message, so neither full
+    // nor partial forks can end with role: 'user'. Must fail closed to cold fallback.
+    expect(fork.canFork()).toBe(false);
     const fullForkRes = await (await fork.stream(fork.prefixLength, 'Summarize all.', undefined, 1024)).result();
-    expect(fullForkRes.stopReason, fullForkRes.errorMessage).toBe('stop');
-    // Partial prefix fork (through assistant reply, before Turn 2)
+    expect(fullForkRes.stopReason).toBe('error');
+    expect(fullForkRes.errorMessage).toContain('final serialized item must be a user message');
     const partialForkRes = await (await fork.stream(3, 'Summarize turn 1.', undefined, 1024)).result();
-    expect(partialForkRes.stopReason, partialForkRes.errorMessage).toBe('stop');
-    expect(requests).toHaveLength(3);
+    expect(partialForkRes.stopReason).toBe('error');
+    expect(partialForkRes.errorMessage).toContain('final serialized item must be a user message');
+    expect(requests).toHaveLength(1);
+    expect((requests[0]!.messages as Record<string, unknown>[]).at(-1)).toEqual({
+      role: 'system',
+      content: [],
+      output_config: { effort: 'high' },
+    });
+  });
 
-    const mainMessages = requests[0]!.messages as Record<string, unknown>[];
-    const fullMessages = requests[1]!.messages as Record<string, unknown>[];
-    const partialMessages = requests[2]!.messages as Record<string, unknown>[];
-    expect(mainMessages.at(-1)).toEqual({ role: 'system', content: [], output_config: { effort: 'high' } });
-    expect(JSON.stringify(fullMessages.slice(0, -2))).toBe(JSON.stringify(mainMessages.slice(0, -1)));
-    expect(fullMessages.at(-2)?.role).toBe('user');
-    expect(JSON.stringify(fullMessages.at(-2))).not.toContain('cache_control');
-    expect(fullMessages.at(-1)).toEqual(mainMessages.at(-1));
-    expect(JSON.stringify(partialMessages.slice(0, -2))).toBe(JSON.stringify(mainMessages.slice(0, 2)));
-    expect(partialMessages.at(-2)?.role).toBe('user');
-    expect(partialMessages.at(-1)).toEqual(mainMessages.at(-1));
+  it('rejects silent final-item suffix loss on full-length messages forks while allowing intentional partial forks', async () => {
+    const anthropicModel: Model<'anthropic-messages'> = {
+      ...model,
+      id: 'claude-sonnet-4-5',
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+    };
+    const context = normalizeContext({
+      systemPrompt: 'Stable system prompt.',
+      tools: [{ name: 'read', description: 'Read a file', parameters: Type.Object({ path: Type.String() }) }],
+      messages: [
+        { role: 'user', content: 'Turn 1', timestamp: 1 },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Reply 1' }],
+          api: anthropicModel.api,
+          provider: anthropicModel.provider,
+          model: anthropicModel.id,
+          stopReason: 'stop',
+          timestamp: 2,
+          usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        },
+        { role: 'user', content: 'Turn 2 final line', timestamp: 3 },
+      ],
+    });
+    const options = {
+      apiKey: 'synthetic-key',
+      sessionId: 'anthropic-suffix-loss-guard',
+      cacheRetention: 'short' as const,
+      maxTokens: 4096,
+    };
 
-    // Fail closed if the trailing effort marker drifts.
-    requests.length = 0;
+    // Full-length fork dropping the final main item must fail closed.
     let calls = 0;
-    const driftedFork = createRequestFork(streamSimple, effortModel, context, {
+    const truncatedFork = createRequestFork(streamSimple, anthropicModel, context, {
       ...options,
       onPayload: (payload) => {
         calls += 1;
         if (calls === 1) return payload;
-        const copy = structuredClone(payload) as { messages: { output_config?: { effort: string } }[] };
-        copy.messages.at(-1)!.output_config = { effort: 'low' };
+        const copy = structuredClone(payload) as { messages: Record<string, unknown>[] };
+        copy.messages.splice(copy.messages.length - 2, 1);
         return copy;
       },
     });
-    await (await driftedFork.main()).result();
-    const driftedRes = await (await driftedFork.stream(driftedFork.prefixLength, 'Summarize.')).result();
-    expect(driftedRes.stopReason).toBe('error');
-    expect(driftedRes.errorMessage).toContain('changed the encoded message prefix');
+    expect((await (await truncatedFork.main()).result()).stopReason).toBe('stop');
+    const truncatedRes = await (await truncatedFork.stream(truncatedFork.prefixLength, 'Summarize all.')).result();
+    expect(truncatedRes.stopReason).toBe('error');
+    expect(truncatedRes.errorMessage).toContain('changed the full encoded messages prefix length');
     expect(requests).toHaveLength(1);
+
+    // Intentional partial fork (through Reply 1, before Turn 2) remains allowed.
+    requests.length = 0;
+    const partialFork = createRequestFork(streamSimple, anthropicModel, context, options);
+    expect((await (await partialFork.main()).result()).stopReason).toBe('stop');
+    const partialRes = await (await partialFork.stream(3, 'Summarize turn 1.', undefined, 1024)).result();
+    expect(partialRes.stopReason, partialRes.errorMessage).toBe('stop');
+    expect(requests).toHaveLength(2);
+    const mainMessages = requests[0]!.messages as Record<string, unknown>[];
+    const forkMessages = requests[1]!.messages as Record<string, unknown>[];
+    expect(forkMessages).toHaveLength(3);
+    expect(JSON.stringify(forkMessages.slice(0, 2))).toBe(JSON.stringify(mainMessages.slice(0, 2)));
+    expect(forkMessages.at(-1)?.role).toBe('user');
+    expect(JSON.stringify(forkMessages.at(-1))).not.toContain('cache_control');
   });
 
 });

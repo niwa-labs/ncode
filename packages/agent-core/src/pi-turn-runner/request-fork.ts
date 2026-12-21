@@ -23,6 +23,7 @@ export function createRequestFork(
   options: Parameters<StreamFn>[2],
 ) {
   const frozenModel = structuredClone(model);
+  const fullContextLength = context.messages.length;
   const imageIndex = context.messages.findIndex((message) =>
     'content' in message && Array.isArray(message.content) && message.content.some((block) => block.type === 'image')
   );
@@ -42,7 +43,15 @@ export function createRequestFork(
     (await inherited.onPayload?.(value, requestModel)) ?? value;
   return {
     prefixLength: messages.length,
-    canFork: () => payloadSequenceField(payload) !== undefined,
+    canFork: () => {
+      const field = payloadSequenceField(payload);
+      if (!field) return false;
+      if (field === 'messages') {
+        const items = Reflect.get(payload as object, field) as unknown[];
+        if (items.length > 0 && hasRole(items.at(-1), 'system')) return false;
+      }
+      return true;
+    },
     /** Send the main call through the same builder, observing its final payload. */
     main(mainStream: StreamFn = inner) {
       if (!mainContext) throw new Error('Prepared main request was already sent');
@@ -110,7 +119,7 @@ export function createRequestFork(
         signal,
         onPayload: async (value: unknown, requestModel: typeof model) => {
           const prepared = await transform(value, requestModel);
-          preserveEncodedPrefix(payload, prepared);
+          preserveEncodedPrefix(payload, prepared, prefixLength === fullContextLength);
           if (containsImage(prepared)) throw new RequestForkIneligibleError('Request fork payload contains an image');
           return prepared;
         },
@@ -142,33 +151,16 @@ function hasRole(value: unknown, role: string): boolean {
   return !!value && typeof value === 'object' && Reflect.get(value, 'role') === role;
 }
 
-function isEffortOnlySystemMessage(value: unknown): boolean {
-  if (!hasRole(value, 'system')) return false;
-  const content = Reflect.get(value as object, 'content');
-  if (Array.isArray(content) && content.length > 0) return false;
-  if (typeof content === 'string' && content.length > 0) return false;
-  const outputConfig = Reflect.get(value as object, 'output_config');
-  return !!outputConfig && typeof outputConfig === 'object' && 'effort' in outputConfig;
-}
-
-function countTrailingSystemMessages(messages: readonly unknown[]): number {
-  let count = 0;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (!hasRole(messages[index], 'system')) break;
-    count += 1;
-  }
-  return count;
-}
-
 /** Cache-control metadata may move when an adapter appends the directive.
  * Preserve the main prefix's original markers, after checking all other bytes.
  * For OpenAI Responses, enforce exact prefix equality over `input`.
- * For Anthropic, trailing mid-conversation `system` updates and
- * `output_config.effort` markers cannot precede a `user` turn (#11091), so
- * identical trailing `system` messages stay after the appended `user` turn.
+ * Always require the appended compaction `role: 'user'` turn to be the final
+ * serialized item; trailing `system`/`output_config.effort` shapes fail closed
+ * because Anthropic forbids `system` immediately before `user` (#11091).
+ * Full-length forks reject any suffix loss (including a dropped final item).
  * Unsupported payload shapes fail closed rather than claiming cache identity.
  */
-function preserveEncodedPrefix(main: unknown, fork: unknown): void {
+function preserveEncodedPrefix(main: unknown, fork: unknown, fullPrefix: boolean): void {
   if (!main || typeof main !== 'object' || !fork || typeof fork !== 'object') {
     throw new RequestForkIneligibleError('Request fork has no captured provider payload');
   }
@@ -189,68 +181,39 @@ function preserveEncodedPrefix(main: unknown, fork: unknown): void {
       throw new RequestForkIneligibleError(`Request fork changed provider ${key}`);
     }
   }
+  const length = forkItems.length - 1;
+  if (length < 0 || !hasRole(forkItems[length], 'user')) {
+    throw new RequestForkIneligibleError('Request fork final serialized item must be a user message');
+  }
+  if (fullPrefix && length !== mainItems.length) {
+    throw new RequestForkIneligibleError(
+      `Request fork changed the full encoded ${mainField} prefix length`,
+    );
+  }
+  if (length > mainItems.length) {
+    throw new RequestForkIneligibleError(`Request fork changed the encoded ${mainField} prefix`);
+  }
   if (mainField === 'input') {
-    const length = forkItems.length - 1;
-    if (
-      length < 0 ||
-      length > mainItems.length ||
-      !hasRole(forkItems[length], 'user') ||
-      JSON.stringify(forkItems.slice(0, length)) !== JSON.stringify(mainItems.slice(0, length))
-    ) {
+    if (JSON.stringify(forkItems.slice(0, length)) !== JSON.stringify(mainItems.slice(0, length))) {
       throw new RequestForkIneligibleError('Request fork changed the encoded input prefix');
     }
-    for (let index = 0; index < length; index += 1) forkItems[index] = structuredClone(mainItems[index]);
+    for (let index = 0; index < length; index += 1) {
+      forkItems[index] = structuredClone(mainItems[index]);
+    }
     return;
   }
-  const trailingSystemCount = countTrailingSystemMessages(forkItems);
-  const insertIndex = forkItems.length - trailingSystemCount - 1;
-  if (insertIndex < 0 || !hasRole(forkItems[insertIndex], 'user')) {
-    throw new RequestForkIneligibleError('Request fork changed the encoded message prefix');
-  }
-  const mainPrefix = mainItems.slice(0, insertIndex);
-  const forkPrefix = forkItems.slice(0, insertIndex);
-  const forkTrailing = trailingSystemCount > 0 ? forkItems.slice(insertIndex + 1) : [];
-  let mainTrailing: unknown[] = [];
-  if (trailingSystemCount > 0) {
-    const exactEndMatch =
-      insertIndex + trailingSystemCount === mainItems.length &&
-      mainItems.slice(insertIndex).every((item) => hasRole(item, 'system')) &&
-      JSON.stringify(withoutCacheControl(forkTrailing)) ===
-        JSON.stringify(withoutCacheControl(mainItems.slice(insertIndex)));
-    if (exactEndMatch) {
-      mainTrailing = mainItems.slice(insertIndex);
-    } else if (
-      trailingSystemCount === 1 &&
-      insertIndex < mainItems.length &&
-      isEffortOnlySystemMessage(forkTrailing[0]) &&
-      isEffortOnlySystemMessage(mainItems.at(-1)) &&
-      JSON.stringify(withoutCacheControl(forkTrailing[0])) ===
-        JSON.stringify(withoutCacheControl(mainItems.at(-1)))
-    ) {
-      // Partial-prefix fork on a mid-conversation effort model: the trailing
-      // effort marker belongs to the request itself, not the cut boundary.
-      mainTrailing = [mainItems.at(-1)];
-    } else {
-      throw new RequestForkIneligibleError('Request fork changed the encoded message prefix');
-    }
-  } else if (insertIndex > mainItems.length) {
-    throw new RequestForkIneligibleError('Request fork changed the encoded message prefix');
-  }
   if (
-    insertIndex > mainItems.length ||
-    JSON.stringify(withoutCacheControl(forkPrefix)) !== JSON.stringify(withoutCacheControl(mainPrefix))
+    JSON.stringify(withoutCacheControl(forkItems.slice(0, length))) !==
+    JSON.stringify(withoutCacheControl(mainItems.slice(0, length)))
   ) {
     throw new RequestForkIneligibleError('Request fork changed the encoded message prefix');
   }
-  for (let index = 0; index < insertIndex; index += 1) {
+  for (let index = 0; index < length; index += 1) {
     forkItems[index] = structuredClone(mainItems[index]);
   }
   // Read the existing anchor; the summary directive needs no new checkpoint.
   // This also stays within Anthropic's four-breakpoint limit.
-  forkItems[insertIndex] = withoutCacheControl(forkItems[insertIndex]);
-  for (let offset = 0; offset < mainTrailing.length; offset += 1) {
-    forkItems[insertIndex + 1 + offset] = structuredClone(mainTrailing[offset]);
-  }
+  forkItems[length] = withoutCacheControl(forkItems[length]);
   // Guard Anthropic budget-thinking max_tokens so a capped summary output
   // limit never falls below thinking.budget_tokens + 1.
   const thinking = Reflect.get(fork, 'thinking');
