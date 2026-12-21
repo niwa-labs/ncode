@@ -54,6 +54,8 @@ export async function prepareGoalPrompt(
     readonly promptSnapshots?: PromptSnapshotSource;
     readonly internalTurnPromptReads?: InternalTurnPromptReadRegistry;
     readonly phase?: GoalReminderPhase;
+    /** False when re-rendering inside an already-admitted Turn so no orphaned slot is reserved. */
+    readonly reserveInternalPromptRead?: boolean;
   },
 ): Promise<PreparedGoalPrompt> {
   if (options.phase === 'exit' && kind !== 'budget-limit') {
@@ -74,7 +76,13 @@ export async function prepareGoalPrompt(
     { key: GOAL_PROMPT_KEYS.terminalAudit, builtin: DEFAULT_GOAL_TERMINAL_AUDIT_TEMPLATE },
   ]);
   const content = renderGoalPrompt(goal, kind, resolved.templates, options.phase);
-  if (!resolved.promptRead || !options.internalTurnPromptReads) return { content };
+  if (
+    options.reserveInternalPromptRead === false ||
+    !resolved.promptRead ||
+    !options.internalTurnPromptReads
+  ) {
+    return { content };
+  }
 
   const requestedTurnId = `turn_goal_${randomUUID()}`;
   if (!options.internalTurnPromptReads.reserve(requestedTurnId)) {
