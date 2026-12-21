@@ -284,6 +284,9 @@ export {
   type CacheBreakDiagnosticEvent,
   type CacheBreakPiece,
   type CacheBreakPrepareInput,
+  type CacheBreakPrepareTool,
+  type CacheBreakToolChange,
+  type CacheBreakToolChangeKind,
   type CacheBreakUsageInput,
   type LlmRequestCacheFingerprint,
 } from './agent-host/execution/cache-break-telemetry.js';

@@ -4,15 +4,27 @@ import { stableJson } from '@mavis/shared';
 export type CacheBreakPiece =
   | 'system'
   | 'tools'
+  | 'cache_control'
   | 'effort'
   | 'model'
   | 'history_prefix'
   | 'server_eviction';
 
+export type CacheBreakToolChangeKind = 'added' | 'removed' | 'changed';
+
+export interface CacheBreakToolChange {
+  readonly name: string;
+  readonly change: CacheBreakToolChangeKind;
+}
+
 export interface LlmRequestCacheFingerprint {
   readonly callNumber: number;
   readonly systemHash: string;
   readonly toolsHash: string;
+  /** Per-tool definition hashes keyed by tool name (add/remove/change diffing). */
+  readonly perToolHashes: Record<string, string>;
+  /** Hash of explicit cache-control settings and any cache_control markers in the request. */
+  readonly cacheControlHash: string;
   readonly effort: string;
   readonly model: string;
   readonly messageCount: number;
@@ -29,6 +41,7 @@ export interface CacheBreakDiagnosticEvent {
   readonly changedPieces: readonly CacheBreakPiece[];
   readonly primaryCause: CacheBreakPiece;
   readonly firstDivergingIndex?: number;
+  readonly changedTools: readonly CacheBreakToolChange[];
   readonly inputTokens: number;
   readonly cacheReadTokens: number;
   readonly cacheHitRatio: number;
@@ -38,6 +51,8 @@ export interface CacheBreakDiagnosticEvent {
   readonly systemHashCurr: string;
   readonly toolsHashPrev: string;
   readonly toolsHashCurr: string;
+  readonly cacheControlHashPrev: string;
+  readonly cacheControlHashCurr: string;
   readonly effortPrev: string;
   readonly effortCurr: string;
   readonly modelPrev: string;
@@ -46,13 +61,17 @@ export interface CacheBreakDiagnosticEvent {
   readonly prefixHashCurr: string;
 }
 
+export interface CacheBreakPrepareTool {
+  readonly name: string;
+  readonly description?: string;
+  readonly parameters?: unknown;
+}
+
 export interface CacheBreakPrepareInput {
   readonly systemPrompt: string;
-  readonly tools: readonly {
-    readonly name: string;
-    readonly description?: string;
-    readonly parameters?: unknown;
-  }[];
+  readonly tools: readonly CacheBreakPrepareTool[];
+  /** Explicit cache-control setting (for example the call's cacheRetention). */
+  readonly cacheControl?: unknown;
   readonly effort?: string;
   readonly model: string;
   readonly messages: readonly unknown[];
@@ -73,6 +92,7 @@ function sha256(text: string): string {
 }
 
 const OMIT_MESSAGE_DETAIL_KEYS: ReadonlySet<string> = new Set(['details', 'timestamp', 'usage']);
+const CACHE_CONTROL_KEYS: ReadonlySet<string> = new Set(['cache_control', 'cacheControl']);
 
 function stableSerialize(value: unknown, omitMessageDetails = false): string {
   return stableJson(
@@ -86,20 +106,88 @@ function stableSerialize(value: unknown, omitMessageDetails = false): string {
   );
 }
 
+function normalizeTool(tool: CacheBreakPrepareTool): {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: unknown;
+} {
+  return {
+    name: tool.name,
+    description: tool.description ?? '',
+    parameters: tool.parameters ?? null,
+  };
+}
+
+function computePerToolHashes(tools: readonly CacheBreakPrepareTool[]): Record<string, string> {
+  const hashes = new Map<string, string>();
+  for (const tool of tools) {
+    hashes.set(tool.name, sha256(stableSerialize(normalizeTool(tool))));
+  }
+  const perToolHashes: Record<string, string> = {};
+  for (const name of [...hashes.keys()].sort()) {
+    perToolHashes[name] = hashes.get(name)!;
+  }
+  return perToolHashes;
+}
+
+/**
+ * Collects cache_control markers with their structural paths, sorted by key so
+ * the result is independent of property insertion order. Moving or editing a
+ * marker changes the hash; prompt text is never retained.
+ */
+function collectCacheControlMarkers(
+  tools: readonly unknown[],
+  messages: readonly unknown[],
+): readonly (readonly [string, unknown])[] {
+  const markers: Array<readonly [string, unknown]> = [];
+  const ancestors = new WeakSet<object>();
+  const visit = (value: unknown, path: string): void => {
+    if (value === null || typeof value !== 'object') return;
+    const object = value as object;
+    if (ancestors.has(object)) return;
+    ancestors.add(object);
+    try {
+      if (Array.isArray(value)) {
+        for (let index = 0; index < value.length; index += 1) {
+          visit(value[index], `${path}[${index}]`);
+        }
+        return;
+      }
+      const record = value as Record<string, unknown>;
+      for (const key of Object.keys(record).sort()) {
+        const entry = record[key];
+        if (CACHE_CONTROL_KEYS.has(key)) {
+          markers.push([`${path}.${key}`, entry]);
+        } else {
+          visit(entry, `${path}.${key}`);
+        }
+      }
+    } finally {
+      ancestors.delete(object);
+    }
+  };
+  visit(tools, 'tools');
+  visit(messages, 'messages');
+  return markers;
+}
+
+function computeCacheControlHash(input: CacheBreakPrepareInput): string {
+  return sha256(
+    stableSerialize({
+      control: input.cacheControl ?? null,
+      markers: collectCacheControlMarkers(input.tools, input.messages),
+    }),
+  );
+}
+
 export function computeLlmRequestCacheFingerprint(
   input: CacheBreakPrepareInput,
   callNumber: number,
 ): LlmRequestCacheFingerprint {
   const systemHash = sha256(input.systemPrompt);
-  const toolsHash = sha256(
-    stableSerialize(
-      input.tools.map((t) => ({
-        name: t.name,
-        description: t.description ?? '',
-        parameters: t.parameters ?? null,
-      })),
-    ),
-  );
+  const toolsHash = sha256(stableSerialize(input.tools.map(normalizeTool)));
+  const perToolHashes = computePerToolHashes(input.tools);
+  const cacheControlHash = computeCacheControlHash(input);
   const effort = input.effort?.trim() || 'default';
   const model = input.model;
   const prefixHashes: string[] = [];
@@ -114,6 +202,8 @@ export function computeLlmRequestCacheFingerprint(
     callNumber,
     systemHash,
     toolsHash,
+    perToolHashes,
+    cacheControlHash,
     effort,
     model,
     messageCount: input.messages.length,
@@ -124,8 +214,8 @@ export function computeLlmRequestCacheFingerprint(
 
 /**
  * Pure two-phase diff between consecutive Worker LLM request fingerprints.
- * Identifies exact changed piece(s) (`system | tools | effort | model | history_prefix | server_eviction`)
- * whenever `callNumber > 1`, `inputTokens > 2000`, and `cacheReadTokens / (inputTokens + cacheReadTokens) < 0.80`.
+ * Identifies exact changed piece(s) (`system | tools | cache_control | effort | model | history_prefix | server_eviction`)
+ * whenever `callNumber > 1`, `inputTokens >= 2000`, and `cacheReadTokens / (inputTokens + cacheReadTokens) < 0.80`.
  */
 export function evaluateCacheBreakDiagnostic(input: {
   readonly sessionId: string;
@@ -150,11 +240,15 @@ export function evaluateCacheBreakDiagnostic(input: {
   const minInput = input.minInputTokens ?? CACHE_BREAK_MIN_INPUT_TOKENS;
   const threshold = input.hitRatioThreshold ?? CACHE_BREAK_HIT_RATIO_THRESHOLD;
 
-  if (inputTokens <= minInput) return undefined;
+  if (inputTokens < minInput) return undefined;
   const totalPrompt = inputTokens + cacheReadTokens;
   if (totalPrompt <= 0) return undefined;
   const cacheHitRatio = cacheReadTokens / totalPrompt;
   if (cacheHitRatio >= threshold) return undefined;
+
+  const previousToolHashes = previous.perToolHashes ?? {};
+  const currentToolHashes = current.perToolHashes ?? {};
+  const changedTools = diffToolHashes(previousToolHashes, currentToolHashes);
 
   const changedPieces: CacheBreakPiece[] = [];
   if (current.systemHash !== previous.systemHash) {
@@ -162,6 +256,9 @@ export function evaluateCacheBreakDiagnostic(input: {
   }
   if (current.toolsHash !== previous.toolsHash) {
     changedPieces.push('tools');
+  }
+  if (current.cacheControlHash !== previous.cacheControlHash) {
+    changedPieces.push('cache_control');
   }
   if (current.effort !== previous.effort) {
     changedPieces.push('effort');
@@ -206,6 +303,7 @@ export function evaluateCacheBreakDiagnostic(input: {
     changedPieces,
     primaryCause: changedPieces[0]!,
     ...(firstDivergingIndex !== undefined ? { firstDivergingIndex } : {}),
+    changedTools,
     inputTokens,
     cacheReadTokens,
     cacheHitRatio: Number(cacheHitRatio.toFixed(4)),
@@ -215,6 +313,8 @@ export function evaluateCacheBreakDiagnostic(input: {
     systemHashCurr: current.systemHash.slice(0, 16),
     toolsHashPrev: previous.toolsHash.slice(0, 16),
     toolsHashCurr: current.toolsHash.slice(0, 16),
+    cacheControlHashPrev: previous.cacheControlHash.slice(0, 16),
+    cacheControlHashCurr: current.cacheControlHash.slice(0, 16),
     effortPrev: previous.effort,
     effortCurr: current.effort,
     modelPrev: previous.model,
@@ -222,6 +322,26 @@ export function evaluateCacheBreakDiagnostic(input: {
     prefixHashPrev: previous.prefixHash.slice(0, 16),
     prefixHashCurr: current.prefixHash.slice(0, 16),
   };
+}
+
+function diffToolHashes(
+  previous: Readonly<Record<string, string>>,
+  current: Readonly<Record<string, string>>,
+): CacheBreakToolChange[] {
+  const changes: CacheBreakToolChange[] = [];
+  const names = new Set([...Object.keys(previous), ...Object.keys(current)]);
+  for (const name of [...names].sort()) {
+    const previousHash = previous[name];
+    const currentHash = current[name];
+    if (previousHash === undefined) {
+      if (currentHash !== undefined) changes.push({ name, change: 'added' });
+    } else if (currentHash === undefined) {
+      changes.push({ name, change: 'removed' });
+    } else if (previousHash !== currentHash) {
+      changes.push({ name, change: 'changed' });
+    }
+  }
+  return changes;
 }
 
 interface SessionCacheState {
