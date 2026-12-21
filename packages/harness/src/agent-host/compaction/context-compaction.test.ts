@@ -3456,4 +3456,61 @@ describe('pre-send output headroom guard (wire compaction barrier)', () => {
     expect(runEvent).not.toHaveBeenCalled();
     expect(manualCompact).not.toHaveBeenCalled();
   });
+
+  it('rejects manual compaction on peek_btw_session before calling wire compaction barrier', async () => {
+    const prepareManualWireCompaction = vi.fn();
+    const wireCompactionBarrier = vi.fn();
+    const loadConfigHooks = vi.fn();
+    const executor = new AgentHostCompactionExecutor(
+      {
+        sessions: {
+          get: async () => ({
+            sessionId: 'btw-wire-1',
+            agentName: 'mavis',
+            workspaceDir: '/tmp',
+            sessionType: 'branch' as const,
+            sessionKind: 'peek' as const,
+            visibility: 'hidden' as const,
+            parentSessionId: 'parent-1',
+            purpose: 'peek_btw_session',
+          }),
+        } as never,
+        agents: {} as never,
+        history: { read: vi.fn() } as never,
+        assembleModelContext: vi.fn() as never,
+        pluginHooks: {
+          loadConfigHooks,
+          createTranscript: vi.fn(),
+          coordinator: { runEvent: vi.fn() },
+        } as never,
+        compaction: {
+          prepareManualWireCompaction,
+          wireCompactionBarrier,
+        } as never,
+        assertReady: () => undefined,
+      },
+      new AgentHostCommittedHistoryWriter({} as never),
+    );
+
+    const outcome = await executor.compact({
+      lease: {
+        sessionId: 'btw-wire-1',
+        turnId: 'turn-wire-1',
+        leaseId: 'lease-wire-1',
+        busyReason: 'compaction',
+        acceptedSequence: 1,
+        acceptedAtMs: 1,
+        signal: new AbortController().signal,
+      },
+      request: {
+        sessionId: 'btw-wire-1',
+        turnId: 'turn-wire-1',
+      },
+    } as never);
+
+    expect(outcome).toMatchObject({ status: 'failed' });
+    expect(prepareManualWireCompaction).not.toHaveBeenCalled();
+    expect(wireCompactionBarrier).not.toHaveBeenCalled();
+    expect(loadConfigHooks).not.toHaveBeenCalled();
+  });
 });

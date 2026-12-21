@@ -485,6 +485,18 @@ export class AgentHostCompactionExecutor<
           abortedReason: abortReason(input),
         });
       }
+      // Reject read-only /btw sessions before entering either wire or legacy manual compaction.
+      const lookedUpSession = await capture(async () =>
+        this.dependencies.sessions.get(input.lease.sessionId),
+      );
+      if (lookedUpSession.ok && isBtwSideSession(lookedUpSession.value)) {
+        return {
+          status: 'failed',
+          error: new TypeError(
+            'Manual compaction is not allowed inside a read-only /btw side conversation.',
+          ),
+        };
+      }
       // Wire mode routes manual /compact through the unified scheduler's
       // blocking barrier instead of the legacy manual compactor.
       const resolvedBarrier = await capture(async () =>
@@ -516,10 +528,8 @@ export class AgentHostCompactionExecutor<
         };
       }
       const captured = await capture<CapturedManualCompactionSnapshot>(async () => {
-        const session = captureSession(
-          input.lease.sessionId,
-          await this.dependencies.sessions.get(input.lease.sessionId),
-        );
+        if (!lookedUpSession.ok) throw lookedUpSession.error;
+        const session = captureSession(input.lease.sessionId, lookedUpSession.value);
         const history = captureSemanticSnapshot(
           await this.dependencies.history.read(input.lease.sessionId),
         ).value;
