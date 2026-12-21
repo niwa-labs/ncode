@@ -57,6 +57,12 @@ async function setup() {
   });
   service = new LocalMcpService(() => data, { connectionPool: pool });
   services.push(service);
+  // Pre-approve the workspace server so the test isolates MCODE_SESSION_MCP_ONLY
+  // blocking an otherwise-approved `.mcp.json` server (and the control run connects it).
+  await service.approveProjectMcp({
+    workspaceRoot: workspace,
+    serverName: "stray",
+  });
   return { data, workspace, service };
 }
 

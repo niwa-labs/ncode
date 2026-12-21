@@ -589,7 +589,7 @@ const LocalTaskOutputSchema = Type.Object({
     Type.Integer({
       minimum: 0,
       description:
-        'Explicit wait only. Maximum milliseconds to hold this read for output after the selected offset or for task completion (or for all task_ids to reach a terminal state in batch mode). Optional non-negative integer; defaults to 0 for single task_id and 30000 for batch task_ids. Values above 30000 are accepted and capped at 30000 ms (30 seconds). Existing output or terminal task statuses return immediately.',
+        'Explicit wait only. Set wait_ms only when the user explicitly asked you to wait for this task result in this turn. Maximum milliseconds to hold this read for output after the selected offset or for task completion (or for all task_ids to reach a terminal state in batch mode). Optional non-negative integer; for single task_id reads defaults to 0 (return immediately, no parking the turn; completion arrives via automatic notice, which carries the full output), and for batch task_ids waits defaults to 30000. Values above 30000 are accepted and capped at 30000 ms (30 seconds). Existing output or terminal task statuses return immediately.',
     }),
   ),
 });
@@ -603,7 +603,7 @@ export type LocalTaskOutputToolInput = Static<typeof LocalTaskOutputSchema>;
  * runtime cannot perform; JSONL keeps the full-wait behavior).
  */
 const LOCAL_TASK_OUTPUT_DESCRIPTION_BASE =
-  "Read output from a local background task (with task_id) or wait on multiple tasks until all reach a terminal status (with task_ids, 1 to 32 ids). Completion automatically notifies and resumes the owning conversation, and the notice already carries the full output — task_output is for re-reading, more detail, or an explicitly requested wait. For single task_id reads, omit wait_ms by default to return immediately without parking your turn; for batch task_ids waits, wait_ms defaults to 30000. wait_ms holds this call up to 30000 ms; larger integer values are capped at 30000 ms without an error. Existing output or terminal task statuses return immediately, so wait_ms is not a minimum polling interval. For an incremental read, pass the previous next_offset as offset, or consistently omit offset to use this session's automatic cursor. Reading or reaching the wait limit does not stop the background task.";
+  "Read output from a local background task (with task_id) or wait on multiple tasks until all reach a terminal status (with task_ids, 1 to 32 ids). Completion automatically notifies and resumes the owning conversation, and the notice already carries the full output — task_output is for re-reading, more detail, or an explicitly requested wait. By default (the user did not ask you to wait for this task in this turn) omit wait_ms: the read returns the current status and output immediately, without parking your turn. For batch task_ids waits, wait_ms defaults to 30000. wait_ms holds this call up to 30000 ms; larger integer values are capped at 30000 ms without an error. Existing output or terminal task statuses return immediately, so wait_ms is not a minimum polling interval. For an incremental read, pass the previous next_offset as offset, or consistently omit offset to use this session's automatic cursor. Reading or reaching the wait limit does not stop the background task.";
 
 export const LOCAL_TASK_OUTPUT_TOOL_DESCRIPTION = `${LOCAL_TASK_OUTPUT_DESCRIPTION_BASE} If the user sends a new message while a wait is in flight, the read returns early with the output so far and the task keeps running in the background.`;
 
