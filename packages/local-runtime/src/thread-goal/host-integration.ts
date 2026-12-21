@@ -257,6 +257,16 @@ export class LocalThreadGoalIntegration {
     this.modules.continuation.bindContextEpochReader(reader);
   }
 
+  resolveStaleGoalContract(input: {
+    readonly sessionId: string;
+    readonly goalId: string;
+    readonly turnId: string;
+    readonly expectedEpoch: number;
+    readonly currentEpoch: number;
+  }): Promise<string | undefined> {
+    return this.modules.continuation.resolveStaleGoalContract(input);
+  }
+
   claimExitNotice(sessionId: string, turnId: string): string | undefined {
     return this.modules.continuation.claimExitNotice(sessionId, turnId);
   }

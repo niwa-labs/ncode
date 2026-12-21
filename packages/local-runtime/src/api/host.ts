@@ -1429,6 +1429,11 @@ export class LocalRuntimeApiHost {
   public bindThreadGoalContextEpochReader(reader: (sessionId: string) => number): void {
     this.threadGoal.bindContextEpochReader(reader);
   }
+  public resolveStaleThreadGoalContract(
+    input: Parameters<LocalThreadGoalIntegration["resolveStaleGoalContract"]>[0],
+  ): Promise<string | undefined> {
+    return this.threadGoal.resolveStaleGoalContract(input);
+  }
   public bindThreadGoalAutomationOwnerConflictReader(
     reader: (sessionId: string) => Promise<boolean> | boolean,
   ): void {

@@ -356,7 +356,10 @@ export class GoalContinuation {
       await enqueue({
         sessionId: input.sessionId,
         turnId: input.turnId,
-        message: buildThreadGoalContinuationMessage(goal, prompt.content, 'active'),
+        message: buildThreadGoalContinuationMessage(goal, prompt.content, 'active', {
+          ...(prompt.phase ? { phase: prompt.phase } : {}),
+          ...(prompt.contextEpoch !== undefined ? { contextEpoch: prompt.contextEpoch } : {}),
+        }),
         /*
          * A rebuild carries the settling Turn's id, whose default follow-up key
          * belongs to the epoch that was just invalidated. Key it by the epoch it
@@ -371,6 +374,7 @@ export class GoalContinuation {
       this.recordPromptSubmitted(goal, prompt.kind, {
         turnKey: input.turnId,
         ...(prompt.phase ? { phase: prompt.phase } : {}),
+        ...(prompt.contextEpoch !== undefined ? { contextEpoch: prompt.contextEpoch } : {}),
       });
       return 'submitted';
     } catch (error) {
@@ -432,7 +436,10 @@ export class GoalContinuation {
       const prompt = await this.selectPrompt(goal);
       const started = await this.deps.external.startContinuationTurn(
         goal.sessionId,
-        buildThreadGoalContinuationMessage(goal, prompt.content, 'active'),
+        buildThreadGoalContinuationMessage(goal, prompt.content, 'active', {
+          ...(prompt.phase ? { phase: prompt.phase } : {}),
+          ...(prompt.contextEpoch !== undefined ? { contextEpoch: prompt.contextEpoch } : {}),
+        }),
         event.type === 'created' ? goal.objective : undefined,
         prompt.internalPromptRead,
       );
@@ -442,6 +449,7 @@ export class GoalContinuation {
         this.rearm.clearScheduled(goal.sessionId, observedRearm);
         this.recordPromptSubmitted(goal, prompt.kind, {
           ...(prompt.phase ? { phase: prompt.phase } : {}),
+          ...(prompt.contextEpoch !== undefined ? { contextEpoch: prompt.contextEpoch } : {}),
         });
       }
     } catch (error) {
@@ -463,6 +471,7 @@ export class GoalContinuation {
     PreparedGoalPrompt & {
       readonly kind: GoalPromptKind;
       readonly phase?: GoalReminderPhase;
+      readonly contextEpoch?: number;
     }
   > {
     if (goal.status !== 'active') {
@@ -487,7 +496,32 @@ export class GoalContinuation {
       ...(await this.preparePrompt(goal, kind, phase ? { phase } : undefined)),
       kind,
       ...(phase ? { phase } : {}),
+      ...(contextEpoch !== undefined ? { contextEpoch } : {}),
     };
+  }
+
+  /**
+   * Re-renders the full Goal contract when a queued `sparse` continuation lands
+   * at a Turn whose context epoch advanced after enqueue (for example due to a
+   * Turn-start segment replacement).
+   */
+  async resolveStaleGoalContract(input: {
+    readonly sessionId: string;
+    readonly goalId: string;
+    readonly turnId: string;
+    readonly expectedEpoch: number;
+    readonly currentEpoch: number;
+  }): Promise<string | undefined> {
+    if (!this.deps.runtime.isEnabled()) return undefined;
+    const goal = await this.deps.store().getBySession(input.sessionId);
+    if (!goal || goal.goalId !== input.goalId || goal.status !== 'active') return undefined;
+    const prompt = await this.preparePrompt(goal, 'continuation', { phase: 'full' });
+    this.recordPromptSubmitted(goal, 'continuation', {
+      turnKey: input.turnId,
+      phase: 'full',
+      contextEpoch: input.currentEpoch,
+    });
+    return prompt.content;
   }
 
   claimExitNotice(sessionId: string, turnId: string): string | undefined {
@@ -505,9 +539,15 @@ export class GoalContinuation {
   recordPromptSubmitted(
     goal: ThreadGoalState,
     kind: GoalPromptKind,
-    options?: { readonly turnKey?: string; readonly phase?: GoalReminderPhase },
+    options?: {
+      readonly turnKey?: string;
+      readonly phase?: GoalReminderPhase;
+      readonly contextEpoch?: number;
+    },
   ): void {
-    const contextEpoch = this.contextEpochReader?.(goal.sessionId);
+    // Prefer the epoch captured during selectPrompt/enqueue so an epoch bump
+    // occurring during async enqueue cannot mask the stale prompt on the next turn.
+    const contextEpoch = options?.contextEpoch ?? this.contextEpochReader?.(goal.sessionId);
     this.promptCoordinator.recordSubmitted(goal, kind, {
       ...options,
       ...(contextEpoch !== undefined ? { contextEpoch } : {}),
@@ -533,6 +573,7 @@ export class GoalContinuation {
     if (prepared.phase !== 'exit' && prepared.content) {
       this.recordPromptSubmitted(goal, prepared.kind, {
         ...(prepared.phase ? { phase: prepared.phase } : {}),
+        ...(prepared.contextEpoch !== undefined ? { contextEpoch: prepared.contextEpoch } : {}),
       });
     }
     if (prepared.internalPromptRead) {

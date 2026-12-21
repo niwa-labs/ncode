@@ -785,4 +785,117 @@ describe("goal reminder phases (full/sparse/exit)", () => {
     expect(continuation.claimExitNotice("sess-edge", "u-3")).toBeUndefined();
     expect(enqueuedContinuations).toHaveLength(0);
   });
+
+  it("preserves rendered contextEpoch across enqueue races so the next prompt emits full and resolveStaleGoalContract re-anchors stale queued sparse turns", async () => {
+    let contextEpoch = 1;
+    const store = new InMemoryThreadGoalStore();
+    const enqueued: Array<{ content: string; origin?: Record<string, unknown> }> = [];
+    const testPatch = async (goalId: string, input: Partial<ThreadGoalState>) => {
+      const current = await store.getById(goalId);
+      if (!current) throw new Error(`goal ${goalId} not found`);
+      const next: ThreadGoalState = { ...current, ...input, updatedAt: current.updatedAt + 1 };
+      (store as unknown as { byId: Map<string, ThreadGoalState> }).byId.set(goalId, next);
+      (store as unknown as { bySession: Map<string, ThreadGoalState> }).bySession.set(
+        current.sessionId,
+        next,
+      );
+      return next;
+    };
+    const continuation = new GoalContinuation({
+      store: () =>
+        Object.assign(store, {
+          transitionKickoffState: async (
+            goalId: string,
+            expected: ThreadGoalState["kickoffState"],
+            next: ThreadGoalState["kickoffState"],
+          ) => {
+            const current = await store.getById(goalId);
+            if (!current || current.kickoffState !== expected) return undefined;
+            return testPatch(goalId, { kickoffState: next });
+          },
+        }),
+      timeAccounting: new GoalTimeAccounting(() => 1_000),
+      turnContext: new GoalTurnContextRegistry(),
+      gates: new GoalDependencyGates(
+        {
+          isSessionBusy: () => false,
+          hasPendingQuestionnaire: async () => false,
+          hasPendingPermission: async () => false,
+          hasAutomationOwnerConflict: async () => false,
+          hasRequiredBackgroundWork: async () => false,
+        },
+        { report: vi.fn(), format: String },
+      ),
+      turnTimingReader: {
+        getBySession: () => undefined,
+        onFinished: () => () => undefined,
+      } as never,
+      promptSnapshots: () => undefined,
+      internalTurnPromptReads: () => undefined,
+      getContextEpoch: () => contextEpoch,
+      runtime: {
+        isEnabled: () => true,
+        nowMs: () => 2_000,
+        publishGlobalEvent: vi.fn(),
+        emitRuntimeEvent: vi.fn(),
+        abortVerification: vi.fn(),
+      },
+      external: {
+        startContinuationTurn: vi.fn(async () => "started" as const),
+        enqueuePostTurnContinuation: vi.fn(async ({ message }) => {
+          enqueued.push({
+            content: message.content,
+            origin: message.origin as Record<string, unknown> | undefined,
+          });
+          // Simulate a compaction epoch advance racing inside async enqueue after sparse render.
+          if (enqueued.length === 2) {
+            contextEpoch = 2;
+          }
+        }),
+        enqueueInitialContinuationTurn: vi.fn(async () => undefined),
+        hasPendingInitialContinuation: vi.fn(async () => false),
+        cancelInitialContinuation: vi.fn(async () => undefined),
+        requestQueueDispatch: vi.fn(),
+        retireGoalQuestionnaire: vi.fn(async () => undefined),
+        pauseActiveGoalForRetraction: vi.fn(async () => undefined),
+        reportFailure: vi.fn(),
+        formatError: String,
+      },
+    });
+
+    const g0 = await store.create({ sessionId: "sess-race", objective: "Keep anchor" });
+    await testPatch(g0.goalId, { kickoffState: "consumed", turnsUsed: 1 });
+    await continuation.enqueueActive({ sessionId: "sess-race", turnId: "t1" });
+    expect(enqueued[0]?.origin?.reminderPhase).toBe("full");
+    expect(enqueued[0]?.origin?.reminderContextEpoch).toBe(1);
+
+    // Sparse render happens at epoch 1; epoch bumps to 2 inside enqueue callback.
+    await testPatch(g0.goalId, { turnsUsed: 2 });
+    await continuation.enqueueActive({ sessionId: "sess-race", turnId: "t2" });
+    expect(enqueued[1]?.origin?.reminderPhase).toBe("sparse");
+    expect(enqueued[1]?.origin?.reminderContextEpoch).toBe(1);
+
+    // Next select with a new turn key MUST see epoch 1 -> 2 and return full!
+    await testPatch(g0.goalId, { turnsUsed: 3 });
+    const afterRace = await continuation.selectPrompt((await store.getById(g0.goalId))!, {
+      turnKey: "t3",
+    });
+    expect(afterRace.phase).toBe("full");
+    expect(afterRace.contextEpoch).toBe(2);
+
+    // And resolveStaleGoalContract re-renders full contract and records epoch 2.
+    const refreshed = await continuation.resolveStaleGoalContract({
+      sessionId: "sess-race",
+      goalId: g0.goalId,
+      turnId: "t2-start",
+      expectedEpoch: 1,
+      currentEpoch: 2,
+    });
+    expect(refreshed).toContain("<objective>\nKeep anchor\n</objective>");
+    const nextSparse = await continuation.selectPrompt((await store.getById(g0.goalId))!, {
+      turnKey: "t4",
+    });
+    expect(nextSparse.phase).toBe("sparse");
+    expect(nextSparse.contextEpoch).toBe(2);
+  });
 });

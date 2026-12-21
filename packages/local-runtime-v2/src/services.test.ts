@@ -5013,6 +5013,7 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
     const consumeGoalExitNotice = vi.fn(() => undefined);
     const claimGoalExitNotice = vi.fn(() => undefined);
     const confirmGoalExitNotice = vi.fn();
+    const resolveStaleGoalContract = vi.fn(async () => undefined);
     const bindContextEpochReader = vi.fn();
     const baseCompat = defaultCompatibility();
     const compatibility = {
@@ -5024,6 +5025,7 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
           consumeExitNotice: consumeGoalExitNotice,
           claimExitNotice: claimGoalExitNotice,
           confirmExitNotice: confirmGoalExitNotice,
+          resolveStaleGoalContract,
           bindContextEpochReader,
         },
       },
@@ -5169,6 +5171,9 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
     );
     expect(mocked.agentHostOptions?.["confirmGoalExitNotice"]).toBe(
       compatibility.sessionV2.goals.confirmExitNotice,
+    );
+    expect(mocked.agentHostOptions?.["resolveStaleGoalContract"]).toBe(
+      compatibility.sessionV2.goals.resolveStaleGoalContract,
     );
     expect(bindContextEpochReader).toHaveBeenCalledTimes(1);
 

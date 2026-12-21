@@ -1808,6 +1808,12 @@ async function initializeRuntimeTurnSystem(
         ),
         sessionToolPolicy: input.sessionToolPolicy,
         sessionContextStrategies: input.sessionContextStrategies,
+        ...(input.options.compatibility.sessionV2.goals.resolveStaleGoalContract
+          ? {
+              resolveStaleGoalContract:
+                input.options.compatibility.sessionV2.goals.resolveStaleGoalContract,
+            }
+          : {}),
         ...(input.options.compatibility.sessionV2.goals.claimExitNotice
           ? {
               claimGoalExitNotice:

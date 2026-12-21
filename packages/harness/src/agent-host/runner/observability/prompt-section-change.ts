@@ -48,6 +48,8 @@ const SECTION_BY_KIND: Readonly<Record<ContextUsagePromptRange['kind'], PromptSe
 const baselines = new Map<string, Baseline>();
 /** Separate baseline for delivered ordinary-turn delta notices (never advanced by continuation bypasses). */
 const noticeBaselines = new Map<string, Baseline>();
+/** Pending claims awaiting durable user-message commit so pre-commit failures never lose a notice. */
+const pendingNoticeClaims = new Map<string, Baseline>();
 /** Monotonic per-session generation bumped on every committed compaction, context reset, or dispose. */
 let contextEpochSeq = 0;
 const contextEpochs = new Map<string, number>();
@@ -181,10 +183,63 @@ export function observePromptSectionDeltaNotice(input: {
   }
 }
 
+/**
+ * Claims a diff-gated prompt section delta notice without advancing the
+ * confirmed ordinary-turn baseline. Call `confirmPromptSectionDeltaNotice`
+ * once the turn's user message is committed to history so pre-commit failures
+ * and retries keep seeing the pending diff.
+ */
+export function claimPromptSectionDeltaNotice(input: {
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly systemPrompt: string;
+  readonly ranges: readonly ContextUsagePromptRange[] | undefined;
+}): PromptSectionChangeObservation | undefined {
+  try {
+    if (!input.ranges) {
+      noticeBaselines.delete(input.sessionId);
+      pendingNoticeClaims.delete(input.sessionId);
+      return undefined;
+    }
+    const digests = sectionDigests(input.systemPrompt, input.ranges);
+    const previous = noticeBaselines.get(input.sessionId);
+    pendingNoticeClaims.delete(input.sessionId);
+    pendingNoticeClaims.set(input.sessionId, { turnId: input.turnId, digests });
+    evictOldestFrom(pendingNoticeClaims);
+    if (!previous) return undefined;
+    const changed = (Object.keys(digests) as PromptSection[]).filter(
+      (section) => previous.digests[section] !== digests[section],
+    );
+    if (changed.length === 0) return undefined;
+    const scope: PromptSectionChangeScope =
+      previous.turnId === input.turnId ? 'within_turn' : 'across_turn';
+    return {
+      scope,
+      previousTurnId: previous.turnId,
+      changed,
+      previousDigests: previous.digests,
+      digests,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Confirms a claimed section delta notice baseline once `turnId` commits its user message. */
+export function confirmPromptSectionDeltaNotice(sessionId: string, turnId: string): void {
+  const claimed = pendingNoticeClaims.get(sessionId);
+  if (!claimed || claimed.turnId !== turnId) return;
+  pendingNoticeClaims.delete(sessionId);
+  noticeBaselines.delete(sessionId);
+  noticeBaselines.set(sessionId, claimed);
+  evictOldestFrom(noticeBaselines);
+}
+
 /** Drops the Session's baselines and bumps its context epoch: committed compaction, context reset, or deleted Session. */
 export function resetPromptSectionBaseline(sessionId: string): void {
   baselines.delete(sessionId);
   noticeBaselines.delete(sessionId);
+  pendingNoticeClaims.delete(sessionId);
   contextEpochs.delete(sessionId);
   contextEpochs.set(sessionId, ++contextEpochSeq);
   while (contextEpochs.size > MAX_TRACKED_CONTEXT_EPOCHS) {

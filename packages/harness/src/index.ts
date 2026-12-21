@@ -280,6 +280,8 @@ export {
 } from './agent-host/codemode-gate.js';
 export {
   PROMPT_SECTION_DELTA_NOTICE_TAG,
+  claimPromptSectionDeltaNotice,
+  confirmPromptSectionDeltaNotice,
   getSessionContextEpoch,
   isPromptSectionDeltaNoticeEnvEnabled,
   observePromptSectionChange,

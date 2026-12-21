@@ -66,8 +66,10 @@ import {
   createSkillCatalogResponseHook,
 } from '../tools/skill-catalog-window.js';
 import {
+  claimPromptSectionDeltaNotice,
+  confirmPromptSectionDeltaNotice,
+  getSessionContextEpoch,
   observePromptSectionChange,
-  observePromptSectionDeltaNotice,
   renderPromptSectionDeltaNotice,
 } from '../runner/observability/prompt-section-change.js';
 import {
@@ -1022,7 +1024,7 @@ export class LocalRuntimeTurnExecutor<
       canDeliverPromptNotice &&
       contextMode === 'full' &&
       this.options.isPromptSectionDeltaNoticeEnabled?.(input.lease.sessionId) === true
-        ? observePromptSectionDeltaNotice({
+        ? claimPromptSectionDeltaNotice({
             sessionId: input.lease.sessionId,
             turnId: input.lease.turnId,
             systemPrompt,
@@ -1038,6 +1040,22 @@ export class LocalRuntimeTurnExecutor<
         ? [preparedExecution.staticReminderBlock, ...preparedExecution.reminderBlocks]
         : preparedExecution.reminderBlocks;
     const isGoalBudgetSummaryTurn = isAuthoritativeGoalBudgetSummaryTurn(input);
+    const staleGoalOrigin = canDeliverPromptNotice ? readStaleSparseGoalOrigin(input) : undefined;
+    const currentEpoch = staleGoalOrigin
+      ? getSessionContextEpoch(input.lease.sessionId)
+      : undefined;
+    const staleGoalContractNotice =
+      staleGoalOrigin &&
+      currentEpoch !== undefined &&
+      currentEpoch !== staleGoalOrigin.expectedEpoch
+        ? await this.options.resolveStaleGoalContract?.({
+            sessionId: input.lease.sessionId,
+            goalId: staleGoalOrigin.goalId,
+            turnId: input.lease.turnId,
+            expectedEpoch: staleGoalOrigin.expectedEpoch,
+            currentEpoch,
+          })
+        : undefined;
     const goalExitNotice =
       canDeliverPromptNotice && !isGoalBudgetSummaryTurn
         ? this.options.claimGoalExitNotice
@@ -1045,9 +1063,10 @@ export class LocalRuntimeTurnExecutor<
           : this.options.consumeGoalExitNotice?.(input.lease.sessionId)
         : undefined;
     const effectiveReminderBlocks =
-      promptSectionDeltaNotice || goalExitNotice
+      promptSectionDeltaNotice || goalExitNotice || staleGoalContractNotice
         ? [
             ...baseReminderBlocks,
+            ...(staleGoalContractNotice ? [staleGoalContractNotice] : []),
             ...(promptSectionDeltaNotice ? [promptSectionDeltaNotice] : []),
             ...(goalExitNotice ? [goalExitNotice] : []),
           ]
@@ -1239,6 +1258,7 @@ export class LocalRuntimeTurnExecutor<
   ): void {
     if (input.request.executionMode === 'continuation') return;
     if (!committedMessages.some((message) => isTurnUserMessage(message, userMessage))) return;
+    confirmPromptSectionDeltaNotice(input.lease.sessionId, input.lease.turnId);
     this.options.confirmGoalExitNotice?.(input.lease.sessionId, input.lease.turnId);
     this.options.onUserMessageSubmitted?.(input.lease);
   }
@@ -1661,6 +1681,28 @@ function turnWireModelContext(
       ...(selection === undefined ? {} : { selection }),
     },
   };
+}
+
+function readStaleSparseGoalOrigin<TAgent extends AgentExecutionSnapshot>(
+  input: LocalTurnExecutionInput<TAgent>,
+): { readonly goalId: string; readonly expectedEpoch: number } | undefined {
+  if (input.request.provenance.source !== 'thread-goal') return undefined;
+  const origin = input.request.provenance.sourceContext?.origin;
+  if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return undefined;
+  const record = origin as Readonly<Record<string, unknown>>;
+  if (
+    record.type !== 'thread-goal-continuation' ||
+    record.kind !== 'active' ||
+    record.reminderPhase !== 'sparse' ||
+    typeof record.goalId !== 'string' ||
+    record.goalId.length === 0 ||
+    typeof record.reminderContextEpoch !== 'number' ||
+    !Number.isSafeInteger(record.reminderContextEpoch) ||
+    record.reminderContextEpoch < 0
+  ) {
+    return undefined;
+  }
+  return { goalId: record.goalId, expectedEpoch: record.reminderContextEpoch };
 }
 
 function isAuthoritativeGoalBudgetSummaryTurn<TAgent extends AgentExecutionSnapshot>(
