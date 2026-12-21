@@ -253,7 +253,7 @@ describe('createTurnLlmCallObservation bytes metric', () => {
 });
 
 describe('createTurnLlmCallObservation cache-break tracking', () => {
-  it('tracks by default, forwards cacheRetention as cache control, and emits only at >= 2k input tokens', () => {
+  it('tracks by default, forwards cacheRetention as cache control, and emits only on a >= 2k cached-input drop', () => {
     const tracker = new SessionCacheBreakTracker();
     const events: CacheBreakDiagnosticEvent[] = [];
     const observation = createTurnLlmCallObservation({
@@ -286,19 +286,24 @@ describe('createTurnLlmCallObservation cache-break tracking', () => {
     };
 
     observation.onLlmCallPrepared({ ...preparedInput(messages), cacheRetention: 'short' });
-    settle(5_000, 0);
+    settle(1_000, 10_000);
     expect(events).toHaveLength(0);
 
+    // Cache control changed, but cached input only dropped by 1999: silent.
     observation.onLlmCallPrepared({ ...preparedInput(messages), cacheRetention: 'long' });
-    settle(1_999, 0);
+    settle(1_000, 8_001);
     expect(events).toHaveLength(0);
 
+    // 2001 drop at a high cache-hit ratio still emits in the production path.
     observation.onLlmCallPrepared({ ...preparedInput(messages), cacheRetention: 'none' });
-    settle(2_000, 0);
+    settle(1_000, 6_000);
     expect(events).toHaveLength(1);
     expect(events[0]?.event).toBe('cache_break_detected');
     expect(events[0]?.primaryCause).toBe('cache_control');
     expect(events[0]?.changedPieces).toEqual(['cache_control']);
     expect(events[0]?.changedTools).toEqual([]);
+    expect(events[0]?.prevCacheReadTokens).toBe(8_001);
+    expect(events[0]?.cacheReadDropTokens).toBe(2_001);
+    expect(events[0]?.cacheHitRatio).toBeGreaterThan(0.8);
   });
 });

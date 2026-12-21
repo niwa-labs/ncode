@@ -275,8 +275,7 @@ export {
   type CodemodeBetaFlags,
 } from './agent-host/codemode-gate.js';
 export {
-  CACHE_BREAK_HIT_RATIO_THRESHOLD,
-  CACHE_BREAK_MIN_INPUT_TOKENS,
+  CACHE_BREAK_MIN_CACHE_READ_DROP_TOKENS,
   SessionCacheBreakTracker,
   computeLlmRequestCacheFingerprint,
   evaluateCacheBreakDiagnostic,

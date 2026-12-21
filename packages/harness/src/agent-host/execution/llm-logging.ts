@@ -191,6 +191,8 @@ export function createTurnLlmCallObservation(input: {
               changedTools: [...cacheBreak.changedTools],
               inputTokens: cacheBreak.inputTokens,
               cacheReadTokens: cacheBreak.cacheReadTokens,
+              prevCacheReadTokens: cacheBreak.prevCacheReadTokens,
+              cacheReadDropTokens: cacheBreak.cacheReadDropTokens,
               cacheHitRatio: cacheBreak.cacheHitRatio,
               ...(cacheBreak.firstDivergingIndex !== undefined
                 ? { firstDivergingIndex: cacheBreak.firstDivergingIndex }
