@@ -271,6 +271,39 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
     );
     expect(marked.cacheControlHash).not.toBe(baseFingerprint.cacheControlHash);
 
+    // Provider-invisible message metadata cannot pollute cacheControlHash.
+    const metadataMarker = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'text', text: 'Fix bug' }],
+            timestamp: 1,
+            usage: { cacheRead: 1 },
+            details: { cache_control: { type: 'ephemeral' } },
+          },
+        ],
+      },
+      1,
+    );
+    const metadataOther = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'text', text: 'Fix bug' }],
+            timestamp: 2,
+            usage: { cacheRead: 9 },
+            details: { file: 'x' },
+          },
+        ],
+      },
+      1,
+    );
+    expect(metadataMarker.cacheControlHash).toBe(metadataOther.cacheControlHash);
+
     // Only the cache control changed: the diagnostic names cache_control as the cause.
     const tracker = new SessionCacheBreakTracker();
     tracker.prepareRequest('cache-control', { ...base, cacheControl: 'short' });
