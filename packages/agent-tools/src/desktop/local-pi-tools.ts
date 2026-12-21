@@ -73,6 +73,10 @@ import {
   type LocalBashEnvPolicySource,
 } from './permission-execution.js';
 import { localCoreToolHost } from './local-core-tool-host.js';
+import {
+  appendNestedDirectoryInstructions,
+  type NestedInstructionScope,
+} from './nested-instructions.js';
 
 export { normalizeLocalExistingPath } from '../core-tools/paths.js';
 export {
@@ -216,6 +220,7 @@ export class LocalReadTool implements ToolImpl<
     const readAbs = await resolveLocalReadPath(input.file_path, this.workspaceRoot).catch(
       () => undefined,
     );
+    const instructionScope = nestedInstructionScope(ctx, this.workspaceRoot);
     // The core tool reports these. Nothing here may open a device or FIFO: the
     // read would hang the whole turn, and there is no regular file to record.
     if (
@@ -223,7 +228,11 @@ export class LocalReadTool implements ToolImpl<
       checkBlockedDeviceRead(readAbs) ||
       (await checkNonRegularFileRead(readAbs))
     ) {
-      return core.execute(ctx, input, signal);
+      return appendNestedDirectoryInstructions(
+        await core.execute(ctx, input, signal),
+        instructionScope,
+        readAbs,
+      );
     }
 
     // Stat before reading: if the file changes during the read, the recorded
@@ -233,15 +242,16 @@ export class LocalReadTool implements ToolImpl<
     // show those by design, and write must still be able to overwrite them.
     // Missing and non-regular files record nothing.
     const observed = await observeFileVersion(readAbs);
+    let result: ToolResult;
     try {
-      return (
+      result =
         (await this.readNativeMedia(ctx, input, readAbs, signal)) ??
-        (await core.execute(ctx, input, signal))
-      );
+        (await core.execute(ctx, input, signal));
     } finally {
       const version = seen.reached ? seen.observed : observed;
       if (version && !signal?.aborted) rememberFileVersion(ctx.sessionId, version);
     }
+    return appendNestedDirectoryInstructions(result, instructionScope, readAbs);
   }
 
   /**
@@ -344,8 +354,10 @@ export class LocalWriteTool implements ToolImpl<
       afterWrite: (path) => rememberCurrentFileVersion(ctx.sessionId, path),
     };
     const fs = { ...localCoreToolHost.fs, guard };
+    const instructionScope = nestedInstructionScope(ctx, this.workspaceRoot);
+    let result: ToolResult;
     try {
-      return await new CoreWriteTool<LocalRuntimeToolContext>(this.workspaceRoot, {
+      result = await new CoreWriteTool<LocalRuntimeToolContext>(this.workspaceRoot, {
         ...localCoreToolHost,
         fs,
       }).execute(ctx, input, signal);
@@ -361,8 +373,13 @@ export class LocalWriteTool implements ToolImpl<
         },
         'write guard refused to overwrite file',
       );
-      return writeGuardRejectedResult(LocalWriteToolDef.name, input.file_path, err.code);
+      result = writeGuardRejectedResult(LocalWriteToolDef.name, input.file_path, err.code);
     }
+    return appendNestedDirectoryInstructions(
+      result,
+      instructionScope,
+      resolveInstructionTargetPath(input.file_path, this.workspaceRoot),
+    );
   }
 }
 
@@ -387,10 +404,15 @@ export class LocalEditTool implements ToolImpl<
       refresh: (path) => rememberCurrentFileVersion(ctx.sessionId, path),
     };
     const fs = { ...localCoreToolHost.fs, tracking };
-    return new CoreEditTool<LocalRuntimeToolContext>(this.workspaceRoot, {
+    const result = await new CoreEditTool<LocalRuntimeToolContext>(this.workspaceRoot, {
       ...localCoreToolHost,
       fs,
     }).execute(ctx, input, signal);
+    return appendNestedDirectoryInstructions(
+      result,
+      nestedInstructionScope(ctx, this.workspaceRoot),
+      resolveInstructionTargetPath(input.file_path, this.workspaceRoot),
+    );
   }
 }
 
@@ -504,6 +526,28 @@ async function pathExists(filePath: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+function nestedInstructionScope(
+  ctx: LocalRuntimeToolContext,
+  workspaceRoot: string,
+): NestedInstructionScope {
+  return {
+    sessionId: ctx.sessionId,
+    workspaceRoot,
+    ...(ctx.workspaceRoots ? { workspaceRoots: ctx.workspaceRoots } : {}),
+  };
+}
+
+function resolveInstructionTargetPath(
+  inputPath: string,
+  workspaceRoot: string,
+): string | undefined {
+  try {
+    return resolveCandidatePath(inputPath, workspaceRoot, localCoreToolHost);
+  } catch {
+    return undefined;
   }
 }
 
