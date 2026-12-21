@@ -2,8 +2,34 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { describe, expect, it } from 'vitest';
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
+import type { AssistantMessage, Model, Usage } from '@earendil-works/pi-ai';
+import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
+import { Type } from '@sinclair/typebox';
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  PiTurnRunner,
+  type PiBeforeLlmCallHook,
+  type PiHistoryChangedHookInput,
+  type PiOnStepEndHook,
+} from '@mavis/agent-core/pi-turn-runner';
+import type { RuntimeTool, ToolExecutionContext } from '@mavis/agent-core/tools';
+import {
+  captureSemanticSnapshot,
+  validateCanonicalHistoryMessages,
+} from '@mavis/harness';
+import { createControlledToolHooks } from '@mavis/harness/testing';
+import { CanonicalUserMessageIdentityLane } from '../../../../harness/src/agent-host/history/canonical-user-message-identities.js';
+import {
+  createDurableHistoryStorage,
+  createDurableSessionSystemCanonicalHistoryProvider,
+} from '../session-system/messages/history/durable-canonical-history-provider.js';
+import { createSessionSystemCanonicalHistoryProvider } from '../session-system/messages/history/canonical-history-provider.js';
+import type { SessionHistoryLocationResolver } from '../session-system/messages/history/session-history-location.js';
+import type { SessionHistoryPaths } from '../session-system/messages/history/session-history-paths.js';
+import type { SessionRecord, SessionRepository } from '../session-system/sessions/repo/contract.js';
+import { adaptCanonicalHistory } from './lifecycle/canonical-history.adapter.js';
 
 import {
   DENIED_REPEAT_BLOCKED_CODE,
@@ -848,6 +874,475 @@ describe('Upgrade 2: Structural Guards & [budget] Footer', () => {
       );
       expect(cropMarkers).toHaveLength(2);
       assertValidPairing(second.messages!);
+    });
+  });
+
+  describe('production hook order and real durable persistence/replay', () => {
+    const testModel = {
+      id: 'mock',
+      name: 'mock',
+      api: 'openai-responses',
+      provider: 'openai',
+      baseUrl: 'https://example.invalid',
+      reasoning: false,
+      input: ['text'],
+      cost: { input: 0, output: 0 },
+      contextWindow: 8192,
+      maxTokens: 2048,
+    } as unknown as Model<'openai-responses'>;
+
+    const testUsage = (): Usage => ({
+      input: 100,
+      output: 10,
+      cacheRead: 900,
+      cacheWrite: 0,
+      totalTokens: 1010,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    });
+
+    const assistantMsg = (
+      content: AssistantMessage['content'],
+      stopReason: AssistantMessage['stopReason'] = 'stop',
+    ): AssistantMessage => ({
+      role: 'assistant',
+      content,
+      api: 'openai-responses',
+      provider: 'openai',
+      model: 'mock',
+      usage: testUsage(),
+      stopReason,
+      timestamp: Date.now(),
+    });
+
+    const scriptedStream = (responses: AssistantMessage[]): StreamFn => {
+      return () => {
+        const next = responses.shift() ?? assistantMsg([{ type: 'text', text: 'done' }], 'stop');
+        const stream = createAssistantMessageEventStream();
+        queueMicrotask(() => {
+          stream.push({ type: 'done', reason: next.stopReason, message: next });
+        });
+        return stream;
+      };
+    };
+
+    const stubHistoryLocations = (root: string): SessionHistoryLocationResolver => {
+      const pathsFor = (sessionId: string): SessionHistoryPaths => {
+        const sessionDir = join(root, 'sessions', sessionId);
+        return {
+          sessionDir,
+          manifest: join(sessionDir, 'manifest.json'),
+          messages: join(sessionDir, 'messages.jsonl'),
+          snapshots: join(sessionDir, 'snapshots'),
+          reports: join(sessionDir, 'reports'),
+        };
+      };
+      const repo: Pick<SessionRepository, 'get'> = {
+        get: async (sessionId: string) =>
+          ({
+            sessionId,
+            createdAtMs: 0,
+            historyRelativeDir: `sessions/${sessionId}`,
+            workspaceDir: join(root, 'workspaces', sessionId),
+            agentName: 'root',
+          }) as unknown as SessionRecord,
+      };
+      return {
+        resolve: async (session) => pathsFor(session.sessionId),
+        allocate: async (session) => pathsFor(session.sessionId),
+        ensure: async (session) => pathsFor(session.sessionId),
+        inspect: async (session) => pathsFor(session.sessionId),
+        inspectSession: async (sessionId) => ({
+          session: await repo.get(sessionId),
+          paths: pathsFor(sessionId),
+        }),
+        resolveSession: async (sessionId) => ({
+          session: await repo.get(sessionId),
+          paths: pathsFor(sessionId),
+        }),
+      };
+    };
+
+    const stubSessionRepo = (root: string): Pick<SessionRepository, 'get'> => ({
+      get: async (sessionId: string) =>
+        ({
+          sessionId,
+          createdAtMs: 0,
+          historyRelativeDir: `sessions/${sessionId}`,
+          workspaceDir: join(root, 'workspaces', sessionId),
+          agentName: 'root',
+        }) as unknown as SessionRecord,
+    });
+
+    it('short-circuits the 3rd denied repeat BEFORE permissionGuard in production createControlledToolHooks order', async () => {
+      const tracker = new StructuralGuardTracker();
+      const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>();
+      const ext = createStructuralGuardsExtension({
+        tracker,
+        getSessionStrategyOverride: () => ({ structuralGuards: true }),
+        env: {},
+      });
+      ext.init({
+        on: (event: string, fn: (...args: unknown[]) => unknown) => {
+          const list = handlers.get(event) ?? [];
+          list.push(fn);
+          handlers.set(event, list);
+        },
+      } as never);
+
+      const sessionId = 's-prod-perm';
+      const ctx1 = { sessionId, turnId: 'turn-1', workspaceDir: '/repo' };
+      const execute = vi.fn(async () => ({
+        tool_name: 'bash',
+        text: 'ran',
+        content: [{ type: 'text', text: 'ran' }],
+      }));
+      const bashTool: RuntimeTool = {
+        def: {
+          name: 'bash',
+          description: 'shell',
+          schema: Type.Object({ command: Type.String() }),
+          executionMode: 'sequential',
+        },
+        impl: { execute },
+      };
+
+      const permissionGuard = vi.fn(async () => ({
+        block: true as const,
+        blockedBy: 'permission' as const,
+        reason: 'Denied by user',
+      }));
+
+      const buildHooks = (ctx: typeof ctx1) =>
+        createControlledToolHooks({
+          input: {
+            lease: { sessionId: ctx.sessionId, turnId: ctx.turnId, signal: new AbortController().signal },
+            request: { genuineUserQueryText: 'run command' },
+            assemblyContext: {},
+            assembly: {
+              tools: [bashTool],
+              hooks: {
+                beforeToolCallHook: (handlers.get('before_tool_call') ?? []).map(
+                  (fn) => (toolContext: unknown, signal?: AbortSignal) =>
+                    fn(toolContext, signal, ctx) as never,
+                ),
+              },
+            },
+            control: {
+              openToolResultTail: async () => true,
+            },
+          } as never,
+          permissionGuard,
+          toolsDisabled: false,
+        });
+
+      const toolCallResp = (id: string) =>
+        assistantMsg(
+          [{ type: 'toolCall', id, name: 'bash', arguments: { command: 'rm -rf /x' } }],
+          'toolUse',
+        );
+
+      const observedReasons: string[] = [];
+      await new PiTurnRunner().runTurn({
+        sessionId,
+        turnId: ctx1.turnId,
+        workspaceDir: '/repo',
+        systemPrompt: 'test',
+        userMessage: { text: 'try' },
+        llm: {
+          model: testModel,
+          streamFn: scriptedStream([
+            toolCallResp('p1'),
+            toolCallResp('p2'),
+            toolCallResp('p3'),
+            assistantMsg([{ type: 'text', text: 'stopped' }], 'stop'),
+          ]),
+        },
+        eventWriter: { appendEvents() {}, pushRuntime() {} },
+        toolConfig: {
+          tools: [bashTool],
+          disableBuiltinToolFallback: true,
+          context: { sessionId, turnId: ctx1.turnId } as ToolExecutionContext,
+        },
+        hooks: {
+          ...buildHooks(ctx1),
+          beforeLlmCallHook: (handlers.get('before_llm_call') ?? []).map(
+            (fn) => (input: unknown) => fn(input, ctx1) as ReturnType<PiBeforeLlmCallHook>,
+          ),
+          onStepEndHook: (handlers.get('on_step_end') ?? []).map(
+            (fn) => (event: unknown) => {
+              fn(event, ctx1);
+            },
+          ) as PiOnStepEndHook[],
+          onHistoryChangedHook: [
+            (change: PiHistoryChangedHookInput) => {
+              for (const msg of change.messages) {
+                if (msg.role === 'toolResult' && msg.isError) {
+                  const text = msg.content
+                    .map((b) => (b.type === 'text' ? b.text : ''))
+                    .join('\n');
+                  observedReasons.push(text);
+                }
+              }
+            },
+          ],
+        },
+      });
+
+      // Production hook order: permissionGuard ran ONLY for attempts 1 & 2; attempt 3 short-circuited BEFORE permissionGuard.
+      expect(permissionGuard).toHaveBeenCalledTimes(2);
+      expect(execute).not.toHaveBeenCalled();
+      expect(observedReasons).toHaveLength(3);
+      expect(observedReasons[0]).toContain('Denied by user');
+      expect(observedReasons[1]).toContain('Denied by user');
+      expect(observedReasons[2]).toContain(DENIED_REPEAT_BLOCKED_CODE);
+
+      // End turn 1 -> turn 2 allows prompting the user again.
+      for (const fn of handlers.get('turn_end') ?? []) await fn({}, ctx1);
+      const ctx2 = { sessionId, turnId: 'turn-2', workspaceDir: '/repo' };
+      const hooks2 = buildHooks(ctx2);
+      await new PiTurnRunner().runTurn({
+        sessionId,
+        turnId: ctx2.turnId,
+        workspaceDir: '/repo',
+        systemPrompt: 'test',
+        userMessage: { text: 'ok go ahead' },
+        llm: {
+          model: testModel,
+          streamFn: scriptedStream([
+            toolCallResp('p4'),
+            assistantMsg([{ type: 'text', text: 'done' }], 'stop'),
+          ]),
+        },
+        eventWriter: { appendEvents() {}, pushRuntime() {} },
+        toolConfig: {
+          tools: [bashTool],
+          disableBuiltinToolFallback: true,
+          context: { sessionId, turnId: ctx2.turnId } as ToolExecutionContext,
+        },
+        hooks: {
+          ...hooks2,
+          onStepEndHook: (handlers.get('on_step_end') ?? []).map(
+            (fn) => (event: unknown) => {
+              fn(event, ctx2);
+            },
+          ) as PiOnStepEndHook[],
+        },
+      });
+      expect(permissionGuard).toHaveBeenCalledTimes(3);
+    });
+
+    it('persists loop_streak_crop through CanonicalUserMessageIdentityLane, durable event log, and JSONL provider with reopen replay', async () => {
+      const durableRoot = mkdtempSync(join(tmpdir(), 'ncode-loop-crop-durable-'));
+      const jsonlRoot = mkdtempSync(join(tmpdir(), 'ncode-loop-crop-jsonl-'));
+      try {
+        const sessionId = 's-crop-persist';
+        const turnId = 'turn-crop-1';
+        const ctx = { sessionId, turnId, workspaceDir: '/repo' };
+        const storage = await createDurableHistoryStorage({
+          dataDir: durableRoot,
+          ownsSystemRoot: true,
+        });
+        const durableProvider = createDurableSessionSystemCanonicalHistoryProvider({
+          storage,
+          dataDir: durableRoot,
+          sessions: stubSessionRepo(durableRoot),
+          locations: stubHistoryLocations(durableRoot),
+        });
+        const jsonlProvider = createSessionSystemCanonicalHistoryProvider({
+          dataDir: jsonlRoot,
+          sessions: stubSessionRepo(jsonlRoot),
+          locations: stubHistoryLocations(jsonlRoot),
+        });
+
+        const noopMutation = {} as never;
+        const durableHistory = adaptCanonicalHistory(durableProvider, noopMutation);
+        const jsonlHistory = adaptCanonicalHistory(jsonlProvider, noopMutation);
+        const identityLane = new CanonicalUserMessageIdentityLane('msg-user-v1-crop-1');
+
+        const tracker = new StructuralGuardTracker();
+        const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>();
+        const ext = createStructuralGuardsExtension({
+          tracker,
+          getSessionStrategyOverride: () => ({ structuralGuards: true }),
+          env: {},
+        });
+        ext.init({
+          on: (event: string, fn: (...args: unknown[]) => unknown) => {
+            const list = handlers.get(event) ?? [];
+            list.push(fn);
+            handlers.set(event, list);
+          },
+        } as never);
+
+        const readTool: RuntimeTool = {
+          def: {
+            name: 'read',
+            description: 'read file',
+            schema: Type.Object({ path: Type.String() }),
+            executionMode: 'sequential',
+          },
+          impl: {
+            execute: async () => ({
+              tool_name: 'read',
+              text: 'same-body',
+              content: [{ type: 'text', text: 'same-body' }],
+            }),
+          },
+        };
+        const readCall = (id: string) =>
+          assistantMsg([{ type: 'toolCall', id, name: 'read', arguments: { path: 'a.ts' } }], 'toolUse');
+
+        let seq = 0;
+        let sawReplace = false;
+        let originalUserId: string | undefined;
+        let persistedMessages: readonly AgentMessage[] = [];
+        const historyErrors: unknown[] = [];
+        await new PiTurnRunner().runTurn({
+          sessionId,
+          turnId,
+          workspaceDir: '/repo',
+          systemPrompt: 'test',
+          userMessage: { text: 'investigate a.ts' },
+          llm: {
+            model: testModel,
+            streamFn: scriptedStream([
+              readCall('r1'),
+              readCall('r2'),
+              readCall('r3'),
+              readCall('r4'),
+              assistantMsg([{ type: 'text', text: 'changing approach' }], 'stop'),
+            ]),
+          },
+          eventWriter: { appendEvents() {}, pushRuntime() {} },
+          toolConfig: {
+            tools: [readTool],
+            disableBuiltinToolFallback: true,
+            context: { sessionId, turnId } as ToolExecutionContext,
+          },
+          hooks: {
+            beforeLlmCallHook: (handlers.get('before_llm_call') ?? []).map(
+              (fn) => (input: unknown) => fn(input, ctx) as ReturnType<PiBeforeLlmCallHook>,
+            ),
+            afterLlmCallHook: (handlers.get('after_llm_call') ?? []).map(
+              (fn) => (input: unknown) => fn(input, ctx) as never,
+            ),
+            afterToolCallHook: (handlers.get('after_tool_call') ?? []).map(
+              (fn) => (toolContext: unknown, signal?: AbortSignal) =>
+                fn(toolContext, signal, ctx) as never,
+            ),
+            onHistoryChangedHook: [
+              async (change: PiHistoryChangedHookInput) => {
+                try {
+                  seq += 1;
+                  const current = await durableHistory.read(sessionId);
+                  const operation = {
+                    id: `${turnId}:history:${seq}`,
+                    kind:
+                      change.reason === 'messageDelta'
+                        ? ('append' as const)
+                        : ('replace' as const),
+                  };
+                  const normalizedChange = captureSemanticSnapshot({
+                    ...change,
+                    messages: JSON.parse(JSON.stringify(change.messages)),
+                    ...(change.previousMessages
+                      ? { previousMessages: JSON.parse(JSON.stringify(change.previousMessages)) }
+                      : {}),
+                    operation,
+                  }).value;
+                  const decorated = identityLane.decorate(normalizedChange as never, current);
+                  if (change.reason === 'messageDelta') {
+                    const committed = await durableHistory.append(decorated);
+                    await jsonlHistory.append(decorated);
+                    if (!originalUserId && committed.identityVector?.[0]) {
+                      originalUserId = committed.identityVector[0];
+                    }
+                  } else {
+                    sawReplace = true;
+                    expect(decorated.metadata?.compactionMethod).toBe('tool_trim');
+                    expect(decorated.metadata?.replacementSourceIndexes).toContain(-1);
+                    expect(decorated.replacementEntries?.length).toBe(change.messages.length);
+                    const committedDurable = await durableHistory.replace(decorated);
+                    const committedJsonl = await jsonlHistory.replace(decorated);
+                    expect(committedDurable.messages).toEqual(committedJsonl.messages);
+                    // Preserves original user message id across persistent crop.
+                    expect(committedDurable.identityVector?.[0]).toBe(originalUserId);
+                    persistedMessages = committedDurable.messages as readonly AgentMessage[];
+                  }
+                } catch (err) {
+                  historyErrors.push(err);
+                  throw err;
+                }
+              },
+            ],
+          },
+        });
+
+        expect(historyErrors).toEqual([]);
+        expect(sawReplace).toBe(true);
+        expect(tracker.getSessionSnapshot(sessionId).cropCount).toBe(1);
+        expect(originalUserId).toBe('msg-user-v1-crop-1');
+
+        // Reopen durable storage from disk (fresh provider + fresh tracker) to verify replay persistence.
+        await storage.dispose();
+        const reopenedStorage = await createDurableHistoryStorage({
+          dataDir: durableRoot,
+          ownsSystemRoot: true,
+        });
+        try {
+          const reopenedProvider = createDurableSessionSystemCanonicalHistoryProvider({
+            storage: reopenedStorage,
+            dataDir: durableRoot,
+            sessions: stubSessionRepo(durableRoot),
+            locations: stubHistoryLocations(durableRoot),
+          });
+          const replayed = await reopenedProvider.read(sessionId);
+          validateCanonicalHistoryMessages(replayed.messages);
+          expect(replayed.identityVector[0]).toBe('msg-user-v1-crop-1');
+          const cropMarkers = replayed.messages.filter(
+            (m) =>
+              m.role === 'custom' &&
+              (m as { customType?: string }).customType === LOOP_STREAK_CROP_CUSTOM_TYPE,
+          );
+          expect(cropMarkers).toHaveLength(1);
+          expect(replayed.messages.length).toBeLessThan(10);
+          // Re-checking on replayed canonical history with a fresh tracker is idempotent.
+          expect(planLoopStreakCrop(replayed.messages as readonly AgentMessage[])).toBeUndefined();
+          expect(persistedMessages.length).toBeGreaterThan(0);
+        } finally {
+          await reopenedStorage.dispose();
+        }
+
+        // Fail-closed: synthetic sourceIndex -1 cannot forge a non-custom message.
+        expect(() =>
+          new CanonicalUserMessageIdentityLane().decorate(
+            {
+              sessionId,
+              turnId: 't-bad',
+              reason: 'replaceMessages',
+              operation: { id: 'op-bad', kind: 'replace' },
+              previousMessages: [{ role: 'user', content: 'hi', timestamp: 0 }],
+              messages: [{ role: 'user', content: 'forged', timestamp: 0 }],
+              metadata: {
+                replacementId: 'bad',
+                strategyVersion: 'v1',
+                summary: 'bad',
+                compactedMessages: [],
+                keptMessages: [],
+                firstKeptIndex: 0,
+                replacementSourceIndexes: [-1],
+              },
+            } as never,
+            {
+              messages: [{ role: 'user', content: 'hi', timestamp: 0 }],
+              identityVector: ['usr-1'],
+            },
+          ),
+        ).toThrow(/hidden custom/);
+      } finally {
+        rmSync(durableRoot, { recursive: true, force: true });
+        rmSync(jsonlRoot, { recursive: true, force: true });
+      }
     });
   });
 });
