@@ -20,12 +20,13 @@
  */
 
 import {
+  CHARS_PER_TOKEN,
   isContextOverflowError,
   runWithOverflowRecovery,
   type DurableEntryDraft,
 } from '@mavis/context-compaction';
 
-import { DESKTOP_BASH_MAX_BYTES, limitDesktopHeadTailOutput } from '@mavis/agent-tools/desktop';
+import { limitDesktopHeadTailOutput } from '@mavis/agent-tools/desktop';
 import type { LLMContextOverflowRecovery } from '@mavis/agent-core/pi-turn-runner';
 
 import type { CanonicalHistoryMessage } from '../history/contracts.js';
@@ -34,9 +35,14 @@ import type { WireCompactionBarrier } from '../../compaction/context-wire-contra
 /** Maximum progressive compaction-and-retry passes on context overflow. */
 export const DEFAULT_LLM_OVERFLOW_RECOVERY_MAX_RETRIES = 3;
 
-const EMERGENCY_SHRINK_MAX_PASSES = 2;
-const EMERGENCY_SHRINK_FIRST_CAP_MAX_BYTES = 96 * 1024;
-const EMERGENCY_SHRINK_MIN_CAP_BYTES = 8 * 1024;
+/**
+ * Progressive emergency-shrink target ratios of the model's context window
+ * (converted via {@link CHARS_PER_TOKEN}): 70% -> 50% -> 35%.
+ */
+export const EMERGENCY_SHRINK_WINDOW_RATIOS = [0.7, 0.5, 0.35] as const;
+
+const EMERGENCY_SHRINK_MAX_PASSES = EMERGENCY_SHRINK_WINDOW_RATIOS.length;
+const EMERGENCY_SHRINK_FALLBACK_WINDOW_TOKENS = 128_000;
 const EMERGENCY_SHRINK_MIN_BLOCK_BYTES = 512;
 
 const COMPACTION_TIER_OPTIONS: ReadonlyArray<
@@ -229,14 +235,17 @@ async function runRecoveryCompaction(
     lastReseeded ?? (rawCurrent !== undefined ? dropTrailingFailedAttempt(rawCurrent) : undefined);
 
   if (workingMessages !== undefined && emergencyShrinkPass < EMERGENCY_SHRINK_MAX_PASSES) {
-    const cap = resolveEmergencyShrinkCapBytes(deps.maxContextTokens?.(), emergencyShrinkPass);
-    const shrunk = shrinkOversizedMessagesForOverflow(workingMessages, cap);
-    if (shrunk.shrankBytes > 0) {
-      return {
-        kind: 'shrunk',
-        messages: shrunk.messages,
-        nextEmergencyShrinkPass: emergencyShrinkPass + 1,
-      };
+    const contextWindow = deps.maxContextTokens?.();
+    for (let pass = emergencyShrinkPass; pass < EMERGENCY_SHRINK_MAX_PASSES; pass += 1) {
+      const windowBudgetBytes = resolveEmergencyShrinkCapBytes(contextWindow, pass);
+      const shrunk = shrinkOversizedMessagesForOverflow(workingMessages, windowBudgetBytes);
+      if (shrunk.shrankBytes > 0) {
+        return {
+          kind: 'shrunk',
+          messages: shrunk.messages,
+          nextEmergencyShrinkPass: pass + 1,
+        };
+      }
     }
   }
 
@@ -250,18 +259,54 @@ function resolveEmergencyShrinkCapBytes(
   contextWindow: number | undefined,
   shrinkPass: number,
 ): number {
-  const firstCap =
+  const ratio =
+    EMERGENCY_SHRINK_WINDOW_RATIOS[
+      Math.min(Math.max(0, shrinkPass), EMERGENCY_SHRINK_WINDOW_RATIOS.length - 1)
+    ]!;
+  const effectiveWindow =
     typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0
-      ? Math.min(
-          EMERGENCY_SHRINK_FIRST_CAP_MAX_BYTES,
-          Math.max(EMERGENCY_SHRINK_MIN_CAP_BYTES, Math.floor(contextWindow * 0.25 * 2.5)),
-        )
-      : EMERGENCY_SHRINK_FIRST_CAP_MAX_BYTES;
-  if (shrinkPass <= 0) return firstCap;
-  return Math.min(
-    DESKTOP_BASH_MAX_BYTES,
-    Math.max(EMERGENCY_SHRINK_MIN_CAP_BYTES, Math.floor(firstCap / 2)),
-  );
+      ? contextWindow
+      : EMERGENCY_SHRINK_FALLBACK_WINDOW_TOKENS;
+  const windowBytes = Math.floor(effectiveWindow * CHARS_PER_TOKEN);
+  return Math.max(EMERGENCY_SHRINK_MIN_BLOCK_BYTES, Math.floor(windowBytes * ratio));
+}
+
+function measureMessageTextBytes(message: CanonicalHistoryMessage): number {
+  const content = Reflect.get(message, 'content');
+  if (typeof content === 'string') return Buffer.byteLength(content, 'utf8');
+  if (Array.isArray(content)) {
+    let bytes = 0;
+    for (const block of content) {
+      if (
+        typeof block === 'object' &&
+        block !== null &&
+        Reflect.get(block, 'type') === 'text' &&
+        typeof Reflect.get(block, 'text') === 'string'
+      ) {
+        bytes += Buffer.byteLength(Reflect.get(block, 'text') as string, 'utf8');
+      }
+    }
+    return bytes;
+  }
+  const summary = Reflect.get(message, 'summary');
+  return typeof summary === 'string' ? Buffer.byteLength(summary, 'utf8') : 0;
+}
+
+function computeWaterFillCap(sizes: readonly number[], budget: number): number {
+  const positive = sizes.filter((size) => size > 0).sort((a, b) => a - b);
+  if (positive.length === 0) return budget;
+  let remainingBudget = Math.max(0, budget);
+  let remainingCount = positive.length;
+  for (const size of positive) {
+    const fairShare = Math.floor(remainingBudget / remainingCount);
+    if (size <= fairShare) {
+      remainingBudget -= size;
+      remainingCount -= 1;
+    } else {
+      return Math.max(EMERGENCY_SHRINK_MIN_BLOCK_BYTES, fairShare);
+    }
+  }
+  return positive[positive.length - 1]!;
 }
 
 function formatOverflowShrinkNotice(info: {
@@ -282,8 +327,29 @@ function formatOverflowShrinkNotice(info: {
 
 function shrinkOversizedMessagesForOverflow(
   messages: readonly CanonicalHistoryMessage[],
-  maxBytes: number,
+  windowBudgetBytes: number,
 ): { readonly messages: readonly CanonicalHistoryMessage[]; readonly shrankBytes: number } {
+  const shrinkableSizes: number[] = [];
+  let totalShrinkableBytes = 0;
+  let fixedBytes = 0;
+  for (const message of messages) {
+    const role = Reflect.get(message, 'role');
+    const size = measureMessageTextBytes(message);
+    if (role === 'user' || role === 'custom' || role === 'toolResult') {
+      shrinkableSizes.push(size);
+      totalShrinkableBytes += size;
+    } else {
+      fixedBytes += size;
+    }
+  }
+  const targetShrinkableBudget = Math.max(
+    EMERGENCY_SHRINK_MIN_BLOCK_BYTES,
+    windowBudgetBytes - fixedBytes,
+  );
+  if (totalShrinkableBytes <= targetShrinkableBudget) {
+    return { messages, shrankBytes: 0 };
+  }
+  const maxBytes = computeWaterFillCap(shrinkableSizes, targetShrinkableBudget);
   let shrankBytes = 0;
   const nextMessages: CanonicalHistoryMessage[] = [];
   for (const message of messages) {

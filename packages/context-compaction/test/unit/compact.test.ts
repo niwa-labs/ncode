@@ -11,8 +11,10 @@ import {
   TOOL_RESULT_MAX_CHARS,
   compact,
   estimateContextTokens,
+  formatEventLogRecoveryFooter,
   projectContext,
   serializeConversation,
+  stripEventLogRecoveryFooter,
 } from '../../src/index.js';
 import type { LogEntry } from '../../src/index.js';
 import {
@@ -427,5 +429,73 @@ describe('serializeConversation contract', () => {
 
   it('drops empty messages', () => {
     expect(serializeConversation([userMessage(''), assistantMessage('')])).toBe('');
+  });
+});
+
+describe('event-log recovery footer helpers', () => {
+  it('formats compact deterministic footers for sqlite-zstd and jsonl logs', () => {
+    const sqliteFooter = formatEventLogRecoveryFooter(
+      { path: '/data/durable-history/sessions/s1/sessions.g1.db', format: 'sqlite-zstd' },
+      'ctx_abc',
+    );
+    expect(sqliteFooter).toBe(
+      '<event-log-recovery>path=/data/durable-history/sessions/s1/sessions.g1.db format=sqlite-zstd tables=batches,entries,meta compaction=ctx_abc (read-only archive of pre-compaction messages)</event-log-recovery>',
+    );
+    expect(sqliteFooter.includes('\n')).toBe(false);
+
+    const jsonlFooter = formatEventLogRecoveryFooter(
+      { path: '/data/v2/sessions/2026/01/01/s1/messages.jsonl', format: 'jsonl' },
+      'ctx_def',
+    );
+    expect(jsonlFooter).toBe(
+      '<event-log-recovery>path=/data/v2/sessions/2026/01/01/s1/messages.jsonl format=jsonl compaction=ctx_def (read-only transcript)</event-log-recovery>',
+    );
+    expect(jsonlFooter.includes('\n')).toBe(false);
+  });
+
+  it('strips prior recovery footers from previousSummary during iterative compaction', async () => {
+    const footer = formatEventLogRecoveryFooter(
+      { path: '/data/durable-history/sessions/s1/sessions.g1.db', format: 'sqlite-zstd' },
+      'ctx_prev',
+    );
+    expect(stripEventLogRecoveryFooter(`## Goal\nShip it.\n\n${footer}`)).toBe('## Goal\nShip it.');
+
+    const log = new MemoryLog();
+    await log.append([
+      messageEntry(userMessage(`turn 1 ${filler(400)}`)),
+      messageEntry(assistantMessage('done 1')),
+      messageEntry(userMessage(`turn 2 ${filler(400)}`)),
+      messageEntry(assistantMessage('done 2')),
+    ]);
+    const first = await compact({
+      entries: log.entries,
+      summarizer: new RecordingSummarizer('## Goal\nInitial').call,
+      keepRecentTokens: 10,
+    });
+    expect(first).not.toBeNull();
+    const withFooter = {
+      ...first!.draft,
+      payload: {
+        ...(first!.draft.payload as Record<string, unknown>),
+        summary: `${first!.summary}\n\n${footer}`,
+      },
+    };
+    await log.append([
+      withFooter,
+      messageEntry(userMessage(`turn 3 ${filler(400)}`)),
+      messageEntry(assistantMessage('done 3')),
+    ]);
+
+    const secondSummarizer = new RecordingSummarizer('## Goal\nUpdated');
+    await compact({
+      entries: log.entries,
+      summarizer: secondSummarizer.call,
+      keepRecentTokens: 10,
+    });
+    expect(secondSummarizer.prompts).toHaveLength(1);
+    expect(secondSummarizer.prompts[0]).toContain('<previous-summary>');
+    expect(secondSummarizer.prompts[0]).toContain('## Goal\nInitial');
+    expect(secondSummarizer.prompts[0]).not.toContain('<event-log-recovery>');
+    expect(secondSummarizer.prompts[0]).not.toContain('ctx_prev');
   });
 });

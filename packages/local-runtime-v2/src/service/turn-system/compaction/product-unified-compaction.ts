@@ -1,6 +1,9 @@
 import type { ContextOperationStore } from './context-operation-store.js';
 import { withRequestReceipts } from './request-receipts.js';
 import { captureContextDomainState } from '../../../../../harness/src/compaction/algorithm/checkpoint-format.js';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { currentGeneration, databaseFileName } from '@mavis/durable-backend-sqlite-zstd';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { createLogger } from '@mavis/logging';
@@ -32,7 +35,10 @@ import {
   createDeterministicSummaryProducer,
   dedupeRetainedUserMessagesAgainstKept,
   estimateMessageTokens,
+  formatEventLogRecoveryFooter,
   readSavedRetainedUserMessages,
+  stripEventLogRecoveryFooter,
+  type EventLogRecoveryInfo,
 } from '@mavis/context-compaction';
 import type { SchedulerAppendAttempt, SchedulerAttemptSnapshot } from '@mavis/context-compaction';
 
@@ -46,7 +52,8 @@ import type {
 } from '../agent-host/preparation/contracts.js';
 import type { ProductionAgentPreparation } from '../production-composition.js';
 import { readSessionAgentExecutionSnapshot } from '@mavis/harness';
-import type { SessionRecord } from '../../session-system/index.js';
+import { safeHistoryPathSegment } from '../../../infra/file/canonical-history.js';
+import { resolveSessionHistoryPaths, type SessionRecord } from '../../session-system/index.js';
 
 /**
  * W10 (review w10-review-p1 item 2; W05 «Product switch = W10», w05.md:24) —
@@ -86,6 +93,54 @@ const MESSAGE_ENTRY_KIND = 'mcode.message';
 const SYSTEM_ENTRY_KIND = 'mcode.system';
 const COMPACTION_ENTRY_KIND = 'mcode.compaction';
 const USAGE_ENTRY_KIND = 'mcode.usage';
+
+/** Wall-clock deadline for one unified compaction summary transport call (matches segment compaction). */
+export const UNIFIED_SUMMARY_TIMEOUT_MS = 300_000;
+
+function safeDurableGeneration(directory: string): number {
+  try {
+    return currentGeneration(directory);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Resolves the verified on-disk event-log file holding pre-compaction history
+ * for a session: per-session `sqlite-zstd` log first, then legacy monolith
+ * `sqlite-zstd` log, then `messages.jsonl` if present on disk. Returns
+ * `undefined` when no recovery file is verified to exist.
+ */
+export async function resolveSessionRecoveryEventLog(input: {
+  readonly dataDir: string;
+  readonly sessionId: string;
+  readonly getSession: (sessionId: string) => Promise<SessionRecord | undefined>;
+}): Promise<EventLogRecoveryInfo | undefined> {
+  const durableDir = join(input.dataDir, 'durable-history');
+  const sessionLogDir = join(durableDir, 'sessions', safeHistoryPathSegment(input.sessionId));
+  const sessionGen = safeDurableGeneration(sessionLogDir);
+  if (sessionGen >= 1) {
+    return {
+      path: join(sessionLogDir, databaseFileName(sessionGen)),
+      format: 'sqlite-zstd',
+    };
+  }
+  const monolithGen = safeDurableGeneration(durableDir);
+  if (monolithGen >= 1) {
+    return {
+      path: join(durableDir, databaseFileName(monolithGen)),
+      format: 'sqlite-zstd',
+    };
+  }
+  const session = await input.getSession(input.sessionId);
+  if (session) {
+    const messagesPath = resolveSessionHistoryPaths(input.dataDir, session).messages;
+    if (existsSync(messagesPath)) {
+      return { path: messagesPath, format: 'jsonl' };
+    }
+  }
+  return undefined;
+}
 
 /** Compaction payload of the checkpoint draft (the subset this adapter reads). */
 interface CompactionDraftPayload {
@@ -225,6 +280,16 @@ export interface ProductUnifiedCompactionOptions<
     readonly usage: NonNullable<SummaryResponse['usage']>;
     readonly path: 'request_fork' | 'cold';
   }) => void;
+  /** Wall-clock timeout in milliseconds for each unified summary request. Default {@link UNIFIED_SUMMARY_TIMEOUT_MS} (300s). */
+  readonly summaryTimeoutMs?: number;
+  /**
+   * Resolves a verified on-disk event log holding pre-compaction history for
+   * standard (non-deterministic) summaries. Return `undefined` when no file is
+   * verified to exist on disk.
+   */
+  readonly resolveRecoveryEventLog?: (
+    sessionId: string,
+  ) => Promise<EventLogRecoveryInfo | undefined> | EventLogRecoveryInfo | undefined;
   readonly nowMs?: () => number;
 }
 
@@ -988,6 +1053,28 @@ async function appendCompactionDrafts(
   const replacementSourceIndexes = kept.map((_message, offset) => cutIndex + offset);
   const compactionId = `ctx_${randomUUID()}`;
   const deterministic = (payload as { deterministic?: unknown }).deterministic === true;
+  const baseSummary = stripEventLogRecoveryFooter(payload.summary);
+  let recoveryEventLog: EventLogRecoveryInfo | undefined;
+  if (!deterministic && options.resolveRecoveryEventLog !== undefined) {
+    try {
+      recoveryEventLog = await options.resolveRecoveryEventLog(sessionId);
+    } catch (error) {
+      log.warn('failed to resolve compaction recovery event log; omitting footer', {
+        session_id: sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  const footer =
+    recoveryEventLog !== undefined
+      ? formatEventLogRecoveryFooter(recoveryEventLog, compactionId)
+      : undefined;
+  const summary =
+    footer !== undefined
+      ? baseSummary.length > 0
+        ? `${baseSummary}\n\n${footer}`
+        : footer
+      : payload.summary;
   // Re-deduplicate retained user messages against the fresh commit-time kept
   // tail so a mid-job steer appended after the snapshot is never duplicated.
   const draftRetained = readSavedRetainedUserMessages(payload);
@@ -1007,7 +1094,7 @@ async function appendCompactionDrafts(
       role: 'compactionSummary',
       summaryRequestIds: attempt?.requestIds ?? options.operations?.summaryRequestIds(sessionId) ?? [],
       contextState: captureContextDomainState(canonical.messages.slice(0, cutIndex) as Parameters<typeof captureContextDomainState>[0]),
-      summary: payload.summary,
+      summary,
       // Canonical shape (isNativeCompactionSummary): a timestamped
       // compactionSummary MUST carry `tokensBefore` — the В1 barrier returns
       // this list through `copyCanonicalHistoryForPiCompatibility`, which
@@ -1030,7 +1117,7 @@ async function appendCompactionDrafts(
     messages: replacement,
     operation: { id: checkpoint.id, kind: 'compaction' },
     compactionId,
-    summary: payload.summary,
+    summary,
     // Wave 3 (item 3.2): the durable `producedBy` is honest — the breaker
     // fallback says so instead of claiming an LLM checkpoint.
     method: deterministic ? 'deterministic_fallback' : 'llm_checkpoint',
@@ -1047,17 +1134,22 @@ async function appendCompactionDrafts(
   notifyCompactionProgress(options, sessionId, 'installed');
   await options.operations?.commitSummaries(sessionId);
   const summaryTokens =
+    summary.length > 0 ? estimateMessageTokens({ role: 'user', content: summary }) : undefined;
+  const baseSummaryTokens =
     payload.summary.length > 0
       ? estimateMessageTokens({ role: 'user', content: payload.summary })
-      : undefined;
+      : 0;
+  const footerTokenDelta =
+    summaryTokens !== undefined ? Math.max(0, summaryTokens - baseSummaryTokens) : 0;
   const durationMs = deterministic ? undefined : sessionLog.lastSummaryDurationMs;
   sessionLog.lastSummaryDurationMs = undefined;
   sessionLog.lastCheckpoint = {
     compactionId,
-    summary: payload.summary,
+    summary,
     tokensBefore: typeof payload.tokensBefore === 'number' ? payload.tokensBefore : 0,
     tokensAfter:
-      typeof payload.estimatedTokensAfter === 'number' ? payload.estimatedTokensAfter : 0,
+      (typeof payload.estimatedTokensAfter === 'number' ? payload.estimatedTokensAfter : 0) +
+      footerTokenDelta,
     ...(summaryTokens !== undefined ? { summaryTokens } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
     messagesBefore: sessionLog.entries.length,
@@ -1156,13 +1248,22 @@ function createPreparationSummaryTransport(
     // В1: the CURRENT turn's summary signal (self-clearing) reads here —
     // resolved at request time, never baked into the transport closure.
     const sessionLog = requireSessionLog(sessionLogs, sessionId);
+    const timeoutMs =
+      options.summaryTimeoutMs !== undefined &&
+      Number.isFinite(options.summaryTimeoutMs) &&
+      options.summaryTimeoutMs > 0
+        ? options.summaryTimeoutMs
+        : UNIFIED_SUMMARY_TIMEOUT_MS;
+    const summaryDeadline = AbortSignal.timeout(timeoutMs);
+    const combinedSignal = () =>
+      combineSummarySignals(summaryDeadline, request.signal, sessionLog.summarySignal);
     const forkEnabled =
       typeof options.requestFork === 'function'
         ? options.requestFork(sessionId)
         : Boolean(options.requestFork);
     if (forkEnabled && !sessionLog.requestFork && request.fork?.anchorWaitSignal && !request.fork.anchorWaitSignal.aborted) {
       log.info('background compaction waits for the main request anchor', { session_id: sessionId });
-      await waitForRequestAnchor(sessionLog, request.fork.anchorWaitSignal, request.signal ?? sessionLog.summarySignal);
+      await waitForRequestAnchor(sessionLog, request.fork.anchorWaitSignal, combinedSignal());
     }
     const summaryStartedAtMs = nowMs();
     const candidate = forkEnabled ? sessionLog.requestFork : undefined;
@@ -1177,17 +1278,19 @@ function createPreparationSummaryTransport(
         prefixLength += 1;
       }
       if (prefixLength <= candidate.request.prefixLength && request.fork.coveredEntryIds.every((id) => present.has(id))) {
+        const forkSignal = combinedSignal();
         try {
           // Reuse the exact cached covered prefix. Its source certificate must
           // include every message read by the summary, never a retained tail.
           const coveredMessages = candidate.sources.slice(0, prefixLength).filter((sources) => sources?.length).length;
           const instruction = `Summarize only the first ${coveredMessages} conversation messages of the preceding transcript (system messages are not counted). Everything after that range is retained separately: do not include it in the summary. Apply the following task to that range only.\n\n${request.fork.instruction}`;
-          const stream = await candidate.request.stream(prefixLength, instruction, request.signal ?? sessionLog.summarySignal, request.maxOutputTokens);
+          const stream = await candidate.request.stream(prefixLength, instruction, forkSignal, request.maxOutputTokens);
           const message = await stream.result();
           sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
           const usage = mapUsage(message.usage);
           const forkFallbackReason = classifyForkFallback(message);
           if (forkFallbackReason) {
+            if (forkSignal.aborted) throw forkSignal.reason ?? new DOMException('Compaction summary aborted', 'AbortError');
             log.info('compaction request fork fell back to isolated cold request', {
               session_id: sessionId,
               reason: forkFallbackReason,
@@ -1211,11 +1314,16 @@ function createPreparationSummaryTransport(
             };
           }
         } catch (error) {
+          if (forkSignal.aborted) throw error;
           // Only local prefix eligibility / overflow / image-limit failures may fall back.
           if (!isForkFallbackError(error)) throw error;
           log.info('compaction request fork ineligible', { session_id: sessionId, reason: error instanceof Error ? error.message : String(error) });
         }
       }
+    }
+    const coldSignal = combinedSignal();
+    if (coldSignal.aborted) {
+      throw coldSignal.reason ?? new DOMException('Compaction summary aborted', 'AbortError');
     }
     log.info('compaction cold request fallback', {
       session_id: sessionId,
@@ -1273,7 +1381,7 @@ function createPreparationSummaryTransport(
         forbiddenSessionId: sessionId,
         thinkingLevel: (request.reasoning === 'off' ? 'off' : request.reasoning) as never,
         maxTokens: request.maxOutputTokens,
-        signal: request.signal ?? sessionLog.summarySignal,
+        signal: coldSignal,
         streamFn: retriedStreamFn,
         turnPhase: 'compaction',
         context: normalizeContext({
@@ -1412,6 +1520,17 @@ function mapUsage(usage: unknown): SummaryResponse['usage'] {
 function readCostCounter(cost: object, key: string): number | undefined {
   const value = Reflect.get(cost, key);
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function combineSummarySignals(
+  timeout: AbortSignal,
+  ...signals: readonly (AbortSignal | undefined)[]
+): AbortSignal {
+  const unique: AbortSignal[] = [timeout];
+  for (const signal of signals) {
+    if (signal !== undefined && !unique.includes(signal)) unique.push(signal);
+  }
+  return unique.length === 1 ? timeout : AbortSignal.any(unique);
 }
 
 /** A background-only wait. Blocking promotion and owner cancellation both wake

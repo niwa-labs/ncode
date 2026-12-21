@@ -143,6 +143,8 @@ export {
   isTurnStartMessage,
 } from './cut-point.js';
 export {
+  EVENT_LOG_RECOVERY_CLOSE_TAG,
+  EVENT_LOG_RECOVERY_OPEN_TAG,
   SPLIT_TURN_SEPARATOR,
   SUMMARIZATION_PROMPT,
   SUMMARIZATION_SYSTEM_PROMPT,
@@ -151,13 +153,15 @@ export {
   UPDATE_SUMMARIZATION_PROMPT,
   buildSummaryPrompt,
   buildTurnPrefixPrompt,
+  formatEventLogRecoveryFooter,
   formatHostPreservedNote,
   imageArtifactPlaceholder,
   mergeSplitTurnSummary,
   serializeConversation,
+  stripEventLogRecoveryFooter,
   withSystemInstructions,
 } from './serialize.js';
-export type { HostPreservedSummaryContext } from './serialize.js';
+export type { EventLogRecoveryInfo, HostPreservedSummaryContext } from './serialize.js';
 export {
   UnknownFirstKeptEntryError,
   projectContext,

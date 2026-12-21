@@ -169,6 +169,7 @@ import {
 } from './compaction/context-wire.js';
 import {
   createProductUnifiedCompaction,
+  resolveSessionRecoveryEventLog,
   type ProductUnifiedCompaction,
 } from './compaction/product-unified-compaction.js';
 import { TurnImageResidency } from './compaction/turn-image-residency.js';
@@ -921,6 +922,12 @@ export async function createLocalAgentHost<
         agents: options.product.agents,
         preparation: options.preparation,
         canonicalHistory: options.sessions.canonicalHistory,
+        resolveRecoveryEventLog: (sessionId) =>
+          resolveSessionRecoveryEventLog({
+            dataDir: options.product.preparation.configBuilder.config().dataDir,
+            sessionId,
+            getSession: (id) => options.sessions.sessions.repository.get(id),
+          }),
         modelThinking: (model) =>
           modelThinkingAcceptance(
             modelConfigForRef(
