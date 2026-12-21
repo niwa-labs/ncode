@@ -12,6 +12,7 @@ import {
   type ConversationTurnResult,
   type RuntimeConversation,
 } from '@mavis/conversation-contract';
+import { isBtwSideSession } from '@mavis/harness';
 
 import {
   isInlineDisplayDataUrl,
@@ -185,6 +186,13 @@ export class V1ConversationCompatibilityService implements RuntimeConversation {
       if (!session) return compactionFailure('SESSION_NOT_FOUND', 404, 'Session not found');
       if (session.agentName !== input.agentName) {
         return compactionFailure('FORBIDDEN', 403, 'Session does not belong to this Agent');
+      }
+      if (isBtwSideSession(session)) {
+        return compactionFailure(
+          'BTW_SIDE_SESSION_READ_ONLY',
+          400,
+          'Manual compaction is not allowed inside a read-only /btw side conversation.',
+        );
       }
       const result = await this.options.turns.requestCompaction({
         sessionId: input.sessionId,
