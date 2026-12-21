@@ -24,6 +24,7 @@ import type { GoalTimeAccounting } from './time-accounting.js';
 import type { GoalTurnContextRegistry } from './turn-context.js';
 import { publishThreadGoalEvent } from './wiring.js';
 import { prepareGoalPrompt, type GoalPromptKind, type PreparedGoalPrompt } from './prompt.js';
+import { renderGoalModeExitNotice, type GoalReminderPhase } from './reminder-policy.js';
 import type { LocalThreadGoalIntegrationDeps } from './host-deps.js';
 
 interface GoalContinuationRuntime {
@@ -79,7 +80,9 @@ export class GoalContinuation {
     });
     this.initialKickoff = new GoalInitialKickoffCoordinator({
       store: deps.store,
-      preparePrompt: (goal) => this.preparePrompt(goal, 'kickoff'),
+      preparePrompt: (goal) => this.preparePrompt(goal, 'kickoff', { phase: 'full' }),
+      onEnqueued: (goal) =>
+        this.recordPromptSubmitted(goal, 'kickoff', { turnKey: `kickoff:${goal.goalId}` }),
       external: deps.external,
     });
     this.rearm = new GoalContinuationRearm({
@@ -118,7 +121,11 @@ export class GoalContinuation {
         ? { ...event, goal: this.deps.timeAccounting.project(event.goal, pausedTiming) }
         : event;
     if (projectedEvent.type === 'deleted') {
+      this.promptCoordinator.armSessionExit(projectedEvent.sessionId, projectedEvent.goalId);
       this.promptCoordinator.clear(projectedEvent.goalId);
+    }
+    if (projectedEvent.type === 'updated' && projectedEvent.goal.status === 'active') {
+      this.promptCoordinator.clearSessionExit(projectedEvent.goal.sessionId);
     }
     if (
       projectedEvent.type === 'updated' &&
@@ -148,6 +155,9 @@ export class GoalContinuation {
       const goalId =
         projectedEvent.type === 'deleted' ? projectedEvent.goalId : projectedEvent.goal.goalId;
       this.rearm.clear(sessionId);
+      if (projectedEvent.type !== 'deleted') {
+        this.promptCoordinator.armSessionExit(sessionId, goalId, projectedEvent.goal);
+      }
       this.promptCoordinator.clear(goalId);
       if (projectedEvent.type === 'deleted') {
         this.deps.timeAccounting.clearSession(sessionId);
@@ -161,6 +171,11 @@ export class GoalContinuation {
       return;
     }
     if (projectedEvent.goal.status !== 'active') {
+      this.promptCoordinator.armSessionExit(
+        projectedEvent.goal.sessionId,
+        projectedEvent.goal.goalId,
+        projectedEvent.goal,
+      );
       this.promptCoordinator.clearRecovery(projectedEvent.goal.goalId);
     }
     void this.maybeKick(projectedEvent);
@@ -183,7 +198,7 @@ export class GoalContinuation {
       !(await this.deps.gates.hasRequiredBackgroundWork(goal.sessionId));
     if (canProbeActiveTurn && this.deps.external.steerContinuationTurn) {
       try {
-        const prompt = await this.preparePrompt(goal, 'objective-updated');
+        const prompt = await this.preparePrompt(goal, 'objective-updated', { phase: 'full' });
         const steered = await this.deps.external.steerContinuationTurn({
           sessionId: goal.sessionId,
           message: buildThreadGoalContinuationMessage(goal, prompt.content, 'active'),
@@ -207,7 +222,7 @@ export class GoalContinuation {
         ) {
           throw new ObjectiveSteeringTargetChangedError();
         }
-        this.promptCoordinator.clearObjectiveUpdate(goal.goalId);
+        this.recordPromptSubmitted(goal, 'objective-updated');
         // The steered prompt rides a Turn whose binding this same PATCH has
         // already invalidated, so that Turn's settlement will stop at the
         // stale stage and never enqueue the next one. Re-arm here.
@@ -423,31 +438,64 @@ export class GoalContinuation {
 
   async selectPrompt(
     goal: ThreadGoalState,
-  ): Promise<PreparedGoalPrompt & { readonly kind: GoalPromptKind }> {
-    const override = this.promptCoordinator.selectOverride(goal);
-    if (override) {
-      return { ...(await this.preparePrompt(goal, override)), kind: override };
+  ): Promise<
+    PreparedGoalPrompt & {
+      readonly kind: GoalPromptKind;
+      readonly phase?: GoalReminderPhase;
     }
-    const kind = goal.noProgressStreak > 0 || goal.noToolStreak > 0 ? 'nudge' : 'continuation';
-    return { ...(await this.preparePrompt(goal, kind)), kind };
+  > {
+    if (goal.status !== 'active') {
+      const exitNotice =
+        this.promptCoordinator.consumeSessionExitNotice(goal.sessionId) ??
+        (this.promptCoordinator.consumeExitPhase(goal.goalId) === 'exit'
+          ? renderGoalModeExitNotice(goal)
+          : undefined);
+      return exitNotice
+        ? { content: exitNotice, kind: 'continuation', phase: 'exit' }
+        : { content: '', kind: 'continuation' };
+    }
+    const override = this.promptCoordinator.selectOverride(goal);
+    const phase = this.promptCoordinator.selectPhase(goal);
+    const kind =
+      override ?? (goal.noProgressStreak > 0 || goal.noToolStreak > 0 ? 'nudge' : 'continuation');
+    return {
+      ...(await this.preparePrompt(goal, kind, phase ? { phase } : undefined)),
+      kind,
+      ...(phase ? { phase } : {}),
+    };
   }
 
-  recordPromptSubmitted(goal: ThreadGoalState, kind: GoalPromptKind): void {
-    this.promptCoordinator.recordSubmitted(goal, kind);
+  consumeExitNotice(sessionId: string): string | undefined {
+    return this.promptCoordinator.consumeSessionExitNotice(sessionId);
   }
 
-  preparePrompt(goal: ThreadGoalState, kind: GoalPromptKind): Promise<PreparedGoalPrompt> {
+  recordPromptSubmitted(
+    goal: ThreadGoalState,
+    kind: GoalPromptKind,
+    options?: { readonly turnKey?: string },
+  ): void {
+    this.promptCoordinator.recordSubmitted(goal, kind, options);
+  }
+
+  preparePrompt(
+    goal: ThreadGoalState,
+    kind: GoalPromptKind,
+    options?: { readonly phase?: GoalReminderPhase },
+  ): Promise<PreparedGoalPrompt> {
     const promptSnapshots = this.deps.promptSnapshots?.();
     const internalTurnPromptReads = this.deps.internalTurnPromptReads?.();
     return prepareGoalPrompt(goal, kind, {
       ...(promptSnapshots ? { promptSnapshots } : {}),
       ...(internalTurnPromptReads ? { internalTurnPromptReads } : {}),
+      ...(options?.phase ? { phase: options.phase } : {}),
     });
   }
 
   private async selectPromptText(goal: ThreadGoalState): Promise<string> {
     const prepared = await this.selectPrompt(goal);
-    this.recordPromptSubmitted(goal, prepared.kind);
+    if (prepared.phase !== 'exit' && prepared.content) {
+      this.recordPromptSubmitted(goal, prepared.kind);
+    }
     if (prepared.internalPromptRead) {
       this.deps.internalTurnPromptReads?.()?.discard(prepared.internalPromptRead.requestedTurnId);
     }

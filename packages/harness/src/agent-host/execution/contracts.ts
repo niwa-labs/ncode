@@ -786,6 +786,8 @@ export interface LocalRuntimeTurnExecutorOptions<
   readonly isCacheBreakTelemetryEnabled?: (sessionId: string) => boolean | undefined;
   /** Optional diff-gated delta notice when system prompt sections change between prepared requests. */
   readonly isPromptSectionDeltaNoticeEnabled?: (sessionId: string) => boolean | undefined;
+  /** Returns and clears a pending one-shot Goal exit notice for the session's next non-continuation turn. */
+  readonly consumeGoalExitNotice?: (sessionId: string) => string | undefined;
   /**
    * The coordinator's main-conversation state (spec 8, 9): the delta block written before
    * the Turn's input and the frozen system prompt and tools. Read once per Turn, since the

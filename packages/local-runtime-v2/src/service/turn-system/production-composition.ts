@@ -429,6 +429,8 @@ export interface CreateLocalAgentHostOptions<
   readonly listBackgroundTaskIds?: (ownerSessionId: string) => Promise<readonly string[]>;
   /** Config + Goal facts for the Turn-start AskUser policy reminder. */
   readonly askUserPolicy?: LocalTurnAskUserPolicySource;
+  /** Optional one-shot Goal exit notice consumer for the next ordinary turn in a session. */
+  readonly consumeGoalExitNotice?: (sessionId: string) => string | undefined;
   /** Binds the Goal verifier child's opt-in attempt cap to its provider requests. */
   readonly outputTokenCap?: LocalTurnOutputTokenCapResolver;
   readonly normalExtensions?: readonly AgentExtension[];
@@ -1275,6 +1277,9 @@ function createHostBinding<TAgent extends AgentExecutionSnapshot>(
       },
       isPromptSectionDeltaNoticeEnabled: () =>
         isPromptSectionDeltaNoticeEnvEnabled() ? true : undefined,
+      ...(options.consumeGoalExitNotice
+        ? { consumeGoalExitNotice: options.consumeGoalExitNotice }
+        : {}),
     },
     fileApi,
     hooks: createHostPluginHooks(options),

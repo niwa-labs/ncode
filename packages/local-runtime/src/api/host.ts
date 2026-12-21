@@ -1417,6 +1417,9 @@ export class LocalRuntimeApiHost {
   ) {
     return this.threadGoal.prepareTurnAdmission(input);
   }
+  public consumeThreadGoalExitNotice(sessionId: string): string | undefined {
+    return this.threadGoal.consumeExitNotice(sessionId);
+  }
   public bindThreadGoalAutomationOwnerConflictReader(
     reader: (sessionId: string) => Promise<boolean> | boolean,
   ): void {

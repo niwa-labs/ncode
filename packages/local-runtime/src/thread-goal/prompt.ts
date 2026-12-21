@@ -21,6 +21,7 @@ import {
 
 import { readPromptBundleScopeWithBuiltinFallback } from '../runtime/prompt-read.js';
 import type { InternalGoalPromptTurn } from './host-deps.js';
+import { renderGoalModeExitNotice, type GoalReminderPhase } from './reminder-policy.js';
 
 const GOAL_PROMPT_KEYS = {
   budgetLimit: 'workflow/goal/budget-limit.md',
@@ -52,9 +53,15 @@ export async function prepareGoalPrompt(
   options: {
     readonly promptSnapshots?: PromptSnapshotSource;
     readonly internalTurnPromptReads?: InternalTurnPromptReadRegistry;
+    readonly phase?: GoalReminderPhase;
   },
 ): Promise<PreparedGoalPrompt> {
-  if (!options.promptSnapshots) return { content: renderBuiltinGoalPrompt(goal, kind) };
+  if (options.phase === 'exit' && kind !== 'budget-limit') {
+    return { content: renderGoalModeExitNotice(goal) };
+  }
+  if (!options.promptSnapshots) {
+    return { content: renderBuiltinGoalPrompt(goal, kind, options.phase) };
+  }
   const resolved = await readPromptBundleScopeWithBuiltinFallback(options.promptSnapshots, [
     { key: GOAL_PROMPT_KEYS.budgetLimit, builtin: DEFAULT_BUDGET_LIMIT_TEMPLATE },
     { key: GOAL_PROMPT_KEYS.continuation, builtin: DEFAULT_GOAL_CONTINUATION_TEMPLATE },
@@ -66,7 +73,7 @@ export async function prepareGoalPrompt(
     },
     { key: GOAL_PROMPT_KEYS.terminalAudit, builtin: DEFAULT_GOAL_TERMINAL_AUDIT_TEMPLATE },
   ]);
-  const content = renderGoalPrompt(goal, kind, resolved.templates);
+  const content = renderGoalPrompt(goal, kind, resolved.templates, options.phase);
   if (!resolved.promptRead || !options.internalTurnPromptReads) return { content };
 
   const requestedTurnId = `turn_goal_${randomUUID()}`;
@@ -84,10 +91,16 @@ function renderGoalPrompt(
   goal: ThreadGoalState,
   kind: GoalPromptKind,
   templates: ReadonlyMap<string, string>,
+  phase?: GoalReminderPhase,
 ): string {
-  const continuation =
+  const fullContinuation =
     templates.get(GOAL_PROMPT_KEYS.continuation) ?? DEFAULT_GOAL_CONTINUATION_TEMPLATE;
-  if (kind === 'kickoff') return renderKickoffPrompt(goal, continuation);
+  const continuation = phase === 'sparse' ? undefined : fullContinuation;
+  if (kind === 'kickoff') {
+    return phase === 'sparse'
+      ? renderContinuationPrompt(goal)
+      : renderKickoffPrompt(goal, fullContinuation);
+  }
   if (kind === 'continuation') return renderContinuationPrompt(goal, continuation);
   if (kind === 'nudge') return renderNudgePrompt(goal, continuation);
   if (kind === 'recovery') {
@@ -124,13 +137,22 @@ function renderGoalPrompt(
   );
 }
 
-function renderBuiltinGoalPrompt(goal: ThreadGoalState, kind: GoalPromptKind): string {
-  if (kind === 'kickoff') return renderKickoffPrompt(goal);
-  if (kind === 'continuation') return renderContinuationPrompt(goal);
-  if (kind === 'nudge') return renderNudgePrompt(goal);
-  if (kind === 'recovery') return renderRecoveryPrompt(goal);
-  if (kind === 'terminal-audit') return renderTerminalAuditPrompt(goal);
-  if (kind === 'recovery-terminal-audit') return renderRecoveryTerminalAuditPrompt(goal);
+function renderBuiltinGoalPrompt(
+  goal: ThreadGoalState,
+  kind: GoalPromptKind,
+  phase?: GoalReminderPhase,
+): string {
+  const continuation = phase === 'full' ? DEFAULT_GOAL_CONTINUATION_TEMPLATE : undefined;
+  if (kind === 'kickoff') {
+    return phase === 'sparse' ? renderContinuationPrompt(goal) : renderKickoffPrompt(goal);
+  }
+  if (kind === 'continuation') return renderContinuationPrompt(goal, continuation);
+  if (kind === 'nudge') return renderNudgePrompt(goal, continuation);
+  if (kind === 'recovery') return renderRecoveryPrompt(goal, continuation);
+  if (kind === 'terminal-audit') return renderTerminalAuditPrompt(goal, continuation);
+  if (kind === 'recovery-terminal-audit') {
+    return renderRecoveryTerminalAuditPrompt(goal, continuation);
+  }
   if (kind === 'objective-updated') return renderObjectiveUpdatedPrompt(goal);
   return renderBudgetLimitPrompt();
 }

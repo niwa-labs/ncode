@@ -102,6 +102,7 @@ export interface V1SessionCompatibility {
     >;
     classifyQueuedItem: CreatedLocalRuntimeHost['apiHost']['classifyThreadGoalQueuedItem'];
     prepareTurnAdmission?: CreatedLocalRuntimeHost['apiHost']['prepareThreadGoalTurnAdmission'];
+    consumeExitNotice?: CreatedLocalRuntimeHost['apiHost']['consumeThreadGoalExitNotice'];
     pauseActiveForAbort(sessionId: string): Promise<void>;
     bindAutomationOwnerConflictReader?(
       reader: (sessionId: string) => Promise<boolean> | boolean,
@@ -223,6 +224,7 @@ export function createV1SessionCompatibility(
       classifyQueuedItem: (item, hasPendingPlan) =>
         api.classifyThreadGoalQueuedItem(item, hasPendingPlan),
       prepareTurnAdmission: (input) => api.prepareThreadGoalTurnAdmission(input),
+      consumeExitNotice: (sessionId) => api.consumeThreadGoalExitNotice(sessionId),
       pauseActiveForAbort: (sessionId) => api.threadGoal.pauseActiveGoalForAbort(sessionId),
       bindAutomationOwnerConflictReader: (reader) =>
         api.bindThreadGoalAutomationOwnerConflictReader(reader),

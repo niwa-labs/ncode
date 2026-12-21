@@ -5010,7 +5010,18 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
   });
 
   it("emits plan-mode full, sparse, and exit reminder phases without churn", async () => {
-    const compatibility = defaultCompatibility();
+    const consumeGoalExitNotice = vi.fn(() => undefined);
+    const baseCompat = defaultCompatibility();
+    const compatibility = {
+      ...baseCompat,
+      sessionV2: {
+        ...baseCompat.sessionV2,
+        goals: {
+          ...baseCompat.sessionV2.goals,
+          consumeExitNotice: consumeGoalExitNotice,
+        },
+      },
+    };
     const services = await createRuntimeServices({
       db: {} as AppDb,
       dataDir: "/data/plan-mode-reminder-phases",
@@ -5139,6 +5150,11 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
     expect(
       provider!.compute(makeCtx("s-plan", "t10", { canonicalPath: "/p3.md", historyLength: 10 }))?.content,
     ).toContain("Plan Mode is active.");
+
+    // Goal exit notice consumer is wired through createRuntimeServices -> agentHostOptions.
+    expect(mocked.agentHostOptions?.["consumeGoalExitNotice"]).toBe(
+      compatibility.sessionV2.goals.consumeExitNotice,
+    );
 
     await services.close();
   });

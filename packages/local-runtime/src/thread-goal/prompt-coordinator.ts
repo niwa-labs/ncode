@@ -5,6 +5,7 @@ import type { GoalPromptKind } from './prompt.js';
 import {
   goalObjectiveKey,
   goalReminderReasons,
+  renderGoalModeExitNotice,
   selectGoalReminderPhase,
   selectGoalReminderPromptKind,
   type GoalReminderPhase,
@@ -25,6 +26,7 @@ export class GoalPromptCoordinator {
   private readonly pendingRecoveryGoals = new Set<string>();
   private readonly deliveredAuditTurns = new Map<string, number>();
   private readonly phaseStates = new Map<string, GoalReminderPhaseState>();
+  private readonly pendingSessionExits = new Map<string, string>();
 
   constructor(private readonly deps: GoalPromptCoordinatorDeps) {}
 
@@ -97,6 +99,33 @@ export class GoalPromptCoordinator {
     return undefined;
   }
 
+  /**
+   * Arms one-shot exit notice delivery for the session's next non-goal turn
+   * when `goalId` actually transitions out of `active`. Never spawns a turn.
+   */
+  armSessionExit(
+    sessionId: string,
+    goalId: string,
+    goal?: Pick<ThreadGoalState, 'goalId' | 'status'>,
+  ): boolean {
+    if (this.consumeExitPhase(goalId) !== 'exit') return false;
+    this.rememberSessionExit(sessionId, renderGoalModeExitNotice(goal));
+    return true;
+  }
+
+  /** Returns and clears the session's pending one-shot Goal exit notice. */
+  consumeSessionExitNotice(sessionId: string): string | undefined {
+    const notice = this.pendingSessionExits.get(sessionId);
+    if (notice === undefined) return undefined;
+    this.pendingSessionExits.delete(sessionId);
+    return notice;
+  }
+
+  /** Drops any pending exit notice (for example when a Goal becomes active again). */
+  clearSessionExit(sessionId: string): void {
+    this.pendingSessionExits.delete(sessionId);
+  }
+
   selectOverride(goal: ThreadGoalState): GoalPromptKind | undefined {
     if (this.pendingObjectiveUpdates.has(goal.goalId)) return 'objective-updated';
     return selectGoalReminderPromptKind({
@@ -163,6 +192,16 @@ export class GoalPromptCoordinator {
       const oldest = this.phaseStates.keys().next();
       if (oldest.done) return;
       this.phaseStates.delete(oldest.value);
+    }
+  }
+
+  private rememberSessionExit(sessionId: string, notice: string): void {
+    this.pendingSessionExits.delete(sessionId);
+    this.pendingSessionExits.set(sessionId, notice);
+    while (this.pendingSessionExits.size > MAX_TRACKED_GOAL_PHASES) {
+      const oldest = this.pendingSessionExits.keys().next();
+      if (oldest.done) return;
+      this.pendingSessionExits.delete(oldest.value);
     }
   }
 }

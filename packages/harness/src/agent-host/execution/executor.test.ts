@@ -8133,4 +8133,45 @@ describe('prompt section change diff-gated delta notices', () => {
         resetPromptSectionBaseline(sessionId);
       }
     });
+
+    it('delivers a pending goal exit notice once on ordinary turns and skips continuation/budget-summary turns', async () => {
+      const consumeGoalExitNotice = vi
+        .fn<(sessionId: string) => string | undefined>()
+        .mockReturnValueOnce('<system-reminder>\nThe active Goal has ended (status: complete).\n</system-reminder>')
+        .mockReturnValue(undefined);
+      const captured: string[] = [];
+      const executor = new LocalRuntimeTurnExecutor({
+        ...options(async (runInput) => {
+          captured.push(runInput.userMessage.text);
+          await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+        }),
+        consumeGoalExitNotice,
+      });
+      const base = executionInput();
+      // Continuation turn does not consume.
+      await executor.execute(
+        executionInput({
+          request: { ...base.request, executionMode: 'continuation' },
+        }),
+      );
+      // Budget summary wrap-up turn does not consume.
+      await executor.execute(
+        executionInput({
+          assemblyContext: {
+            ...base.assemblyContext,
+            turnIntent: { kind: 'goal-budget-summary' },
+          },
+        }),
+      );
+      expect(consumeGoalExitNotice).not.toHaveBeenCalled();
+
+      // Ordinary turn consumes once; subsequent turn emits nothing.
+      await executor.execute(executionInput());
+      await executor.execute(executionInput());
+      expect(consumeGoalExitNotice).toHaveBeenCalledTimes(2);
+      expect(captured[0]).not.toContain('The active Goal has ended');
+      expect(captured[1]).not.toContain('The active Goal has ended');
+      expect(captured[2]).toContain('The active Goal has ended (status: complete).');
+      expect(captured[3]).not.toContain('The active Goal has ended');
+    });
 });

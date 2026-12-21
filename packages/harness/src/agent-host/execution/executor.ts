@@ -1026,9 +1026,20 @@ export class LocalRuntimeTurnExecutor<
       : !emitStaticFirstMessage && preparedExecution.staticReminderBlock
         ? [preparedExecution.staticReminderBlock, ...preparedExecution.reminderBlocks]
         : preparedExecution.reminderBlocks;
-    const effectiveReminderBlocks = promptSectionDeltaNotice
-      ? [...baseReminderBlocks, promptSectionDeltaNotice]
-      : baseReminderBlocks;
+    const goalExitNotice =
+      !isForkedChildFirstTurn &&
+      input.request.executionMode !== 'continuation' &&
+      input.assemblyContext.turnIntent?.kind !== 'goal-budget-summary'
+        ? this.options.consumeGoalExitNotice?.(input.lease.sessionId)
+        : undefined;
+    const effectiveReminderBlocks =
+      promptSectionDeltaNotice || goalExitNotice
+        ? [
+            ...baseReminderBlocks,
+            ...(promptSectionDeltaNotice ? [promptSectionDeltaNotice] : []),
+            ...(goalExitNotice ? [goalExitNotice] : []),
+          ]
+        : baseReminderBlocks;
     const userPromptPrefix = isForkedChildFirstTurn
       ? ''
       : turnUserPromptPrefix(input, effectiveReminderBlocks, { finalTools: tools });

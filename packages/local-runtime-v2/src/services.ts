@@ -1804,6 +1804,12 @@ async function initializeRuntimeTurnSystem(
         ),
         sessionToolPolicy: input.sessionToolPolicy,
         sessionContextStrategies: input.sessionContextStrategies,
+        ...(input.options.compatibility.sessionV2.goals.consumeExitNotice
+          ? {
+              consumeGoalExitNotice:
+                input.options.compatibility.sessionV2.goals.consumeExitNotice,
+            }
+          : {}),
         sessionAuxiliaryUsage: input.sessionAuxiliaryUsage,
         ...(input.onStructuralStall ? { onStructuralStall: input.onStructuralStall } : {}),
         sessionPtcModes: input.sessionPtcModes,

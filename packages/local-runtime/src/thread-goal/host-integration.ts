@@ -253,12 +253,18 @@ export class LocalThreadGoalIntegration {
     return this.modules.continuation.preparePrompt(goal, kind);
   }
 
+  consumeExitNotice(sessionId: string): string | undefined {
+    return this.modules.continuation.consumeExitNotice(sessionId);
+  }
+
   prepareRecoveryPrompt(
     goal: ThreadGoalState,
   ): Promise<PreparedGoalPrompt & { kind: GoalPromptKind }> {
     const kind =
       selectGoalReminderPromptKind({ goal, recoveryPending: true }) ?? ('recovery' as const);
-    return this.preparePrompt(goal, kind).then((prompt) => ({ ...prompt, kind }));
+    return this.modules.continuation
+      .preparePrompt(goal, kind, { phase: 'full' })
+      .then((prompt) => ({ ...prompt, kind }));
   }
 
   recordPromptSubmitted(goal: ThreadGoalState, kind: GoalPromptKind): void {
