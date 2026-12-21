@@ -4,20 +4,11 @@
  * implementation without an import cycle.
  */
 
-import { escapeQuotedTags } from '@mavis/system-reminder';
+import { escapeQuotedTags, reminderTagPattern } from '@mavis/system-reminder';
 
 export { escapeQuotedTags };
 
-/**
- * Any opening or closing system-reminder tag, however spaced, also one that ends the text: wrapped
- * in a block, a line break follows it. A complete block holds none inside.
- */
-function tagPattern(names: readonly string[]): string {
-  const alternatives = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|');
-  return String.raw`<(\s*\/?\s*(?:${alternatives}))(?=[\s/>]|$)`;
-}
-
-const SYSTEM_REMINDER_TAG = tagPattern(['system-reminder']);
+const SYSTEM_REMINDER_TAG = reminderTagPattern(['system-reminder']);
 
 const UNTRUSTED_TOOL_RESULT_NAMES = new Set([
   'read',
