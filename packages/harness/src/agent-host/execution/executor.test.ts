@@ -83,6 +83,7 @@ import { LocalTurnInputPreparer } from '../assembly/local-turn-input-preparation
 import { DEEP_SESSION_PURPOSE } from '@mavis/shared/mcode-context-mode';
 import { desktopPrepareBashTools } from '../../../test/helpers/host-bash-tools.js';
 import {
+  DEEP_VERIFICATION_SECTION,
   buildDeepSystemPrompt,
   renderAgentRuntimeReminders,
   resolveProviderContextMode,
@@ -1280,7 +1281,15 @@ describe.each(['full', 'deep'] as const)(
         expect(description).toContain(expected);
         if (family === 'git-bash') expect(description).not.toContain('Use $env:VAR');
         if (mode === 'deep') {
-          expect(runInput.systemPrompt).toContain(buildDeepSystemPrompt(false));
+          expect(runInput.systemPrompt).toContain(buildDeepSystemPrompt(false, ['bash']));
+          expect(runInput.systemPrompt).toContain(DEEP_VERIFICATION_SECTION);
+          expect(runInput.systemPrompt).not.toContain(
+            'Prefer dedicated file/search tools over `bash`',
+          );
+          expect(runInput.systemPrompt).not.toContain(
+            'Prefer the dedicated file and search tools available in this turn',
+          );
+          expect(runInput.systemPrompt).not.toContain('run_in_background');
         }
         await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
       });
