@@ -7,6 +7,17 @@ import { dirname, join } from "node:path";
 // pi 48c8f322: `streamSimple` lives in the pi-ai `./compat` entry, not the root index.
 import { streamSimple, type Model } from "@earendil-works/pi-ai/compat";
 import { SqliteZstdBackend } from "@mavis/durable-backend-sqlite-zstd";
+import {
+  SEED_BEGIN_KIND,
+  SEED_CHUNK_KIND,
+  SEED_COMMIT_KIND,
+  SEED_MAPPING_VERSION,
+  seedBeginEntryId,
+  seedChunkDigest,
+  seedChunkEntryId,
+  seedCommitEntryId,
+  seedRootDigest,
+} from "@mavis/legacy-history";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -18,7 +29,11 @@ import {
   createTurnContextWire,
   type TurnContextWire,
 } from "../../src/service/turn-system/compaction/context-wire.js";
-import { safeHistoryPathSegment } from "../../src/infra/file/canonical-history.js";
+import {
+  decodeCanonicalHistoryEnvelope,
+  safeHistoryPathSegment,
+} from "../../src/infra/file/canonical-history.js";
+import { canonicalActiveHistoryRevision } from "../../src/service/session-system/sessions/representation/canonical-history-contract.js";
 import { resolveSessionHistoryPaths } from "../../src/service/session-system/messages/history/session-history-paths.js";
 import type { AgentExecutionSource } from "../../src/service/turn-system/agent-host/preparation/contracts.js";
 import type { ProductionAgentPreparation } from "../../src/service/turn-system/production-composition.js";
@@ -866,8 +881,9 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
       }),
     ).toEqual({ path: join(durableDir, "sessions.g1.db"), format: "sqlite-zstd" });
 
-    // Per-session DB containing only an empty legacy full seed (envelopes: []) or summary metadata
-    // must not shadow the populated monolith DB.
+    // Per-session DB containing only an empty legacy full seed (envelopes: []), summary metadata,
+    // or an orphaned history.v2.seed.commit (count=1 with no begin/chunks) must not shadow the
+    // populated monolith DB.
     const sessionLogDir = join(durableDir, "sessions", safeHistoryPathSegment(SESSION));
     const nonHistorySessionDb = SqliteZstdBackend.open(sessionLogDir);
     await nonHistorySessionDb.appendBatch([
@@ -886,6 +902,19 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
         kind: "history.v2.compaction.summary",
         payload: { sessionId: SESSION, compactionId: "c1", text: "summary only", tokensBefore: 10 },
       },
+      {
+        id: seedCommitEntryId(SESSION, "orphan-import"),
+        kind: SEED_COMMIT_KIND,
+        payload: {
+          sessionId: SESSION,
+          importId: "orphan-import",
+          chunkCount: 1,
+          count: 1,
+          activeRevision: "sha256:orphan",
+          rootDigest: "orphan",
+          casManifestDigest: null,
+        },
+      },
     ]);
     nonHistorySessionDb.close();
     expect(
@@ -896,15 +925,60 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
       }),
     ).toEqual({ path: join(durableDir, "sessions.g1.db"), format: "sqlite-zstd" });
 
-    // Populated per-session sqlite-zstd DB with non-empty history record takes precedence over monolith.
+    // Complete verified chunked seed import (begin + chunk + commit with matching digest & revision)
+    // in the per-session sqlite-zstd DB takes precedence over the monolith.
+    const importId = "valid-import-1";
+    const seedEnvelope = {
+      message_id: "msg-seed-1",
+      turn_id: "turn-seed-1",
+      message: {
+        role: "user" as const,
+        content: "COMPLETE_SEED_IMPORT_MARKER",
+        timestamp: 1,
+      },
+    };
+    const decodedSeed = decodeCanonicalHistoryEnvelope(seedEnvelope);
+    const activeRevision = canonicalActiveHistoryRevision([decodedSeed]);
+    const chunkDigest = seedChunkDigest([JSON.stringify(decodedSeed)]);
+    const rootDigest = seedRootDigest([chunkDigest]);
     const perSession = SqliteZstdBackend.open(sessionLogDir);
     await perSession.appendBatch([
       {
-        id: `${SESSION}|append|t1|1`,
-        kind: "history.v1.append",
+        id: seedBeginEntryId(SESSION, importId),
+        kind: SEED_BEGIN_KIND,
         payload: {
           sessionId: SESSION,
-          envelopes: [{ message_id: "s1", message: { role: "user", content: "session" } }],
+          importId,
+          sourceFingerprint: "fp-1",
+          mappingVersion: SEED_MAPPING_VERSION,
+          expectedCount: 1,
+          reason: "seed",
+        },
+      },
+      {
+        id: seedChunkEntryId(SESSION, importId, 1, chunkDigest),
+        kind: SEED_CHUNK_KIND,
+        payload: {
+          sessionId: SESSION,
+          importId,
+          chunkNo: 1,
+          sourceCursor: 1,
+          count: 1,
+          digest: chunkDigest,
+          envelopes: [decodedSeed],
+        },
+      },
+      {
+        id: seedCommitEntryId(SESSION, importId),
+        kind: SEED_COMMIT_KIND,
+        payload: {
+          sessionId: SESSION,
+          importId,
+          chunkCount: 1,
+          count: 1,
+          activeRevision,
+          rootDigest,
+          casManifestDigest: null,
         },
       },
     ]);
@@ -922,12 +996,21 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
     const dataDir = await mkdtemp(join(tmpdir(), "ncode-summary-footer-"));
     tempDirs.push(dataDir);
     const sessionLogDir = join(dataDir, "durable-history", "sessions", safeHistoryPathSegment(SESSION));
+    const replayableEnvelope = decodeCanonicalHistoryEnvelope({
+      message_id: "msg-pre-1",
+      turn_id: "turn-pre-1",
+      message: {
+        role: "user",
+        content: "PRE_COMPACTION_MARKER_XYZ",
+        timestamp: 1,
+      },
+    });
     const backend = SqliteZstdBackend.open(sessionLogDir);
     await backend.appendBatch([
       {
         id: `${SESSION}|append|pre-1|1`,
         kind: "history.v1.append",
-        payload: { sessionId: SESSION, envelopes: [{ text: "PRE_COMPACTION_MARKER_XYZ" }] },
+        payload: { sessionId: SESSION, envelopes: [replayableEnvelope] },
       },
     ]);
     backend.close();
@@ -964,14 +1047,17 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
     expect(checkpoint!.summaryTokens).toBeGreaterThan(baseSummaryTokens);
     expect(checkpoint!.tokensAfter).toBeGreaterThan(baseSummaryTokens);
 
-    // Actually reopen the path named in the footer and confirm the pre-compaction row is readable.
+    // Actually reopen the path named in the footer and confirm the replayable envelope is recoverable.
     const pathMatch = /<event-log-recovery>path=([^ ]+) format=sqlite-zstd /.exec(commit.summary);
     expect(pathMatch?.[1]).toBe(expectedDbPath);
     const reader = SqliteZstdBackend.open(dirname(pathMatch![1]!), { readonly: true });
     try {
       const rows = reader.readDelta(0, 1024 * 1024);
       expect(rows.length).toBeGreaterThan(0);
-      expect(JSON.stringify(rows)).toContain("PRE_COMPACTION_MARKER_XYZ");
+      const envelopes = (rows[0]!.payload as { envelopes: unknown[] }).envelopes;
+      const decoded = decodeCanonicalHistoryEnvelope(envelopes[0]);
+      expect(decoded.message_id).toBe("msg-pre-1");
+      expect(JSON.stringify(decoded.message)).toContain("PRE_COMPACTION_MARKER_XYZ");
     } finally {
       reader.close();
     }
