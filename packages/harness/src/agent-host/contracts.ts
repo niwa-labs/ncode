@@ -236,6 +236,8 @@ export interface AgentHostCompactionDependencies<
   ) => Promise<WireCompactionBarrier | undefined>;
   /** Per-session gate disabling proactive compaction (e.g. workerCompaction: 'off'); emergency recovery stays active. */
   readonly proactiveCompactionDisabled?: (sessionId: string) => boolean;
+  /** Last observed Turn surface (`true` = interactive) for mode-specific manual compaction prompts. */
+  readonly resolveInteractiveSurface?: (sessionId: string) => boolean | undefined;
 }
 
 /** Constructor seam for the accepted-work Host; it contains no product workflow. */

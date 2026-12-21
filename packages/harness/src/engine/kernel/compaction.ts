@@ -62,6 +62,9 @@ export function createCompactionDependencies<TAgent extends AgentExecutionSnapsh
     ...(host.proactiveCompactionDisabled
       ? { proactiveCompactionDisabled: host.proactiveCompactionDisabled }
       : {}),
+    ...(host.resolveInteractiveSurface
+      ? { resolveInteractiveSurface: host.resolveInteractiveSurface }
+      : {}),
   };
 }
 

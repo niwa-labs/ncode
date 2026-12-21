@@ -458,6 +458,8 @@ export interface HostCompactionBinding {
   readonly prepareManualWireCompaction?: AgentHostCompactionDependencies['prepareManualWireCompaction'];
   /** Per-session gate disabling proactive compaction (workerCompaction: 'off'). */
   readonly proactiveCompactionDisabled?: AgentHostCompactionDependencies['proactiveCompactionDisabled'];
+  /** Last observed Turn surface (`true` = interactive) for mode-specific manual compaction prompts. */
+  readonly resolveInteractiveSurface?: AgentHostCompactionDependencies['resolveInteractiveSurface'];
   /** When true, automatic context triggers are disabled (unified wire scheduler owns them). */
   readonly disableContextTriggers?: boolean;
 }

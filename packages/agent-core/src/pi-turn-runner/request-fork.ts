@@ -23,6 +23,7 @@ export function createRequestFork(
   options: Parameters<StreamFn>[2],
 ) {
   const frozenModel = structuredClone(model);
+  const fullContextLength = context.messages.length;
   const imageIndex = context.messages.findIndex((message) =>
     'content' in message && Array.isArray(message.content) && message.content.some((block) => block.type === 'image')
   );
@@ -42,7 +43,15 @@ export function createRequestFork(
     (await inherited.onPayload?.(value, requestModel)) ?? value;
   return {
     prefixLength: messages.length,
-    canFork: () => !!payload && typeof payload === 'object' && Array.isArray(Reflect.get(payload, 'messages')),
+    canFork: () => {
+      const field = payloadSequenceField(payload);
+      if (!field) return false;
+      if (field === 'messages') {
+        const items = Reflect.get(payload as object, field) as unknown[];
+        if (items.length > 0 && hasRole(items.at(-1), 'system')) return false;
+      }
+      return true;
+    },
     /** Send the main call through the same builder, observing its final payload. */
     main(mainStream: StreamFn = inner) {
       if (!mainContext) throw new Error('Prepared main request was already sent');
@@ -55,10 +64,14 @@ export function createRequestFork(
           if (captureClosed) return prepared;
           captureCount += 1;
           try {
-            if (captureCount === 1 && prepared && typeof prepared === 'object' && Array.isArray(Reflect.get(prepared, 'messages'))) {
-              const encodedMessages = Reflect.get(prepared, 'messages') as unknown[];
-              const firstImage = encodedMessages.findIndex(containsImage);
-              payload = structuredClone({ ...prepared, messages: encodedMessages.slice(0, firstImage < 0 ? undefined : firstImage) });
+            const sequenceField = captureCount === 1 ? payloadSequenceField(prepared) : undefined;
+            if (sequenceField) {
+              const encodedItems = Reflect.get(prepared, sequenceField) as unknown[];
+              const firstImage = encodedItems.findIndex(containsImage);
+              payload = structuredClone({
+                ...prepared,
+                [sequenceField]: encodedItems.slice(0, firstImage < 0 ? undefined : firstImage),
+              });
             } else payload = undefined;
           } catch { payload = undefined; }
           return prepared;
@@ -106,7 +119,7 @@ export function createRequestFork(
         signal,
         onPayload: async (value: unknown, requestModel: typeof model) => {
           const prepared = await transform(value, requestModel);
-          preserveEncodedPrefix(payload, prepared);
+          preserveEncodedPrefix(payload, prepared, prefixLength === fullContextLength);
           if (containsImage(prepared)) throw new RequestForkIneligibleError('Request fork payload contains an image');
           return prepared;
         },
@@ -125,21 +138,41 @@ function containsImage(value: unknown): boolean {
   return Object.values(value).some(containsImage);
 }
 
+type PayloadSequenceField = 'messages' | 'input';
+
+function payloadSequenceField(payload: unknown): PayloadSequenceField | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  if (Array.isArray(Reflect.get(payload, 'messages'))) return 'messages';
+  if (Array.isArray(Reflect.get(payload, 'input'))) return 'input';
+  return undefined;
+}
+
+function hasRole(value: unknown, role: string): boolean {
+  return !!value && typeof value === 'object' && Reflect.get(value, 'role') === role;
+}
+
 /** Cache-control metadata may move when an adapter appends the directive.
  * Preserve the main prefix's original markers, after checking all other bytes.
+ * For OpenAI Responses, enforce exact prefix equality over `input`.
+ * Always require the appended compaction `role: 'user'` turn to be the final
+ * serialized item; trailing `system`/`output_config.effort` shapes fail closed
+ * because Anthropic forbids `system` immediately before `user` (#11091).
+ * Full-length forks reject any suffix loss (including a dropped final item).
  * Unsupported payload shapes fail closed rather than claiming cache identity.
  */
-function preserveEncodedPrefix(main: unknown, fork: unknown): void {
+function preserveEncodedPrefix(main: unknown, fork: unknown, fullPrefix: boolean): void {
   if (!main || typeof main !== 'object' || !fork || typeof fork !== 'object') {
     throw new RequestForkIneligibleError('Request fork has no captured provider payload');
   }
-  const mainMessages = Reflect.get(main, 'messages');
-  const forkMessages = Reflect.get(fork, 'messages');
-  if (!Array.isArray(mainMessages) || !Array.isArray(forkMessages)) {
+  const mainField = payloadSequenceField(main);
+  const forkField = payloadSequenceField(fork);
+  if (!mainField || mainField !== forkField) {
     throw new RequestForkIneligibleError('Request fork adapter has no message-prefix contract');
   }
+  const mainItems = Reflect.get(main, mainField) as unknown[];
+  const forkItems = Reflect.get(fork, forkField) as unknown[];
   const keys = new Set([...Object.keys(main), ...Object.keys(fork)]);
-  keys.delete('messages');
+  keys.delete(mainField);
   // Output capacity is recomputed by the SAME adapter for the appended task.
   // Thinking/budget/effort must still match; those remain in the comparison.
   for (const key of ['max_tokens', 'max_completion_tokens', 'max_output_tokens']) keys.delete(key);
@@ -148,15 +181,39 @@ function preserveEncodedPrefix(main: unknown, fork: unknown): void {
       throw new RequestForkIneligibleError(`Request fork changed provider ${key}`);
     }
   }
-  const length = forkMessages.length - 1;
-  if (length > mainMessages.length || JSON.stringify(withoutCacheControl(forkMessages.slice(0, length))) !==
-      JSON.stringify(withoutCacheControl(mainMessages.slice(0, length)))) {
+  const length = forkItems.length - 1;
+  if (length < 0 || !hasRole(forkItems[length], 'user')) {
+    throw new RequestForkIneligibleError('Request fork final serialized item must be a user message');
+  }
+  if (fullPrefix && length !== mainItems.length) {
+    throw new RequestForkIneligibleError(
+      `Request fork changed the full encoded ${mainField} prefix length`,
+    );
+  }
+  if (length > mainItems.length) {
+    throw new RequestForkIneligibleError(`Request fork changed the encoded ${mainField} prefix`);
+  }
+  if (mainField === 'input') {
+    if (JSON.stringify(forkItems.slice(0, length)) !== JSON.stringify(mainItems.slice(0, length))) {
+      throw new RequestForkIneligibleError('Request fork changed the encoded input prefix');
+    }
+    for (let index = 0; index < length; index += 1) {
+      forkItems[index] = structuredClone(mainItems[index]);
+    }
+    return;
+  }
+  if (
+    JSON.stringify(withoutCacheControl(forkItems.slice(0, length))) !==
+    JSON.stringify(withoutCacheControl(mainItems.slice(0, length)))
+  ) {
     throw new RequestForkIneligibleError('Request fork changed the encoded message prefix');
   }
-  for (let index = 0; index < length; index += 1) forkMessages[index] = structuredClone(mainMessages[index]);
+  for (let index = 0; index < length; index += 1) {
+    forkItems[index] = structuredClone(mainItems[index]);
+  }
   // Read the existing anchor; the summary directive needs no new checkpoint.
   // This also stays within Anthropic's four-breakpoint limit.
-  forkMessages[length] = withoutCacheControl(forkMessages[length]);
+  forkItems[length] = withoutCacheControl(forkItems[length]);
   // Guard Anthropic budget-thinking max_tokens so a capped summary output
   // limit never falls below thinking.budget_tokens + 1.
   const thinking = Reflect.get(fork, 'thinking');

@@ -96,6 +96,21 @@ describe("OpenAI compaction HTTP transport", () => {
         );
         return;
       }
+      if (Array.isArray(body.input)) {
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        const item = { id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: summary, annotations: [] }] };
+        const events = [
+          { type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', content: [] } },
+          { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: summary },
+          { type: 'response.output_item.done', output_index: 0, item },
+          { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [item], usage: { input_tokens: 100, output_tokens: 15, total_tokens: 115, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } } },
+        ];
+        for (const event of events) {
+          response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        }
+        response.end();
+        return;
+      }
       if (body.system) {
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         for (const event of [
@@ -637,5 +652,249 @@ describe("OpenAI compaction HTTP transport", () => {
       }
     },
   );
+
+  it('forks OpenAI Responses input payloads with exact prefix parity and fails closed on drift', async () => {
+    const responsesModel: Model<'openai-responses'> = {
+      ...model,
+      id: 'gpt-5-mini',
+      api: 'openai-responses',
+      provider: 'openai',
+      compat: { promptCacheKeyMode: 'enabled' },
+    };
+    const context = normalizeContext({
+      systemPrompt: 'Stable Responses system prompt.',
+      tools: [{ name: 'read', description: 'Read a file', parameters: Type.Object({ path: Type.String() }) }],
+      messages: history(responsesModel as unknown as Model<'openai-completions'>),
+    });
+    const options = {
+      apiKey: 'synthetic-key',
+      sessionId: 'responses-prefix-parity',
+      cacheRetention: 'long' as const,
+      maxTokens: 4096,
+    };
+    const fork = createRequestFork(streamSimple, responsesModel, context, options);
+    const mainRes = await (await fork.main()).result();
+    expect(mainRes.stopReason, mainRes.errorMessage).toBe('stop');
+    expect(fork.canFork()).toBe(true);
+    const forkRes = await (
+      await fork.stream(fork.prefixLength, 'Summarize the preceding transcript; do not call tools.', undefined, 1024)
+    ).result();
+    expect(forkRes.stopReason, forkRes.errorMessage).toBe('stop');
+    expect(requests).toHaveLength(2);
+    const mainBody = requests[0]!;
+    const forkBody = requests[1]!;
+    const omitMax = (body: Record<string, unknown>) =>
+      Object.fromEntries(
+        Object.entries(body).filter(
+          ([key]) => key !== 'input' && key !== 'max_output_tokens' && key !== 'max_completion_tokens' && key !== 'max_tokens',
+        ),
+      );
+    expect(JSON.stringify(omitMax(forkBody))).toBe(JSON.stringify(omitMax(mainBody)));
+    const mainInput = mainBody.input as Record<string, unknown>[];
+    const forkInput = forkBody.input as Record<string, unknown>[];
+    expect(forkInput).toHaveLength(mainInput.length + 1);
+    expect(JSON.stringify(forkInput.slice(0, mainInput.length))).toBe(JSON.stringify(mainInput));
+    expect(forkInput.at(-1)?.role).toBe('user');
+    expect(JSON.stringify(forkInput.at(-1))).toContain('Summarize the preceding transcript');
+
+    // Fail closed if an input prefix item changes before sending the fork.
+    requests.length = 0;
+    let calls = 0;
+    const driftedFork = createRequestFork(streamSimple, responsesModel, context, {
+      ...options,
+      onPayload: (payload) => {
+        calls += 1;
+        if (calls === 1) return payload;
+        const copy = structuredClone(payload) as { input: Record<string, unknown>[] };
+        copy.input[0] = { role: 'developer', content: 'drifted' };
+        return copy;
+      },
+    });
+    await (await driftedFork.main()).result();
+    const driftedRes = await (await driftedFork.stream(driftedFork.prefixLength, 'Summarize.')).result();
+    expect(driftedRes.stopReason).toBe('error');
+    expect(driftedRes.errorMessage).toContain('changed the encoded input prefix');
+    expect(requests).toHaveLength(1);
+
+    // Fail closed if a full-length Responses fork silently drops the final input item.
+    requests.length = 0;
+    calls = 0;
+    const truncatedFork = createRequestFork(streamSimple, responsesModel, context, {
+      ...options,
+      onPayload: (payload) => {
+        calls += 1;
+        if (calls === 1) return payload;
+        const copy = structuredClone(payload) as { input: Record<string, unknown>[] };
+        copy.input.splice(copy.input.length - 2, 1);
+        return copy;
+      },
+    });
+    await (await truncatedFork.main()).result();
+    const truncatedRes = await (await truncatedFork.stream(truncatedFork.prefixLength, 'Summarize.')).result();
+    expect(truncatedRes.stopReason).toBe('error');
+    expect(truncatedRes.errorMessage).toContain('changed the full encoded input prefix length');
+    expect(requests).toHaveLength(1);
+  });
+
+  it('rejects Anthropic trailing mid-convo system updates cleanly (fail-closed) without moving system after user', async () => {
+    const anthropicModel: Model<'anthropic-messages'> = {
+      ...model,
+      id: 'claude-sonnet-4-5',
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      compat: {
+        supportsMidConvoSystemMessages: true,
+        supportsMidConvoToolChanges: true,
+      },
+    };
+    const context = normalizeContext({
+      systemPrompt: 'Stable system prompt.',
+      tools: [{ name: 'read', description: 'Read a file', parameters: Type.Object({ path: Type.String() }) }],
+      messages: [
+        { role: 'user', content: 'First task ' + 'x'.repeat(2_000), timestamp: 1 },
+        { role: 'system', content: 'Updated runtime guidance.', timestamp: 2 },
+      ],
+    });
+    const options = {
+      apiKey: 'synthetic-key',
+      sessionId: 'anthropic-trailing-system',
+      cacheRetention: 'short' as const,
+      maxTokens: 4096,
+    };
+    const fork = createRequestFork(streamSimple, anthropicModel, context, options);
+    expect((await (await fork.main()).result()).stopReason).toBe('stop');
+    // Anthropic forbids system before user (#11091), so last serialized item cannot be user
+    // while keeping the trailing system update in the prefix. Must fail closed.
+    expect(fork.canFork()).toBe(false);
+    const forkRes = await (
+      await fork.stream(fork.prefixLength, 'Summarize the preceding transcript.', undefined, 1024)
+    ).result();
+    expect(forkRes.stopReason).toBe('error');
+    expect(forkRes.errorMessage).toContain('final serialized item must be a user message');
+    expect(requests).toHaveLength(1);
+    expect((requests[0]!.messages as { role: string }[]).at(-1)?.role).toBe('system');
+  });
+
+  it('rejects Anthropic trailing output_config.effort marker forks cleanly (fail-closed) on full and partial forks', async () => {
+    const effortModel: Model<'anthropic-messages'> = {
+      ...model,
+      id: 'claude-opus-4-7',
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      reasoning: true,
+      compat: {
+        supportsMidConvoEffort: true,
+        forceAdaptiveThinking: true,
+      },
+    };
+    const context = normalizeContext({
+      systemPrompt: 'Stable effort system prompt.',
+      tools: [{ name: 'read', description: 'Read a file', parameters: Type.Object({ path: Type.String() }) }],
+      messages: [
+        { role: 'user', content: 'Turn 1', timestamp: 1 },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Reply 1' }],
+          api: effortModel.api,
+          provider: effortModel.provider,
+          model: effortModel.id,
+          stopReason: 'stop',
+          timestamp: 2,
+          usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        },
+        { role: 'user', content: 'Turn 2 retained tail', timestamp: 3 },
+      ],
+    });
+    const options = {
+      apiKey: 'synthetic-key',
+      sessionId: 'anthropic-trailing-effort',
+      cacheRetention: 'short' as const,
+      reasoning: 'high' as const,
+      maxTokens: 4096,
+    };
+    const fork = createRequestFork(streamSimple, effortModel, context, options);
+    const mainRes = await (await fork.main()).result();
+    expect(mainRes.stopReason, mainRes.errorMessage).toBe('stop');
+    // Anthropic appends trailing effort marker after the final user message, so neither full
+    // nor partial forks can end with role: 'user'. Must fail closed to cold fallback.
+    expect(fork.canFork()).toBe(false);
+    const fullForkRes = await (await fork.stream(fork.prefixLength, 'Summarize all.', undefined, 1024)).result();
+    expect(fullForkRes.stopReason).toBe('error');
+    expect(fullForkRes.errorMessage).toContain('final serialized item must be a user message');
+    const partialForkRes = await (await fork.stream(3, 'Summarize turn 1.', undefined, 1024)).result();
+    expect(partialForkRes.stopReason).toBe('error');
+    expect(partialForkRes.errorMessage).toContain('final serialized item must be a user message');
+    expect(requests).toHaveLength(1);
+    expect((requests[0]!.messages as Record<string, unknown>[]).at(-1)).toEqual({
+      role: 'system',
+      content: [],
+      output_config: { effort: 'high' },
+    });
+  });
+
+  it('rejects silent final-item suffix loss on full-length messages forks while allowing intentional partial forks', async () => {
+    const anthropicModel: Model<'anthropic-messages'> = {
+      ...model,
+      id: 'claude-sonnet-4-5',
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+    };
+    const context = normalizeContext({
+      systemPrompt: 'Stable system prompt.',
+      tools: [{ name: 'read', description: 'Read a file', parameters: Type.Object({ path: Type.String() }) }],
+      messages: [
+        { role: 'user', content: 'Turn 1', timestamp: 1 },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Reply 1' }],
+          api: anthropicModel.api,
+          provider: anthropicModel.provider,
+          model: anthropicModel.id,
+          stopReason: 'stop',
+          timestamp: 2,
+          usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        },
+        { role: 'user', content: 'Turn 2 final line', timestamp: 3 },
+      ],
+    });
+    const options = {
+      apiKey: 'synthetic-key',
+      sessionId: 'anthropic-suffix-loss-guard',
+      cacheRetention: 'short' as const,
+      maxTokens: 4096,
+    };
+
+    // Full-length fork dropping the final main item must fail closed.
+    let calls = 0;
+    const truncatedFork = createRequestFork(streamSimple, anthropicModel, context, {
+      ...options,
+      onPayload: (payload) => {
+        calls += 1;
+        if (calls === 1) return payload;
+        const copy = structuredClone(payload) as { messages: Record<string, unknown>[] };
+        copy.messages.splice(copy.messages.length - 2, 1);
+        return copy;
+      },
+    });
+    expect((await (await truncatedFork.main()).result()).stopReason).toBe('stop');
+    const truncatedRes = await (await truncatedFork.stream(truncatedFork.prefixLength, 'Summarize all.')).result();
+    expect(truncatedRes.stopReason).toBe('error');
+    expect(truncatedRes.errorMessage).toContain('changed the full encoded messages prefix length');
+    expect(requests).toHaveLength(1);
+
+    // Intentional partial fork (through Reply 1, before Turn 2) remains allowed.
+    requests.length = 0;
+    const partialFork = createRequestFork(streamSimple, anthropicModel, context, options);
+    expect((await (await partialFork.main()).result()).stopReason).toBe('stop');
+    const partialRes = await (await partialFork.stream(3, 'Summarize turn 1.', undefined, 1024)).result();
+    expect(partialRes.stopReason, partialRes.errorMessage).toBe('stop');
+    expect(requests).toHaveLength(2);
+    const mainMessages = requests[0]!.messages as Record<string, unknown>[];
+    const forkMessages = requests[1]!.messages as Record<string, unknown>[];
+    expect(forkMessages).toHaveLength(3);
+    expect(JSON.stringify(forkMessages.slice(0, 2))).toBe(JSON.stringify(mainMessages.slice(0, 2)));
+    expect(forkMessages.at(-1)?.role).toBe('user');
+    expect(JSON.stringify(forkMessages.at(-1))).not.toContain('cache_control');
+  });
 
 });
