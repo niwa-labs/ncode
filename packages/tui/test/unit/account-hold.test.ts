@@ -57,15 +57,15 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
     expect(first).toEqual({
       onHold: true,
       endAt: '2026-12-31T23:59:59Z',
-      appealUrl: 'https://agent.minimax.io/account/appeal',
+      appealUrl: 'https://code.minimax.io/account/appeal',
     });
     expect(second).toEqual(first);
 
     const notice = formatAccountHoldNotice(first!);
     expect(notice).toContain('Ncode');
     expect(notice).toContain('2026-12-31T23:59:59Z');
-    expect(notice).toContain('https://agent.minimax.io/account/appeal');
-    expect(resolveAccountAppealUrl('cn', 'prod')).toBe('https://agent.minimax.cn/account/appeal');
+    expect(notice).toContain('https://code.minimax.io/account/appeal');
+    expect(resolveAccountAppealUrl('cn', 'prod')).toBe('https://code.minimax.cn/account/appeal');
 
     // Expire cache and confirm force refresh re-fetches.
     nowMs += 31_000;
@@ -79,7 +79,7 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
       client.checkAccountHold(undefined, { authMode: 'managed-login' }),
     ).resolves.toEqual({
       onHold: false,
-      appealUrl: 'https://agent.minimax.io/account/appeal',
+      appealUrl: 'https://code.minimax.io/account/appeal',
     });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
@@ -110,7 +110,7 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
     ).resolves.toEqual({
       onHold: true,
       endAt: '2026-12-20T00:00:00Z',
-      appealUrl: 'https://agent.minimax.cn/account/appeal',
+      appealUrl: 'https://code.minimax.cn/account/appeal',
     });
 
     await expect(
@@ -154,7 +154,7 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
     expect(reported).toEqual({
       onHold: true,
       endAt: '2026-12-25T12:00:00Z',
-      appealUrl: 'https://agent.minimax.io/account/appeal',
+      appealUrl: 'https://code.minimax.io/account/appeal',
     });
     await expect(
       client.checkAccountHold(undefined, { authMode: 'managed-login' }),
@@ -169,7 +169,7 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
       client.checkAccountHold(undefined, { authMode: 'managed-login' }),
     ).resolves.toEqual({
       onHold: false,
-      appealUrl: 'https://agent.minimax.io/account/appeal',
+      appealUrl: 'https://code.minimax.io/account/appeal',
     });
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
@@ -178,7 +178,7 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
     const hold = {
       onHold: true,
       endAt: '2026-12-31T00:00:00Z',
-      appealUrl: 'https://agent.minimax.io/account/appeal',
+      appealUrl: 'https://code.minimax.io/account/appeal',
     };
     const accountHoldGetter = vi.fn(async () => hold);
 
@@ -244,7 +244,7 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
     const hold = {
       onHold: true,
       endAt: '2026-12-31T00:00:00Z',
-      appealUrl: 'https://agent.minimax.io/account/appeal',
+      appealUrl: 'https://code.minimax.io/account/appeal',
     };
     const managedAccount = {
       status: 'warning' as const,
@@ -267,9 +267,9 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
     expect(holdError.code).toBe('account_on_hold');
     expect(holdError.statusCode).toBe(ACCOUNT_HOLD_ERROR_CODE);
     expect(holdError.endAt).toBe('2026-12-31T00:00:00Z');
-    expect(holdError.appealUrl).toBe('https://agent.minimax.io/account/appeal');
+    expect(holdError.appealUrl).toBe('https://code.minimax.io/account/appeal');
     expect(holdError.message).toContain('Ncode');
-    expect(holdError.message).toContain('https://agent.minimax.io/account/appeal');
+    expect(holdError.message).toContain('https://code.minimax.io/account/appeal');
 
     const byokAccount = {
       status: 'ready' as const,
@@ -286,19 +286,19 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
 
   it('maps 40321 / account_on_hold runtime failures to a non-retryable Ncode appeal notice', () => {
     const byCode = resolveTuiRuntimeFailure('Account restricted', ACCOUNT_HOLD_ERROR_CODE, {
-      appealUrl: 'https://agent.minimax.io/account/appeal',
+      appealUrl: 'https://code.minimax.io/account/appeal',
     });
     expect(byCode.retryable).toBe(false);
     expect(byCode.content).toContain('Ncode');
-    expect(byCode.content).toContain('https://agent.minimax.io/account/appeal');
+    expect(byCode.content).toContain('https://code.minimax.io/account/appeal');
     expect(byCode.content).toContain('Code: 40321');
     expect(byCode.content).not.toContain('/retry');
 
     const byReason = resolveTuiRuntimeFailure('Upstream rejected request: account_on_hold', 403, {
-      appealUrl: 'https://agent.minimax.cn/account/appeal',
+      appealUrl: 'https://code.minimax.cn/account/appeal',
     });
     expect(byReason.retryable).toBe(false);
-    expect(byReason.content).toContain('https://agent.minimax.cn/account/appeal');
+    expect(byReason.content).toContain('https://code.minimax.cn/account/appeal');
     expect(isAccountOnHoldFailure({ code: 'account_on_hold' })).toBe(true);
     expect(isAccountOnHoldFailure(undefined, 40321)).toBe(true);
 
@@ -318,7 +318,7 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
       accountHold: {
         onHold: true,
         endAt: '2026-12-31T00:00:00Z',
-        appealUrl: 'https://agent.minimax.io/account/appeal',
+        appealUrl: 'https://code.minimax.io/account/appeal',
       },
     }));
 
@@ -332,7 +332,7 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
     expect(message).toBe('Signed in with MiniMax.');
     expect(stderr.join('')).toContain('Ncode');
     expect(stderr.join('')).toContain('2026-12-31T00:00:00Z');
-    expect(stderr.join('')).toContain('https://agent.minimax.io/account/appeal');
+    expect(stderr.join('')).toContain('https://code.minimax.io/account/appeal');
   });
 
   it('sends withNcodeUserAgent("MiniMaxCode") when fetching Token Plan quota', async () => {

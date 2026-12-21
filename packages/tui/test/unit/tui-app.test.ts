@@ -6512,7 +6512,7 @@ describe("createTuiApp", () => {
     const runtime = createRuntime();
     const openedTargets: string[] = [];
     const logoutUrl =
-      "https://agent.minimax.io/auth/logout?logout_redirect_uri=https%3A%2F%2Fagent.minimax.io";
+      "https://code.minimax.io/auth/logout?logout_redirect_uri=https%3A%2F%2Fcode.minimax.io";
     let authenticated = false;
     vi.mocked(runtime.getAccountStatus).mockImplementation(async () =>
       authenticated
@@ -6688,7 +6688,7 @@ describe("createTuiApp", () => {
   it("clears Runtime auth context when the shared account is already signed out", async () => {
     const notifyAuthContextChanged = vi.fn(async () => undefined);
     const logoutUrl =
-      "https://agent.minimax.cn/auth/logout?logout_redirect_uri=https%3A%2F%2Fagent.minimax.cn";
+      "https://code.minimax.cn/auth/logout?logout_redirect_uri=https%3A%2F%2Fcode.minimax.cn";
     const openExternalTarget = vi.fn(() => new Promise<void>(() => {}));
     const app = createTuiApp({
       runtime: createRuntime(),

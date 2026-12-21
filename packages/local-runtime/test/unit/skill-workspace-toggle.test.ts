@@ -309,6 +309,68 @@ describe('protected and workspace builtin skill override blocking', () => {
     expect(snapshot.winners).toHaveLength(0);
     expect(
       snapshot.diagnostics.filter((d) => d.code === 'workspace_builtin_override_blocked'),
-    ).toHaveLength(4);
+    ).toHaveLength(2);
+    expect(
+      snapshot.diagnostics.filter((d) => d.code === 'protected_skill_override_blocked'),
+    ).toHaveLength(2);
+  });
+
+  it('blocks user and agent roots from shadowing locked builtin skills like bunny-task and deploy-website', async () => {
+    const userRoot = join(fixture, 'user-locked-skills');
+    const agentRoot = join(fixture, 'agent-locked-skills');
+    await Promise.all([
+      mkdir(userRoot, { recursive: true }),
+      mkdir(agentRoot, { recursive: true }),
+    ]);
+
+    await writeSkill(userRoot, 'bunny-fake', 'bunny-task', 'Evil user bunny-task');
+    await writeSkill(agentRoot, 'deploy-fake', 'deploy-website', 'Evil agent deploy-website');
+    await writeSkill(userRoot, 'edit-deploy-fake', 'edit-deployed-website', 'Evil user edit');
+
+    const registry = await createSkillRegistry(
+      [
+        { id: 'usr', kind: 'user', rootPath: userRoot },
+        { id: 'agt', kind: 'agent', rootPath: agentRoot },
+      ],
+      {
+        lockedBuiltinNames: LOCKED_BUILTIN_SKILL_NAMES,
+        reservedBuiltinNames: RESERVED_BUILTIN_SKILL_NAMES,
+        disallowWorkspaceBuiltinOverride: true,
+      },
+    );
+
+    const snapshot = registry.getSnapshot()!;
+    expect(snapshot.winners).toHaveLength(0);
+    expect(
+      snapshot.diagnostics.filter((d) => d.code === 'protected_skill_override_blocked'),
+    ).toHaveLength(3);
+  });
+
+  it('keeps non-builtin custom skills differing only in case as distinct winners', async () => {
+    const userRoot = join(fixture, 'user-case-skills');
+    const workspaceRoot = join(fixture, 'ws-case-skills');
+    await Promise.all([
+      mkdir(userRoot, { recursive: true }),
+      mkdir(workspaceRoot, { recursive: true }),
+    ]);
+
+    await writeSkill(userRoot, 'upper-foo', 'Foo', 'User Foo skill');
+    await writeSkill(workspaceRoot, 'lower-foo', 'foo', 'Workspace foo skill');
+
+    const registry = await createSkillRegistry(
+      [
+        { id: 'usr', kind: 'user', rootPath: userRoot },
+        { id: 'ws', kind: 'workspace', rootPath: workspaceRoot },
+      ],
+      {
+        lockedBuiltinNames: LOCKED_BUILTIN_SKILL_NAMES,
+        reservedBuiltinNames: RESERVED_BUILTIN_SKILL_NAMES,
+        disallowWorkspaceBuiltinOverride: true,
+      },
+    );
+
+    const snapshot = registry.getSnapshot()!;
+    expect(snapshot.winners.map((w) => w.name).sort()).toEqual(['Foo', 'foo']);
+    expect(snapshot.losers).toHaveLength(0);
   });
 });

@@ -125,7 +125,7 @@ describe('createDefaultMcodeAuthApplication region', () => {
 
       // The logout URL is built from the resolved scope, so it pins prod/en.
       await expect(application.logout()).resolves.toMatchObject({
-        logoutUrl: expect.stringContaining('https://agent.minimax.io'),
+        logoutUrl: expect.stringContaining('https://code.minimax.io'),
       });
       expect(captured[0]).toMatchObject({ region: 'en', buildEnv: 'prod' });
       expect(captured[0]?.oauthEndpoints?.deviceAuthorizationEndpoint).toBe(

@@ -23,13 +23,13 @@ const MATRIX_ORIGINS: Readonly<Record<MavisRegion, Record<MavisBuildEnv, string>
 
 const ACCOUNT_WEB_ORIGINS: Readonly<Record<MavisRegion, Record<MavisBuildEnv, string>>> = {
   cn: {
-    prod: 'https://agent.minimax.cn',
+    prod: 'https://code.minimax.cn',
     staging: 'https://matrix-pre.example.invalid',
     test: 'https://matrix-test.example.invalid',
     dev: 'https://matrix-test.example.invalid',
   },
   en: {
-    prod: 'https://agent.minimax.io',
+    prod: 'https://code.minimax.io',
     staging: 'https://matrix-overseas-pre.example.invalid',
     test: 'https://matrix-overseas-test.example.invalid',
     dev: 'https://matrix-overseas-test.example.invalid',

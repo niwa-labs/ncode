@@ -13,7 +13,7 @@ Use this reference for MiniMax Code or MiniMax Open Platform accounts, Token Pla
 
 Use only the current region's sources:
 
-- `region: cn` → MiniMax Code `https://code.minimax.cn/docs/llms.txt`; Open Platform `https://platform.minimaxi.com/docs/llms.txt`
+- `region: cn` → MiniMax Code `https://code.minimax.cn/docs/llms.txt`; Open Platform `https://platform.minimax.cn/docs/llms.txt`
 - `region: en` → MiniMax Code `https://code.minimax.io/docs/llms.txt`; Open Platform `https://platform.minimax.io/docs/llms.txt`
 
 MiniMax Code docs are authoritative for product-surface behavior. Open Platform docs are authoritative for API models and underlying billing rules. Prefer `.md` pages discovered from the matching index. Never query both regional indexes for an ordinary current-region question.

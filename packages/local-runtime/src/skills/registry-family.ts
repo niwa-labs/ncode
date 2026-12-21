@@ -19,6 +19,21 @@ export const LOCKED_BUILTIN_SKILL_NAMES: readonly string[] = [
   'visualize',
   'space',
   'plugin-management',
+  'sidebar-section',
+  'sidebar-project',
+  'sidebar-view',
+  'session-manage',
+  'session-dispatch',
+  'panel-manage',
+  'app-manage',
+  'agent-manage',
+  'mcp-manage',
+  'cron-manage',
+  'memory-manage',
+  'website-manage',
+  'bunny-task',
+  'deploy-website',
+  'edit-deployed-website',
 ];
 
 /** Builtin skill names reserved from project/workspace roots even if not discovered on disk. */

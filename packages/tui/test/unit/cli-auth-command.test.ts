@@ -6,7 +6,7 @@ describe('Minimax Code auth commands', () => {
   it.each([true, false])('returns after dispatching browser logout (%s)', async (openBrowser) => {
     const writeError = vi.fn();
     const logoutUrl =
-      'https://agent.minimax.cn/auth/logout?logout_redirect_uri=https%3A%2F%2Fagent.minimax.cn';
+      'https://code.minimax.cn/auth/logout?logout_redirect_uri=https%3A%2F%2Fcode.minimax.cn';
     const logout = vi.fn(async () => ({
       state: 'signed-out' as const,
       message: 'Signed out of MiniMax.',
@@ -38,7 +38,7 @@ describe('Minimax Code auth commands', () => {
     async (failure) => {
       const writeError = vi.fn();
       const logoutUrl =
-        'https://agent.minimax.cn/auth/logout?logout_redirect_uri=https%3A%2F%2Fagent.minimax.cn';
+        'https://code.minimax.cn/auth/logout?logout_redirect_uri=https%3A%2F%2Fcode.minimax.cn';
       const logout = vi.fn(async () => ({
         state: 'signed-out' as const,
         message: 'Signed out of MiniMax.',

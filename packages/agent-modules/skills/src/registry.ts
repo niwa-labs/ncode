@@ -1110,20 +1110,31 @@ function resolvePrecedence(
   losers: SkillLoser[];
 } {
   const discoveredBuiltinKeys = new Set<string>();
-  const byKey = new Map<string, SkillEntry[]>();
   for (const entry of entries) {
-    const key = normalizeSkillKey(entry.name);
     if (entry.rootKind === 'builtin') {
-      discoveredBuiltinKeys.add(key);
+      discoveredBuiltinKeys.add(normalizeSkillKey(entry.name));
     }
-    const group = byKey.get(key) ?? [];
-    group.push(entry);
-    byKey.set(key, group);
+  }
+  const byGroup = new Map<string, { normalizedKey: string; entries: SkillEntry[] }>();
+  for (const entry of entries) {
+    const normalizedKey = normalizeSkillKey(entry.name);
+    const usesBuiltinGroup =
+      entry.rootKind === 'builtin' ||
+      discoveredBuiltinKeys.has(normalizedKey) ||
+      policy.lockedBuiltinKeys.has(normalizedKey) ||
+      policy.reservedBuiltinKeys.has(normalizedKey);
+    const groupKey = usesBuiltinGroup ? `builtin:\0${normalizedKey}` : `name:\0${entry.name}`;
+    const existing = byGroup.get(groupKey);
+    if (existing) {
+      existing.entries.push(entry);
+    } else {
+      byGroup.set(groupKey, { normalizedKey, entries: [entry] });
+    }
   }
 
   const winners: SkillViewEntry[] = [];
   const losers: SkillLoser[] = [];
-  for (const [key, group] of byKey) {
+  for (const { normalizedKey: key, entries: group } of byGroup.values()) {
     const allowed: SkillEntry[] = [];
     const blocked: Array<{ entry: SkillEntry; kind: 'protected' | 'workspace' }> = [];
     for (const entry of sortEntries(group)) {
