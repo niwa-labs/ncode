@@ -173,6 +173,12 @@ function projectTurnIntent(
   if (provenance.source === 'task') {
     return projectGoalVerifierIntent(readRecord(provenance.sourceContext?.origin));
   }
+  if (provenance.source === 'thread-goal') {
+    const origin = readRecord(provenance.sourceContext?.origin);
+    if (origin.type === 'thread-goal-continuation' && origin.kind === 'budget-limit') {
+      return { kind: 'goal-budget-summary' };
+    }
+  }
   if (provenance.source === 'code_review') {
     return projectCodeReviewIntent(readRecord(provenance.sourceContext?.review));
   }

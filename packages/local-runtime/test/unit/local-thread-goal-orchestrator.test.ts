@@ -660,4 +660,129 @@ describe("goal reminder phases (full/sparse/exit)", () => {
     continuation.handleChanged({ type: "updated", goal: reactivated });
     expect(continuation.consumeExitNotice("sess-lifecycle")).toBeUndefined();
   });
+
+  it("handles combined objectiveChanged + pause PATCH, compaction epoch re-anchor, two-phase exit claim/confirm, and full-phase replay", async () => {
+    let contextEpoch = 1;
+    const store = new InMemoryThreadGoalStore();
+    const emitRuntimeEvent = vi.fn();
+    const enqueuedContinuations: string[] = [];
+    const testPatch = async (goalId: string, input: Partial<ThreadGoalState>) => {
+      const current = await store.getById(goalId);
+      if (!current) throw new Error(`goal ${goalId} not found`);
+      const next: ThreadGoalState = { ...current, ...input, updatedAt: current.updatedAt + 1 };
+      (store as unknown as { byId: Map<string, ThreadGoalState> }).byId.set(goalId, next);
+      (store as unknown as { bySession: Map<string, ThreadGoalState> }).bySession.set(
+        current.sessionId,
+        next,
+      );
+      return next;
+    };
+    const continuation = new GoalContinuation({
+      store: () =>
+        Object.assign(store, {
+          transitionKickoffState: async (
+            goalId: string,
+            expected: ThreadGoalState["kickoffState"],
+            next: ThreadGoalState["kickoffState"],
+          ) => {
+            const current = await store.getById(goalId);
+            if (!current || current.kickoffState !== expected) return undefined;
+            return testPatch(goalId, { kickoffState: next });
+          },
+        }),
+      timeAccounting: new GoalTimeAccounting(() => 1_000),
+      turnContext: new GoalTurnContextRegistry(),
+      gates: new GoalDependencyGates(
+        {
+          isSessionBusy: () => false,
+          hasPendingQuestionnaire: async () => false,
+          hasPendingPermission: async () => false,
+          hasAutomationOwnerConflict: async () => false,
+          hasRequiredBackgroundWork: async () => false,
+        },
+        { report: vi.fn(), format: String },
+      ),
+      turnTimingReader: {
+        getBySession: () => undefined,
+        onFinished: () => () => undefined,
+      } as never,
+      promptSnapshots: () => undefined,
+      internalTurnPromptReads: () => undefined,
+      getContextEpoch: () => contextEpoch,
+      runtime: {
+        isEnabled: () => true,
+        nowMs: () => 2_000,
+        publishGlobalEvent: vi.fn(),
+        emitRuntimeEvent,
+        abortVerification: vi.fn(),
+      },
+      external: {
+        startContinuationTurn: vi.fn(async () => "started" as const),
+        enqueuePostTurnContinuation: vi.fn(async ({ message }) => {
+          enqueuedContinuations.push(message.content);
+        }),
+        enqueueInitialContinuationTurn: vi.fn(async () => undefined),
+        hasPendingInitialContinuation: vi.fn(async () => false),
+        cancelInitialContinuation: vi.fn(async () => undefined),
+        requestQueueDispatch: vi.fn(),
+        retireGoalQuestionnaire: vi.fn(async () => undefined),
+        pauseActiveGoalForRetraction: vi.fn(async () => undefined),
+        reportFailure: vi.fn(),
+        formatError: String,
+      },
+    });
+
+    const g0 = await store.create({ sessionId: "sess-edge", objective: "Initial goal" });
+    await testPatch(g0.goalId, { kickoffState: "consumed", turnsUsed: 1 });
+    const g1 = (await store.getById(g0.goalId))!;
+
+    // Replay of first continuation keeps full instead of overwriting with sparse.
+    const first = await continuation.selectPrompt(g1, { turnKey: "t-first" });
+    expect(first.phase).toBe("full");
+    continuation.recordPromptSubmitted(g1, "continuation", { turnKey: "t-first" });
+    const replay = await continuation.selectPrompt(g1, { turnKey: "t-first" });
+    expect(replay.phase).toBe("full");
+
+    // Next turn transitions to sparse.
+    await testPatch(g0.goalId, { turnsUsed: 2 });
+    const g2 = (await store.getById(g0.goalId))!;
+    const sparse = await continuation.selectPrompt(g2, { turnKey: "t-second" });
+    expect(sparse.phase).toBe("sparse");
+    continuation.recordPromptSubmitted(g2, sparse.kind, { turnKey: "t-second", phase: sparse.phase });
+
+    // Compaction epoch bump re-anchors full even when turnsUsed moves forward.
+    contextEpoch = 2;
+    await testPatch(g0.goalId, { turnsUsed: 3 });
+    const g3 = (await store.getById(g0.goalId))!;
+    const afterCompact = await continuation.selectPrompt(g3, { turnKey: "t-after-compact" });
+    expect(afterCompact.phase).toBe("full");
+    expect(afterCompact.content).toContain("<objective>\nInitial goal\n</objective>");
+    continuation.recordPromptSubmitted(g3, afterCompact.kind, {
+      turnKey: "t-after-compact",
+      phase: afterCompact.phase,
+    });
+
+    // Combined objectiveChanged + paused PATCH still arms exit notice.
+    const editedAndPaused = await testPatch(g0.goalId, {
+      status: "paused",
+      objective: "Edited while pausing",
+      turnsUsed: 4,
+    });
+    continuation.handleChanged({
+      type: "updated",
+      goal: editedAndPaused,
+      userPatch: true,
+      objectiveChanged: true,
+    });
+
+    // Two-phase claim/confirm survives retries until confirmed.
+    expect(continuation.claimExitNotice("sess-edge", "u-1")).toContain("status: paused");
+    expect(continuation.claimExitNotice("sess-edge", "u-1")).toContain("status: paused");
+    expect(continuation.claimExitNotice("sess-edge", "u-2")).toContain("status: paused");
+    continuation.confirmExitNotice("sess-edge", "u-1"); // wrong turnId ignored
+    expect(continuation.claimExitNotice("sess-edge", "u-2")).toContain("status: paused");
+    continuation.confirmExitNotice("sess-edge", "u-2");
+    expect(continuation.claimExitNotice("sess-edge", "u-3")).toBeUndefined();
+    expect(enqueuedContinuations).toHaveLength(0);
+  });
 });

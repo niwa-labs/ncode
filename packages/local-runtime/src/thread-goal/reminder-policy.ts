@@ -12,6 +12,7 @@ export interface GoalReminderPhaseState {
   readonly phase: 'active' | 'exited';
   readonly lastTurnKey?: string;
   readonly lastEmittedPhase: GoalReminderPhase;
+  readonly contextEpoch?: number;
 }
 
 export function selectGoalReminderPromptKind(input: {
@@ -52,19 +53,23 @@ export function selectGoalReminderPhase(input: {
   readonly previous?: GoalReminderPhaseState;
   readonly forceFull?: boolean;
   readonly turnKey?: string;
+  readonly contextEpoch?: number;
 }): {
   readonly phase?: GoalReminderPhase;
   readonly nextState?: GoalReminderPhaseState;
 } {
-  const { goal, previous, forceFull, turnKey } = input;
+  const { goal, previous, forceFull, turnKey, contextEpoch } = input;
   const resolvedTurnKey = turnKey ?? `turn:${goal.turnsUsed}`;
   if (goal.status === 'active') {
     const objectiveKey = goalObjectiveKey(goal.objective);
+    const sameContextEpoch =
+      contextEpoch === undefined || previous?.contextEpoch === contextEpoch;
     if (
       !previous ||
       previous.phase === 'exited' ||
       previous.goalId !== goal.goalId ||
       previous.objectiveKey !== objectiveKey ||
+      !sameContextEpoch ||
       forceFull === true
     ) {
       return {
@@ -75,6 +80,7 @@ export function selectGoalReminderPhase(input: {
           phase: 'active',
           lastTurnKey: resolvedTurnKey,
           lastEmittedPhase: 'full',
+          ...(contextEpoch !== undefined ? { contextEpoch } : {}),
         },
       };
     }
@@ -89,6 +95,7 @@ export function selectGoalReminderPhase(input: {
         phase: 'active',
         lastTurnKey: resolvedTurnKey,
         lastEmittedPhase: 'sparse',
+        ...(contextEpoch !== undefined ? { contextEpoch } : {}),
       },
     };
   }
@@ -103,6 +110,7 @@ export function selectGoalReminderPhase(input: {
         phase: 'exited',
         ...(turnKey !== undefined ? { lastTurnKey: turnKey } : {}),
         lastEmittedPhase: 'exit',
+        ...(contextEpoch !== undefined ? { contextEpoch } : {}),
       },
     };
   }

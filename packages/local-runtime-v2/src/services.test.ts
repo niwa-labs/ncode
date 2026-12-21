@@ -30,7 +30,7 @@ import { migratePluginTestDatabase } from "../test/helpers/plugin-database.js";
 import { EventBus } from "./infra/event-bus/index.js";
 import type { SchedulerClient } from "./infra/scheduler/index.js";
 import type { LocalAgentService } from "./service/agent/index.js";
-import { resolveAgentPromptSurface } from "@mavis/harness";
+import { resetPromptSectionBaseline, resolveAgentPromptSurface } from "@mavis/harness";
 import type { InitializeTurnSystemOptions } from "./service/turn-system/index.js";
 import {
   requireAgentRuntime,
@@ -5011,6 +5011,9 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
 
   it("emits plan-mode full, sparse, and exit reminder phases without churn", async () => {
     const consumeGoalExitNotice = vi.fn(() => undefined);
+    const claimGoalExitNotice = vi.fn(() => undefined);
+    const confirmGoalExitNotice = vi.fn();
+    const bindContextEpochReader = vi.fn();
     const baseCompat = defaultCompatibility();
     const compatibility = {
       ...baseCompat,
@@ -5019,6 +5022,9 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
         goals: {
           ...baseCompat.sessionV2.goals,
           consumeExitNotice: consumeGoalExitNotice,
+          claimExitNotice: claimGoalExitNotice,
+          confirmExitNotice: confirmGoalExitNotice,
+          bindContextEpochReader,
         },
       },
     };
@@ -5120,6 +5126,12 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
       makeCtx("s-plan", "t4", { canonicalPath: "/p1.md", historyLength: 1 }),
     );
     expect(afterShrink?.content).toBe(full?.content);
+    // Compaction epoch bump (even when replacement length >= previous length) -> re-anchors with full.
+    resetPromptSectionBaseline("s-plan");
+    const afterEpochBump = provider!.compute(
+      makeCtx("s-plan", "t4-epoch", { canonicalPath: "/p1.md", historyLength: 5 }),
+    );
+    expect(afterEpochBump?.content).toBe(full?.content);
     // Path change -> full for new path.
     const pathChanged = provider!.compute(
       makeCtx("s-plan", "t5", { canonicalPath: "/p2.md", historyLength: 2 }),
@@ -5151,10 +5163,14 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
       provider!.compute(makeCtx("s-plan", "t10", { canonicalPath: "/p3.md", historyLength: 10 }))?.content,
     ).toContain("Plan Mode is active.");
 
-    // Goal exit notice consumer is wired through createRuntimeServices -> agentHostOptions.
-    expect(mocked.agentHostOptions?.["consumeGoalExitNotice"]).toBe(
-      compatibility.sessionV2.goals.consumeExitNotice,
+    // Goal two-phase exit notice hooks and context epoch reader are wired through createRuntimeServices.
+    expect(mocked.agentHostOptions?.["claimGoalExitNotice"]).toBe(
+      compatibility.sessionV2.goals.claimExitNotice,
     );
+    expect(mocked.agentHostOptions?.["confirmGoalExitNotice"]).toBe(
+      compatibility.sessionV2.goals.confirmExitNotice,
+    );
+    expect(bindContextEpochReader).toHaveBeenCalledTimes(1);
 
     await services.close();
   });

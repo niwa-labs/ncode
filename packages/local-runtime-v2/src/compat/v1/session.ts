@@ -103,6 +103,9 @@ export interface V1SessionCompatibility {
     classifyQueuedItem: CreatedLocalRuntimeHost['apiHost']['classifyThreadGoalQueuedItem'];
     prepareTurnAdmission?: CreatedLocalRuntimeHost['apiHost']['prepareThreadGoalTurnAdmission'];
     consumeExitNotice?: CreatedLocalRuntimeHost['apiHost']['consumeThreadGoalExitNotice'];
+    claimExitNotice?: CreatedLocalRuntimeHost['apiHost']['claimThreadGoalExitNotice'];
+    confirmExitNotice?: CreatedLocalRuntimeHost['apiHost']['confirmThreadGoalExitNotice'];
+    bindContextEpochReader?(reader: (sessionId: string) => number): void;
     pauseActiveForAbort(sessionId: string): Promise<void>;
     bindAutomationOwnerConflictReader?(
       reader: (sessionId: string) => Promise<boolean> | boolean,
@@ -225,6 +228,9 @@ export function createV1SessionCompatibility(
         api.classifyThreadGoalQueuedItem(item, hasPendingPlan),
       prepareTurnAdmission: (input) => api.prepareThreadGoalTurnAdmission(input),
       consumeExitNotice: (sessionId) => api.consumeThreadGoalExitNotice(sessionId),
+      claimExitNotice: (sessionId, turnId) => api.claimThreadGoalExitNotice(sessionId, turnId),
+      confirmExitNotice: (sessionId, turnId) => api.confirmThreadGoalExitNotice(sessionId, turnId),
+      bindContextEpochReader: (reader) => api.bindThreadGoalContextEpochReader(reader),
       pauseActiveForAbort: (sessionId) => api.threadGoal.pauseActiveGoalForAbort(sessionId),
       bindAutomationOwnerConflictReader: (reader) =>
         api.bindThreadGoalAutomationOwnerConflictReader(reader),

@@ -101,6 +101,7 @@ export interface PlanModeReminderState {
   readonly lastTurnId: string;
   readonly lastEmittedPhase: PlanModeReminderPhase;
   readonly historyLength: number;
+  readonly contextEpoch?: number;
 }
 
 export interface PlanModeReminderEmission {
@@ -126,18 +127,23 @@ export class PlanModeReminderTracker {
     readonly turnId: string;
     readonly canonicalPath?: string;
     readonly historyLength?: number;
+    readonly contextEpoch?: number;
     readonly sendsUserMessage?: boolean;
   }): PlanModeReminderEmission | null {
     if (input.sendsUserMessage === false) return null;
     const historyLength = input.historyLength ?? 0;
+    const contextEpoch = input.contextEpoch;
     const previous = this.states.get(input.sessionId);
 
     if (input.canonicalPath) {
+      const sameContextEpoch =
+        contextEpoch === undefined || previous?.contextEpoch === contextEpoch;
       if (
         previous &&
         previous.phase === 'active' &&
         previous.canonicalPath === input.canonicalPath &&
-        historyLength >= previous.historyLength
+        historyLength >= previous.historyLength &&
+        sameContextEpoch
       ) {
         if (previous.lastTurnId === input.turnId) {
           this.remember(input.sessionId, previous);
@@ -149,6 +155,7 @@ export class PlanModeReminderTracker {
           lastTurnId: input.turnId,
           lastEmittedPhase: 'sparse',
           historyLength,
+          ...(contextEpoch !== undefined ? { contextEpoch } : {}),
         };
         this.remember(input.sessionId, next);
         return {
@@ -162,6 +169,7 @@ export class PlanModeReminderTracker {
         lastTurnId: input.turnId,
         lastEmittedPhase: 'full',
         historyLength,
+        ...(contextEpoch !== undefined ? { contextEpoch } : {}),
       };
       this.remember(input.sessionId, next);
       return {
@@ -178,6 +186,7 @@ export class PlanModeReminderTracker {
         lastTurnId: input.turnId,
         lastEmittedPhase: 'exit',
         historyLength,
+        ...(contextEpoch !== undefined ? { contextEpoch } : {}),
       };
       this.remember(input.sessionId, next);
       return {
@@ -237,6 +246,8 @@ export interface PlanModeExtensionOptions {
   readonly onReviewFallbackFailed?: (error: unknown) => void;
   /** Optional per-session reminder phase tracker; defaults to an extension-owned instance. */
   readonly reminderTracker?: PlanModeReminderTracker;
+  /** Optional compaction/reset epoch reader so replacements >= previous length still re-anchor `full`. */
+  readonly getContextEpoch?: (sessionId: string) => number;
 }
 
 const EmptyInput = Type.Object({}, { additionalProperties: false });
@@ -273,11 +284,13 @@ export function planModeExtension(options: PlanModeExtensionOptions): AgentExten
         name: 'plan-mode',
         compute: (ctx) => {
           if (isLeanContextMode(ctx)) return null;
+          const contextEpoch = options.getContextEpoch?.(ctx.sessionId);
           const emission = reminderTracker.compute({
             sessionId: ctx.sessionId,
             turnId: ctx.turnId,
             ...(ctx.plan?.canonicalPath ? { canonicalPath: ctx.plan.canonicalPath } : {}),
             historyLength: ctx.history?.length ?? 0,
+            ...(contextEpoch !== undefined ? { contextEpoch } : {}),
             sendsUserMessage: ctx.sendsUserMessage,
           });
           return emission

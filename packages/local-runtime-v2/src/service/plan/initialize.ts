@@ -1,4 +1,5 @@
 import { planModeExtension } from '@mavis/agent-extension';
+import { getSessionContextEpoch } from '@mavis/harness';
 import type {
   LocalQuestionnaireService,
   QuestionnaireOwnedActionHandler,
@@ -130,6 +131,7 @@ export function initializePlanService(options: {
       },
       agentEntryEnabled: options.agentEntryEnabled,
       onReviewFallbackFailed: options.reportReviewFallbackFailure ?? options.reportFailure,
+      getContextEpoch: (sessionId) => getSessionContextEpoch(sessionId),
     }),
     questionnaireActionHandler,
     lifecycleReconciler,
