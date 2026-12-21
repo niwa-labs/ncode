@@ -1,5 +1,13 @@
 # Ncode 更新日志
 
+## 0.5.13 · 2026-12-21
+
+- **扩展 `/goal` 资源上限、两阶段沙箱命令验证、交互式 TUI 面板与 ACP 协议**：新增单目标 `turnBudget`、`timeBudgetSeconds` 与 `tokenBudget` 上限；新增沙箱化 Shell 验证命令（`verifyCommand`），可与 LLM `evaluator`/`subagent` 验证器共存，超长日志自动落盘至 CAS 并附带回读引用；新增内置预设（`quick`、`work`、`night`、`day`、`marathon`、`unlimited`）与行内前缀解析的交互式 `/goal` 配置面板；在 `--no-daemon` ACP 附着时安全暂停陈旧活跃目标并通过 goal epoch 守卫重启队列取消；新增扩展 ACP 目标协议规范（`docs/goal-acp-api.md`）与 `minimax-code/goalCapabilities` 能力声明。
+- **后台任务完成输出截断对齐与压缩/溢出恢复加固**：将后台任务结果投递预览接入共享头尾截断器（约 `1/3` 头部 + `2/3` 尾部、`\r` 进度条折叠，以及指向 `task_output` `offset` 或已保存输出文件的单一截断提示）；新增 300 秒摘要超时、事件日志恢复脚注与 70/50/35% 溢出收缩阶梯；在恢复前校验目标会话持久化历史记录，将常规回合 `Esc` 取消传播至进行中的摘要请求，并加固分片种子导入校验与中止后晚到摘要抑制。
+- **提示词、KV 缓存、循环守卫与只读旁路会话机制对齐**：确保 `full`、`core`、`deep` 与 `mini` 压缩分叉的实时线缆前缀逐字节一致（支持 Responses 输入与 Anthropic 尾部 system 分叉）；打通按准入条件装配提示词/工具，通过宿主私有 `HOST_TOOL_REMINDERS` 通道延迟加载嵌套 `AGENTS.md`/`CLAUDE.md` 并转义不可信工具提醒；新增基于 diff 的提示词分段变更通知与 `full`/`sparse`/`one-shot` 计划及目标提醒阶段；将循环守卫扩展至 `k=1..5` 周期，新增拒绝重复熔断、轮询 `restartCountAfter` 与持久化 `loop_streak_crop` 回放剥离；加固 `peek_btw_session` 只读隔离（跳过缓存写入、禁用 QuickJS store/load 全局变量、拦截手动压缩与插件命令钩子）；并新增基于缓存输入 Token 下降门控的工具级与 `cache_control` 缓存破坏诊断。
+- **ACP 用量/订阅限额快速失败并保留重置时间**：将订阅配额探测与回合内等待解耦，使 ACP 在触发 `usage_limit` 时立即失败，同时保留 3 秒有界配额探测以获取已验证的 `resetAtMs`；无需前置 waiting 事件即可发出 `subscriptionStatus: 'exhausted'` 通知，并在 ACP `session/prompt` 错误中附带结构化 `usage_limit` 载荷（`resetAtMs`、`retryAfterMs`、`providerCode`）；在交互式 TUI 中保留已确认的订阅等待行为，同时修复 `not-subscribed`、`unavailable` 或首次探测抛错时的无限重试问题。
+- 基于 MCode 0.8.5（已同步至 `787f87af`，含精选的 0.8.6–0.8.8 功能与修复），内置 Pi 1.9.0（含 Pi `5262a58d` / 1.10.0 TUI 引擎适配）。
+
 ## 0.5.12 · 2026-12-20
 
 - **长耗时后台命令与工具等待期间的自动 KV 提示词缓存保活**：新增 `background` 缓存预热模式（设为 `NCODE_CACHE_WARMING` 默认值），在长耗时回合内工具调用期间以及回合结束后仍有后台任务（自动转后台或显式后台 `bash` 命令、后台子代理）持续运行时，通过旁路 1-token 刷新维持服务端提示词缓存热度；一旦会话无活跃后台任务或最后一个后台任务结束即立刻停止，避免空闲浪费。
