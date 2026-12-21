@@ -416,6 +416,50 @@ function isTransparentNoticeMessage(message: AgentMessage): boolean {
   );
 }
 
+function stripTrailingStructuralSuffix(text: string): {
+  readonly text: string;
+  readonly stripped: boolean;
+} {
+  let cur = text;
+  let sawFooter = false;
+  let stripped = false;
+  while (cur.length > 0) {
+    const sep = cur.lastIndexOf('\n\n');
+    const tail = sep >= 0 ? cur.slice(sep + 2) : cur;
+    const isBudgetFooter =
+      tail.startsWith('[budget] step=') &&
+      tail.includes(' edits=') &&
+      tail.includes(' repeats=') &&
+      tail.includes(' cache_hit=') &&
+      tail.endsWith('%');
+    const isGuardNotice =
+      sawFooter &&
+      tail.startsWith('[runtime-observation] Identical ') &&
+      tail.endsWith('.');
+    if (!isBudgetFooter && !isGuardNotice) break;
+    if (isBudgetFooter) sawFooter = true;
+    stripped = true;
+    cur = sep >= 0 ? cur.slice(0, sep) : '';
+  }
+  return { text: cur, stripped };
+}
+
+function stripStructuralFooterFromContent(content: unknown): unknown {
+  if (!Array.isArray(content) || content.length === 0) return content;
+  const last = content[content.length - 1];
+  if (!last || typeof last !== 'object') return content;
+  const block = last as { readonly type?: unknown; readonly text?: unknown };
+  if (block.type !== 'text' || typeof block.text !== 'string') return content;
+  const result = stripTrailingStructuralSuffix(block.text);
+  if (!result.stripped) return content;
+  if (result.text.length === 0 && content.length > 1) {
+    return content.slice(0, -1);
+  }
+  const next = [...content];
+  next[next.length - 1] = { ...block, text: result.text };
+  return next;
+}
+
 function groupCanonicalUnits(
   messages: readonly AgentMessage[],
   exemptTools: ReadonlySet<string>,
@@ -486,7 +530,7 @@ function groupCanonicalUnits(
         const callSig = computeToolCallSignature(call.name, call.arguments);
         const outSig = computeNormalizedToolOutputId({
           isError: result.isError,
-          content: result.content,
+          content: stripStructuralFooterFromContent(result.content),
           details: result.details,
         });
         return `${callSig}:${outSig}`;
@@ -594,6 +638,11 @@ export function planLoopStreakCrop(
       timestamp,
     };
     const nextMessages = [...prefix, marker as unknown as AgentMessage, ...tail];
+    const replacementSourceIndexes = [
+      ...prefix.map((_, idx) => idx),
+      -1,
+      ...tail.map((_, offset) => cropEndIndex + offset),
+    ];
     const metadata: PiBeforeLlmCallReplaceMetadata = {
       replacementId,
       compactionMethod: 'tool_trim',
@@ -604,6 +653,7 @@ export function planLoopStreakCrop(
       firstKeptIndex: cropEndIndex,
       messagesBefore: messages.length,
       messagesAfter: nextMessages.length,
+      replacementSourceIndexes,
     };
 
     return {

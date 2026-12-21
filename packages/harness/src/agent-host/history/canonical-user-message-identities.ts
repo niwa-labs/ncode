@@ -119,6 +119,20 @@ export class CanonicalUserMessageIdentityLane {
     }
     return change.messages.map((message, index) => {
       const sourceIndex = sourceIndexes[index];
+      if (sourceIndex === -1) {
+        if (message.role !== 'custom' || Reflect.get(message, 'display') !== false) {
+          throw new TypeError(
+            'Canonical technical replacement synthetic record must be a hidden custom message.',
+          );
+        }
+        return {
+          message,
+          identity: {
+            kind: 'new' as const,
+            seed: `technical:${change.operation.id}:new:${String(index)}`,
+          },
+        };
+      }
       if (
         sourceIndex === undefined ||
         !Number.isSafeInteger(sourceIndex) ||
