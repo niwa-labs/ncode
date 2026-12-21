@@ -203,6 +203,7 @@ test('BUG-04: exec --permission smart|full|off parity across daemon and --no-dae
           world,
           [
             'exec',
+            '--no-ptc',
             '--permission',
             policy,
             '--output-format',
@@ -235,6 +236,7 @@ test('BUG-04: exec --permission smart|full|off parity across daemon and --no-dae
           world,
           [
             'exec',
+            '--no-ptc',
             '--continue',
             '--permission',
             policy,

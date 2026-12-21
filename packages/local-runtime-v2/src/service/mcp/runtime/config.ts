@@ -30,12 +30,18 @@ export function configToTransportConfig(config: LocalMcpServerConfig): Transport
 function remoteTransport(config: LocalMcpServerConfig): TransportConfig | undefined {
   const type = config.type;
   if (type === 'sse' && config.url)
-    return { type: 'sse', url: config.url, ...(config.headers ? { headers: config.headers } : {}) };
+    return {
+      type: 'sse',
+      url: config.url,
+      protectHeadersOnRedirect: true,
+      ...(config.headers ? { headers: config.headers } : {}),
+    };
   if (type === 'http' || type === 'streamable-http' || (!type && config.url)) {
     if (!config.url) return undefined;
     return {
       type: 'http',
       url: config.url,
+      protectHeadersOnRedirect: true,
       ...(config.headers ? { headers: config.headers } : {}),
     };
   }

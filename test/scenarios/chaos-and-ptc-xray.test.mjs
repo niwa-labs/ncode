@@ -484,9 +484,10 @@ test('SCENARIO-4: cross-origin MCP HTTP redirect strips Authorization, Cookie, c
       const reqStartA = pair.requestsA.length;
       const reqStartB = pair.requestsB.length;
 
-      // Project `.mcp.json` enables `protectHeadersOnRedirect: true` on HTTP transports.
-      world.writeWorkspace(
-        '.mcp.json',
+      // User `mcp.json` enables `protectHeadersOnRedirect: true` on HTTP transports without
+      // project `.mcp.json`'s approval gate or cross-port loopback private-network block.
+      world.writeData(
+        'mcp.json',
         `${JSON.stringify(
           {
             mcpServers: {

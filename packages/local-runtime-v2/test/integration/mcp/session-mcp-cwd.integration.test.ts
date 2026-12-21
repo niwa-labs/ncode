@@ -192,7 +192,11 @@ it("leaves session HTTP and SSE transports and their roots unchanged", async () 
     await service.listToolsLive(name, { sessionId: "ses_a", workspaceRoot: a });
     expect(listTools).toHaveBeenLastCalledWith(name, {
       connectionKey: sessionMcpConnectionKey("ses_a", name),
-      serverOverride: { name, enabled: true, transport: config },
+      serverOverride: {
+        name,
+        enabled: true,
+        transport: { ...config, protectHeadersOnRedirect: true },
+      },
     }, expect.anything());
   }
 });

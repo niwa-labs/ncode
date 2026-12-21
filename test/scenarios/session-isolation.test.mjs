@@ -392,7 +392,7 @@ test('CODEX-H3: SessionToolEnvStore owner A -> observer C -> owner B -> daemon r
   // 1. Owner A creates session in dirA with SCENARIO_MARKER=MARKER_A
   const resA = await runCli(
     world,
-    ['exec', '--permission', 'full', '--output-format', 'json', 'run in dirA', '--max-steps', '3'],
+    ['exec', '--no-ptc', '--permission', 'full', '--output-format', 'json', 'run in dirA', '--max-steps', '3'],
     { cwd: dirA, env: { SCENARIO_MARKER: 'MARKER_A' } },
   );
   assert.equal(resA.code, 0, resA.stderr);
@@ -413,6 +413,7 @@ test('CODEX-H3: SessionToolEnvStore owner A -> observer C -> owner B -> daemon r
     world,
     [
       'exec',
+      '--no-ptc',
       '--session',
       sessionId,
       '--permission',
@@ -439,6 +440,7 @@ test('CODEX-H3: SessionToolEnvStore owner A -> observer C -> owner B -> daemon r
     world,
     [
       'exec',
+      '--no-ptc',
       '--session',
       sessionId,
       '--permission',

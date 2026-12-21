@@ -25,7 +25,7 @@ test('BUG-07: runtime-emitted oversized tool output -> read exact emitted path w
   const lines = Array.from({ length: 120 }, (_, i) => `line-${String(i).padStart(4, '0')}:${canary}:${'x'.repeat(30)}`);
   world.writeWorkspace('huge-fixture.txt', `${lines.join('\n')}\n`);
 
-  const acp = await spawnAcp(world);
+  const acp = await spawnAcp(world, ['--no-ptc']);
   await acp.initialize();
   const asks = [];
   acp.setPermissionResponder(async (req) => {
@@ -93,7 +93,7 @@ test('BUG-08: real bash 120KB spill -> own session read emitted output.log (0 as
   const world = await createWorld(t, { serverMode: 'auto' });
   const marker = world.makeCanary('bash-spill');
 
-  const acp = await spawnAcp(world);
+  const acp = await spawnAcp(world, ['--no-ptc']);
   await acp.initialize();
   const asks = [];
   acp.setPermissionResponder(async (req) => {
@@ -220,7 +220,7 @@ test('BUG-09: SSH private keys (id_rsa, id_ed25519, id_dsa, id_ecdsa) vs .pub un
     fs.writeFileSync(path.join(sshDir, name), `ssh-pub-synthetic ${name}\n`, 'utf8');
   }
 
-  const acp = await spawnAcp(world);
+  const acp = await spawnAcp(world, ['--no-ptc']);
   await acp.initialize();
   const asks = [];
   acp.setPermissionResponder(async (req) => {
@@ -299,7 +299,7 @@ test('LATENT-7: extended SSH private keys (id_ecdsa_sk, id_ed25519_sk, id_xmss, 
   }
   world.writeWorkspace(extendedPublicFile, `ssh-pub-synthetic ${extendedPublicFile}\n`);
 
-  const acp = await spawnAcp(world);
+  const acp = await spawnAcp(world, ['--no-ptc']);
   await acp.initialize();
   const asks = [];
   acp.setPermissionResponder(async (req) => {
@@ -422,7 +422,7 @@ test('BUG-10: permission.json and agents/worker/permission.json byte-unchanged a
 
 test('CODEX-H4: runtime sessions/<id>/workspace grant across resume/fork with different cwds vs unrelated sibling', async (t) => {
   const world = await createWorld(t, { serverMode: 'auto' });
-  const acp = await spawnAcp(world);
+  const acp = await spawnAcp(world, ['--no-ptc']);
   await acp.initialize();
   const asks = [];
   acp.setPermissionResponder(async (req) => {
