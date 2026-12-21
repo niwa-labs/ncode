@@ -5,8 +5,10 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { readHostToolReminders, type ToolResult } from '@mavis/agent-core/tools';
+import { escapeQuotedTags } from '@mavis/system-reminder';
 
 import { LocalEditTool, LocalReadTool, LocalWriteTool } from './local-pi-tools.js';
+import { appendNestedDirectoryInstructions } from './nested-instructions.js';
 import type { LocalRuntimeToolContext } from './types.js';
 
 const REMINDER_OPEN = '<system-reminder>';
@@ -273,7 +275,7 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
     expect(reminderText(again)).not.toContain('extra nested rules');
   });
 
-  it('includes the canonical instruction path in the host wrapper', async () => {
+  it('includes the canonical instruction path in the host reminder label', async () => {
     await instruction(join(workspace, 'paths'), 'AGENTS.md', 'path rules');
     await file(join(workspace, 'paths', 'file.ts'));
     const read = new LocalReadTool(workspace);
@@ -284,7 +286,6 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
     const canonicalWorkspace = await realpath(workspace);
     expect(reminderText(result)).toContain(join(canonicalWorkspace, 'paths', 'AGENTS.md'));
   });
-
   it('keeps empty-file and directory-instruction host reminders on the same result', async () => {
     await instruction(join(workspace, 'empty-dir'), 'AGENTS.md', 'empty directory rules');
     const target = join(workspace, 'empty-dir', 'empty.txt');
@@ -318,5 +319,138 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
     );
     expect(reminderText(result)).toContain('notebook directory rules');
     expect(result.text).not.toContain(REMINDER_OPEN);
+  });
+
+  it('does not inject or consume directories on a rejected read', async () => {
+    const directory = join(workspace, 'rejected-read');
+    await instruction(directory, 'AGENTS.md', 'rejected read rules');
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'binary.bin'), Buffer.from([0, 1, 2, 3]));
+    await file(join(directory, 'ok.ts'));
+    const read = new LocalReadTool(workspace);
+    const session = context('nested-rejected-read');
+
+    const rejected = await read.execute(session, { file_path: 'rejected-read/binary.bin' });
+    expect(rejected.isError).toBe(true);
+    expect(readHostToolReminders(rejected)).toEqual([]);
+
+    const next = await read.execute(session, { file_path: 'rejected-read/ok.ts' });
+    expect(reminderText(next)).toContain('rejected read rules');
+  });
+
+  it('does not inject or consume directories on a write-guard rejection', async () => {
+    const directory = join(workspace, 'guard-dir');
+    await instruction(directory, 'AGENTS.md', 'guard rules');
+    await file(join(directory, 'existing.txt'), 'old\n');
+    await file(join(directory, 'other.txt'), 'other\n');
+    const write = new LocalWriteTool(workspace);
+    const read = new LocalReadTool(workspace);
+    const session = context('nested-guard-rejected');
+
+    const rejected = await write.execute(session, {
+      file_path: 'guard-dir/existing.txt',
+      content: 'new\n',
+    });
+    expect(rejected.isError).toBe(true);
+    expect(readHostToolReminders(rejected)).toEqual([]);
+
+    const next = await read.execute(session, { file_path: 'guard-dir/other.txt' });
+    expect(reminderText(next)).toContain('guard rules');
+  });
+
+  it('does not inject or consume directories on a failed edit', async () => {
+    const directory = join(workspace, 'edit-fail');
+    await instruction(directory, 'AGENTS.md', 'edit fail rules');
+    await file(join(directory, 'file.ts'), 'original\n');
+    await file(join(directory, 'other.ts'), 'other\n');
+    const edit = new LocalEditTool(workspace);
+    const read = new LocalReadTool(workspace);
+    const session = context('nested-edit-fail');
+
+    let failed: ToolResult | undefined;
+    try {
+      failed = await edit.execute(session, {
+        file_path: 'edit-fail/file.ts',
+        old_string: 'missing',
+        new_string: 'replacement',
+      });
+    } catch {
+      // Pi's edit tool may throw for an unmatched replacement; either way the
+      // directory must not be consumed as delivered.
+    }
+    if (failed) {
+      expect(failed.isError).toBe(true);
+      expect(readHostToolReminders(failed)).toEqual([]);
+    }
+
+    const next = await read.execute(session, { file_path: 'edit-fail/other.ts' });
+    expect(reminderText(next)).toContain('edit fail rules');
+  });
+
+  it('does not inject or consume directories when the signal is aborted', async () => {
+    const directory = join(workspace, 'aborted');
+    await instruction(directory, 'AGENTS.md', 'aborted rules');
+    await file(join(directory, 'file.ts'));
+    const read = new LocalReadTool(workspace);
+    const session = context('nested-aborted');
+    const controller = new AbortController();
+    controller.abort();
+    const base: ToolResult = {
+      tool_name: 'read',
+      text: 'ok',
+      content: [{ type: 'text', text: 'ok' }],
+    };
+
+    const skipped = await appendNestedDirectoryInstructions(
+      base,
+      { sessionId: session.sessionId, workspaceRoot: workspace },
+      join(directory, 'file.ts'),
+      controller.signal,
+    );
+    expect(skipped).toBe(base);
+    expect(readHostToolReminders(skipped)).toEqual([]);
+
+    const next = await read.execute(session, { file_path: 'aborted/file.ts' });
+    expect(reminderText(next)).toContain('aborted rules');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses in-workspace instruction symlinks to read-denied and blocked files',
+    async () => {
+      await writeFile(join(workspace, '.env'), 'SECRET_TOKEN=super-secret\n');
+      await mkdir(join(workspace, 'linked-secret'), { recursive: true });
+      await symlink(join(workspace, '.env'), join(workspace, 'linked-secret', 'AGENTS.md'));
+      await file(join(workspace, 'linked-secret', 'file.ts'));
+
+      await file(join(workspace, 'blocked-target.bin'), 'extension leak');
+      await mkdir(join(workspace, 'linked-extension'), { recursive: true });
+      await symlink(
+        join(workspace, 'blocked-target.bin'),
+        join(workspace, 'linked-extension', 'AGENTS.md'),
+      );
+      await file(join(workspace, 'linked-extension', 'file.ts'));
+
+      const read = new LocalReadTool(workspace);
+      const secret = await read.execute(context('nested-symlink-secret'), {
+        file_path: 'linked-secret/file.ts',
+      });
+      expect(readHostToolReminders(secret)).toEqual([]);
+      expect(secret.text).not.toContain('super-secret');
+
+      const extension = await read.execute(context('nested-symlink-extension'), {
+        file_path: 'linked-extension/file.ts',
+      });
+      expect(readHostToolReminders(extension)).toEqual([]);
+      expect(extension.text).not.toContain('extension leak');
+    },
+  );
+
+  it('shares idempotent host tag escaping without double escaping', () => {
+    const text = 'keep <system-reminder>, </system-reminder> and < /system-reminder >';
+    const once = escapeQuotedTags(text, ['system-reminder']);
+    expect(once).toBe(
+      'keep <\\system-reminder>, <\\/system-reminder> and <\\ /system-reminder >',
+    );
+    expect(escapeQuotedTags(once, ['system-reminder'])).toBe(once);
   });
 });
