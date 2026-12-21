@@ -31,6 +31,7 @@ export interface LocalStaticPromptReader {
       readonly memoryEnabled?: boolean;
       readonly memoryReadEnabled?: boolean;
       readonly memoryWriteEnabled?: boolean;
+      readonly isForkedTask?: boolean;
       readonly surface?: 'interactive' | 'task-child' | 'cli';
       readonly interactiveSurface?: boolean;
     },
@@ -44,6 +45,7 @@ export interface LocalStaticPromptReader {
     readonly memoryEnabled?: boolean;
     readonly memoryReadEnabled?: boolean;
     readonly memoryWriteEnabled?: boolean;
+    readonly isForkedTask?: boolean;
     readonly surface?: 'interactive' | 'task-child' | 'cli';
     readonly interactiveSurface?: boolean;
   }): Promise<string>;
@@ -96,6 +98,7 @@ export function createLocalStaticPromptReader(
             gates.memoryWriteEnabled,
             gates.surface,
             gates.interactiveSurface,
+            gates.isForkedTask,
           ),
         )
         .join('\n\n');
@@ -122,6 +125,7 @@ export function createLocalStaticPromptReader(
             input.memoryWriteEnabled,
             input.surface,
             input.interactiveSurface,
+            input.isForkedTask,
           );
         }
       }
@@ -351,12 +355,14 @@ function renderCapabilityTemplate(
   memoryWriteEnabled?: boolean,
   surface?: 'interactive' | 'task-child' | 'cli',
   interactiveSurface?: boolean,
+  isForkedTask?: boolean,
 ): string {
   const admitted = new Set(
     admittedToolNames ?? resolveAdmittedBuiltinToolNames(capabilities),
   );
   const memoryPolicyAllows = memoryReadEnabled !== false || memoryWriteEnabled !== false;
-  const interactive = surface !== 'task-child' && interactiveSurface !== false;
+  const interactive =
+    (surface !== 'task-child' || isForkedTask === true) && interactiveSurface !== false;
   const requestedMemory = (memoryEnabled ?? capabilities.features.mavis) && memoryPolicyAllows;
   const memoryTool = admittedToolNames === undefined ? requestedMemory : admitted.has('memory');
   const context = {
@@ -379,7 +385,7 @@ function renderCapabilityTemplate(
     skills: { mavis: capabilities.features.mavis },
     surface: {
       interactive,
-      taskChild: surface === 'task-child',
+      taskChild: surface === 'task-child' && isForkedTask !== true,
       cli: surface === 'cli',
     },
   };
