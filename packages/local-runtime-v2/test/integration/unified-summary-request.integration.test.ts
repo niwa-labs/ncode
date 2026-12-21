@@ -1,15 +1,25 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
 // pi 48c8f322: `streamSimple` lives in the pi-ai `./compat` entry, not the root index.
 import { streamSimple, type Model } from "@earendil-works/pi-ai/compat";
+import { SqliteZstdBackend } from "@mavis/durable-backend-sqlite-zstd";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { createProductUnifiedCompaction } from "../../src/service/turn-system/compaction/product-unified-compaction.js";
+import {
+  UNIFIED_SUMMARY_TIMEOUT_MS,
+  createProductUnifiedCompaction,
+  resolveSessionRecoveryEventLog,
+} from "../../src/service/turn-system/compaction/product-unified-compaction.js";
 import {
   createTurnContextWire,
   type TurnContextWire,
 } from "../../src/service/turn-system/compaction/context-wire.js";
+import { safeHistoryPathSegment } from "../../src/infra/file/canonical-history.js";
+import { resolveSessionHistoryPaths } from "../../src/service/session-system/messages/history/session-history-paths.js";
 import type { AgentExecutionSource } from "../../src/service/turn-system/agent-host/preparation/contracts.js";
 import type { ProductionAgentPreparation } from "../../src/service/turn-system/production-composition.js";
 import type { SessionRecord } from "../../src/service/session-system/index.js";
@@ -328,5 +338,296 @@ describe("the cold summary request of the unified compaction", () => {
 
     expect(fixture.requestedModels).toEqual([undefined]);
     expect(fixture.requests[0]!.model).toBe("default-model");
+  });
+});
+
+describe("unified compaction summary timeout, cancellation, and recovery footer", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  function makeCompactionFixture(options: {
+    readonly summaryTimeoutMs?: number;
+    readonly resolveRecoveryEventLog?: Parameters<typeof createProductUnifiedCompaction>[0]["resolveRecoveryEventLog"];
+    readonly streamFn: (
+      model: Model<"anthropic-messages">,
+      context: unknown,
+      streamOptions: { readonly signal?: AbortSignal } | undefined,
+    ) => Promise<{ result: () => Promise<unknown> }>;
+  }) {
+    const model: Model<"anthropic-messages"> = {
+      id: "fixture-model",
+      name: "Fixture model",
+      api: "anthropic-messages",
+      provider: "fixture",
+      baseUrl: "http://127.0.0.1:1",
+      reasoning: false,
+      input: ["text"],
+      contextWindow: CONTEXT_WINDOW_TOKENS,
+      maxTokens: MODEL_MAX_TOKENS,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    const canonicalStore: { messages: unknown[] } = { messages: [] };
+    const commits: Array<{ readonly method: string; readonly summary: string; readonly compactionId: string }> = [];
+    const unifiedCompaction = createProductUnifiedCompaction({
+      sessions: { get: async (id) => (id === SESSION ? fixtureSession(model.id) : undefined) },
+      agents: {
+        getExecutionSnapshot: async () => ({ agentName: "fixture", systemPrompt: "fixture prompt" }),
+      } as AgentExecutionSource,
+      preparation: {
+        buildAgentConfig: async () => ({}),
+        resolveModel: async () => ({
+          model,
+          apiKey: "synthetic-key",
+          streamFn: options.streamFn,
+        }),
+      } as unknown as ProductionAgentPreparation,
+      canonicalHistory: {
+        readActive: async () => ({ messages: [...canonicalStore.messages], identityVector: [] }),
+        compact: async (change) => {
+          canonicalStore.messages = [...change.messages];
+          commits.push({
+            method: change.method,
+            summary: change.summary,
+            compactionId: change.compactionId,
+          });
+          return change;
+        },
+      },
+      proactiveDisabled: () => true,
+      ...(options.summaryTimeoutMs !== undefined ? { summaryTimeoutMs: options.summaryTimeoutMs } : {}),
+      ...(options.resolveRecoveryEventLog !== undefined
+        ? { resolveRecoveryEventLog: options.resolveRecoveryEventLog }
+        : {}),
+    });
+    const wire = createTurnContextWire({ compactionFor: unifiedCompaction.compactionFor });
+    const contextWire: TurnContextWire = {
+      ...wire,
+      seed: (input) => {
+        canonicalStore.messages = [...input.messages];
+        unifiedCompaction.observeSeed(input);
+        wire.seed(input);
+      },
+      observeCommit: (change) => {
+        canonicalStore.messages =
+          change.reason === "replaceMessages"
+            ? [...change.messages]
+            : [...canonicalStore.messages, ...change.messages];
+        unifiedCompaction.observeCommit(change);
+        wire.observeCommit(change);
+      },
+    };
+    contextWire.seed({
+      sessionId: SESSION,
+      messages: [
+        { role: "user", content: "Earlier question.", timestamp: 1 },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "x".repeat(120_000) }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: "stop",
+          timestamp: 2,
+          usage: {
+            input: 100,
+            output: 10,
+            cacheRead: 185_000,
+            cacheWrite: 0,
+            totalTokens: 185_110,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+        },
+        { role: "user", content: "Continue.", timestamp: 3 },
+      ],
+      model: {
+        provider: model.provider,
+        modelId: model.id,
+        contextWindowTokens: CONTEXT_WINDOW_TOKENS,
+        maxOutputTokens: MODEL_MAX_TOKENS,
+      },
+    });
+    return { contextWire, commits, canonicalStore };
+  }
+
+  it("defaults the unified summary wall-clock timeout to 300s", () => {
+    expect(UNIFIED_SUMMARY_TIMEOUT_MS).toBe(300_000);
+  });
+
+  it("aborts a hung summary call with TimeoutError when summaryTimeoutMs elapses", async () => {
+    let observedSignal: AbortSignal | undefined;
+    const fixture = makeCompactionFixture({
+      summaryTimeoutMs: 40,
+      streamFn: async (_model, _context, streamOptions) => {
+        observedSignal = streamOptions?.signal;
+        return {
+          result: () =>
+            new Promise((_resolve, reject) => {
+              const signal = streamOptions?.signal;
+              if (!signal) return;
+              if (signal.aborted) {
+                reject(signal.reason);
+                return;
+              }
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            }),
+        };
+      },
+    });
+
+    const startedAt = Date.now();
+    await expect(fixture.contextWire.compactionBarrier(SESSION)!.runBlocking()).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof Error &&
+        (error.name === "TimeoutError" || String(error).toLowerCase().includes("timeout")),
+    );
+    expect(observedSignal).toBeDefined();
+    expect(observedSignal!.aborted).toBe(true);
+    expect(observedSignal!.reason?.name).toBe("TimeoutError");
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it("combines caller cancellation with the wall-clock timeout and aborts immediately on cancel", async () => {
+    const controller = new AbortController();
+    let observedSignal: AbortSignal | undefined;
+    const fixture = makeCompactionFixture({
+      summaryTimeoutMs: 30_000,
+      streamFn: async (_model, _context, streamOptions) => {
+        observedSignal = streamOptions?.signal;
+        setTimeout(() => controller.abort(new DOMException("Cancelled by caller", "AbortError")), 20);
+        return {
+          result: () =>
+            new Promise((_resolve, reject) => {
+              const signal = streamOptions?.signal;
+              if (!signal) return;
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            }),
+        };
+      },
+    });
+
+    const startedAt = Date.now();
+    await expect(
+      fixture.contextWire.compactionBarrier(SESSION)!.runBlocking(controller.signal),
+    ).resolves.toBeNull();
+    expect(observedSignal).toBeDefined();
+    expect(observedSignal!.aborted).toBe(true);
+    expect(observedSignal!.reason?.name).toBe("AbortError");
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it("resolves verified sqlite-zstd and jsonl recovery paths and returns undefined when absent", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "ncode-recovery-footer-"));
+    tempDirs.push(dataDir);
+    const session = fixtureSession("fixture-model");
+
+    // Nothing on disk yet -> undefined.
+    expect(
+      await resolveSessionRecoveryEventLog({
+        dataDir,
+        sessionId: SESSION,
+        getSession: async () => session,
+      }),
+    ).toBeUndefined();
+
+    // JSONL fallback when messages.jsonl exists on disk.
+    const jsonlPath = resolveSessionHistoryPaths(dataDir, session).messages;
+    await mkdir(dirname(jsonlPath), { recursive: true });
+    await writeFile(jsonlPath, "", "utf8");
+    expect(
+      await resolveSessionRecoveryEventLog({
+        dataDir,
+        sessionId: SESSION,
+        getSession: async () => session,
+      }),
+    ).toEqual({ path: jsonlPath, format: "jsonl" });
+
+    // Monolith sqlite-zstd DB takes precedence over JSONL.
+    const durableDir = join(dataDir, "durable-history");
+    const monolith = SqliteZstdBackend.open(durableDir);
+    monolith.close();
+    expect(
+      await resolveSessionRecoveryEventLog({
+        dataDir,
+        sessionId: SESSION,
+        getSession: async () => session,
+      }),
+    ).toEqual({ path: join(durableDir, "sessions.g1.db"), format: "sqlite-zstd" });
+
+    // Per-session sqlite-zstd DB takes precedence over monolith.
+    const sessionLogDir = join(durableDir, "sessions", safeHistoryPathSegment(SESSION));
+    const perSession = SqliteZstdBackend.open(sessionLogDir);
+    perSession.close();
+    expect(
+      await resolveSessionRecoveryEventLog({
+        dataDir,
+        sessionId: SESSION,
+        getSession: async () => session,
+      }),
+    ).toEqual({ path: join(sessionLogDir, "sessions.g1.db"), format: "sqlite-zstd" });
+  });
+
+  it("appends a compact deterministic recovery footer to standard summaries, skips deterministic fallbacks, and adjusts token counts", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "ncode-summary-footer-"));
+    tempDirs.push(dataDir);
+    const sessionLogDir = join(dataDir, "durable-history", "sessions", safeHistoryPathSegment(SESSION));
+    const backend = SqliteZstdBackend.open(sessionLogDir);
+    backend.close();
+    const expectedDbPath = join(sessionLogDir, "sessions.g1.db");
+
+    const standardFixture = makeCompactionFixture({
+      resolveRecoveryEventLog: (sessionId) =>
+        resolveSessionRecoveryEventLog({
+          dataDir,
+          sessionId,
+          getSession: async () => fixtureSession("fixture-model"),
+        }),
+      streamFn: async () => ({
+        result: async () => ({
+          role: "assistant",
+          content: [{ type: "text", text: SUMMARY }],
+          stopReason: "stop",
+          usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20 },
+        }),
+      }),
+    });
+
+    const checkpoint = await standardFixture.contextWire.compactionBarrier(SESSION)!.runBlocking();
+    expect(checkpoint).not.toBeNull();
+    expect(standardFixture.commits).toHaveLength(1);
+    const commit = standardFixture.commits[0]!;
+    expect(commit.method).toBe("llm_checkpoint");
+    expect(commit.summary).toContain(SUMMARY);
+    expect(commit.summary).toContain(
+      `<event-log-recovery>path=${expectedDbPath} format=sqlite-zstd tables=batches,entries,meta compaction=${commit.compactionId} (read-only archive of pre-compaction messages)</event-log-recovery>`,
+    );
+    expect(checkpoint!.summary).toBe(commit.summary);
+    const baseSummaryTokens = Math.ceil(SUMMARY.length / 4);
+    expect(checkpoint!.summaryTokens).toBeGreaterThan(baseSummaryTokens);
+    expect(checkpoint!.tokensAfter).toBeGreaterThan(baseSummaryTokens);
+
+    // Deterministic fallback summary omits the footer.
+    const fallbackFixture = makeCompactionFixture({
+      resolveRecoveryEventLog: (sessionId) =>
+        resolveSessionRecoveryEventLog({
+          dataDir,
+          sessionId,
+          getSession: async () => fixtureSession("fixture-model"),
+        }),
+      streamFn: async () => {
+        throw new Error("should not call LLM on deterministic fallback");
+      },
+    });
+    const fallbackCheckpoint = await fallbackFixture.contextWire
+      .compactionBarrier(SESSION)!
+      .runBlocking(undefined, { force: true, deterministic: true });
+    expect(fallbackCheckpoint).not.toBeNull();
+    expect(fallbackFixture.commits[0]!.method).toBe("deterministic_fallback");
+    expect(fallbackFixture.commits[0]!.summary).not.toContain("<event-log-recovery>");
   });
 });

@@ -56,6 +56,7 @@ import {
   buildTurnPrefixPrompt,
   mergeSplitTurnSummary,
   serializeConversation,
+  stripEventLogRecoveryFooter,
   withSystemInstructions,
   type HostPreservedSummaryContext,
 } from './serialize.js';
@@ -244,7 +245,10 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
   }
 
   const previousCheckpoint = previousCheckpointOf(entries);
-  const previousSummary = previousCheckpoint?.summary;
+  const previousSummary =
+    previousCheckpoint?.summary !== undefined
+      ? stripEventLogRecoveryFooter(previousCheckpoint.summary)
+      : undefined;
 
   const historyEnd = cut.isSplitTurn ? cut.turnStartIndex : cut.firstKeptEntryIndex;
   const historyMessages = flattenMessages(projected.entries, start, historyEnd);

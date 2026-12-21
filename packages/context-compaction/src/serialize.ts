@@ -332,6 +332,47 @@ export function mergeSplitTurnSummary(historySummary: string, turnPrefixSummary:
 /** Fallback history text when a split turn has nothing before it to summarize. */
 export const NO_PRIOR_HISTORY_TEXT = 'No prior history.';
 
+/** Opening tag of the deterministic disk event-log recovery footer appended to standard summaries. */
+export const EVENT_LOG_RECOVERY_OPEN_TAG = '<event-log-recovery>';
+/** Closing tag of the deterministic disk event-log recovery footer appended to standard summaries. */
+export const EVENT_LOG_RECOVERY_CLOSE_TAG = '</event-log-recovery>';
+
+/** Verified on-disk event-log reference for recovering pre-compaction messages. */
+export interface EventLogRecoveryInfo {
+  /** Absolute path verified to exist on disk when the compaction commits. */
+  readonly path: string;
+  /** Actual storage format of the referenced file. */
+  readonly format: 'sqlite-zstd' | 'jsonl';
+}
+
+const EVENT_LOG_RECOVERY_FOOTER_RE =
+  /(?:\r?\n){0,2}<event-log-recovery>[\s\S]*?<\/event-log-recovery>/gu;
+
+/**
+ * Format the compact, deterministic footer pointing to the verified on-disk
+ * event log holding pre-compaction history (append-only; read-only recovery).
+ */
+export function formatEventLogRecoveryFooter(
+  info: EventLogRecoveryInfo,
+  compactionId: string,
+): string {
+  const detail =
+    info.format === 'sqlite-zstd'
+      ? `path=${info.path} format=sqlite-zstd tables=batches,entries,meta compaction=${compactionId} (read-only archive of pre-compaction messages)`
+      : `path=${info.path} format=jsonl compaction=${compactionId} (read-only transcript)`;
+  return `${EVENT_LOG_RECOVERY_OPEN_TAG}${detail}${EVENT_LOG_RECOVERY_CLOSE_TAG}`;
+}
+
+/**
+ * Remove any previously appended deterministic `<event-log-recovery>` footer so
+ * iterative compactions neither feed stale footer lines back to the LLM nor
+ * accumulate duplicate footers.
+ */
+export function stripEventLogRecoveryFooter(summary: string): string {
+  if (!summary.includes(EVENT_LOG_RECOVERY_OPEN_TAG)) return summary;
+  return summary.replace(EVENT_LOG_RECOVERY_FOOTER_RE, '').trimEnd();
+}
+
 /** Wrap system instructions + task into the single prompt string the Summarizer receives. */
 export function withSystemInstructions(prompt: string): string {
   return `${SUMMARIZATION_SYSTEM_PROMPT}\n\n${prompt}`;

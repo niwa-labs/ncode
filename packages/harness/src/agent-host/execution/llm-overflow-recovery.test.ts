@@ -22,11 +22,13 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { DESKTOP_BASH_MAX_BYTES } from '@mavis/agent-tools/desktop';
 import type { LLMContextOverflowRecovery } from '@mavis/agent-core/pi-turn-runner';
-import { CONTEXT_EDIT_ENTRY_KIND } from '@mavis/context-compaction';
+import { CHARS_PER_TOKEN, CONTEXT_EDIT_ENTRY_KIND } from '@mavis/context-compaction';
 
-import { createLlmContextOverflowRecovery } from './llm-overflow-recovery.js';
+import {
+  EMERGENCY_SHRINK_WINDOW_RATIOS,
+  createLlmContextOverflowRecovery,
+} from './llm-overflow-recovery.js';
 import type { CanonicalHistoryMessage } from '../history/contracts.js';
 import type {
   WireCompactionBarrier,
@@ -336,10 +338,12 @@ describe('В1 overflow recovery — progressive compact (up to 3 passes) → rep
     expect(omissions).toHaveLength(0);
   });
 
-  it('emergency-shrinks a 1.5 MB trailing user message via limitDesktopHeadTailOutput when all compaction tiers return null', async () => {
+  it('emergency-shrinks a 1.5 MB trailing user message along the 70/50/35% window shrink ladder when all compaction tiers return null', async () => {
     const compactions: Array<Parameters<WireCompactionBarrier['runBlocking']>[1]> = [];
     const reseeds: (readonly CanonicalHistoryMessage[])[] = [];
     const continuations: number[] = [];
+    const contextWindow = 200_000;
+    const windowBytes = contextWindow * CHARS_PER_TOKEN; // 800,000 bytes
     const hugeLines = [
       '<background-task-finished>START-MARKER',
       ...Array.from({ length: 16_000 }, (_, i) => `log-line-${i}-${'x'.repeat(90)}`),
@@ -364,34 +368,145 @@ describe('В1 overflow recovery — progressive compact (up to 3 passes) → rep
       }),
       reseed: (messages) => reseeds.push(messages),
       getCurrentMessages: () => currentMessages,
-      maxContextTokens: () => 200_000,
+      maxContextTokens: () => contextWindow,
     });
 
-    await recovery.recover(
-      async () => {
-        continuations.push(1);
-        // Force a second emergency shrink pass to verify tightening to <= DESKTOP_BASH_MAX_BYTES.
-        if (continuations.length === 1) throw overflowError();
-      },
-      { error: overflowError() },
-    );
+    await expect(
+      recovery.recover(
+        async () => {
+          continuations.push(1);
+          // Force all three ladder rungs (70% -> 50% -> 35%) and verify terminal failure after 35%.
+          throw overflowError();
+        },
+        { error: overflowError() },
+      ),
+    ).rejects.toThrow('context_length_exceeded');
 
+    expect(EMERGENCY_SHRINK_WINDOW_RATIOS).toEqual([0.7, 0.5, 0.35]);
     expect(compactions).toHaveLength(3);
-    expect(continuations).toHaveLength(2);
+    expect(continuations).toHaveLength(3);
+    expect(reseeds).toHaveLength(3);
+
+    const expectedCaps = EMERGENCY_SHRINK_WINDOW_RATIOS.map((ratio) =>
+      Math.floor(windowBytes * ratio),
+    );
+    expect(expectedCaps).toEqual([560_000, 400_000, 280_000]);
+
+    const sizes = reseeds.map((reseed) => {
+      expect(reseed.map((m) => Reflect.get(m, 'role'))).toEqual(['user']);
+      const text = (Reflect.get(reseed[0]!, 'content') as Array<{ text: string }>)[0]!.text;
+      expect(text).toContain('START-MARKER');
+      expect(text).toContain('END-MARKER');
+      expect(text).toContain('message truncated during context overflow recovery');
+      return Buffer.byteLength(text, 'utf8');
+    });
+
+    expect(sizes[0]!).toBeLessThanOrEqual(expectedCaps[0]!);
+    expect(sizes[0]!).toBeGreaterThan(expectedCaps[1]!);
+    expect(sizes[1]!).toBeLessThanOrEqual(expectedCaps[1]!);
+    expect(sizes[1]!).toBeGreaterThan(expectedCaps[2]!);
+    expect(sizes[2]!).toBeLessThanOrEqual(expectedCaps[2]!);
+  });
+
+  it('water-fills multiple oversized messages under the 70% budget while leaving a small sibling untouched', async () => {
+    const reseeds: (readonly CanonicalHistoryMessage[])[] = [];
+    const contextWindow = 100_000; // 400,000 bytes -> 70% = 280,000 bytes
+    const smallPrompt = 'keep this short prompt verbatim';
+    const bigA = Array.from({ length: 2_000 }, (_, i) => `A-${i}-${'a'.repeat(90)}`).join('\n');
+    const bigB = Array.from({ length: 2_000 }, (_, i) => `B-${i}-${'b'.repeat(90)}`).join('\n');
+    const currentMessages = [
+      { role: 'user', content: smallPrompt, timestamp: 1 },
+      { role: 'toolResult', content: [{ type: 'text', text: bigA }], timestamp: 2 },
+      { role: 'toolResult', content: [{ type: 'text', text: bigB }], timestamp: 3 },
+      { role: 'assistant', content: [{ type: 'text', text: '' }], stopReason: 'error', timestamp: 4 },
+    ] as unknown as readonly CanonicalHistoryMessage[];
+
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-waterfill',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async () => null,
+      }),
+      reseed: (messages) => reseeds.push(messages),
+      getCurrentMessages: () => currentMessages,
+      maxContextTokens: () => contextWindow,
+    });
+
+    await recovery.recover(async () => undefined, { error: overflowError() });
+    expect(reseeds).toHaveLength(1);
+    const reseed = reseeds[0]!;
+    expect(Reflect.get(reseed[0]!, 'content')).toBe(smallPrompt);
+    const textA = (Reflect.get(reseed[1]!, 'content') as Array<{ text: string }>)[0]!.text;
+    const textB = (Reflect.get(reseed[2]!, 'content') as Array<{ text: string }>)[0]!.text;
+    const totalBytes =
+      Buffer.byteLength(smallPrompt, 'utf8') +
+      Buffer.byteLength(textA, 'utf8') +
+      Buffer.byteLength(textB, 'utf8');
+    expect(totalBytes).toBeLessThanOrEqual(Math.floor(contextWindow * CHARS_PER_TOKEN * 0.7));
+  });
+
+  it('skips the 70% rung straight to 50% when a single message already fits under 70% of the window', async () => {
+    const reseeds: (readonly CanonicalHistoryMessage[])[] = [];
+    const contextWindow = 200_000; // 70% = 560,000, 50% = 400,000, 35% = 280,000
+    const body = Array.from({ length: 4_800 }, (_, i) => `L-${i}-${'z'.repeat(95)}`).join('\n');
+    const bodyBytes = Buffer.byteLength(body, 'utf8');
+    expect(bodyBytes).toBeGreaterThan(400_000);
+    expect(bodyBytes).toBeLessThan(560_000);
+    const currentMessages = [
+      { role: 'user', content: body, timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: '' }], stopReason: 'error', timestamp: 2 },
+    ] as unknown as readonly CanonicalHistoryMessage[];
+
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-skip70',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async () => null,
+      }),
+      reseed: (messages) => reseeds.push(messages),
+      getCurrentMessages: () => currentMessages,
+      maxContextTokens: () => contextWindow,
+    });
+
+    await expect(
+      recovery.recover(async () => {
+        throw overflowError();
+      }, { error: overflowError() }),
+    ).rejects.toThrow('context_length_exceeded');
+
     expect(reseeds).toHaveLength(2);
+    expect(Buffer.byteLength(Reflect.get(reseeds[0]![0]!, 'content') as string, 'utf8')).toBeLessThanOrEqual(400_000);
+    expect(Buffer.byteLength(Reflect.get(reseeds[1]![0]!, 'content') as string, 'utf8')).toBeLessThanOrEqual(280_000);
+  });
 
-    const firstReseed = reseeds[0]!;
-    expect(firstReseed.map((m) => Reflect.get(m, 'role'))).toEqual(['user']);
-    const firstText = (Reflect.get(firstReseed[0]!, 'content') as Array<{ text: string }>)[0]!.text;
-    expect(Buffer.byteLength(firstText, 'utf8')).toBeLessThanOrEqual(96 * 1024);
-    expect(firstText).toContain('START-MARKER');
-    expect(firstText).toContain('END-MARKER');
-    expect(firstText).toContain('message truncated during context overflow recovery');
+  it('uses the 128k fallback window for the 70/50/35% ladder when maxContextTokens is absent', async () => {
+    const reseeds: (readonly CanonicalHistoryMessage[])[] = [];
+    const huge = Array.from({ length: 6_000 }, (_, i) => `F-${i}-${'q'.repeat(90)}`).join('\n');
+    const currentMessages = [
+      { role: 'user', content: huge, timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: '' }], stopReason: 'error', timestamp: 2 },
+    ] as unknown as readonly CanonicalHistoryMessage[];
 
-    const secondText = (Reflect.get(reseeds[1]![0]!, 'content') as Array<{ text: string }>)[0]!.text;
-    expect(Buffer.byteLength(secondText, 'utf8')).toBeLessThanOrEqual(DESKTOP_BASH_MAX_BYTES);
-    expect(secondText).toContain('START-MARKER');
-    expect(secondText).toContain('END-MARKER');
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-fallback-window',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async () => null,
+      }),
+      reseed: (messages) => reseeds.push(messages),
+      getCurrentMessages: () => currentMessages,
+    });
+
+    await recovery.recover(async () => undefined, { error: overflowError() });
+    expect(reseeds).toHaveLength(1);
+    const expected70 = Math.floor(128_000 * CHARS_PER_TOKEN * 0.7);
+    expect(Buffer.byteLength(Reflect.get(reseeds[0]![0]!, 'content') as string, 'utf8')).toBeLessThanOrEqual(expected70);
   });
 
   it('fails with clear diagnostics when all compaction tiers return null and no oversized message can be shrunk', async () => {
@@ -564,7 +679,7 @@ describe('В1 overflow recovery — progressive compact (up to 3 passes) → rep
     expect(omissions[0]!.targetIds).toEqual(['mcode.message#episode2']);
   });
 
-  it('shrinks a 1,000 × 500-byte multi-block user message cleanly <= maxBytes while preserving non-text blocks', async () => {
+  it('shrinks a 1,000 × 500-byte multi-block user message cleanly <= the 50% rung while preserving non-text blocks', async () => {
     const reseeds: (readonly CanonicalHistoryMessage[])[] = [];
     const blocks = [
       ...Array.from({ length: 1_000 }, (_, i) => ({
@@ -602,7 +717,7 @@ describe('В1 overflow recovery — progressive compact (up to 3 passes) → rep
     const textBlocks = content.filter((b) => b.type === 'text');
     const imageBlocks = content.filter((b) => b.type === 'image');
     expect(textBlocks).toHaveLength(1);
-    expect(Buffer.byteLength(textBlocks[0]!.text!, 'utf8')).toBeLessThanOrEqual(96 * 1024);
+    expect(Buffer.byteLength(textBlocks[0]!.text!, 'utf8')).toBeLessThanOrEqual(400_000);
     expect(textBlocks[0]!.text).toContain('blk-0-');
     expect(textBlocks[0]!.text).toContain('blk-999-');
     expect(imageBlocks).toEqual([{ type: 'image', mimeType: 'image/png', data: 'QUFB' }]);
