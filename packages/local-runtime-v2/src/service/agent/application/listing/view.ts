@@ -70,6 +70,7 @@ export function toBuiltinRenderInput(
     promptChannel: input.promptChannel ?? 'online',
     capabilities: context.capabilities,
     admittedToolNames,
+    ...(input.isForkedTask === true ? { isForkedTask: true } : {}),
     memoryEnabled: input.memoryEnabled,
     ...(input.memoryReadEnabled === undefined
       ? {}
@@ -94,11 +95,25 @@ function promptToolAdmission(
   return {
     capabilities: context.capabilities,
     surface: context.surface,
-    trustedBuiltin: context.canonicalBuiltin && context.meta.creationSource === 'builtin',
+    trustedBuiltin:
+      context.canonicalBuiltin &&
+      isTrustedBuiltinCreationSource(context.meta.creationSource),
     ...(context.canonicalBuiltin ? { canonicalRole: context.canonicalViewName } : {}),
     ...(context.coordination ? { coordination: context.coordination } : {}),
     ...(configSelection ? { configSelection } : {}),
-    memoryEnabled: input.memoryEnabled === true,
+    excludeAgentResources: input.excludeAgentResources ?? !context.canonicalBuiltin,
+    ...(input.isForkedTask === undefined ? {} : { isForkedTask: input.isForkedTask }),
+    ...(input.builtinToolAllowlist === undefined
+      ? {}
+      : { builtinToolAllowlist: input.builtinToolAllowlist }),
+    ...(input.modelCapabilities === undefined
+      ? {}
+      : { modelCapabilities: input.modelCapabilities }),
+    ...(input.advisorBound === undefined ? {} : { advisorBound: input.advisorBound }),
+    ...(input.externalToolsOnly === undefined
+      ? {}
+      : { externalToolsOnly: input.externalToolsOnly }),
+    ...(input.memoryEnabled === undefined ? {} : { memoryEnabled: input.memoryEnabled }),
     ...(input.memoryReadEnabled === undefined
       ? {}
       : { memoryReadEnabled: input.memoryReadEnabled }),

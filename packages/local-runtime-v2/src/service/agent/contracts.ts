@@ -7,6 +7,7 @@ import type {
 } from '@mavis/config';
 import type { AgentCoordinationConfig } from '@mavis/shared/agent-coordination';
 import type { PromptReadScope } from '@mavis/agent-runtime';
+import type { IModelCapabilities } from '@mavis/protocol';
 
 import type {
   AgentConfigError,
@@ -525,6 +526,13 @@ export interface AgentProfileRequest {
   readonly capabilities?: AgentCapabilityConfig | ResolvedAgentCapabilities;
   /** Tools actually admitted for this Turn; defaults to the capability tool selection. */
   readonly admittedToolNames?: readonly string[];
+  /** Runtime admission facts a Turn knows before the model catalog is assembled. */
+  readonly isForkedTask?: boolean;
+  readonly excludeAgentResources?: boolean;
+  readonly builtinToolAllowlist?: ReadonlySet<string>;
+  readonly modelCapabilities?: IModelCapabilities;
+  readonly advisorBound?: boolean;
+  readonly externalToolsOnly?: boolean;
   readonly memoryEnabled?: boolean;
   /** Session Memory recall/write switches; both false disables the memory prompt. */
   readonly memoryReadEnabled?: boolean;

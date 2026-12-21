@@ -54,8 +54,8 @@ export function createBuiltinPromptContext(
     memory: { enabled: memoryRequested && tools.memory && surfaceInteractive(input) },
     cron: { enabled: input.cronEnabled ?? capabilities.features.mavis },
     surface: {
-      interactive: input.surface !== 'task-child' && input.interactiveSurface !== false,
-      taskChild: input.surface === 'task-child',
+      interactive: surfaceInteractive(input),
+      taskChild: input.surface === 'task-child' && input.isForkedTask !== true,
       cli: input.surface === 'cli',
     },
     featurePrompts,
@@ -72,7 +72,10 @@ export function createBuiltinPromptContext(
 }
 
 function surfaceInteractive(input: BuiltinRenderInput): boolean {
-  return input.surface !== 'task-child' && input.interactiveSurface !== false;
+  return (
+    (input.surface !== 'task-child' || input.isForkedTask === true) &&
+    input.interactiveSurface !== false
+  );
 }
 
 export function renderBuiltinTemplate(

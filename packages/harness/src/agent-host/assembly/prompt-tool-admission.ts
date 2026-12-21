@@ -1,11 +1,11 @@
 import { AGENT_BUILTIN_TOOL_IDS, type ResolvedAgentCapabilities } from '@mavis/config';
 import type { RuntimeTool } from '@mavis/agent-core/tools';
 import type { AgentCoordinationConfig } from '@mavis/shared/agent-coordination';
+import type { IModelCapabilities } from '@mavis/protocol';
 
 import type { LocalAgentExecutionProfile } from '../preparation/contracts.js';
 import {
   filterLocalTurnCapabilityInventory,
-  isLocalTurnBuiltinToolAllowed,
   type LocalTurnAgentProfileFacts,
 } from './local-turn-tool-catalog.js';
 
@@ -21,6 +21,10 @@ export interface PromptToolAdmissionInput {
   readonly canonicalRole?: string;
   readonly coordination?: AgentCoordinationConfig;
   readonly configSelection?: LocalTurnAgentProfileFacts['configSelection'];
+  readonly builtinToolAllowlist?: ReadonlySet<string>;
+  readonly modelCapabilities?: IModelCapabilities;
+  readonly advisorBound?: boolean;
+  readonly externalToolsOnly?: boolean;
   readonly excludeAgentResources?: boolean;
   readonly isForkedTask?: boolean;
   readonly memoryEnabled?: boolean;
@@ -36,20 +40,13 @@ export interface PromptToolAdmissionInput {
  * from a capability flag alone.
  */
 export function resolveAdmittedPromptToolNames(input: PromptToolAdmissionInput): readonly string[] {
+  if (input.externalToolsOnly === true) return [];
   const facts = toLocalTurnAgentProfileFacts(input);
   const probes = [...AGENT_BUILTIN_TOOL_IDS, 'task', 'memory'].map(probeTool);
   const admitted = new Set(
-    filterLocalTurnCapabilityInventory({
-      sources: {
-        nativeTools: probes,
-        mcpEntries: [],
-        threadGoalTools: [],
-        cuRuntimeAvailable: false,
-      },
-      agentProfile: facts,
-    }).nativeTools.map((tool) => tool.def.name),
+    filterProbes(probes, input, facts).map((tool) => tool.def.name),
   );
-  const names = AGENT_BUILTIN_TOOL_IDS.filter((name) => admitted.has(name));
+  const names: string[] = AGENT_BUILTIN_TOOL_IDS.filter((name) => admitted.has(name));
   if (admitted.has('task')) names.push('task');
   if (admitted.has('memory') && isPromptMemoryToolAdmitted(input, facts)) names.push('memory');
   return names;
@@ -59,14 +56,39 @@ export function isPromptMemoryToolAdmitted(
   input: PromptToolAdmissionInput,
   facts: LocalTurnAgentProfileFacts = toLocalTurnAgentProfileFacts(input),
 ): boolean {
-  if (input.memoryEnabled !== true) return false;
+  if (input.externalToolsOnly === true) return false;
+  if ((input.memoryEnabled ?? input.capabilities.features.mavis) !== true) return false;
   if (input.memoryReadEnabled === false && input.memoryWriteEnabled === false) return false;
   if (input.excludeAgentResources === true) return false;
   if (input.surface === 'task-child' && input.isForkedTask !== true) return false;
   if (input.memoryReadAgentNames !== undefined && input.memoryReadAgentNames.length === 0) {
     return false;
   }
-  return isLocalTurnBuiltinToolAllowed('memory', facts);
+  return filterProbes([probeTool('memory')], input, facts).length > 0;
+}
+
+function filterProbes(
+  probes: readonly RuntimeTool[],
+  input: PromptToolAdmissionInput,
+  facts: LocalTurnAgentProfileFacts,
+): readonly RuntimeTool[] {
+  return filterLocalTurnCapabilityInventory({
+    sources: {
+      nativeTools: probes,
+      mcpEntries: [],
+      threadGoalTools: [],
+      cuRuntimeAvailable: false,
+      ...(input.externalToolsOnly === true ? { externalToolsOnly: true } : {}),
+    },
+    ...(input.modelCapabilities === undefined
+      ? {}
+      : { modelCapabilities: input.modelCapabilities }),
+    ...(input.builtinToolAllowlist === undefined
+      ? {}
+      : { builtinToolAllowlist: input.builtinToolAllowlist }),
+    ...(input.advisorBound === undefined ? {} : { advisorBound: input.advisorBound }),
+    agentProfile: facts,
+  }).nativeTools;
 }
 
 function toLocalTurnAgentProfileFacts(input: PromptToolAdmissionInput): LocalTurnAgentProfileFacts {

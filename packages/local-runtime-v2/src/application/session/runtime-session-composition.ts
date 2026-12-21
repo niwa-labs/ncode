@@ -171,6 +171,7 @@ export function createProductionSessionComposition(
     internalTurnPromptReads: input.internalTurnPromptReads,
     globalInstructions: input.globalInstructions,
     ...(input.sessionPtcModes ? { sessionPtcModes: input.sessionPtcModes } : {}),
+    ...(input.sessionToolPolicy ? { sessionToolPolicy: input.sessionToolPolicy } : {}),
     ...(input.promptSnapshots ? { promptSnapshots: input.promptSnapshots } : {}),
   });
   const product = withAdvisorAgentProduct(rawProduct, {

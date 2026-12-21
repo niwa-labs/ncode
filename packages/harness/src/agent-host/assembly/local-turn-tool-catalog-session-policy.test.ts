@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CodemodeRuntimeToolDeps } from '@mavis/codemode-host';
+import { resolveAgentCapabilities } from '@mavis/config';
 import { Type } from '@sinclair/typebox';
 
 import { runtimeToolMcpServerOf, type RuntimeTool } from '@mavis/agent-core/tools';
@@ -7,6 +8,7 @@ import {
   buildLocalTurnToolCatalog,
   filterLocalTurnCapabilityInventory,
 } from './local-turn-tool-catalog.js';
+import { resolveAdmittedPromptToolNames } from './prompt-tool-admission.js';
 
 interface TestSessionToolPolicy {
   readonly allow: ReadonlySet<string>;
@@ -304,5 +306,70 @@ describe('session tool policy catalog exposure', () => {
       (entry) => entry.def.name === 'mcp__harness__lookup',
     );
     expect(runtimeToolMcpServerOf(bindingTool!)).toBe('harness');
+  });
+});
+
+describe('prompt tool admission runtime facts', () => {
+  const trustedMain = {
+    capabilities: resolveAgentCapabilities(),
+    surface: 'interactive' as const,
+    trustedBuiltin: true,
+    canonicalRole: 'mavis',
+    memoryEnabled: true,
+    memoryReadAgentNames: ['mavis'],
+  };
+
+  it('keeps task and memory for trusted main and forked task children only when admitted', () => {
+    const interactive = resolveAdmittedPromptToolNames(trustedMain);
+    expect(interactive).toEqual(
+      expect.arrayContaining(['read', 'bash', 'grep', 'glob', 'edit', 'write', 'task', 'memory']),
+    );
+    const taskChild = resolveAdmittedPromptToolNames({
+      ...trustedMain,
+      surface: 'task-child',
+    });
+    expect(taskChild).not.toContain('task');
+    expect(taskChild).not.toContain('memory');
+    const forked = resolveAdmittedPromptToolNames({
+      ...trustedMain,
+      surface: 'task-child',
+      isForkedTask: true,
+    });
+    expect(forked).toEqual(expect.arrayContaining(['task', 'memory']));
+  });
+
+  it('honors session tool policy, external-tools-only, advisor binding, and memory defaults', () => {
+    const allowlisted = resolveAdmittedPromptToolNames({
+      ...trustedMain,
+      builtinToolAllowlist: new Set(['read']),
+    });
+    expect(allowlisted).toEqual(['read']);
+    expect(
+      resolveAdmittedPromptToolNames({ ...trustedMain, externalToolsOnly: true }),
+    ).toEqual([]);
+    expect(
+      resolveAdmittedPromptToolNames({
+        ...trustedMain,
+        memoryEnabled: false,
+        advisorBound: false,
+      }),
+    ).not.toContain('advisor');
+    expect(
+      resolveAdmittedPromptToolNames({
+        ...trustedMain,
+        memoryEnabled: false,
+        advisorBound: true,
+      }),
+    ).toContain('advisor');
+    const { memoryEnabled: _memoryEnabled, ...withoutMemoryFlag } = trustedMain;
+    expect(resolveAdmittedPromptToolNames(withoutMemoryFlag)).toContain('memory');
+    expect(
+      resolveAdmittedPromptToolNames({
+        ...withoutMemoryFlag,
+        capabilities: resolveAgentCapabilities({
+          features: { mavis: false, delegation: true, webSearch: true },
+        }),
+      }),
+    ).not.toContain('memory');
   });
 });

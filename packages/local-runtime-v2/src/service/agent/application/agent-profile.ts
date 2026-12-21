@@ -315,7 +315,19 @@ function frozenProfileRenderInput(
       ...(facts.builtin ? { canonicalRole: canonicalViewName } : {}),
       ...builtinCoordination(facts.builtin, input.bunnyHelperAgents === true),
       configSelection: facts.configSelection,
-      memoryEnabled: input.memoryEnabled === true,
+      excludeAgentResources: input.excludeAgentResources ?? facts.builtin === undefined,
+      ...(input.isForkedTask === undefined ? {} : { isForkedTask: input.isForkedTask }),
+      ...(input.builtinToolAllowlist === undefined
+        ? {}
+        : { builtinToolAllowlist: input.builtinToolAllowlist }),
+      ...(input.modelCapabilities === undefined
+        ? {}
+        : { modelCapabilities: input.modelCapabilities }),
+      ...(input.advisorBound === undefined ? {} : { advisorBound: input.advisorBound }),
+      ...(input.externalToolsOnly === undefined
+        ? {}
+        : { externalToolsOnly: input.externalToolsOnly }),
+      ...(input.memoryEnabled === undefined ? {} : { memoryEnabled: input.memoryEnabled }),
       ...(input.memoryReadEnabled === undefined
         ? {}
         : { memoryReadEnabled: input.memoryReadEnabled }),
@@ -338,6 +350,7 @@ function frozenProfileRenderInput(
       promptChannel: input.promptChannel ?? 'online',
       capabilities,
       admittedToolNames,
+      ...(input.isForkedTask === true ? { isForkedTask: true } : {}),
       memoryEnabled: input.memoryEnabled,
       ...(input.memoryReadEnabled === undefined
         ? {}
@@ -637,6 +650,7 @@ async function renderCustomProfile(
       ...(renderInput.admittedToolNames === undefined
         ? {}
         : { admittedToolNames: renderInput.admittedToolNames }),
+      ...(renderInput.isForkedTask === true ? { isForkedTask: true } : {}),
       memoryEnabled: context.input.memoryEnabled,
       ...(context.input.memoryReadEnabled === undefined
         ? {}

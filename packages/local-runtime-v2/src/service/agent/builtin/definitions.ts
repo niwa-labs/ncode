@@ -30,6 +30,8 @@ export interface BuiltinRenderInput {
   readonly capabilities: ResolvedAgentCapabilities;
   /** Tools actually admitted for this Turn; defaults to the capability tool selection. */
   readonly admittedToolNames?: readonly string[];
+  /** A forked task child shares its parent's prompt surface declarations. */
+  readonly isForkedTask?: boolean;
   readonly memoryEnabled?: boolean;
   /** Session Memory recall/write switches; both false disables the memory prompt. */
   readonly memoryReadEnabled?: boolean;
@@ -99,6 +101,8 @@ export interface BuiltinSurfaceRenderInput {
   readonly capabilities: ResolvedAgentCapabilities;
   /** Tools actually admitted for this Turn; defaults to the capability tool selection. */
   readonly admittedToolNames?: readonly string[];
+  /** A forked task child shares its parent's prompt surface declarations. */
+  readonly isForkedTask?: boolean;
   readonly memoryEnabled?: boolean;
   /** Session Memory recall/write switches; both false disables the memory prompt. */
   readonly memoryReadEnabled?: boolean;
@@ -180,6 +184,7 @@ export function toSurfaceRenderInput(input: BuiltinSurfaceRenderInput): BuiltinR
     ...(input.admittedToolNames === undefined
       ? {}
       : { admittedToolNames: input.admittedToolNames }),
+    ...(input.isForkedTask === true ? { isForkedTask: true } : {}),
     memoryEnabled: input.memoryEnabled,
     ...(input.memoryReadEnabled === undefined
       ? {}
