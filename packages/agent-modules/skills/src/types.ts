@@ -122,3 +122,12 @@ export interface SkillRegistryWatcher {
 export interface SkillRegistryWatchOptions {
   onChange: (root: SkillSourceRoot) => void | Promise<void>;
 }
+
+export interface SkillRegistryOptions {
+  /** Skill names that no non-builtin root may override or claim. */
+  lockedBuiltinNames?: Iterable<string>;
+  /** Builtin skill names reserved from project/workspace roots even if absent on disk. */
+  reservedBuiltinNames?: Iterable<string>;
+  /** Block project/workspace roots from overriding or claiming builtin/reserved names. Defaults to true. */
+  disallowWorkspaceBuiltinOverride?: boolean;
+}

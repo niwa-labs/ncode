@@ -12,6 +12,7 @@ import type {
   SkillLoser,
   SkillRefreshMetrics,
   SkillRegistryDump,
+  SkillRegistryOptions,
   SkillRegistryWatchOptions,
   SkillRegistryWatcher,
   SkillRenderMetrics,
@@ -97,12 +98,36 @@ const WATCH_MAX_WAIT_MS = 1000;
 const OPEN_SKILL_FILE_FLAGS =
   fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
 
+export function normalizeSkillKey(name: string): string {
+  return name.trim().normalize('NFKC').toLocaleLowerCase('en-US');
+}
+
+function toNormalizedSkillKeySet(names: Iterable<string> | undefined): ReadonlySet<string> {
+  const keys = new Set<string>();
+  if (!names) return keys;
+  for (const name of names) {
+    const key = normalizeSkillKey(name);
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
 export class SkillRegistry {
   private readonly cache = new Map<string, CachedSkillFile>();
+  private readonly lockedBuiltinKeys: ReadonlySet<string>;
+  private readonly reservedBuiltinKeys: ReadonlySet<string>;
+  private readonly disallowWorkspaceBuiltinOverride: boolean;
   private snapshot?: SkillSnapshot;
   private version = 0;
 
-  constructor(private readonly roots: SkillSourceRoot[]) {}
+  constructor(
+    private readonly roots: SkillSourceRoot[],
+    options: SkillRegistryOptions = {},
+  ) {
+    this.lockedBuiltinKeys = toNormalizedSkillKeySet(options.lockedBuiltinNames);
+    this.reservedBuiltinKeys = toNormalizedSkillKeySet(options.reservedBuiltinNames);
+    this.disallowWorkspaceBuiltinOverride = options.disallowWorkspaceBuiltinOverride ?? true;
+  }
 
   async refresh(): Promise<SkillSnapshot> {
     const canonicalRoots = await canonicalizeRoots(this.roots);
@@ -157,7 +182,15 @@ export class SkillRegistry {
       }
     }
 
-    const { winners, losers } = resolvePrecedence(entries);
+    const { winners, losers } = resolvePrecedence(
+      entries,
+      {
+        lockedBuiltinKeys: this.lockedBuiltinKeys,
+        reservedBuiltinKeys: this.reservedBuiltinKeys,
+        disallowWorkspaceBuiltinOverride: this.disallowWorkspaceBuiltinOverride,
+      },
+      diagnostics,
+    );
     metrics.entries = entries.length;
     metrics.winners = winners.length;
     metrics.losers = losers.length;
@@ -357,8 +390,11 @@ export class SkillRegistry {
   }
 }
 
-export async function createSkillRegistry(roots: SkillSourceRoot[]): Promise<SkillRegistry> {
-  const registry = new SkillRegistry(roots);
+export async function createSkillRegistry(
+  roots: SkillSourceRoot[],
+  options: SkillRegistryOptions = {},
+): Promise<SkillRegistry> {
+  const registry = new SkillRegistry(roots, options);
   await registry.refresh();
   return registry;
 }
@@ -1059,30 +1095,90 @@ function homeDirectories(): string[] {
   return Array.from(new Set(homes));
 }
 
-function resolvePrecedence(entries: SkillEntry[]): {
+interface ResolvedPrecedencePolicy {
+  readonly lockedBuiltinKeys: ReadonlySet<string>;
+  readonly reservedBuiltinKeys: ReadonlySet<string>;
+  readonly disallowWorkspaceBuiltinOverride: boolean;
+}
+
+function resolvePrecedence(
+  entries: SkillEntry[],
+  policy: ResolvedPrecedencePolicy,
+  diagnostics: SkillDiagnostic[],
+): {
   winners: SkillViewEntry[];
   losers: SkillLoser[];
 } {
-  const byName = new Map<string, SkillEntry[]>();
+  const discoveredBuiltinKeys = new Set<string>();
+  const byKey = new Map<string, SkillEntry[]>();
   for (const entry of entries) {
-    const group = byName.get(entry.name) ?? [];
+    const key = normalizeSkillKey(entry.name);
+    if (entry.rootKind === 'builtin') {
+      discoveredBuiltinKeys.add(key);
+    }
+    const group = byKey.get(key) ?? [];
     group.push(entry);
-    byName.set(entry.name, group);
+    byKey.set(key, group);
   }
 
   const winners: SkillViewEntry[] = [];
   const losers: SkillLoser[] = [];
-  for (const group of byName.values()) {
-    const sorted = sortEntries(group);
-    const [winner, ...shadowed] = sorted;
+  for (const [key, group] of byKey) {
+    const allowed: SkillEntry[] = [];
+    const blocked: Array<{ entry: SkillEntry; kind: 'protected' | 'workspace' }> = [];
+    for (const entry of sortEntries(group)) {
+      if (entry.rootKind !== 'builtin' && policy.lockedBuiltinKeys.has(key)) {
+        diagnostics.push({
+          level: 'warning',
+          code: 'protected_skill_override_blocked',
+          rootId: entry.rootId,
+          locationUri: entry.locationUri,
+          message: `Non-builtin ${entry.rootKind} skill "${entry.name}" cannot override or claim protected builtin skill`,
+        });
+        blocked.push({ entry, kind: 'protected' });
+        continue;
+      }
+      if (
+        policy.disallowWorkspaceBuiltinOverride &&
+        (entry.rootKind === 'project' || entry.rootKind === 'workspace') &&
+        (discoveredBuiltinKeys.has(key) || policy.reservedBuiltinKeys.has(key))
+      ) {
+        diagnostics.push({
+          level: 'warning',
+          code: 'workspace_builtin_override_blocked',
+          rootId: entry.rootId,
+          locationUri: entry.locationUri,
+          message: `Workspace ${entry.rootKind} skill "${entry.name}" cannot override builtin skill`,
+        });
+        blocked.push({ entry, kind: 'workspace' });
+        continue;
+      }
+      allowed.push(entry);
+    }
+
+    const [winner, ...shadowed] = allowed;
+    const blockedLosers: SkillLoser[] = blocked.map(({ entry, kind }) => ({
+      entry,
+      reason:
+        kind === 'protected'
+          ? winner
+            ? `Blocked from overriding protected builtin skill ${winner.locationUri}`
+            : 'Blocked from claiming protected builtin skill name'
+          : winner
+            ? `Blocked from overriding builtin skill (resolved to ${winner.rootKind} source ${winner.locationUri})`
+            : 'Blocked from claiming reserved builtin skill name',
+      winnerLocationUri: winner?.locationUri ?? '',
+    }));
     if (!winner) {
+      losers.push(...blockedLosers);
       continue;
     }
-    const winnerLosers: SkillLoser[] = shadowed.map((entry) => ({
+    const shadowedLosers: SkillLoser[] = shadowed.map((entry) => ({
       entry,
       reason: `Shadowed by ${winner.rootKind} source ${winner.locationUri}`,
       winnerLocationUri: winner.locationUri,
     }));
+    const winnerLosers = [...shadowedLosers, ...blockedLosers];
     losers.push(...winnerLosers);
     winners.push({ ...winner, losers: winnerLosers });
   }

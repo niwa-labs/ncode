@@ -182,4 +182,129 @@ describe('runTuiAcpCommand region switching and API key handling', () => {
       '[ncode] Could not remember the account region for the next start: disk full\n',
     );
   });
+
+  it('supports explicit --config with daemon bypass, skipped default config notice, in-memory overlay, and region-switch reload', async () => {
+    const configFile = path.join(dataDir, 'custom-acp.yaml');
+    fs.writeFileSync(configFile, 'model: custom/model\n');
+    const { processRef, stderrText } = createTestProcess();
+    const inspectConfigIssues = vi.fn(() => []);
+    const createdOptions: Array<Record<string, unknown>> = [];
+    const createdConfigs: Array<Record<string, unknown>> = [];
+    let loadCount = 0;
+    const loadConfig = vi.fn(async () => {
+      loadCount += 1;
+      return {
+        model: `loaded-${loadCount}`,
+        minimaxModelSource: 'token_plan',
+        minimax_api: { apiKey: 'initial-key' },
+        beta: { threadGoal: false },
+      } as never;
+    });
+    const upsertMiniMaxApiKey = vi.fn(async () => ({ ok: true }));
+    const setMiniMaxModelSource = vi.fn(async (source: 'token_plan' | 'minimax_api_key') => source);
+    let getExplicitConfig: (() => Record<string, unknown>) | undefined;
+    const createRuntime = vi.fn(
+      async (
+        options: Record<string, unknown>,
+        deps?: { getConfig?: () => Record<string, unknown>; configSource?: string },
+      ) => {
+        createdOptions.push(options);
+        expect(deps?.configSource).toBe('explicit');
+        getExplicitConfig = deps?.getConfig;
+        createdConfigs.push(deps?.getConfig?.() ?? {});
+        return {
+          adapter: {
+            upsertMiniMaxApiKey,
+            setMiniMaxModelSource,
+          } as unknown as TuiAcpRuntime,
+        } as never;
+      },
+    );
+    const serve = vi.fn(async (options: ServeTuiAcpStdioOptions) => {
+      await options.runtime.upsertMiniMaxApiKey({ apiKey: '  sk-overlay  ', saveAndUse: true });
+      expect(getExplicitConfig?.()).toMatchObject({
+        model: 'loaded-1',
+        minimaxModelSource: 'minimax_api_key',
+        minimax_api: { apiKey: 'sk-overlay' },
+      });
+      await options.runtime.setMiniMaxModelSource('token_plan');
+      expect(getExplicitConfig?.()).toMatchObject({
+        model: 'loaded-1',
+        minimaxModelSource: 'token_plan',
+        minimax_api: { apiKey: 'sk-overlay' },
+      });
+      process.env.MAVIS_REGION = 'cn';
+      await options.switchRegion?.('en');
+      expect(loadConfig).toHaveBeenCalledTimes(2);
+      expect(getExplicitConfig?.()).toMatchObject({
+        model: 'loaded-2',
+        minimaxModelSource: 'token_plan',
+        minimax_api: { apiKey: 'sk-overlay' },
+      });
+    });
+
+    await runTuiAcpCommand(
+      '1.2.3',
+      {
+        processRef,
+        workspaceDir: () => dataDir,
+        prepareDataDir: async () => dataDir,
+        inspectConfigIssues,
+        loadConfig,
+        resetConfig: vi.fn(),
+        createRuntime,
+        shutdownRuntime: async () => {},
+        serve,
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      false,
+      false,
+      undefined,
+      { configPath: 'custom-acp.yaml' },
+    );
+
+    expect(inspectConfigIssues).not.toHaveBeenCalled();
+    expect(createdOptions).toHaveLength(2);
+    expect(createdOptions[0]).toMatchObject({
+      noDaemon: true,
+      configPath: fs.realpathSync(configFile),
+    });
+    expect(upsertMiniMaxApiKey).toHaveBeenCalledWith({
+      apiKey: '  sk-overlay  ',
+      saveAndUse: true,
+    });
+    expect(setMiniMaxModelSource).toHaveBeenCalledWith('token_plan');
+    expect(stderrText()).toBe('');
+  });
+
+  it('rejects empty or missing explicit --config paths on acp startup', async () => {
+    const { processRef, stderrText } = createTestProcess();
+    processRef.stdin.end();
+    await runTuiAcpCommand(
+      '1.2.3',
+      {
+        processRef,
+        workspaceDir: () => dataDir,
+        prepareDataDir: async () => dataDir,
+        createRuntime: (async () => ({ adapter: {} })) as never,
+        shutdownRuntime: async () => {},
+        serve: async () => {},
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      false,
+      false,
+      undefined,
+      { configPath: '   ' },
+    );
+    expect(processRef.exit).toHaveBeenCalledWith(1);
+    expect(stderrText()).toBe('');
+  });
 });

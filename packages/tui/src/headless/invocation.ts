@@ -493,6 +493,13 @@ async function resolveDirectory(reference: string, option: string): Promise<stri
   return directory;
 }
 
+export async function resolveConfigFilePath(
+  reference: string,
+  workspaceDir: string,
+): Promise<string> {
+  return resolveFile(reference, workspaceDir, '--config');
+}
+
 async function resolveFile(
   reference: string,
   workspaceDir: string,

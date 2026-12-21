@@ -4,6 +4,10 @@ import {
   type SkillRegistryWatcher,
   type SkillSourceRoot,
 } from '@mavis/skills';
+import {
+  LOCKED_BUILTIN_SKILL_NAMES,
+  RESERVED_BUILTIN_SKILL_NAMES,
+} from './registry-family.js';
 
 export interface RegistryHandle {
   registryPromise: Promise<SkillRegistry>;
@@ -39,7 +43,11 @@ export function createRegistryHandle(roots: SkillSourceRoot[]): RegistryHandle {
     watcher = registry.watch({ onChange: () => undefined });
   };
   return {
-    registryPromise: createSkillRegistry(roots).then((createdRegistry) => {
+    registryPromise: createSkillRegistry(roots, {
+      lockedBuiltinNames: LOCKED_BUILTIN_SKILL_NAMES,
+      reservedBuiltinNames: RESERVED_BUILTIN_SKILL_NAMES,
+      disallowWorkspaceBuiltinOverride: true,
+    }).then((createdRegistry) => {
       registry = createdRegistry;
       restartWatcher();
       return createdRegistry;

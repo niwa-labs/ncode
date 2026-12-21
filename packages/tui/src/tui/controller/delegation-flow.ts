@@ -24,6 +24,8 @@ import { TuiTurnProjection } from './projection/turn-projection.js';
 const MAX_PARENT_DEPTH = 32;
 const CHILD_HISTORY_LIMIT = 200;
 const BACKGROUND_TASK_POLL_MS = 1_000;
+const NOTIFICATION_HANDOFF_EXPIRY_MS = 60_000;
+const MAX_OBSERVED_ROOT_TURNS = 256;
 /**
  * How often a settled root re-reads its delegated members. Automation holds the
  * terminal state while any of them is unsettled, so a lost lifecycle event must
@@ -87,6 +89,7 @@ export interface TuiDelegationFlowOptions {
    * and list its delivered files; every other Agent keeps the previous behaviour.
    */
   readonly bunny?: boolean;
+  readonly adoptRuntimeTurn?: (sessionId: string, turnId: string, timestampMs: number) => void;
   readonly onChanged: () => void;
   readonly onError?: (error: unknown) => void;
 }
@@ -119,6 +122,10 @@ export class TuiDelegationFlow {
   private settledBackgroundDeliveryTaskIds = new Set<string>();
   private backgroundDeliveryTaskIdsByTurn = new Map<string, Set<string>>();
   private settledRootTurnKeys = new Set<string>();
+  private observedRootTurnIds = new Set<string>();
+  private liveObservedTaskIds = new Set<string>();
+  private settledTaskDeliveryTurns = new Map<string, string>();
+  private pendingNotificationTurns = new Map<string, number>();
   /**
    * Request sequence a successful Task list must exceed before a settled root Turn may report
    * zero background Tasks: a command yielded just before settle may postdate the last list.
@@ -209,6 +216,17 @@ export class TuiDelegationFlow {
     return this.backgroundTaskListBarrier === undefined ? unsettled : Math.max(unsettled, 1);
   }
 
+  /**
+   * True while a settled background-task notification points to a root Turn whose
+   * `session.start` has not been observed yet (bounded by NOTIFICATION_HANDOFF_EXPIRY_MS).
+   */
+  hasNotificationHandoffPending(nowMs = Date.now()): boolean {
+    const current = this.options.currentSession();
+    if (!current || this.rootSessionId !== current.sessionId) return false;
+    this.pruneExpiredNotificationHandoffs(nowMs);
+    return this.pendingNotificationTurns.size > 0;
+  }
+
   snapshot(): TuiAgentTeamSnapshot {
     return this.projection.snapshot();
   }
@@ -283,6 +301,10 @@ export class TuiDelegationFlow {
 
     if (this.rootSessionId !== rootSessionId) {
       this.settledBackgroundDeliveryTaskIds.clear();
+      this.observedRootTurnIds.clear();
+      this.liveObservedTaskIds.clear();
+      this.settledTaskDeliveryTurns.clear();
+      this.pendingNotificationTurns.clear();
       this.backgroundTasks = [];
     }
     this.rootSessionId = rootSessionId;
@@ -479,10 +501,21 @@ export class TuiDelegationFlow {
     ) {
       this.rootSessionId = current.sessionId;
     }
-    if (event.sessionId === this.rootSessionId) {
+    if (this.rootSessionId && event.sessionId === this.rootSessionId) {
+      const rootSessionId = this.rootSessionId;
       if (event.type === 'session.start') {
         this.rootRunActive = true;
         this.rootSettledAtMs = undefined;
+        if (event.turnId) {
+          if (this.pendingNotificationTurns.has(event.turnId)) {
+            this.options.adoptRuntimeTurn?.(
+              rootSessionId,
+              event.turnId,
+              event.timestampMs ?? Date.now(),
+            );
+          }
+          this.recordObservedRootTurn(event.turnId);
+        }
       }
       if (
         event.type === 'session.finish' ||
@@ -491,6 +524,9 @@ export class TuiDelegationFlow {
       ) {
         this.rootRunActive = false;
         this.rootSettledAtMs = Date.now();
+        if (event.turnId) {
+          this.recordObservedRootTurn(event.turnId);
+        }
         this.backgroundTaskTerminalPollPending = true;
         if (this.options.runtime.listBackgroundTasks) {
           this.backgroundTaskListBarrier = this.backgroundTaskRequestSequence;
@@ -859,8 +895,61 @@ export class TuiDelegationFlow {
       if (barrierCleared) this.options.onChanged();
       return false;
     }
+    this.reconcileNotificationHandoffs(tasks);
     this.backgroundTasks = tasks.map((task) => ({ ...task }));
     return true;
+  }
+
+  private recordObservedRootTurn(turnId: string): void {
+    this.pendingNotificationTurns.delete(turnId);
+    if (this.observedRootTurnIds.has(turnId)) {
+      this.observedRootTurnIds.delete(turnId);
+    }
+    this.observedRootTurnIds.add(turnId);
+    while (this.observedRootTurnIds.size > MAX_OBSERVED_ROOT_TURNS) {
+      const oldest = this.observedRootTurnIds.values().next().value;
+      if (oldest === undefined) break;
+      this.observedRootTurnIds.delete(oldest);
+    }
+  }
+
+  private pruneExpiredNotificationHandoffs(nowMs = Date.now()): void {
+    for (const [turnId, recordedAtMs] of this.pendingNotificationTurns) {
+      if (nowMs - recordedAtMs >= NOTIFICATION_HANDOFF_EXPIRY_MS) {
+        this.recordObservedRootTurn(turnId);
+      }
+    }
+  }
+
+  private reconcileNotificationHandoffs(
+    nextTasks: readonly TuiBackgroundTask[],
+    nowMs = Date.now(),
+  ): void {
+    this.pruneExpiredNotificationHandoffs(nowMs);
+    const previousTaskIds = new Set(this.backgroundTasks.map((task) => task.taskId));
+    for (const task of nextTasks) {
+      if (isActiveTaskStatus(task.status) || owesNotification(task)) {
+        this.liveObservedTaskIds.add(task.taskId);
+        this.settledTaskDeliveryTurns.delete(task.taskId);
+        continue;
+      }
+      const deliveryTurnId =
+        task.notification?.state === 'settled' ? task.notification.turnId : undefined;
+      if (!deliveryTurnId) continue;
+      if (this.settledTaskDeliveryTurns.get(task.taskId) === deliveryTurnId) continue;
+      const wasLive = this.liveObservedTaskIds.has(task.taskId);
+      const isNewDuringOrAfterRun =
+        !previousTaskIds.has(task.taskId) &&
+        (this.rootRunActive || this.rootSettledAtMs !== undefined);
+      this.settledTaskDeliveryTurns.set(task.taskId, deliveryTurnId);
+      this.liveObservedTaskIds.delete(task.taskId);
+      if (
+        (wasLive || isNewDuringOrAfterRun) &&
+        !this.observedRootTurnIds.has(deliveryTurnId)
+      ) {
+        this.pendingNotificationTurns.set(deliveryTurnId, nowMs);
+      }
+    }
   }
 
   private scheduleBackgroundTaskPoll(ownerSessionId: string): void {
@@ -974,6 +1063,10 @@ export class TuiDelegationFlow {
     this.settledBackgroundDeliveryTaskIds.clear();
     this.backgroundDeliveryTaskIdsByTurn.clear();
     this.settledRootTurnKeys.clear();
+    this.observedRootTurnIds.clear();
+    this.liveObservedTaskIds.clear();
+    this.settledTaskDeliveryTurns.clear();
+    this.pendingNotificationTurns.clear();
     this.backgroundTaskListBarrier = undefined;
     this.clearWatcherRetry();
     this.clearBackgroundTaskPoll();

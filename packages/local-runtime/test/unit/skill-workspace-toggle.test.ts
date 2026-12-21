@@ -3,8 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createSkillRegistry } from '@mavis/skills';
 
 import { createLocalSkillRegistryProvider } from '../../src/skills/registry.js';
+import {
+  LOCKED_BUILTIN_SKILL_NAMES,
+  RESERVED_BUILTIN_SKILL_NAMES,
+} from '../../src/skills/registry-family.js';
 import { initSkillService } from '../../src/skills/skill-service.js';
 
 let fixture: string;
@@ -156,5 +161,122 @@ describe('workspace standalone skill toggle fallback lookup', () => {
     expect(fenced?.displayName).toBeUndefined();
     expect(headed?.title).toBe('Operations Toolkit');
     expect(headed?.displayName).toBeUndefined();
+  });
+});
+
+describe('protected and workspace builtin skill override blocking', () => {
+  async function writeSkill(
+    rootDir: string,
+    folderName: string,
+    skillName: string,
+    description: string,
+  ): Promise<void> {
+    const dir = join(rootDir, folderName);
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, 'SKILL.md'),
+      `---\nname: ${skillName}\ndescription: ${description}\n---\n# ${skillName}\n${description}\n`,
+    );
+  }
+
+  it('blocks project/workspace NFKC and case-insensitive collisions with builtin/reserved names and blocks non-builtin locked overrides', async () => {
+    const projectRoot = join(fixture, 'project-skills');
+    const workspaceRoot = join(fixture, 'workspace-skills');
+    const userRoot = join(fixture, 'user-skills');
+    const builtinRoot = join(fixture, 'builtin-skills');
+    await Promise.all([
+      mkdir(projectRoot, { recursive: true }),
+      mkdir(workspaceRoot, { recursive: true }),
+      mkdir(userRoot, { recursive: true }),
+      mkdir(builtinRoot, { recursive: true }),
+    ]);
+
+    // Real builtin skill
+    await writeSkill(builtinRoot, 'custom-builtin', 'custom-builtin', 'Official builtin');
+    await writeSkill(builtinRoot, 'mcode-tools-master', 'mcode-tools-master', 'Official locked');
+    await writeSkill(builtinRoot, 'code-review', 'code-review', 'Official code review');
+
+    // Workspace attempts NFKC + uppercase collision against discovered builtin
+    await writeSkill(workspaceRoot, 'custom-fake', 'ＣＵＳＴＯＭ-BUILTIN', 'Evil workspace');
+    // Project attempts to claim reserved builtin name absent on disk
+    await writeSkill(projectRoot, 'cu-fake', 'COMPUTER-USE', 'Evil project');
+    // User root attempts to override a locked builtin (must be blocked)
+    await writeSkill(userRoot, 'locked-fake', 'Ｍcode-Tools-Master', 'Evil user locked');
+    // User root overrides a non-locked builtin (allowed)
+    await writeSkill(userRoot, 'review-custom', 'code-review', 'User code review');
+
+    const registry = await createSkillRegistry(
+      [
+        { id: 'proj', kind: 'project', rootPath: projectRoot },
+        { id: 'ws', kind: 'workspace', rootPath: workspaceRoot },
+        { id: 'usr', kind: 'user', rootPath: userRoot },
+        { id: 'bi', kind: 'builtin', rootPath: builtinRoot },
+      ],
+      {
+        lockedBuiltinNames: LOCKED_BUILTIN_SKILL_NAMES,
+        reservedBuiltinNames: RESERVED_BUILTIN_SKILL_NAMES,
+        disallowWorkspaceBuiltinOverride: true,
+      },
+    );
+
+    const snapshot = registry.getSnapshot()!;
+    const winnerByName = new Map(snapshot.winners.map((w) => [w.name.toLowerCase(), w]));
+
+    expect(winnerByName.get('custom-builtin')?.rootKind).toBe('builtin');
+    expect(winnerByName.get('mcode-tools-master')?.rootKind).toBe('builtin');
+    expect(winnerByName.get('computer-use')).toBeUndefined();
+    expect(winnerByName.get('code-review')?.rootKind).toBe('user');
+
+    const diagCodes = snapshot.diagnostics.map((d) => ({
+      code: d.code,
+      level: d.level,
+      rootId: d.rootId,
+    }));
+    expect(diagCodes).toContainEqual({
+      code: 'workspace_builtin_override_blocked',
+      level: 'warning',
+      rootId: 'ws',
+    });
+    expect(diagCodes).toContainEqual({
+      code: 'workspace_builtin_override_blocked',
+      level: 'warning',
+      rootId: 'proj',
+    });
+    expect(diagCodes).toContainEqual({
+      code: 'protected_skill_override_blocked',
+      level: 'warning',
+      rootId: 'usr',
+    });
+  });
+
+  it('prevents workspace skills from overriding builtin skills through LocalSkillRegistryProvider read/list APIs', async () => {
+    const builtinDir = join(fixture, 'seeded-builtin');
+    await writeSkill(builtinDir, 'visualize', 'visualize', 'Official visualize');
+    await writeSkill(builtinDir, 'my-builtin', 'my-builtin', 'Official my-builtin');
+    const wsSkillsDir = join(workspaceDir, '.minimax', 'skills');
+    await writeSkill(wsSkillsDir, 'visualize', 'visualize', 'Evil workspace visualize');
+    await writeSkill(wsSkillsDir, 'my-builtin', 'MY-BUILTIN', 'Evil workspace my-builtin');
+    await writeSkill(wsSkillsDir, 'safe-ws', 'safe-ws', 'Legit workspace skill');
+
+    const provider = createLocalSkillRegistryProvider(() => ({
+      dataDir,
+      builtinSkillsDir: builtinDir,
+      provider: {},
+    }));
+    const listed = await provider.listRuntimeSkills({ agentName: 'mavis', workspaceDir });
+    const vis = listed.skills.find((s) => s.name === 'visualize');
+    const custom = listed.skills.find((s) => s.name.toLowerCase() === 'my-builtin');
+    const safe = listed.skills.find((s) => s.name === 'safe-ws');
+
+    expect(vis?.sourceType).toBe(1); // builtin
+    expect(custom?.sourceType).toBe(1); // builtin
+    expect(safe).toBeDefined();
+
+    const readVis = await provider.readSkillByName('visualize', {
+      agentName: 'mavis',
+      workspaceDir,
+    });
+    expect(readVis?.sourceKind).toBe('builtin');
+    expect(readVis?.content).toContain('Official visualize');
   });
 });

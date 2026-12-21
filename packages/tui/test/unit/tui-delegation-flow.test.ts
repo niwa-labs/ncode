@@ -1969,5 +1969,152 @@ describe("TuiDelegationFlow", () => {
         flow.stop();
       }
     });
+
+    it("holds notificationHandoffPending across the turn-finish to wake-up start gap, expires after 60s, and keeps polling while notification is pending", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-21T12:00:00Z"));
+      const adoptRuntimeTurn = vi.fn();
+      const listBackgroundTasks = vi
+        .fn()
+        // Initial running task observed during root turn
+        .mockResolvedValueOnce([
+          {
+            taskId: "task-wake-1",
+            kind: "bash" as const,
+            status: "running" as const,
+            updatedAtMs: Date.now(),
+          },
+        ])
+        // Task finished with pending notification -> keep polling
+        .mockResolvedValueOnce([
+          {
+            taskId: "task-wake-1",
+            kind: "bash" as const,
+            status: "succeeded" as const,
+            updatedAtMs: Date.now(),
+            notification: { state: "pending" as const },
+          },
+        ])
+        // Runtime settled notification onto delivery turn-2 (session.start not yet seen)
+        .mockResolvedValueOnce([
+          {
+            taskId: "task-wake-1",
+            kind: "bash" as const,
+            status: "succeeded" as const,
+            updatedAtMs: Date.now(),
+            deliveredAtMs: Date.now(),
+            notification: { state: "settled" as const, turnId: "turn-2" },
+          },
+        ])
+        .mockResolvedValue([
+          {
+            taskId: "task-wake-1",
+            kind: "bash" as const,
+            status: "succeeded" as const,
+            updatedAtMs: Date.now(),
+            deliveredAtMs: Date.now(),
+            notification: { state: "settled" as const, turnId: "turn-2" },
+          },
+        ]);
+
+      const flow = new TuiDelegationFlow({
+        runtime: runtime({ listBackgroundTasks }),
+        currentSession: () => ({ sessionId: "root" }),
+        machineStatus: true,
+        adoptRuntimeTurn,
+        onChanged: vi.fn(),
+      });
+
+      try {
+        await flow.refresh();
+        await flow.handleRuntimeEvent({
+          type: "session.start",
+          sessionId: "root",
+          turnId: "turn-1",
+          timestampMs: Date.now(),
+        });
+        await flow.handleRuntimeEvent({
+          type: "session.finish",
+          sessionId: "root",
+          turnId: "turn-1",
+          timestampMs: Date.now(),
+        });
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
+
+        // First poll sees terminal task with notification.state === 'pending' -> keeps polling
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(listBackgroundTasks).toHaveBeenCalledTimes(2);
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
+
+        // Second poll sees notification settled to turn-2 -> handoff pending until session.start
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(listBackgroundTasks).toHaveBeenCalledTimes(3);
+        expect(flow.hasNotificationHandoffPending()).toBe(true);
+
+        // When turn-2 starts, adoptRuntimeTurn is called and handoff clears
+        await flow.handleRuntimeEvent({
+          type: "session.start",
+          sessionId: "root",
+          turnId: "turn-2",
+          timestampMs: Date.now(),
+        });
+        expect(adoptRuntimeTurn).toHaveBeenCalledWith(
+          "root",
+          "turn-2",
+          expect.any(Number),
+        );
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
+      } finally {
+        flow.stop();
+      }
+    });
+
+    it("expires stale notification handoffs after 60s without re-arming them", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-21T12:00:00Z"));
+      const listBackgroundTasks = vi
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            taskId: "task-expire-1",
+            kind: "bash" as const,
+            status: "running" as const,
+            updatedAtMs: Date.now(),
+          },
+        ])
+        .mockResolvedValue([
+          {
+            taskId: "task-expire-1",
+            kind: "bash" as const,
+            status: "succeeded" as const,
+            updatedAtMs: Date.now(),
+            deliveredAtMs: Date.now(),
+            notification: { state: "settled" as const, turnId: "turn-never-started" },
+          },
+        ]);
+
+      const flow = new TuiDelegationFlow({
+        runtime: runtime({ listBackgroundTasks }),
+        currentSession: () => ({ sessionId: "root" }),
+        machineStatus: true,
+        onChanged: vi.fn(),
+      });
+
+      try {
+        await flow.refresh();
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(flow.hasNotificationHandoffPending()).toBe(true);
+
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(flow.hasNotificationHandoffPending()).toBe(true);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
+      } finally {
+        flow.stop();
+      }
+    });
   });
 });

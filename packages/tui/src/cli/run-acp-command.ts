@@ -13,6 +13,7 @@ import {
   resolveBetaFeature,
   SESSION_MCP_ONLY_ENV,
   sessionMcpOnlyFromEnv,
+  type Config,
   type MavisRegion,
 } from '@mavis/config';
 
@@ -22,6 +23,8 @@ import { takeAcpAuthApiKeyFromEnvironment } from '../acp/agent.js';
 import { serveTuiAcpStdio } from '../acp/stdio.js';
 import { resolveMcodeAuthEnvironment } from '../auth/environment.js';
 import { writeTuiRegionPreference } from '../auth/region-preference.js';
+import { loadTuiRuntimeConfig } from '../headless/config.js';
+import { resolveConfigFilePath } from '../headless/invocation.js';
 import {
   hasLiveMismatchedDaemonManifest,
   prepareTuiDataDir,
@@ -51,6 +54,8 @@ export interface RunTuiAcpCommandDependencies {
   readonly processRef?: TuiAcpProcess;
   readonly workspaceDir?: () => string;
   readonly prepareDataDir?: typeof prepareTuiDataDir;
+  readonly loadConfig?: typeof loadTuiRuntimeConfig;
+  readonly resolveConfigPath?: typeof resolveConfigFilePath;
   readonly inspectConfigIssues?: typeof inspectConfigIssues;
   readonly resetConfig?: typeof resetConfig;
   readonly writeRegionPreference?: typeof writeTuiRegionPreference;
@@ -105,18 +110,90 @@ export async function runTuiAcpCommand(
     const dataDir = await (dependencies.prepareDataDir
       ? dependencies.prepareDataDir()
       : prepareTuiDataDir(activeProfile !== undefined ? { profile: activeProfile } : {}));
-    // stdout is the protocol channel, so the notice goes to stderr. It is
-    // advisory: reading it must never stop the adapter.
-    try {
-      const configPath = path.join(dataDir, 'config.yaml');
-      const issues = (dependencies.inspectConfigIssues ?? inspectConfigIssues)(configPath, dataDir);
-      const notice = formatConfigIssueNotice(issues, configPath);
-      if (notice) {
-        processRef.stderr.write(`${notice}\n`);
-        acknowledgeConfigIssues(configPath, issues);
+    const workspaceDir = (dependencies.workspaceDir ?? (() => process.cwd()))();
+    const loadConfig = dependencies.loadConfig ?? loadTuiRuntimeConfig;
+    const resolveConfigPath = dependencies.resolveConfigPath ?? resolveConfigFilePath;
+    const explicitConfigPath =
+      acpLaunchOverrides?.configPath !== undefined
+        ? await resolveConfigPath(acpLaunchOverrides.configPath, workspaceDir)
+        : undefined;
+    let loadedExplicitConfig = explicitConfigPath
+      ? await loadConfig(explicitConfigPath, { dataDir })
+      : undefined;
+    let explicitOverlay:
+      | {
+          apiKey?: string;
+          modelSource?: 'token_plan' | 'minimax_api_key';
+        }
+      | undefined;
+    const readExplicitConfig = (): Config => {
+      const base = loadedExplicitConfig!;
+      if (!explicitOverlay) return base;
+      return {
+        ...base,
+        ...(explicitOverlay.modelSource !== undefined
+          ? { minimaxModelSource: explicitOverlay.modelSource }
+          : {}),
+        ...(explicitOverlay.apiKey !== undefined
+          ? {
+              minimax_api: {
+                ...base.minimax_api,
+                apiKey: explicitOverlay.apiKey,
+              },
+            }
+          : {}),
+      };
+    };
+    const wrapExplicitAdapter = <T extends TuiAcpRuntime>(adapter: T): T =>
+      new Proxy(adapter, {
+        get(target, prop, receiver) {
+          if (prop === 'upsertMiniMaxApiKey') {
+            return async (input: { apiKey: string; saveAndUse?: boolean }) => {
+              const result = await target.upsertMiniMaxApiKey(input);
+              explicitOverlay = {
+                ...explicitOverlay,
+                apiKey: input.apiKey.trim(),
+                ...(input.saveAndUse === true
+                  ? { modelSource: 'minimax_api_key' as const }
+                  : {}),
+              };
+              return result;
+            };
+          }
+          if (prop === 'setMiniMaxModelSource') {
+            return async (source: 'token_plan' | 'minimax_api_key') => {
+              const result = await target.setMiniMaxModelSource(source);
+              explicitOverlay = {
+                ...explicitOverlay,
+                modelSource: result,
+              };
+              return result;
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    const runtimeDependencies = explicitConfigPath
+      ? {
+          getConfig: readExplicitConfig,
+          configSource: 'explicit' as const,
+        }
+      : undefined;
+    if (!explicitConfigPath) {
+      // stdout is the protocol channel, so the notice goes to stderr. It is
+      // advisory: reading it must never stop the adapter.
+      try {
+        const configPath = path.join(dataDir, 'config.yaml');
+        const issues = (dependencies.inspectConfigIssues ?? inspectConfigIssues)(configPath, dataDir);
+        const notice = formatConfigIssueNotice(issues, configPath);
+        if (notice) {
+          processRef.stderr.write(`${notice}\n`);
+          acknowledgeConfigIssues(configPath, issues);
+        }
+      } catch {
+        // Ignore a failing reader or writer.
       }
-    } catch {
-      // Ignore a failing reader or writer.
     }
     if (noBuiltinTools) {
       // The runtime reads the mode from the environment (NCODE_NO_BUILTIN_TOOLS / NO_BUILTIN_TOOLS_ENV),
@@ -154,12 +231,14 @@ export async function runTuiAcpCommand(
       noDaemon === true ||
       externalToolsOnly ||
       systemPromptOverrides !== undefined ||
+      explicitConfigPath !== undefined ||
       (contextMode !== undefined && contextMode !== 'full') ||
       defaultModelOverride !== undefined;
     const runtimeOptions = {
       dataDir,
-      workspaceDir: (dependencies.workspaceDir ?? (() => process.cwd()))(),
+      workspaceDir,
       version,
+      ...(explicitConfigPath ? { configPath: explicitConfigPath } : {}),
       surface: 'acp' as const,
       ...(contextMode === 'mini' && ptc !== true ? {} : { ptcDefaultOn: true }),
       ...(ptc !== undefined ? { ptcLaunchOverride: ptc } : {}),
@@ -208,8 +287,10 @@ export async function runTuiAcpCommand(
       if (serveSettled && !dependencies.createRuntime) {
         throw new Error('ACP connection closed before Runtime initialization started.');
       }
-      runtime = await lifecycle.createTuiRuntime(runtimeOptions);
-      return runtime.adapter;
+      runtime = runtimeDependencies
+        ? await lifecycle.createTuiRuntime(runtimeOptions, runtimeDependencies)
+        : await lifecycle.createTuiRuntime(runtimeOptions);
+      return explicitConfigPath ? wrapExplicitAdapter(runtime.adapter) : runtime.adapter;
     })();
     void initialAdapterPromise.catch(() => undefined);
     pendingRegionSwitch = initialAdapterPromise.catch(() => undefined);
@@ -256,8 +337,13 @@ export async function runTuiAcpCommand(
         process.env.MAVIS_REGION = region;
         // Config caches region-derived defaults such as the managed MiniMax gateway.
         resetRuntimeConfig();
-        runtime = await lifecycle.createTuiRuntime(runtimeOptions);
-        return runtime.adapter;
+        if (explicitConfigPath) {
+          loadedExplicitConfig = await loadConfig(explicitConfigPath, { dataDir });
+        }
+        runtime = runtimeDependencies
+          ? await lifecycle.createTuiRuntime(runtimeOptions, runtimeDependencies)
+          : await lifecycle.createTuiRuntime(runtimeOptions);
+        return explicitConfigPath ? wrapExplicitAdapter(runtime.adapter) : runtime.adapter;
       });
       pendingRegionSwitch = next.catch(() => undefined);
       return next;
@@ -282,7 +368,8 @@ export async function runTuiAcpCommand(
     const deferredRuntime = createDeferredTuiRuntime(initialAdapterPromise, {
       isGoalEnabled: () => {
         try {
-          return resolveBetaFeature('threadGoal', getConfig().beta?.threadGoal, {
+          const config = loadedExplicitConfig ? readExplicitConfig() : getConfig();
+          return resolveBetaFeature('threadGoal', config.beta?.threadGoal, {
             internalBuild: process.env.__MAVIS_BUILD_INTERNAL === 'true',
           });
         } catch {

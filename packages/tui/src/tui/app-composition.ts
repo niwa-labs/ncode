@@ -591,6 +591,7 @@ export function createTuiApplicationSessionFeatures(options: {
   /** `[V]` machine status is enabled (`tui.statusLine: [build-mode]`). */
   readonly machineStatus: boolean;
   readonly bunny: boolean;
+  readonly adoptRuntimeTurn?: (sessionId: string, turnId: string, timestampMs: number) => void;
   readonly onChanged: () => void;
   readonly hasLiveRun: () => boolean;
 }) {
@@ -627,6 +628,7 @@ export function createTuiApplicationSessionFeatures(options: {
     onBackgroundTasksChanged: options.onBackgroundTasksChanged,
     machineStatus: options.machineStatus,
     bunny: options.bunny,
+    ...(options.adoptRuntimeTurn ? { adoptRuntimeTurn: options.adoptRuntimeTurn } : {}),
     onChanged: options.onChanged,
     onError: (error) =>
       options.append(

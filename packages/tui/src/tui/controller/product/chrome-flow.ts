@@ -75,6 +75,7 @@ export class TuiChromeFlow {
         readonly waiting: number;
       };
       readonly backgroundTaskCount?: () => number;
+      readonly notificationHandoffPending?: () => boolean;
       readonly attachmentCount: () => number;
       readonly expandedDraft: () => string;
       readonly inputCommands?: () => readonly TuiCommand[];
@@ -272,7 +273,9 @@ export class TuiChromeFlow {
       currentLiveRunId,
       runtimeStoppingRunId: runtimeProjection.stoppingRuntimeTurnId,
       runtimeQueuedCount,
-      runtimeQueueHandoffPending: runtimeProjection.queueHandoffPending,
+      runtimeQueueHandoffPending:
+        runtimeProjection.queueHandoffPending ||
+        (this.options.notificationHandoffPending?.() ?? false),
       interaction: agentInteraction,
       compacting: this.compacting || this.runtimeCompacting,
       retrying: this.isLlmRetrying(),

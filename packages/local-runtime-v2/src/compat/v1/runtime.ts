@@ -2,6 +2,7 @@ import { managedBackendRoutingHeaders } from "@mavis/agent-tools/desktop";
 import {
   getRuntimeBuildEnv,
   getRuntimeRegion,
+  isBackgroundNetworkDisabled,
   isManagedRuntime,
   replaceLocalManagedMinimaxProvider,
   resolvePromptSuggestionEnabled,
@@ -493,7 +494,11 @@ export function createV1RuntimeCompatibility(
     }),
     createServiceCompatibility: (host, options) => {
       const api = host.apiHost;
-      if (isManagedRuntime()) {
+      if (
+        isManagedRuntime() &&
+        options?.configSource !== "explicit" &&
+        !isBackgroundNetworkDisabled()
+      ) {
         const officialConfigLogger = createLogger("mcode:runtime");
         const refresher = new OfficialModelConfigSync({
           fetchSnapshot: async () => {

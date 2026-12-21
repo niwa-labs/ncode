@@ -66,6 +66,7 @@ export interface AcpLaunchOverrides {
   readonly defaultModel?: string;
   readonly defaultEffort?: string;
   readonly defaultContextLimit?: number;
+  readonly configPath?: string;
 }
 
 export interface CreateTuiProgramOptions {
@@ -245,6 +246,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
                 parseContextMode,
               ),
             )
+            .option('--config <path>', 'use an explicit Runtime config file for this process')
             .option(
               '--no-daemon',
               'host the runtime in this process without the daemon (overrides NCODE_SERVER_MODE)',
@@ -269,6 +271,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
           RawContextStrategyCliOptions & {
             mode?: string;
             prompt?: McodeContextMode;
+            config?: string;
             profile?: string;
             daemon?: boolean;
             builtinTools?: boolean;
@@ -317,7 +320,9 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         };
         const contextStrategyPayload = buildContextStrategyPayloadFromCli(mergedStrategyOptions);
         const acpLaunchOverrides: AcpLaunchOverrides | undefined =
-          resolvedMode !== undefined || effectivePrompt !== undefined
+          resolvedMode !== undefined ||
+          effectivePrompt !== undefined ||
+          commandOptions.config !== undefined
             ? {
                 ...(resolvedMode !== undefined ? { mode: resolvedMode.id } : {}),
                 ...(effectivePrompt !== undefined ? { prompt: effectivePrompt } : {}),
@@ -325,6 +330,9 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
                 ...(resolvedMode?.effort ? { defaultEffort: resolvedMode.effort } : {}),
                 ...(resolvedMode?.contextLimit !== undefined
                   ? { defaultContextLimit: resolvedMode.contextLimit }
+                  : {}),
+                ...(commandOptions.config !== undefined
+                  ? { configPath: commandOptions.config }
                   : {}),
               }
             : undefined;

@@ -2,6 +2,7 @@ export {
   SkillRegistry,
   createSkillRegistry,
   dumpSkillRegistry,
+  normalizeSkillKey,
   renderAvailableSkillsCatalog,
   resolveSkillContentVariables,
 } from './registry.js';
@@ -13,6 +14,7 @@ export type {
   SkillLoser,
   SkillRefreshMetrics,
   SkillRegistryDump,
+  SkillRegistryOptions,
   SkillRegistryWatcher,
   SkillRegistryWatchOptions,
   SkillRenderMetrics,

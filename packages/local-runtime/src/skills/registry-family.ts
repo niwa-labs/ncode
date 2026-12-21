@@ -1,3 +1,4 @@
+import { AGENT_BUILTIN_SKILL_IDS } from '@mavis/config';
 import { type SkillEntry, type SkillRegistry, type SkillViewEntry } from '@mavis/skills';
 
 import { isLocalBuiltinSkillEnabled } from './builtin.js';
@@ -7,6 +8,51 @@ import {
 } from '../agent/subagent-telemetry.js';
 
 const DEFAULT_LOCAL_AGENT_NAME = 'mavis';
+
+/** Builtin skills that no non-builtin root may override or claim. */
+export const LOCKED_BUILTIN_SKILL_NAMES: readonly string[] = [
+  'mcode-tools-master',
+  'minimax-code-product',
+  'visualize',
+  'space',
+  'plugin-management',
+];
+
+/** Builtin skill names reserved from project/workspace roots even if not discovered on disk. */
+export const RESERVED_BUILTIN_SKILL_NAMES: readonly string[] = Array.from(
+  new Set([
+    ...LOCKED_BUILTIN_SKILL_NAMES,
+    ...AGENT_BUILTIN_SKILL_IDS,
+    'computer-use',
+    'model-access-extension-author',
+  ]),
+);
+
+const LOCKED_BUILTIN_SKILL_KEYS = new Set(
+  LOCKED_BUILTIN_SKILL_NAMES.map(normalizeSkillSelectorName),
+);
+const RESERVED_BUILTIN_SKILL_KEYS = new Set(
+  RESERVED_BUILTIN_SKILL_NAMES.map(normalizeSkillSelectorName),
+);
+
+export function isSkillOverrideBlocked(
+  entry: Pick<SkillEntry, 'name' | 'rootKind'>,
+  builtinSkillNames?: ReadonlySet<string>,
+): boolean {
+  const key = normalizeSkillSelectorName(entry.name);
+  if (LOCKED_BUILTIN_SKILL_KEYS.has(key) && entry.rootKind !== 'builtin') {
+    return true;
+  }
+  if (entry.rootKind === 'project' || entry.rootKind === 'workspace') {
+    if (RESERVED_BUILTIN_SKILL_KEYS.has(key)) return true;
+    if (builtinSkillNames) {
+      for (const name of builtinSkillNames) {
+        if (normalizeSkillSelectorName(name) === key) return true;
+      }
+    }
+  }
+  return false;
+}
 
 /** Contract-level resolution failure without adding fields to DesktopService. */
 export class LocalSkillResolutionError extends Error {
@@ -23,7 +69,11 @@ export class LocalSkillResolutionError extends Error {
 
 export function filterSkillsVisibleToAgent<T extends SkillEntry>(
   entries: T[],
-  options: { agentName?: string; compatibleAgentNames?: readonly string[] } = {},
+  options: {
+    agentName?: string;
+    compatibleAgentNames?: readonly string[];
+    builtinSkillNames?: ReadonlySet<string>;
+  } = {},
 ): T[] {
   const visibleAgentNames = new Set([
     options.agentName || DEFAULT_LOCAL_AGENT_NAME,
@@ -31,7 +81,9 @@ export function filterSkillsVisibleToAgent<T extends SkillEntry>(
   ]);
   return entries.filter(
     (entry) =>
-      isVisibleLocalSkill(entry) && (!entry.rootScope || visibleAgentNames.has(entry.rootScope)),
+      isVisibleLocalSkill(entry) &&
+      !isSkillOverrideBlocked(entry, options.builtinSkillNames) &&
+      (!entry.rootScope || visibleAgentNames.has(entry.rootScope)),
   );
 }
 
@@ -54,7 +106,10 @@ export function getManagementEntries(
   // doubles used by callers/tests that only expose the stable read API.
   const snapshot = registry.getSnapshot?.();
   if (!snapshot) return registry.getAvailableSkills();
-  const winners = filterSkillsVisibleToAgent(snapshot.winners, options);
+  const winners = filterSkillsVisibleToAgent(snapshot.winners, {
+    ...options,
+    builtinSkillNames: readShippedBuiltinSkillNames(registry),
+  });
   const namesToExpose = ambiguousLegacySkillNames(registry, options);
   if (namesToExpose.size === 0) return winners;
 
@@ -196,7 +251,7 @@ export function filterInjectableRegistrySkills(
 ): SkillViewEntry[] {
   const betaFlags = options.betaFlags ?? {};
   const builtinSkillNames = options.builtinSkillNames ?? new Set<string>();
-  return filterSkillsVisibleToAgent(entries, options)
+  return filterSkillsVisibleToAgent(entries, { ...options, builtinSkillNames })
     .filter((entry) => !options.ambiguousSkillNames?.has(entry.name))
     .filter((entry) => entry.frontmatter.listed !== false)
     .filter(

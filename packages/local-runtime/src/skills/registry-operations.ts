@@ -34,6 +34,7 @@ import {
   filterSkillsVisibleToAgent,
   getManagementEntries,
   isSkillAllowedByBetaFlags,
+  isSkillOverrideBlocked,
   isVisibleLocalSkill,
   LocalSkillResolutionError,
   readShippedBuiltinSkillNames,
@@ -349,7 +350,10 @@ function findSkillEntry(
   if (input.locationUri) {
     try {
       const entry = registry.getByLocationUri(input.locationUri);
-      return isVisibleLocalSkill(entry) ? entry : undefined;
+      return isVisibleLocalSkill(entry) &&
+        !isSkillOverrideBlocked(entry, readShippedBuiltinSkillNames(registry))
+        ? entry
+        : undefined;
     } catch {
       return undefined;
     }
@@ -386,6 +390,7 @@ function findMatchingSkillEntry(
     const matches = filterSkillsVisibleToAgent(registry.getSnapshot()?.entries ?? [], {
       agentName: input.agentName,
       compatibleAgentNames: input.compatibleAgentNames,
+      builtinSkillNames: readShippedBuiltinSkillNames(registry),
     }).filter((entry) => entry.name === input.skillName);
     return matches.length === 1 ? matches[0] : undefined;
   }

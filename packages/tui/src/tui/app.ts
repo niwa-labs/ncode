@@ -448,6 +448,8 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     onBackgroundTasksChanged: (backgroundTasks) => tasks.setBackgroundTasks(backgroundTasks),
     machineStatus: agentStatusEnabled,
     bunny: defaultAgentName === BUNNY_TUI_AGENT_NAME,
+    adoptRuntimeTurn: (sessionId, turnId, acceptedAtMs) =>
+      runtimeEventFlow?.adoptRuntimeTurn(sessionId, turnId, acceptedAtMs),
     onChanged: updateChromeAndRequestRender,
     hasLiveRun,
   });
@@ -1305,6 +1307,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
           backgroundTaskCount: () => delegationFlow.backgroundTaskCount(),
         }
       : {}),
+    notificationHandoffPending: () => delegationFlow.hasNotificationHandoffPending(),
     attachmentCount: () =>
       composerDraft.snapshot().attachments.length +
       sessionMutationFlow.retainedEditAttachments().length,
