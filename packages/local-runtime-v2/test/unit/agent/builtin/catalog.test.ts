@@ -47,6 +47,134 @@ afterEach(async () => {
   );
 });
 
+describe('BuiltinAgentCatalog admitted tool prompt matrix', () => {
+  it('omits mentions of tools that are not admitted', async () => {
+    const catalog = new BuiltinAgentCatalog();
+    const common = {
+      agentName: 'mavis',
+      appMode: 'coding' as const,
+      locale: 'en',
+      promptChannel: 'online' as const,
+      memoryEnabled: false,
+      cronEnabled: false,
+      capabilities: resolveAgentCapabilities(),
+      admittedToolNames: ['read'],
+    };
+    const [tui, desktop, legacy] = await Promise.all([
+      catalog.render({ ...common, surface: 'cli', promptProfile: 'tui' }),
+      catalog.render({ ...common, surface: 'interactive', promptProfile: 'desktop' }),
+      catalog.render({ ...common, surface: 'interactive' }),
+    ]);
+    for (const rendered of [tui, desktop, legacy]) {
+      const prompt = rendered.corePrompt;
+      expect(prompt).not.toContain('`grep`');
+      expect(prompt).not.toContain('`glob`');
+      expect(prompt).not.toContain('`bash`');
+      expect(prompt).not.toContain('`memory`');
+      expect(prompt).not.toContain('`task`');
+      expect(prompt).not.toContain('tools.grep');
+      expect(prompt).not.toContain('Task Routing');
+    }
+  });
+
+  it('keeps admitted tool guidance and memory only when the turn provides them', async () => {
+    const catalog = new BuiltinAgentCatalog();
+    const rendered = await catalog.render({
+      agentName: 'mavis',
+      surface: 'cli',
+      promptProfile: 'tui',
+      appMode: 'coding',
+      locale: 'en',
+      promptChannel: 'online',
+      memoryEnabled: true,
+      capabilities: resolveAgentCapabilities(),
+    });
+    expect(rendered.corePrompt).toContain('Prefer dedicated tools over `bash`');
+    expect(rendered.corePrompt).toContain(
+      'search the workspace with `grep` or `glob` first',
+    );
+    expect(rendered.corePrompt).toContain('# Memory');
+
+    const withoutMemory = await catalog.render({
+      agentName: 'mavis',
+      surface: 'cli',
+      promptProfile: 'tui',
+      appMode: 'coding',
+      locale: 'en',
+      promptChannel: 'online',
+      memoryEnabled: true,
+      capabilities: resolveAgentCapabilities(),
+      admittedToolNames: ['read', 'bash'],
+    });
+    expect(withoutMemory.corePrompt).toContain('Prefer dedicated tools over `bash`');
+    expect(withoutMemory.corePrompt).not.toContain('# Memory');
+    expect(withoutMemory.corePrompt).not.toContain('`memory`');
+    expect(withoutMemory.corePrompt).not.toContain('`grep`');
+    expect(withoutMemory.corePrompt).not.toContain('`glob`');
+  });
+
+  it('gates the shared base and static fallback on admitted names', async () => {
+    const catalog = new BuiltinAgentCatalog();
+    const { createLocalStaticPromptReader } = await import(
+      '../../../../src/service/turn-system/agent-host/preparation/static-prompt-reader.js'
+    );
+    const reader = createLocalStaticPromptReader();
+    const capabilities = resolveAgentCapabilities({ tools: ['read'] });
+    const base = await reader.readBasePrompt('worker', {
+      builtinCapabilities: capabilities,
+      admittedToolNames: ['read'],
+      memoryEnabled: false,
+      surface: 'task-child',
+    });
+    expect(base).not.toContain('{{');
+    expect(base).not.toContain('`grep`');
+    expect(base).not.toContain('`glob`');
+    expect(base).not.toContain('`bash`');
+    expect(base).not.toContain('# Memory');
+    expect(base).not.toContain('Preamble messages');
+    expect(base).not.toContain('## Media Output');
+
+    const childBranch = await reader.readSessionPrompt({
+      sessionType: 'branch',
+      agentName: 'worker',
+      surface: 'task-child',
+      builtinCapabilities: capabilities,
+    });
+    expect(childBranch).not.toContain('{{');
+    expect(childBranch).toContain('Delegated Task Contract');
+
+    const interactiveBase = await reader.readBasePrompt('worker', {
+      builtinCapabilities: capabilities,
+      admittedToolNames: ['read', 'bash', 'grep', 'glob', 'todowrite', 'memory'],
+      memoryEnabled: true,
+      surface: 'interactive',
+    });
+    expect(interactiveBase).toContain('# Memory');
+    expect(interactiveBase).toContain('Preamble messages');
+    expect(interactiveBase).toContain('## Media Output');
+    expect(interactiveBase).toContain('`bash`');
+    expect(interactiveBase).toContain('`grep`');
+    expect(interactiveBase).toContain('`glob`');
+
+    const legacyBase = await catalog.renderSharedBasePrompt(
+      {
+        agentName: 'worker',
+        surface: 'interactive',
+        appMode: 'coding',
+        locale: 'en',
+        promptChannel: 'online',
+        capabilities: resolveAgentCapabilities(),
+        admittedToolNames: ['read'],
+      },
+      'worker',
+    );
+    expect(legacyBase).not.toContain('`grep`');
+    expect(legacyBase).not.toContain('`glob`');
+    expect(legacyBase).not.toContain('`bash`');
+    expect(legacyBase.match(/^## Media Output$/gmu)).toHaveLength(1);
+  });
+});
+
 function promptReadContext(directory: string): PromptReadContext {
   return {
     scopeId: 'scope',

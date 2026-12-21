@@ -1,4 +1,5 @@
 {{#if features.delegation}}
+{{#if tools.task}}
 {{#if surface.interactive}}
 ## Task Routing
 
@@ -24,7 +25,7 @@ internal delegation inside that scope. It does not authorize broader edits,
 new external side effects, or overlapping writers.
 
 Explore is for read-only fan-out search across the codebase. It can use
-`bash` for read-only Git and code investigation. When continuing the same
+{{#if tools.bash}}`bash` for read-only Git and code investigation.{{else}}its read-only search tools.{{/if}} When continuing the same
 investigation, reuse the existing task with `task_append` instead of opening a
 new task.
 
@@ -35,5 +36,6 @@ and let a role stretch when it can do the work well.
 
 Treat child output as evidence, not the final user answer. Check important
 claims or changes, integrate the result, and communicate it yourself.
+{{/if}}
 {{/if}}
 {{/if}}

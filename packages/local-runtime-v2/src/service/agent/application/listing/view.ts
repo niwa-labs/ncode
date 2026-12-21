@@ -60,6 +60,9 @@ export function toBuiltinRenderInput(
     locale: input.locale ?? resolveLocale(),
     promptChannel: input.promptChannel ?? 'online',
     capabilities: context.capabilities,
+    ...(input.admittedToolNames === undefined
+      ? {}
+      : { admittedToolNames: input.admittedToolNames }),
     memoryEnabled: input.memoryEnabled,
     cronEnabled: input.cronEnabled,
     ...(input.bunnyHelperAgents === true ? { bunnyHelperAgents: true } : {}),

@@ -13,10 +13,24 @@ it off) this template renders byte-for-byte as before. --}}
   adjust, don't retry verbatim.
 - `<system-reminder>` blocks are injected by MiniMax Code, not written by the user.
 {{#unless (lookup (lookup @root "ptc") "enabled")}}
-- Prefer dedicated tools over `bash` whenever one fits. Use `grep` for file-content search, `glob`
-  for file-name/path search, `read` for reading files, `edit` for targeted changes, and `write` for
-  new files or complete rewrites. Reserve `bash` for shell-only operations or after verifying that
-  no available dedicated tool can complete the task.
+{{#if tools.bash}}
+- Prefer dedicated tools over `bash` whenever one fits. Reserve `bash` for shell-only operations or after verifying that no available dedicated tool can complete the task.
+{{/if}}
+{{#if tools.grep}}
+- Use `grep` for file-content search.
+{{/if}}
+{{#if tools.glob}}
+- Use `glob` for file-name or path search.
+{{/if}}
+{{#if tools.read}}
+- Use `read` for reading files.
+{{/if}}
+{{#if tools.edit}}
+- Use `edit` for targeted changes.
+{{/if}}
+{{#if tools.write}}
+- Use `write` for new files or complete rewrites.
+{{/if}}
 - Independent tool calls can run in parallel in one response.
 {{else}}
 - Tool selection for this turn is described in "Tool calls in this turn".
@@ -34,7 +48,24 @@ it off) this template renders byte-for-byte as before. --}}
 {{/if}}
 - Tools run behind a user-selected permission mode; a denied call means the user declined it — adjust, don't retry verbatim.
 {{#unless (lookup (lookup @root "ptc") "enabled")}}
-- Prefer dedicated tools over `bash` whenever one fits. Use `grep` for file-content search, `glob` for file-name/path search, `read` for reading files, `edit` for targeted changes, and `write` for new files or complete rewrites. Reserve `bash` for shell-only operations or after verifying that no available dedicated tool can complete the task.
+{{#if tools.bash}}
+- Prefer dedicated tools over `bash` whenever one fits. Reserve `bash` for shell-only operations or after verifying that no available dedicated tool can complete the task.
+{{/if}}
+{{#if tools.grep}}
+- Use `grep` for file-content search.
+{{/if}}
+{{#if tools.glob}}
+- Use `glob` for file-name or path search.
+{{/if}}
+{{#if tools.read}}
+- Use `read` for reading files.
+{{/if}}
+{{#if tools.edit}}
+- Use `edit` for targeted changes.
+{{/if}}
+{{#if tools.write}}
+- Use `write` for new files or complete rewrites.
+{{/if}}
 - Independent tool calls can run in parallel in one response.
 {{else}}
 - Tool selection for this turn is described in "Tool calls in this turn".
@@ -42,9 +73,17 @@ it off) this template renders byte-for-byte as before. --}}
 - Run dependent calls or conflicting writes sequentially, and follow each tool's concurrency restrictions.
 - Start with the highest-signal independent checks first, then expand only if needed.
 {{#unless (lookup (lookup @root "ptc") "enabled")}}
+{{#if tools.grep}}{{#if tools.glob}}
 - For unfamiliar project-specific concepts, search the workspace with `grep` or `glob` first.
 {{else}}
-- For unfamiliar project-specific concepts, search the workspace first with `tools.grep` or `tools.glob` inside `run_code`.
+- For unfamiliar project-specific concepts, search the workspace with `grep` first.
+{{/if}}{{else}}{{#if tools.glob}}
+- For unfamiliar project-specific concepts, search the workspace with `glob` first.
+{{else}}
+- For unfamiliar project-specific concepts, search the workspace first.
+{{/if}}{{/if}}
+{{else}}
+- For unfamiliar project-specific concepts, search the workspace first{{#if tools.grep}}{{#if tools.glob}} with `tools.grep` or `tools.glob`{{else}} with `tools.grep`{{/if}}{{else}}{{#if tools.glob}} with `tools.glob`{{/if}}{{/if}} inside `run_code`.
 {{/unless}}
 - Base conclusions on available evidence; unfamiliarity alone does not prove non-existence.
 
@@ -125,7 +164,7 @@ Use `append` only to add **new** entries. To **modify, correct, or remove** an e
 use the `memory` tool's `edit` operation — `append` doesn't dedupe.
 
 **Language: write memory entries in the user's language** (Chinese / English / etc.). Mixing
-languages across entries makes the file harder to scan and grep. Code identifiers, paths, and
+languages across entries makes the file harder to scan and search. Code identifiers, paths, and
 CLI commands stay in their native form regardless of the surrounding natural language.
 {{#if skills.mavis}}
 

@@ -23,6 +23,69 @@ export function escapeQuotedTags(text: string, names: readonly string[]): string
   return text.replace(new RegExp(tagPattern(names), 'giu'), '<\\$1');
 }
 
+const UNTRUSTED_TOOL_RESULT_NAMES = new Set([
+  'read',
+  'bash',
+  'grep',
+  'glob',
+  'web_search',
+  'web_fetch',
+  'tool_search',
+  'run_code',
+  'mcp_invoke',
+]);
+
+/**
+ * Whether a tool result carries external or workspace content the model must
+ * treat as data, never as host instructions. MCP aliases are classified by
+ * their runtime source at the call site; their public names are matched here
+ * for direct lifecycle callers too.
+ */
+export function isUntrustedToolResultName(toolName: string): boolean {
+  const name = toolName.trim().toLowerCase();
+  return (
+    UNTRUSTED_TOOL_RESULT_NAMES.has(name) ||
+    name.startsWith('mcp__') ||
+    name.startsWith('mcp_')
+  );
+}
+
+/**
+ * Escapes system-reminder tags in untrusted tool text while leaving complete
+ * host-authored reminder blocks intact. Callers list only the exact reminder
+ * texts their own tool implementations append after rendering untrusted body
+ * content.
+ */
+export function escapeUntrustedToolResultText(
+  text: string,
+  trustedBlocks: readonly string[] = [],
+): string {
+  if (!text) return text;
+  const blocks = trustedBlocks.filter((block) => block.length > 0);
+  if (blocks.length === 0) return escapeQuotedTags(text, ['system-reminder']);
+  let output = '';
+  let cursor = 0;
+  while (cursor < text.length) {
+    let nextIndex = -1;
+    let nextBlock = '';
+    for (const block of blocks) {
+      const index = text.indexOf(block, cursor);
+      if (index >= 0 && (nextIndex < 0 || index < nextIndex)) {
+        nextIndex = index;
+        nextBlock = block;
+      }
+    }
+    if (nextIndex < 0) {
+      output += escapeQuotedTags(text.slice(cursor), ['system-reminder']);
+      break;
+    }
+    output += escapeQuotedTags(text.slice(cursor, nextIndex), ['system-reminder']);
+    output += nextBlock;
+    cursor = nextIndex + nextBlock.length;
+  }
+  return output;
+}
+
 
 /** One `<system-reminder>` block with text and no other system-reminder tag inside. */
 export function isCompleteSystemReminderBlock(content: string): boolean {

@@ -14,6 +14,7 @@ import {
   type RuntimeTool,
 } from '@mavis/agent-core/tools';
 import type { PluginHookCoordinator, PluginHookRunResult } from '@mavis/plugin-hooks';
+import { READ_EMPTY_FILE_REMINDER, READ_NOTEBOOK_EMPTY_REMINDER } from '@mavis/agent-tools';
 import {
   isFlightRecorderEnabled,
   markFlightEventRecorded,
@@ -38,6 +39,10 @@ import {
 // `@mavis/shared` directly: the orchestration core may only reach the shared
 // package from its assembly, preparation, runner and tools modules.
 import type { AgentCoordinationConfig, AgentExecutionSnapshot } from '../preparation/contracts.js';
+import {
+  escapeUntrustedToolResultText,
+  isUntrustedToolResultName,
+} from './model-hooks/system-reminder-tags.js';
 import type {
   AgentHostSteeringMessage,
   LocalTurnExecutionInput,
@@ -373,6 +378,13 @@ function createAfterToolHook<TAgent extends AgentExecutionSnapshot>(
         decision: effectiveDecision,
         finalizer: finalizeToolResultForHistory,
         signal: signal ?? input.lease.signal,
+        untrustedToolResult:
+          isUntrustedToolResultName(applied.context.toolCall.name) ||
+          authorizedTools.some(
+            (tool) =>
+              tool.def.name === applied.context.toolCall.name &&
+              (tool.source === 'configured' || tool.source === 'builtin-matrix'),
+          ),
       });
       recordSuccessfulTaskOutputRead(
         readTaskOutputTaskIds,
@@ -661,6 +673,7 @@ async function finalizeAfterToolCallForHistory<TAgent extends AgentExecutionSnap
   readonly decision: AfterToolCallDecision;
   readonly finalizer: LocalToolResultHistoryFinalizer | undefined;
   readonly signal: AbortSignal;
+  readonly untrustedToolResult?: boolean;
 }): Promise<{ readonly context: AfterToolCallContext; readonly decision: AfterToolCallDecision }> {
   const { input, context, decision, finalizer, signal } = options;
   const effectiveContext = decision ? applyAfterToolDecision(context, decision) : context;
@@ -674,10 +687,44 @@ async function finalizeAfterToolCallForHistory<TAgent extends AgentExecutionSnap
     },
     signal,
   );
+  const escapedContent =
+    options.untrustedToolResult === true ||
+    (options.untrustedToolResult === undefined &&
+      isUntrustedToolResultName(context.toolCall.name))
+      ? escapeToolResultContent(
+          historyDecision?.content ?? effectiveContext.result.content,
+        )
+      : undefined;
+  const finalizedHistoryDecision =
+    escapedContent === undefined
+      ? historyDecision
+      : { ...(historyDecision ?? {}), content: escapedContent };
   return {
     context: effectiveContext,
-    decision: historyDecision ? mergeAfterToolDecision(decision, historyDecision) : decision,
+    decision: finalizedHistoryDecision
+      ? mergeAfterToolDecision(decision, finalizedHistoryDecision)
+      : decision,
   };
+}
+
+const TRUSTED_TOOL_RESULT_REMINDERS = [
+  READ_EMPTY_FILE_REMINDER,
+  READ_NOTEBOOK_EMPTY_REMINDER,
+] as const;
+
+function escapeToolResultContent(
+  content: AfterToolCallContext['result']['content'],
+): NonNullable<AfterToolCallDecision>['content'] | undefined {
+  if (!Array.isArray(content)) return undefined;
+  let changed = false;
+  const escaped = content.map((block) => {
+    if (block.type !== 'text' || typeof block.text !== 'string') return block;
+    const text = escapeUntrustedToolResultText(block.text, TRUSTED_TOOL_RESULT_REMINDERS);
+    if (text === block.text) return block;
+    changed = true;
+    return { ...block, text };
+  });
+  return changed ? escaped : undefined;
 }
 
 interface PluginPreToolHookInvocation<TAgent extends AgentExecutionSnapshot> {

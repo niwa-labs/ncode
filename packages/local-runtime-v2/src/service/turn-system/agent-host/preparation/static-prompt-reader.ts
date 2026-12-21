@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import {
   isAgentBuiltinToolEnabled,
   resolveAgentCapabilities,
+  resolveAdmittedBuiltinToolNames,
   type ResolvedAgentCapabilities,
 } from '@mavis/config';
 import type { SessionContext } from '@mavis/harness';
@@ -26,6 +27,10 @@ export interface LocalStaticPromptReader {
     options?: {
       readonly includeAllLayer?: boolean;
       readonly builtinCapabilities?: ResolvedAgentCapabilities;
+      readonly admittedToolNames?: readonly string[];
+      readonly memoryEnabled?: boolean;
+      readonly surface?: 'interactive' | 'task-child' | 'cli';
+      readonly interactiveSurface?: boolean;
     },
   ): Promise<string>;
   readSessionPrompt(input: {
@@ -33,6 +38,9 @@ export interface LocalStaticPromptReader {
     readonly agentName: string;
     readonly agentConfigDir?: string;
     readonly builtinCapabilities?: ResolvedAgentCapabilities;
+    readonly admittedToolNames?: readonly string[];
+    readonly surface?: 'interactive' | 'task-child' | 'cli';
+    readonly interactiveSurface?: boolean;
   }): Promise<string>;
   /**
    * Instructions of `workspaceDir`; with `projectRoot` containing it, every directory from that
@@ -72,7 +80,18 @@ export function createLocalStaticPromptReader(
           ),
         ),
       );
-      return layers.map((layer) => renderCapabilityTemplate(layer, capabilities)).join('\n\n');
+      return layers
+        .map((layer) =>
+          renderCapabilityTemplate(
+            layer,
+            capabilities,
+            gates.admittedToolNames,
+            gates.memoryEnabled,
+            gates.surface,
+            gates.interactiveSurface,
+          ),
+        )
+        .join('\n\n');
     },
     async readSessionPrompt(input) {
       const root = await requireAgentAssetsDir(options.assetsDir);
@@ -90,6 +109,10 @@ export function createLocalStaticPromptReader(
           return renderCapabilityTemplate(
             content,
             input.builtinCapabilities ?? resolveAgentCapabilities(),
+            input.admittedToolNames,
+            undefined,
+            input.surface,
+            input.interactiveSurface,
           );
         }
       }
@@ -313,12 +336,115 @@ async function readBoundedTextOrEmpty(filePath: string, maxBytes: number): Promi
 function renderCapabilityTemplate(
   template: string,
   capabilities: ResolvedAgentCapabilities,
+  admittedToolNames?: readonly string[],
+  memoryEnabled?: boolean,
+  surface?: 'interactive' | 'task-child' | 'cli',
+  interactiveSurface?: boolean,
 ): string {
-  return template.replaceAll(
-    /\{\{#if features\.([A-Za-z][A-Za-z0-9]*)\}\}([\s\S]*?)\{\{\/if\}\}/gu,
-    (_match, feature: string, content: string) =>
-      Reflect.get(capabilities.features, feature) === true ? content : '',
+  const admitted = new Set(
+    admittedToolNames ?? resolveAdmittedBuiltinToolNames(capabilities),
   );
+  const requestedMemory = memoryEnabled ?? capabilities.features.mavis;
+  const context = {
+    features: capabilities.features,
+    tools: {
+      ...Object.fromEntries(
+        [...admitted].map((toolName) => [toolName, true]),
+      ),
+      task:
+        capabilities.features.delegation &&
+        (admittedToolNames === undefined
+          ? capabilities.tools === undefined ||
+            ['task_query', 'task_output', 'task_stop'].some((name) => admitted.has(name))
+          : admitted.has('task')),
+      memory:
+        admittedToolNames === undefined ? requestedMemory : admitted.has('memory'),
+    },
+    memory: {
+      enabled:
+        requestedMemory &&
+        (admittedToolNames === undefined ? requestedMemory : admitted.has('memory')),
+    },
+    skills: { mavis: capabilities.features.mavis },
+    surface: {
+      interactive: surface !== 'task-child' && interactiveSurface !== false,
+      taskChild: surface === 'task-child',
+      cli: surface === 'cli',
+    },
+  };
+  return renderConditionalBlocks(template, context);
+}
+
+function renderConditionalBlocks(
+  template: string,
+  context: Readonly<Record<string, unknown>>,
+): string {
+  let output = '';
+  let cursor = 0;
+  while (cursor < template.length) {
+    const open = /\{\{#(if|unless)\s+([A-Za-z][A-Za-z0-9_.]*)\}\}/gu;
+    open.lastIndex = cursor;
+    const match = open.exec(template);
+    if (!match) {
+      output += template.slice(cursor);
+      break;
+    }
+    output += template.slice(cursor, match.index);
+    const start = match.index + match[0].length;
+    const parsed = parseConditional(template, start);
+    if (!parsed) {
+      output += template.slice(match.index);
+      break;
+    }
+    const truthy = readContextPath(context, match[2] ?? '') === true;
+    const keep = match[1] === 'unless' ? !truthy : truthy;
+    output += renderConditionalBlocks(keep ? parsed.content : parsed.alternate, context);
+    cursor = parsed.end;
+  }
+  return output;
+}
+
+function parseConditional(
+  template: string,
+  contentStart: number,
+): { readonly content: string; readonly alternate: string; readonly end: number } | undefined {
+  let depth = 1;
+  let mainEnd = -1;
+  let alternateStart = -1;
+  let scan = contentStart;
+  const token = /\{\{\s*(\/if|\/unless|else|#if\s+[^}]+|#unless\s+[^}]+)\}\}/gu;
+  token.lastIndex = scan;
+  for (let match = token.exec(template); match; match = token.exec(template)) {
+    const value = match[1]?.trim() ?? '';
+    if (value.startsWith('#if') || value.startsWith('#unless')) {
+      depth += 1;
+    } else if (value === `/if` || value === `/unless`) {
+      depth -= 1;
+      if (depth === 0) {
+        const closeIndex = match.index;
+        return {
+          content: template.slice(contentStart, mainEnd >= 0 ? mainEnd : closeIndex),
+          alternate:
+            alternateStart >= 0 ? template.slice(alternateStart, closeIndex) : '',
+          end: match.index + match[0].length,
+        };
+      }
+    } else if (value === 'else' && depth === 1 && mainEnd < 0) {
+      mainEnd = match.index;
+      alternateStart = match.index + match[0].length;
+    }
+    scan = token.lastIndex;
+  }
+  return undefined;
+}
+
+function readContextPath(context: Readonly<Record<string, unknown>>, path: string): unknown {
+  let current: unknown = context;
+  for (const segment of path.split('.')) {
+    if (!current || typeof current !== 'object') return undefined;
+    current = Reflect.get(current, segment);
+  }
+  return current;
 }
 
 async function readRequiredText(filePath: string, message: string): Promise<string> {

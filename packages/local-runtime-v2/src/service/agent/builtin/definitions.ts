@@ -28,6 +28,8 @@ export interface BuiltinRenderInput {
   readonly locale: string;
   readonly promptChannel: AgentPromptChannel;
   readonly capabilities: ResolvedAgentCapabilities;
+  /** Tools actually admitted for this Turn; defaults to the capability tool selection. */
+  readonly admittedToolNames?: readonly string[];
   readonly memoryEnabled?: boolean;
   readonly cronEnabled?: boolean;
   /** Bunny only: render the paragraphs for its read-only helper sub-agents. */
@@ -92,6 +94,8 @@ export interface BuiltinSurfaceRenderInput {
   readonly locale: string;
   readonly promptChannel: AgentPromptChannel;
   readonly capabilities: ResolvedAgentCapabilities;
+  /** Tools actually admitted for this Turn; defaults to the capability tool selection. */
+  readonly admittedToolNames?: readonly string[];
   readonly memoryEnabled?: boolean;
   readonly cronEnabled?: boolean;
   readonly dataDirToken?: string;
@@ -167,6 +171,9 @@ export function toSurfaceRenderInput(input: BuiltinSurfaceRenderInput): BuiltinR
     locale: input.locale,
     promptChannel: input.promptChannel,
     capabilities: input.capabilities,
+    ...(input.admittedToolNames === undefined
+      ? {}
+      : { admittedToolNames: input.admittedToolNames }),
     memoryEnabled: input.memoryEnabled,
     cronEnabled: input.cronEnabled,
     dataDirToken: input.dataDirToken,

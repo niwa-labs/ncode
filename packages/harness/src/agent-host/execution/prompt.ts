@@ -24,18 +24,31 @@ import { readPtcTurnReminder } from './ptc/catalog.js';
 /** Ultra-minimal pure-prior coding prompt (DS-mini style, ~12 tokens) for `--prompt mini`. */
 export const MINI_SYSTEM_PROMPT = 'You are a helpful software engineer assistant.';
 
-const CORE_SYSTEM_BODY = [
-  'Environment:',
-  '- Prefer dedicated file/search tools over `bash`; batch independent calls in parallel.',
-  '- Each `bash` call uses a fresh shell: pass `workdir` instead of `cd`. Long output keeps head/tail with full output saved to a file.',
-  '- Run servers and long jobs with `run_in_background: true` rather than polling with `sleep` loops.',
-  '',
+const CORE_WORKING_RULES = [
   'Working rules:',
   '- Use facts from the task, files, and command output (dates, versions, paths, data) over assumptions; read files before editing.',
   '- Keep edits minimal and idiomatic; preserve unrelated workspace changes and leave commits/destructive git unless explicitly requested.',
   '- Verify with real targeted checks before finishing; write new tests only when requested, required by the repo, or needed for a specific regression.',
   '- Reference exact `path:line` locations and state clearly if anything failed or stayed unverified.',
-].join('\n');
+];
+
+function coreSystemBody(admittedToolNames?: readonly string[]): string {
+  const admitted = admittedToolNames === undefined ? undefined : new Set(admittedToolNames);
+  const hasTool = (name: string) => admitted === undefined || admitted.has(name);
+  const environment = ['Environment:'];
+  if (hasTool('bash')) {
+    environment.push(
+      '- Prefer dedicated file/search tools over `bash`; batch independent calls in parallel.',
+      '- Each `bash` call uses a fresh shell: pass `workdir` instead of `cd`. Long output keeps head/tail with full output saved to a file.',
+      '- Run servers and long jobs with `run_in_background: true` rather than polling with `sleep` loops.',
+    );
+  } else {
+    environment.push(
+      '- Prefer the dedicated file and search tools available in this turn; batch independent calls in parallel.',
+    );
+  }
+  return [...environment, '', ...CORE_WORKING_RULES].join('\n');
+}
 
 const CORE_INTERACTIVE_LEAD =
   'Complete the task end-to-end, verify the result, and give a concise factual summary; ask only when blocked by a high-impact decision.';
@@ -43,13 +56,16 @@ const CORE_NON_INTERACTIVE_LEAD =
   'No one will answer questions: complete the task end-to-end, verify the result, and give a concise factual summary.';
 
 /** Builds the focused `core` system prompt for interactive vs non-interactive surfaces. */
-export function buildCoreSystemPrompt(interactiveSurface = true): string {
+export function buildCoreSystemPrompt(
+  interactiveSurface = true,
+  admittedToolNames?: readonly string[],
+): string {
   const lead = interactiveSurface ? CORE_INTERACTIVE_LEAD : CORE_NON_INTERACTIVE_LEAD;
   return [
     'You are Ncode, a software engineering agent in a terminal.',
     lead,
     '',
-    CORE_SYSTEM_BODY,
+    coreSystemBody(admittedToolNames),
   ].join('\n');
 }
 
@@ -65,8 +81,14 @@ export const DEEP_VERIFICATION_SECTION = [
 ].join('\n');
 
 /** Builds the `deep` system prompt by extending `core` with deep verification guidance. */
-export function buildDeepSystemPrompt(interactiveSurface = true): string {
-  return joinPrompt(buildCoreSystemPrompt(interactiveSurface), DEEP_VERIFICATION_SECTION);
+export function buildDeepSystemPrompt(
+  interactiveSurface = true,
+  admittedToolNames?: readonly string[],
+): string {
+  return joinPrompt(
+    buildCoreSystemPrompt(interactiveSurface, admittedToolNames),
+    DEEP_VERIFICATION_SECTION,
+  );
 }
 
 /** Deep-verification system prompt (~355 tokens) for `--prompt deep`. */
@@ -138,13 +160,16 @@ export function resolveProviderContextMode<TTool>(
     readSystemPromptSection(agentConfig, 'append') ??
     '';
   const interactiveSurface = options?.interactiveSurface !== false;
+  const admittedToolNames = tools
+    .map((tool) => readToolName(tool))
+    .filter((name): name is string => name !== undefined);
   const identity =
     customPrompt ??
     (mode === 'mini'
       ? MINI_SYSTEM_PROMPT
       : mode === 'deep'
-        ? buildDeepSystemPrompt(interactiveSurface)
-        : buildCoreSystemPrompt(interactiveSurface));
+        ? buildDeepSystemPrompt(interactiveSurface, admittedToolNames)
+        : buildCoreSystemPrompt(interactiveSurface, admittedToolNames));
   const workspaceDir = typeof session.workspaceDir === 'string' ? session.workspaceDir.trim() : '';
   const workspaceLine = workspaceDir ? `Working directory: ${workspaceDir}` : '';
   const projectInstructions =

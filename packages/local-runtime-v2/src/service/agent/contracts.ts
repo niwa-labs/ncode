@@ -523,6 +523,8 @@ export interface AgentProfileRequest {
   readonly locale?: string;
   readonly promptChannel?: AgentPromptChannel;
   readonly capabilities?: AgentCapabilityConfig | ResolvedAgentCapabilities;
+  /** Tools actually admitted for this Turn; defaults to the capability tool selection. */
+  readonly admittedToolNames?: readonly string[];
   readonly memoryEnabled?: boolean;
   readonly cronEnabled?: boolean;
   /** Local config.yaml `bunny.helperAgents`: Bunny's main conversation may use read-only helpers. */
