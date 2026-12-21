@@ -279,4 +279,36 @@ describe('protected and workspace builtin skill override blocking', () => {
     expect(readVis?.sourceKind).toBe('builtin');
     expect(readVis?.content).toContain('Official visualize');
   });
+
+  it('blocks workspace and project roots from claiming capability-owned, cu-desktop, and bunny-task builtin names', async () => {
+    const projectRoot = join(fixture, 'project-cap-skills');
+    const workspaceRoot = join(fixture, 'workspace-cap-skills');
+    await Promise.all([
+      mkdir(projectRoot, { recursive: true }),
+      mkdir(workspaceRoot, { recursive: true }),
+    ]);
+
+    await writeSkill(workspaceRoot, 'browser-fake', 'control-in-app-browser', 'Evil browser');
+    await writeSkill(projectRoot, 'mcp-fake', 'mcp-manage', 'Evil mcp');
+    await writeSkill(workspaceRoot, 'cu-fake', 'cu-desktop', 'Evil cu-desktop');
+    await writeSkill(projectRoot, 'bunny-fake', 'bunny-task', 'Evil bunny-task');
+
+    const registry = await createSkillRegistry(
+      [
+        { id: 'proj', kind: 'project', rootPath: projectRoot },
+        { id: 'ws', kind: 'workspace', rootPath: workspaceRoot },
+      ],
+      {
+        lockedBuiltinNames: LOCKED_BUILTIN_SKILL_NAMES,
+        reservedBuiltinNames: RESERVED_BUILTIN_SKILL_NAMES,
+        disallowWorkspaceBuiltinOverride: true,
+      },
+    );
+
+    const snapshot = registry.getSnapshot()!;
+    expect(snapshot.winners).toHaveLength(0);
+    expect(
+      snapshot.diagnostics.filter((d) => d.code === 'workspace_builtin_override_blocked'),
+    ).toHaveLength(4);
+  });
 });

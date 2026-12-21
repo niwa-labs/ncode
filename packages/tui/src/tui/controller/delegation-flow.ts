@@ -126,6 +126,7 @@ export class TuiDelegationFlow {
   private liveObservedTaskIds = new Set<string>();
   private settledTaskDeliveryTurns = new Map<string, string>();
   private pendingNotificationTurns = new Map<string, number>();
+  private notificationHandoffExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   /**
    * Request sequence a successful Task list must exceed before a settled root Turn may report
    * zero background Tasks: a command yielded just before settle may postdate the last list.
@@ -305,6 +306,9 @@ export class TuiDelegationFlow {
       this.liveObservedTaskIds.clear();
       this.settledTaskDeliveryTurns.clear();
       this.pendingNotificationTurns.clear();
+      this.clearNotificationHandoffExpiryTimer();
+      this.rootRunActive = false;
+      this.rootSettledAtMs = undefined;
       this.backgroundTasks = [];
     }
     this.rootSessionId = rootSessionId;
@@ -901,7 +905,7 @@ export class TuiDelegationFlow {
   }
 
   private recordObservedRootTurn(turnId: string): void {
-    this.pendingNotificationTurns.delete(turnId);
+    const removedPending = this.pendingNotificationTurns.delete(turnId);
     if (this.observedRootTurnIds.has(turnId)) {
       this.observedRootTurnIds.delete(turnId);
     }
@@ -911,14 +915,52 @@ export class TuiDelegationFlow {
       if (oldest === undefined) break;
       this.observedRootTurnIds.delete(oldest);
     }
+    if (removedPending) {
+      this.scheduleNotificationHandoffExpiryTimer();
+    }
   }
 
-  private pruneExpiredNotificationHandoffs(nowMs = Date.now()): void {
+  private pruneExpiredNotificationHandoffs(nowMs = Date.now()): boolean {
+    let pruned = false;
     for (const [turnId, recordedAtMs] of this.pendingNotificationTurns) {
       if (nowMs - recordedAtMs >= NOTIFICATION_HANDOFF_EXPIRY_MS) {
-        this.recordObservedRootTurn(turnId);
+        this.pendingNotificationTurns.delete(turnId);
+        if (this.observedRootTurnIds.has(turnId)) {
+          this.observedRootTurnIds.delete(turnId);
+        }
+        this.observedRootTurnIds.add(turnId);
+        while (this.observedRootTurnIds.size > MAX_OBSERVED_ROOT_TURNS) {
+          const oldest = this.observedRootTurnIds.values().next().value;
+          if (oldest === undefined) break;
+          this.observedRootTurnIds.delete(oldest);
+        }
+        pruned = true;
       }
     }
+    return pruned;
+  }
+
+  private scheduleNotificationHandoffExpiryTimer(nowMs = Date.now()): void {
+    this.clearNotificationHandoffExpiryTimer();
+    if (this.stopped || this.pendingNotificationTurns.size === 0) return;
+    let earliestExpiry = Number.POSITIVE_INFINITY;
+    for (const recordedAtMs of this.pendingNotificationTurns.values()) {
+      earliestExpiry = Math.min(earliestExpiry, recordedAtMs + NOTIFICATION_HANDOFF_EXPIRY_MS);
+    }
+    const delayMs = Math.max(0, earliestExpiry - nowMs);
+    this.notificationHandoffExpiryTimer = setTimeout(() => {
+      this.notificationHandoffExpiryTimer = undefined;
+      if (this.stopped) return;
+      const pruned = this.pruneExpiredNotificationHandoffs();
+      this.scheduleNotificationHandoffExpiryTimer();
+      if (pruned) this.options.onChanged();
+    }, delayMs);
+    this.notificationHandoffExpiryTimer.unref?.();
+  }
+
+  private clearNotificationHandoffExpiryTimer(): void {
+    if (this.notificationHandoffExpiryTimer) clearTimeout(this.notificationHandoffExpiryTimer);
+    this.notificationHandoffExpiryTimer = undefined;
   }
 
   private reconcileNotificationHandoffs(
@@ -950,6 +992,7 @@ export class TuiDelegationFlow {
         this.pendingNotificationTurns.set(deliveryTurnId, nowMs);
       }
     }
+    this.scheduleNotificationHandoffExpiryTimer(nowMs);
   }
 
   private scheduleBackgroundTaskPoll(ownerSessionId: string): void {
@@ -1067,6 +1110,7 @@ export class TuiDelegationFlow {
     this.liveObservedTaskIds.clear();
     this.settledTaskDeliveryTurns.clear();
     this.pendingNotificationTurns.clear();
+    this.clearNotificationHandoffExpiryTimer();
     this.backgroundTaskListBarrier = undefined;
     this.clearWatcherRetry();
     this.clearBackgroundTaskPoll();

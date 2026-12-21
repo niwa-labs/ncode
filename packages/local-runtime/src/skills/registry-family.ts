@@ -1,4 +1,7 @@
-import { AGENT_BUILTIN_SKILL_IDS } from '@mavis/config';
+import {
+  AGENT_BUILTIN_SKILL_IDS,
+  AGENT_CAPABILITY_OWNED_SKILL_IDS,
+} from '@mavis/config';
 import { type SkillEntry, type SkillRegistry, type SkillViewEntry } from '@mavis/skills';
 
 import { isLocalBuiltinSkillEnabled } from './builtin.js';
@@ -23,6 +26,9 @@ export const RESERVED_BUILTIN_SKILL_NAMES: readonly string[] = Array.from(
   new Set([
     ...LOCKED_BUILTIN_SKILL_NAMES,
     ...AGENT_BUILTIN_SKILL_IDS,
+    ...AGENT_CAPABILITY_OWNED_SKILL_IDS,
+    'cu-desktop',
+    'bunny-task',
     'computer-use',
     'model-access-extension-author',
   ]),
@@ -106,9 +112,10 @@ export function getManagementEntries(
   // doubles used by callers/tests that only expose the stable read API.
   const snapshot = registry.getSnapshot?.();
   if (!snapshot) return registry.getAvailableSkills();
+  const builtinSkillNames = readShippedBuiltinSkillNames(registry);
   const winners = filterSkillsVisibleToAgent(snapshot.winners, {
     ...options,
-    builtinSkillNames: readShippedBuiltinSkillNames(registry),
+    builtinSkillNames,
   });
   const namesToExpose = ambiguousLegacySkillNames(registry, options);
   if (namesToExpose.size === 0) return winners;
@@ -118,6 +125,7 @@ export function getManagementEntries(
     (entry) =>
       namesToExpose.has(entry.name) &&
       entry.rootKind === 'agent' &&
+      !isSkillOverrideBlocked(entry, builtinSkillNames) &&
       isEntryVisibleToAgent(entry, options) &&
       !existing.has(entry.locationUri),
   );
@@ -130,6 +138,7 @@ export function ambiguousLegacySkillNames(
 ): ReadonlySet<string> {
   const snapshot = registry.getSnapshot?.();
   if (!snapshot) return new Set();
+  const builtinSkillNames = readShippedBuiltinSkillNames(registry);
   const canonical = options.agentName || DEFAULT_LOCAL_AGENT_NAME;
   const names = new Set([canonical, ...(options.compatibleAgentNames ?? [])]);
   const byName = new Map<string, Set<string>>();
@@ -138,7 +147,8 @@ export function ambiguousLegacySkillNames(
       entry.rootKind !== 'agent' ||
       !entry.rootScope ||
       entry.rootScope === canonical ||
-      !names.has(entry.rootScope)
+      !names.has(entry.rootScope) ||
+      isSkillOverrideBlocked(entry, builtinSkillNames)
     ) {
       continue;
     }

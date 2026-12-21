@@ -234,12 +234,20 @@ describe('runTuiAcpCommand region switching and API key handling', () => {
         minimax_api: { apiKey: 'sk-overlay' },
       });
       process.env.MAVIS_REGION = 'cn';
+      const sameRegionAdapter = await options.switchRegion?.('cn');
+      expect(sameRegionAdapter).toBeDefined();
+      await sameRegionAdapter!.upsertMiniMaxApiKey({ apiKey: '  sk-same-region  ', saveAndUse: true });
+      expect(getExplicitConfig?.()).toMatchObject({
+        model: 'loaded-1',
+        minimaxModelSource: 'minimax_api_key',
+        minimax_api: { apiKey: 'sk-same-region' },
+      });
       await options.switchRegion?.('en');
       expect(loadConfig).toHaveBeenCalledTimes(2);
       expect(getExplicitConfig?.()).toMatchObject({
         model: 'loaded-2',
-        minimaxModelSource: 'token_plan',
-        minimax_api: { apiKey: 'sk-overlay' },
+        minimaxModelSource: 'minimax_api_key',
+        minimax_api: { apiKey: 'sk-same-region' },
       });
     });
 

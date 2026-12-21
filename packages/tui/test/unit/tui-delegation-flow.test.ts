@@ -2069,9 +2069,10 @@ describe("TuiDelegationFlow", () => {
       }
     });
 
-    it("expires stale notification handoffs after 60s without re-arming them", async () => {
+    it("expires stale notification handoffs after 60s without re-arming them and calls onChanged even after polling stops", async () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-12-21T12:00:00Z"));
+      const onChanged = vi.fn();
       const listBackgroundTasks = vi
         .fn()
         .mockResolvedValueOnce([
@@ -2097,7 +2098,7 @@ describe("TuiDelegationFlow", () => {
         runtime: runtime({ listBackgroundTasks }),
         currentSession: () => ({ sessionId: "root" }),
         machineStatus: true,
-        onChanged: vi.fn(),
+        onChanged,
       });
 
       try {
@@ -2106,12 +2107,18 @@ describe("TuiDelegationFlow", () => {
 
         await vi.advanceTimersByTimeAsync(1_000);
         expect(flow.hasNotificationHandoffPending()).toBe(true);
+        const pollsAfterSettle = listBackgroundTasks.mock.calls.length;
+        onChanged.mockClear();
 
         await vi.advanceTimersByTimeAsync(59_999);
+        expect(listBackgroundTasks).toHaveBeenCalledTimes(pollsAfterSettle);
         expect(flow.hasNotificationHandoffPending()).toBe(true);
+        expect(onChanged).not.toHaveBeenCalled();
 
         await vi.advanceTimersByTimeAsync(1);
+        expect(listBackgroundTasks).toHaveBeenCalledTimes(pollsAfterSettle);
         expect(flow.hasNotificationHandoffPending()).toBe(false);
+        expect(onChanged).toHaveBeenCalledOnce();
       } finally {
         flow.stop();
       }

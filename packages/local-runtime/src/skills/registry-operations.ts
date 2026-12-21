@@ -371,9 +371,10 @@ function findSkillEntry(
       input.resourceAmbiguityTelemetry,
     );
   }
-  return filterSkillsVisibleToAgent(registry.getAvailableSkills(), options).find(
-    (entry) => entry.name === input.skillName,
-  );
+  return filterSkillsVisibleToAgent(registry.getAvailableSkills(), {
+    ...options,
+    builtinSkillNames: readShippedBuiltinSkillNames(registry),
+  }).find((entry) => entry.name === input.skillName);
 }
 
 function findMatchingSkillEntry(

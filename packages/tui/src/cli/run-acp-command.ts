@@ -301,7 +301,7 @@ export async function runTuiAcpCommand(
     const switchRegion = (region: MavisRegion): Promise<TuiAcpRuntime> => {
       const next = pendingRegionSwitch.then(async () => {
         if (runtime && (process.env.NCODE_REGION ?? process.env.MAVIS_REGION) === region) {
-          return runtime.adapter;
+          return explicitConfigPath ? wrapExplicitAdapter(runtime.adapter) : runtime.adapter;
         }
         const lifecycle = loadedLifecycle ?? (await resolveLifecycle());
         const stopRuntime = shutdownRuntime ?? lifecycle.shutdownTuiRuntime;
