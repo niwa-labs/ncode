@@ -197,6 +197,10 @@ function bearerToken(request: Parameters<typeof fetch>[0], init?: RequestInit): 
 
 function mergedRequestHeaders(request: Parameters<typeof fetch>[0], init?: RequestInit): Headers {
   const headers = new Headers(request instanceof Request ? request.headers : undefined);
-  new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
+  const initHeaders = init?.headers ? new Headers(init.headers) : undefined;
+  initHeaders?.forEach((value, key) => headers.set(key, value));
+  if (initHeaders?.has('content-encoding') && !initHeaders.has('content-length')) {
+    headers.delete('content-length');
+  }
   return headers;
 }

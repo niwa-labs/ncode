@@ -45,7 +45,8 @@ export function createHostedAgentContextUsageCapabilities(
         return {
           llm: {
             ...input.llm,
-            streamFn: tracker.wrapStreamFn(input.llm.streamFn),
+            // count_tokens shares the turn's resolved fetch (gzip + auth-refresh).
+            streamFn: tracker.wrapStreamFn(input.llm.streamFn, input.llm.fetch),
           },
           eventWriter: withContextUsageEventWriter(input.eventWriter, tracker),
         };

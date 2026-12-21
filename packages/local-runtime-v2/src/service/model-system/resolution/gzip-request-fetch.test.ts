@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 
+import { HttpRemoteTokenCounter } from '../../../../../harness/src/context-usage/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -215,5 +216,97 @@ describe('LocalModelResolver gzip integration', () => {
     await resolved.fetch!(MANAGED_URL, { method: 'POST', body: bigBody });
 
     expect(new Headers(baseFetch.mock.calls[0]?.[1]?.headers).get('content-encoding')).toBeNull();
+  });
+
+  it('does not resurrect Request Content-Length when gzipped through LocalModelResolver', async () => {
+    const baseFetch = vi.fn(async () => new Response('ok', { status: 200 }));
+    const resolver = new LocalModelResolver({
+      providerConfig: managedConfig,
+      authContextGetter: () => ({ accessToken: 'tok-1', loginEpoch: 'epoch-1' }),
+      fetchImpl: baseFetch as unknown as typeof fetch,
+      env: {},
+    });
+
+    const resolved = await resolver.resolveModel({
+      sessionId: 's-1',
+      turnId: 't-1',
+      agentConfig: { model: { provider: 'minimax', model_id: 'MiniMax-M4' } },
+    });
+
+    const bigBody = JSON.stringify({ payload: 'r'.repeat(DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES + 4096) });
+    const req = new Request(MANAGED_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(bigBody, 'utf8')),
+      },
+    });
+    await resolved.fetch!(req, { body: bigBody });
+
+    expect(baseFetch).toHaveBeenCalledOnce();
+    const [sentInput, sentInit] = baseFetch.mock.calls[0] as unknown as [
+      Request | string,
+      RequestInit | undefined,
+    ];
+    expect(sentInput instanceof Request ? sentInput.headers.has('content-length') : false).toBe(
+      false,
+    );
+    const merged = new Headers(sentInit?.headers);
+    expect(merged.get('content-encoding')).toBe('gzip');
+    expect(merged.has('content-length')).toBe(false);
+    expect(gunzipSync(sentInit?.body as Uint8Array).toString('utf8')).toBe(bigBody);
+  });
+
+  it('shares gzip and 415 fallback with harness HttpRemoteTokenCounter over constructor fetchImpl', async () => {
+    const rawHostFetch = vi.fn(
+      async () => new Response(JSON.stringify({ input_tokens: 1 }), { status: 200 }),
+    );
+    const managedBaseFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('unsupported media type', { status: 415 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ input_tokens: 123 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('ok-llm', { status: 200 }));
+
+    const resolver = new LocalModelResolver({
+      providerConfig: managedConfig,
+      authContextGetter: () => ({ accessToken: 'tok-1', loginEpoch: 'epoch-1' }),
+      fetchImpl: managedBaseFetch,
+      env: {},
+    });
+    const resolved = await resolver.resolveModel({
+      sessionId: 's-1',
+      turnId: 't-1',
+      agentConfig: { model: { provider: 'minimax', model_id: 'MiniMax-M4' } },
+    });
+
+    const counter = new HttpRemoteTokenCounter({
+      fetchFn: rawHostFetch as unknown as typeof fetch,
+    });
+    const largePrompt = 'x'.repeat(DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES + 4096);
+    const countResult = await counter.countContextTokens({
+      model: resolved.model,
+      apiKey: resolved.apiKey,
+      systemPrompt: largePrompt,
+      messages: [],
+      tools: [],
+      fetchFn: resolved.fetch,
+    } as Parameters<HttpRemoteTokenCounter['countContextTokens']>[0]);
+
+    expect(countResult).toMatchObject({ source: 'remote', tokens: 123 });
+    expect(rawHostFetch).not.toHaveBeenCalled();
+    expect(managedBaseFetch).toHaveBeenCalledTimes(2);
+    expect(new Headers(managedBaseFetch.mock.calls[0]?.[1]?.headers).get('content-encoding')).toBe(
+      'gzip',
+    );
+    expect(new Headers(managedBaseFetch.mock.calls[1]?.[1]?.headers).get('content-encoding')).toBe(
+      null,
+    );
+
+    // Subsequent LLM call on the same resolver skips gzip because 415 origin is cached.
+    await resolved.fetch!(MANAGED_URL, { method: 'POST', body: largePrompt });
+    expect(managedBaseFetch).toHaveBeenCalledTimes(3);
+    expect(new Headers(managedBaseFetch.mock.calls[2]?.[1]?.headers).get('content-encoding')).toBe(
+      null,
+    );
   });
 });

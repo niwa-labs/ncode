@@ -125,8 +125,24 @@ export function wrapGzipRequestFetch(
       compressed.byteOffset,
       compressed.byteLength,
     );
+    const compressedInput =
+      input instanceof Request
+        ? new Request(input.url, {
+            method: init?.method ?? input.method,
+            headers,
+            body: compressedBytes,
+            mode: init?.mode ?? input.mode,
+            credentials: init?.credentials ?? input.credentials,
+            redirect: init?.redirect ?? input.redirect,
+            referrer: init?.referrer ?? input.referrer,
+            referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy,
+            integrity: init?.integrity ?? input.integrity,
+            keepalive: init?.keepalive ?? input.keepalive,
+            ...(signal ? { signal } : {}),
+          })
+        : input;
 
-    const response = await baseFetch(input, {
+    const response = await baseFetch(compressedInput, {
       ...init,
       headers,
       body: compressedBytes,

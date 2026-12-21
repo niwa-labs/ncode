@@ -4,7 +4,9 @@ import { join } from "node:path";
 import yaml from "js-yaml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_MODEL_PRESETS,
   getConfig,
+  matchesDefaultConfigDocument,
   resetConfig,
   setLegacyByokProviderMigrationEnabled,
   setManagedPresetBaseUrlSyncEnabled,
@@ -258,6 +260,43 @@ it("rewrites a retired managed minimax-legacy default and clears stale parameter
   expect(persisted).not.toHaveProperty("defaultModelVariant");
   expect(persisted).not.toHaveProperty("defaultModelThinking");
   expect(persisted).not.toHaveProperty("defaultModelContextWindow");
+});
+
+it("recognizes untouched default config documents across all known managed baseURL variants", () => {
+  const buildCandidate = (presetKey: "cn-prod" | "en-prod", baseURL: string) => {
+    const preset = DEFAULT_MODEL_PRESETS[presetKey];
+    const minimax = preset.provider.minimax!;
+    return {
+      logLevel: "info",
+      provider: {
+        minimax: {
+          ...minimax,
+          options: {
+            ...minimax.options,
+            baseURL,
+          },
+        },
+      },
+      defaultModel: preset.defaultModel,
+      skipWindowsHardSafetyChecks: false,
+      skipParentDeathGuard: false,
+    };
+  };
+
+  expect(matchesDefaultConfigDocument(buildCandidate("cn-prod", cnProdRuntimeBaseURL))).toBe(true);
+  expect(matchesDefaultConfigDocument(buildCandidate("cn-prod", cnProdPersistedBaseURL))).toBe(true);
+  expect(
+    matchesDefaultConfigDocument(
+      buildCandidate("cn-prod", "https://agent.minimax.cn/mavis/api/v1/llm/v1"),
+    ),
+  ).toBe(true);
+  expect(matchesDefaultConfigDocument(buildCandidate("en-prod", prodRuntimeBaseURL))).toBe(true);
+  expect(matchesDefaultConfigDocument(buildCandidate("en-prod", oldBaseURL))).toBe(true);
+  expect(
+    matchesDefaultConfigDocument(
+      buildCandidate("en-prod", "https://custom.example.invalid/mavis/api/v1/llm/v1"),
+    ),
+  ).toBe(false);
 });
 
 describe("providerKind helpers and legacy managed MiniMax recognition", () => {

@@ -44,6 +44,7 @@ export interface ContextUsageProviderDiagnosticsInput {
   model: Model<Api>;
   exactProviderPayload?: unknown;
   streamOptions?: SimpleStreamOptions;
+  fetchFn?: typeof fetch;
   counter: RemoteTokenCounter;
   providerInputAnchor?: number;
   includeReconstructedFullComparison?: boolean;
@@ -191,6 +192,7 @@ function buildRemoteCountContext(
       ? { cacheRetention: input.streamOptions.cacheRetention }
       : {}),
     ...(input.streamOptions?.reasoning ? { thinkingLevel: input.streamOptions.reasoning } : {}),
+    ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}),
     // Intentionally omit the generation AbortSignal: diagnostics start after
     // terminal and must remain a detached, non-blocking sidecar.
   };

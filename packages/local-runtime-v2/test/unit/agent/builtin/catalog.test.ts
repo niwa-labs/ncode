@@ -1524,7 +1524,7 @@ describe('BuiltinAgentCatalog session surfaces', () => {
       /国内 Changelog[^\n]*https:\/\/code\.minimax\.cn\/docs\/changelog(?!\.md)/i,
     );
     expect(productSkill).not.toMatch(
-      /海外 Changelog[^\n]*https:\/\/agent\.minimax\.io\/docs\/changelog(?!\.md)/i,
+      /海外 Changelog[^\n]*https:\/\/code\.minimax\.io\/docs\/changelog(?!\.md)/i,
     );
     expect(productSkill).not.toMatch(/\b(?:test|staging|inside)\b/i);
     expect(productSkill).not.toMatch(/最新版本\s*[:：]\s*v?\d/i);

@@ -2130,20 +2130,40 @@ function ensureConfigFile(): ConfigFileWrite {
   return { generatedSha256: textSha256(defaults) };
 }
 
+function allKnownManagedPresetBaseUrls(presetKey: PresetKey): string[] {
+  return [
+    ...new Set([
+      PERSISTED_PRESET_BASE_URLS[presetKey],
+      PRESET_BASE_URLS[presetKey],
+      ...(presetKey === "cn-prod"
+        ? ["https://agent.minimax.cn/mavis/api/v1/llm/v1"]
+        : []),
+    ]),
+  ];
+}
+
 let cachedDefaultConfigDocuments: Record<string, unknown>[] | undefined;
 function defaultConfigDocuments(): Record<string, unknown>[] {
   cachedDefaultConfigDocuments ??= (Object.keys(DEFAULT_MODEL_PRESETS) as PresetKey[]).flatMap(
-    (key) =>
-      [true, false].map((withProvider) =>
-        parseConfigText(yaml.dump(defaultConfigDocument(key, withProvider))),
+    (key) => [
+      ...allKnownManagedPresetBaseUrls(key).map((baseURL) =>
+        parseConfigText(yaml.dump(defaultConfigDocument(key, true, baseURL))),
       ),
+      parseConfigText(yaml.dump(defaultConfigDocument(key, false))),
+    ],
   );
   return cachedDefaultConfigDocuments;
+}
+
+/** @internal exported for unit tests verifying untouched default-file detection. */
+export function matchesDefaultConfigDocument(raw: Record<string, unknown>): boolean {
+  return holdsOnlyDefaults(raw, defaultConfigDocuments());
 }
 
 function defaultConfigDocument(
   presetKey = getRuntimePresetKey(),
   withProvider = managedPresetBaseUrlSyncEnabled,
+  baseURL = PERSISTED_PRESET_BASE_URLS[presetKey],
 ): Record<string, unknown> {
   const preset = DEFAULT_MODEL_PRESETS[presetKey];
   const presetMinimax = preset.provider.minimax;
@@ -2155,7 +2175,7 @@ function defaultConfigDocument(
             ...presetMinimax,
             options: {
               ...presetMinimax.options,
-              baseURL: PERSISTED_PRESET_BASE_URLS[presetKey],
+              baseURL,
             },
           },
         }

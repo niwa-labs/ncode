@@ -122,7 +122,7 @@ export class HttpRemoteTokenCounter implements RemoteTokenCounter {
       this.resolvedFailureScopes.set(input.scope.credential, scope);
       const fallbackReason = this.failures.fallbackReason(scope);
       if (fallbackReason) return estimate(fallbackReason);
-      const effectiveFetch = this.customFetchFn ?? ctx.fetchFn ?? this.fetchFn;
+      const effectiveFetch = ctx.fetchFn ?? this.customFetchFn ?? this.fetchFn;
       const response = await effectiveFetch(request.url, {
         method: 'POST',
         headers: request.headers,

@@ -54,6 +54,7 @@ interface PreparedMeasurement {
     model: Model<Api>;
     exactProviderPayload?: unknown;
     streamOptions?: SimpleStreamOptions;
+    fetchFn?: typeof fetch;
   };
   diagnosticsStarted?: boolean;
 }
@@ -76,7 +77,7 @@ export class ContextUsageTurnTracker {
     private readonly requireProviderAnchor = false,
   ) {}
 
-  wrapStreamFn(inner?: StreamFn): StreamFn {
+  wrapStreamFn(inner?: StreamFn, fetchFn?: typeof fetch): StreamFn {
     const base = inner ?? streamSimple;
     return ((model, context, options) => {
       const seq = ++this.measurementSeq;
@@ -96,6 +97,7 @@ export class ContextUsageTurnTracker {
             context: rawContext,
             model,
             ...(streamOptions ? { streamOptions } : {}),
+            ...(fetchFn ? { fetchFn } : {}),
           }
         : undefined;
       const toolCalibrationInput: PreparedMeasurement['toolCalibrationInput'] = this
@@ -129,6 +131,7 @@ export class ContextUsageTurnTracker {
           context: rawContext,
           model,
           ...(streamOptions ? { streamOptions } : {}),
+          ...(fetchFn ? { fetchFn } : {}),
         });
         void measurement.toolCalibrationRequest.then((result) => {
           measurement.toolCalibration = result;

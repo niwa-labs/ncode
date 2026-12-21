@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { RespDataType } from '@mavis/agent-core/protocol/agent-message';
 import { RuntimeEventType } from '@mavis/protocol';
 import { ContextUsageTurnTracker } from '../../src/context/context-usage-turn-tracker.js';
+import { HttpRemoteTokenCounter } from '../../src/context/remote-token-counter.js';
 import { resolveRemoteTokenCounterAdapter } from '../../src/context/token-counter-adapters/registry.js';
 import { buildResponsesInputTokensUrl } from '../../src/context/token-counter-adapters/responses.js';
 import type { RemoteTokenCountContext } from '../../src/context/token-counter-adapters/types.js';
@@ -199,5 +200,38 @@ describe('ContextUsageTurnTracker with Pi 1.6 sectioned system messages', () => 
     expect(byKind.MESSAGES).toBeGreaterThan(0);
     // MESSAGES must be much smaller than SYSTEM_PROMPT + MEMORY + SKILLS + TOOLS since user message is just "Reply OK"
     expect(byKind.MESSAGES).toBeLessThan(byKind.SYSTEM_PROMPT + byKind.TOOLS);
+  });
+});
+
+describe('RemoteTokenCounter fetchFn precedence', () => {
+  it('prefers per-request ctx.fetchFn over constructor customFetchFn', async () => {
+    const constructorFetch = vi.fn(
+      async () => new Response(JSON.stringify({ input_tokens: 1 }), { status: 200 }),
+    );
+    const requestFetch = vi.fn(
+      async () => new Response(JSON.stringify({ input_tokens: 42 }), { status: 200 }),
+    );
+    const counter = new HttpRemoteTokenCounter({
+      fetchFn: constructorFetch as unknown as typeof fetch,
+    });
+    const ctx = {
+      model: {
+        id: 'MiniMax-M4',
+        api: 'anthropic-messages',
+        provider: 'minimax',
+        baseUrl: 'https://code.minimax.io/mavis/api/v1/llm/v1',
+        input: ['text'],
+      },
+      apiKey: 'sk-test',
+      systemPrompt: 'hello',
+      messages: [],
+      tools: [],
+      fetchFn: requestFetch as unknown as typeof fetch,
+    } as unknown as RemoteTokenCountContext;
+
+    const result = await counter.countContextTokens(ctx);
+    expect(result).toMatchObject({ source: 'remote', tokens: 42 });
+    expect(requestFetch).toHaveBeenCalledOnce();
+    expect(constructorFetch).not.toHaveBeenCalled();
   });
 });
