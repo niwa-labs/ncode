@@ -528,6 +528,13 @@ export interface CompactOptions {
    */
   readonly keepRecentTokens?: number;
   /**
+   * Optional threshold for snapping a split-turn cut back to `turnStartIndex`
+   * when the trailing turn is small (`<= preferTurnBoundaryMaxTokens`) and
+   * history before it is non-empty, avoiding 2 sequential summary calls and an
+   * orphaned trailing reply after background `keepRecentTokens = 0` cuts.
+   */
+  readonly preferTurnBoundaryMaxTokens?: number;
+  /**
    * Per-model resolved settings (settings.ts): `keepRecentTokens` is used when
    * the explicit option is absent. `reserveTokens` is NOT consumed here — it
    * is a trigger/retained-window policy input, never a summary output limit

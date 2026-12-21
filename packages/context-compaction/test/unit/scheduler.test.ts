@@ -1010,4 +1010,67 @@ describe('tail-share guard and strict progressive recovery passes', () => {
     const policyFirstKept = policyLog.entries.findIndex((e) => e.id === policyOutcome!.firstKeptEntryId);
     expect(policyLog.entries.length - 1 - policyFirstKept).toBe(1); // exact 20K, not 40K
   });
+
+  it('snaps background keepRecentTokens=0 cuts back to turn start for small trailing turns, but splits large turns and never snaps to start', async () => {
+    // 1. Small completed trailing turn (<= min(8K, 25% of 40K = 10K) = 8K): snaps cleanly to user_N.
+    const smallTailLog = new MemoryLog();
+    const priorUser = messageEntry(userMessage(`earlier ${filler(40_000)}`));
+    const priorAnswer = messageEntry(assistantMessage(`earlier answer ${filler(1_160_000)}`));
+    const trailingUser = messageEntry(userMessage('quick follow-up'));
+    const trailingAnswer = messageEntry(assistantMessage('short reply', { totalTokens: 305_000 }));
+    smallTailLog.entries.push(priorUser, priorAnswer, trailingUser, trailingAnswer);
+    const smallSummarizer = new RecordingSummarizer('SINGLE_CALL');
+    const smallScheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.75, blockingThresholdRatio: 0.85 },
+      session: { entries: smallTailLog.entries, append: (drafts) => smallTailLog.append(drafts) },
+      summarizer: smallSummarizer.call,
+    });
+    const smallNotify = smallScheduler.notify();
+    expect(smallNotify.level).toBe('background');
+    const smallOutcome = await smallNotify.job;
+    expect(smallOutcome).not.toBeNull();
+    expect(smallOutcome!.isSplitTurn).toBe(false);
+    expect(smallOutcome!.firstKeptEntryId).toBe(trailingUser.id);
+    expect(smallSummarizer.callCount).toBe(1);
+
+    // 2. Large trailing turn (> 8K): does NOT snap back; cuts at 0 so the giant turn gets summarized.
+    const largeTailLog = new MemoryLog();
+    const largePriorUser = messageEntry(userMessage('initial prompt'));
+    const largePriorAnswer = messageEntry(assistantMessage('initial reply'));
+    const largeTrailingUser = messageEntry(userMessage(`huge prompt ${filler(40_000)}`)); // ~10K tokens > 8K cap
+    const largeTrailingAnswer = messageEntry(assistantMessage('short reply', { totalTokens: 305_000 }));
+    largeTailLog.entries.push(largePriorUser, largePriorAnswer, largeTrailingUser, largeTrailingAnswer);
+    const largeSummarizer = new RecordingSummarizer('HISTORY_PART', 'PREFIX_PART');
+    const largeScheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.75, blockingThresholdRatio: 0.85 },
+      session: { entries: largeTailLog.entries, append: (drafts) => largeTailLog.append(drafts) },
+      summarizer: largeSummarizer.call,
+    });
+    const largeNotify = largeScheduler.notify();
+    expect(largeNotify.level).toBe('background');
+    const largeOutcome = await largeNotify.job;
+    expect(largeOutcome).not.toBeNull();
+    expect(largeOutcome!.isSplitTurn).toBe(true);
+    expect(largeOutcome!.firstKeptEntryId).toBe(largeTrailingAnswer.id);
+    expect(largeSummarizer.callCount).toBe(2);
+
+    // 3. Single-turn session (turnStartIndex === start): does NOT snap back to start (would skip empty history).
+    const singleTurnLog = new MemoryLog();
+    const onlyUser = messageEntry(userMessage('only user message'));
+    const onlyAnswer = messageEntry(assistantMessage('only reply', { totalTokens: 305_000 }));
+    singleTurnLog.entries.push(onlyUser, onlyAnswer);
+    const singleSummarizer = new RecordingSummarizer('TURN_ONLY');
+    const singleScheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 400_000, backgroundThresholdRatio: 0.75, blockingThresholdRatio: 0.85 },
+      session: { entries: singleTurnLog.entries, append: (drafts) => singleTurnLog.append(drafts) },
+      summarizer: singleSummarizer.call,
+    });
+    const singleNotify = singleScheduler.notify();
+    expect(singleNotify.level).toBe('background');
+    const singleOutcome = await singleNotify.job;
+    expect(singleOutcome).not.toBeNull();
+    expect(singleOutcome!.isSplitTurn).toBe(true);
+    expect(singleOutcome!.firstKeptEntryId).toBe(onlyAnswer.id);
+    expect(singleSummarizer.callCount).toBe(1);
+  });
 });

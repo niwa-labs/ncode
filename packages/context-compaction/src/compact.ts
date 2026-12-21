@@ -238,6 +238,24 @@ export async function compact(options: CompactOptions): Promise<CompactionOutcom
     // budget. Keep its last safe message; never cut at a tool result.
     cut = findCutPoint(projected.entries, start, entries.length, 0);
   }
+  if (
+    typeof options.preferTurnBoundaryMaxTokens === 'number' &&
+    options.preferTurnBoundaryMaxTokens > 0 &&
+    cut.isSplitTurn &&
+    cut.turnStartIndex > start &&
+    flattenMessages(projected.entries, start, cut.turnStartIndex).length > 0
+  ) {
+    const trailingTurnTokens = projected.entries
+      .slice(cut.turnStartIndex, entries.length)
+      .reduce(
+        (sum, entry) =>
+          sum + entry.contextMessages.reduce((s, message) => s + estimateMessageTokens(message), 0),
+        0,
+      );
+    if (trailingTurnTokens <= options.preferTurnBoundaryMaxTokens) {
+      cut = { firstKeptEntryIndex: cut.turnStartIndex, turnStartIndex: -1, isSplitTurn: false };
+    }
+  }
   const firstKeptEntry = projected.entries[cut.firstKeptEntryIndex];
   if (firstKeptEntry === undefined) {
     log.debug('compaction skipped', { entries: entries.length, reason: 'no-cut-point' });

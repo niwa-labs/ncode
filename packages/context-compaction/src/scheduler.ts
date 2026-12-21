@@ -679,6 +679,7 @@ export function createBackgroundCompactionScheduler(
       // - manual `/compact` keeps `runwayTail` (with `compact.ts` falling back to `0`
       //   on small sessions).
       let keepRecentTokens: number;
+      let preferTurnBoundaryMaxTokens: number | undefined;
       if (runOptions?.keepRecentTokens !== undefined) {
         keepRecentTokens = runOptions.keepRecentTokens;
       } else if (policy.keepRecentTokens !== undefined) {
@@ -696,6 +697,8 @@ export function createBackgroundCompactionScheduler(
         });
         if (runOptions?.background === true) {
           keepRecentTokens = 0;
+          const cap = Math.min(8_000, Math.floor(runwayTail * 0.25));
+          if (cap > 0) preferTurnBoundaryMaxTokens = cap;
         } else if (isBlockingAutoCompaction || runOptions?.deterministic === true) {
           keepRecentTokens = canFitBlockingCut({
             entries,
@@ -731,6 +734,7 @@ export function createBackgroundCompactionScheduler(
               }
             : {}),
           keepRecentTokens,
+          ...(preferTurnBoundaryMaxTokens !== undefined ? { preferTurnBoundaryMaxTokens } : {}),
           retainUserMessages,
           tokenBudget: budgets.tokenBudget,
           now,
