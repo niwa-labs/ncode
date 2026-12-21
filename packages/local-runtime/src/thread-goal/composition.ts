@@ -22,6 +22,7 @@ export type HostGoalStore = ThreadGoalStore &
     | 'listRecoverableActiveGoals'
     | 'listGoalsWaitingOnVerification'
     | 'pauseActiveBySession'
+    | 'pauseActiveGoalOnRestart'
     | 'pauseActiveGoalsOnRestart'
     | 'patchByUser'
     | 'recordVerification'

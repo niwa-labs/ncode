@@ -88,6 +88,17 @@ export class LocalThreadGoalIntegration {
     return paused;
   }
 
+  async pauseActiveGoalOnRestart(
+    sessionId: string,
+    beforeMs: number,
+  ): Promise<ThreadGoalState | undefined> {
+    const paused = await this.store.pauseActiveGoalOnRestart(sessionId, beforeMs);
+    if (!paused) return undefined;
+    this.emitStateTransition('active', paused);
+    publishThreadGoalEvent(this.deps.publishGlobalEvent, { type: 'updated', goal: paused });
+    return paused;
+  }
+
   recordVerifierChildStarted(input: {
     readonly attempt: VerificationAttempt;
     readonly traceRef: VerificationTraceRef;

@@ -45,6 +45,10 @@ function makeQueueHost(
   options: {
     recoverInitialContinuation?: (goal: ThreadGoalState) => Promise<void>;
     pauseActiveGoalsOnRestart?: () => Promise<ThreadGoalState[]>;
+    pauseActiveGoalOnRestart?: (
+      sessionId: string,
+      beforeMs: number,
+    ) => Promise<ThreadGoalState | undefined>;
     recoverableGoals?: ThreadGoalState[];
     listRecoverableKickoffs?: () => Promise<ThreadGoalState[]>;
     recoverableContinuations?: ThreadGoalState[];
@@ -69,6 +73,9 @@ function makeQueueHost(
   const pauseActiveGoalsOnRestart = vi.fn(
     options.pauseActiveGoalsOnRestart ?? (async () => []),
   );
+  const pauseActiveGoalOnRestart = vi.fn(
+    options.pauseActiveGoalOnRestart ?? (async () => undefined),
+  );
   const clearStaleVerificationWaits = vi.fn(
     options.clearStaleVerificationWaits ?? (async () => 0),
   );
@@ -91,6 +98,7 @@ function makeQueueHost(
         },
         recoverInitialContinuation,
         pauseActiveGoalsOnRestart,
+        pauseActiveGoalOnRestart,
         clearStaleVerificationWaits,
         shouldRecoverActiveContinuation:
           options.shouldRecoverActiveContinuation ?? (async () => true),
@@ -135,6 +143,7 @@ function makeQueueHost(
     host,
     recoverInitialContinuation,
     pauseActiveGoalsOnRestart,
+    pauseActiveGoalOnRestart,
     clearStaleVerificationWaits,
     reportFailure,
     reportRecoveryFailure,
@@ -574,6 +583,91 @@ describe("LocalThreadGoalKickoffQueue", () => {
       `thread-goal-kickoff:${goal.goalId}`,
     );
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("recovers only the target session on attach and cancels its stale thread-goal queue items", async () => {
+    const pausedTarget: ThreadGoalState = {
+      ...goal,
+      status: "paused",
+      statusReason: "paused(restarted)",
+      executionWait: null,
+    };
+    const cancelQueued = vi.fn(async () => true);
+    const listQueued = vi.fn(async (sessionId: string) => {
+      if (sessionId !== goal.sessionId) return [];
+      return [
+        {
+          ...injectedQueueItem("thread-goal"),
+          itemId: "queue-kickoff",
+          clientRequestId: threadGoalKickoffClientRequestId(goal.goalId),
+          message: {
+            content: "kickoff",
+            attachments: [],
+            origin: {
+              type: "thread-goal-kickoff",
+              goalId: goal.goalId,
+              goalUpdatedAt: goal.updatedAt,
+              objectiveDigest: digestThreadGoalObjective(goal.objective),
+              displayContent: goal.objective,
+            },
+          },
+        },
+        {
+          ...injectedQueueItem("thread-goal"),
+          itemId: "queue-continuation",
+          clientRequestId: "thread-goal-followup:turn-1",
+          message: {
+            content: "continuation",
+            attachments: [],
+            origin: {
+              type: "thread-goal-continuation",
+              goalId: goal.goalId,
+              goalUpdatedAt: goal.updatedAt,
+              objectiveDigest: digestThreadGoalObjective(goal.objective),
+              kind: "active",
+            },
+          },
+        },
+        {
+          ...injectedQueueItem("api"),
+          itemId: "queue-user",
+          clientRequestId: "user-req-1",
+        },
+      ];
+    });
+    const pauseActiveGoalOnRestart = vi.fn(async (sessionId: string, beforeMs: number) =>
+      sessionId === goal.sessionId && beforeMs === 5_000 ? pausedTarget : undefined,
+    );
+    const fixture = makeQueueHost({
+      pauseActiveGoalOnRestart,
+      conversation: {
+        query: {
+          getSession: async () => ({ ...session, status: "idle" }),
+          listSessions: async () => [session],
+        },
+        ingress: {
+          findQueuedByClientRequestId: async () => undefined,
+          listQueued,
+          cancelQueued,
+          submit: vi.fn(),
+          dispatchQueue: vi.fn(),
+        },
+      } as unknown as Pick<RuntimeConversation, "query" | "ingress">,
+    });
+
+    const siblingResult = await fixture.host.recoverSessionOnAttach("session-b", 5_000);
+    expect(siblingResult).toBeUndefined();
+    expect(listQueued).not.toHaveBeenCalled();
+    expect(cancelQueued).not.toHaveBeenCalled();
+
+    const targetResult = await fixture.host.recoverSessionOnAttach(goal.sessionId, 5_000);
+    expect(targetResult).toEqual(pausedTarget);
+    expect(listQueued).toHaveBeenCalledTimes(1);
+    expect(listQueued).toHaveBeenCalledWith(goal.sessionId);
+    expect(cancelQueued).toHaveBeenCalledWith(goal.sessionId, "queue-kickoff");
+    expect(cancelQueued).toHaveBeenCalledWith(goal.sessionId, "queue-continuation");
+    expect(cancelQueued).not.toHaveBeenCalledWith(goal.sessionId, "queue-user");
+    expect(fixture.reportFailure).not.toHaveBeenCalled();
   });
 });
 

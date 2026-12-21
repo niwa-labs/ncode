@@ -262,6 +262,61 @@ describe('extended thread-goal store', () => {
     });
   });
 
+  it('pauses only pre-boot active Goals for the target session in pauseActiveGoalOnRestart', async () => {
+    await withDataDir(async (dataDir) => {
+      let now = 1_700_000_000_000;
+      const store = new SqliteThreadGoalStore(dataDir, () => now);
+
+      const target = await store.create({ sessionId: 's_target', objective: 'target' });
+      await store.transitionKickoffState(target.goalId, 'pending', 'enqueued');
+      await store.setExecutionWaitAtEpoch({
+        goalId: target.goalId,
+        expectedUpdatedAt: target.updatedAt,
+        reason: 'verification',
+      });
+
+      const sibling = await store.create({ sessionId: 's_sibling', objective: 'sibling' });
+
+      const pausedNonActive = await store.create({ sessionId: 's_non_active', objective: 'paused' });
+      await store.patch(pausedNonActive.goalId, {
+        status: 'paused',
+        statusReason: 'paused(user_requested)',
+      });
+
+      const bootMs = 1_700_000_001_000;
+      now = bootMs;
+      const postBoot = await store.create({ sessionId: 's_post_boot', objective: 'fresh' });
+
+      // Non-finite beforeMs guard is a no-op.
+      expect(await store.pauseActiveGoalOnRestart('s_target', Number.NaN)).toBeUndefined();
+
+      // Post-boot active Goal (updatedAt >= beforeMs) stays active.
+      expect(await store.pauseActiveGoalOnRestart('s_post_boot', bootMs)).toBeUndefined();
+      expect((await store.getById(postBoot.goalId))?.status).toBe('active');
+
+      // Non-active Goal is untouched.
+      expect(await store.pauseActiveGoalOnRestart('s_non_active', bootMs)).toBeUndefined();
+      expect((await store.getById(pausedNonActive.goalId))?.statusReason).toBe(
+        'paused(user_requested)',
+      );
+
+      // Target pre-boot active Goal transitions to paused(restarted), resets enqueued -> pending,
+      // and clears executionWait, while sibling remains active.
+      now = bootMs + 50;
+      const paused = await store.pauseActiveGoalOnRestart('s_target', bootMs);
+      expect(paused).toMatchObject({
+        goalId: target.goalId,
+        sessionId: 's_target',
+        status: 'paused',
+        statusReason: 'paused(restarted)',
+        kickoffState: 'pending',
+        executionWait: null,
+      });
+      expect(paused!.updatedAt).toBeGreaterThanOrEqual(bootMs + 50);
+      expect((await store.getById(sibling.goalId))?.status).toBe('active');
+    });
+  });
+
   it('supports two-step recovery when multiple budget dimensions are exhausted', async () => {
     await withDataDir(async (dataDir) => {
       let now = 1_700_000_000_000;

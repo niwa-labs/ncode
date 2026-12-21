@@ -1,4 +1,5 @@
 import type { RuntimeConversation } from '@mavis/conversation-contract';
+import type { ThreadGoalState } from '@mavis/goal';
 
 import type {
   InternalGoalPromptTurn,
@@ -164,6 +165,37 @@ export class LocalThreadGoalKickoffQueue {
     }
   }
 
+  async recoverSessionOnAttach(
+    sessionId: string,
+    beforeMs: number,
+    conversation?: ConversationPort,
+  ): Promise<ThreadGoalState | undefined> {
+    const integration = this.deps.getIntegration();
+    let paused: ThreadGoalState | undefined;
+    try {
+      paused = await integration.pauseActiveGoalOnRestart(sessionId, beforeMs);
+    } catch (error) {
+      this.deps.reportFailure(
+        sessionId,
+        `thread_goal_restart_pause_failed:${formatUnknownError(error)}`,
+      );
+      return undefined;
+    }
+    if (!paused) return undefined;
+    const activeConversation = conversation ?? this.deps.conversation ?? this.recoveryConversation;
+    if (activeConversation) {
+      try {
+        await this.cancelStaleGoalQueueItems(activeConversation, paused);
+      } catch (error) {
+        this.deps.reportFailure(
+          sessionId,
+          `thread_goal_restart_queue_cancel_failed:${formatUnknownError(error)}`,
+        );
+      }
+    }
+    return paused;
+  }
+
   private async pauseActiveGoalsOnRestart(
     integration: LocalThreadGoalIntegration,
   ): Promise<
@@ -181,9 +213,7 @@ export class LocalThreadGoalKickoffQueue {
 
   private async cancelStaleGoalQueueItems(
     conversation: ConversationPort,
-    goal: Awaited<
-      ReturnType<LocalThreadGoalIntegration['pauseActiveGoalsOnRestart']>
-    >[number],
+    goal: ThreadGoalState,
   ): Promise<void> {
     const listQueued = conversation.ingress.listQueued;
     const cancelQueued = conversation.ingress.cancelQueued;

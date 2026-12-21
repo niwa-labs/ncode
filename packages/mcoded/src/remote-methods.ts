@@ -137,6 +137,7 @@ export const REMOTE_CLI_METHODS = [
 	'createGoal',
 	'patchGoal',
 	'clearGoal',
+	'recoverGoalOnSessionAttach',
 	// Delegation / background
 	'listBackgroundTasks',
 	'getActiveTurn',
@@ -319,6 +320,7 @@ export const REMOTE_CALL_PLANS = {
 	createGoal: { kind: 'raw' },
 	patchGoal: { kind: 'raw' },
 	clearGoal: { kind: 'raw' },
+	recoverGoalOnSessionAttach: { kind: 'raw' },
 	// Delegation / background
 	listBackgroundTasks: { kind: 'raw' },
 	getActiveTurn: { kind: 'raw' },

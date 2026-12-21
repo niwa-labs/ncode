@@ -151,6 +151,42 @@ export class SqliteThreadGoalStore implements ThreadGoalStore {
     );
   }
 
+  /**
+   * Atomically pause this session's `active` Goal when it predates the current
+   * host boot (`updated_at_ms < beforeMs`) and clear any stale execution wait.
+   * Used by quarantined embedded hosts on session attach so parallel workers
+   * sharing one profile SQLite DB never clobber sibling active Goals.
+   */
+  async pauseActiveGoalOnRestart(
+    sessionId: string,
+    beforeMs: number,
+  ): Promise<ThreadGoalState | undefined> {
+    if (!Number.isFinite(beforeMs)) return undefined;
+    return this.withDb((db) =>
+      runInImmediateTransaction(db, () => {
+        const now = this.nowMs();
+        const result = db
+          .prepare(
+            `UPDATE local_runtime_thread_goals
+             SET status = 'paused',
+                 status_reason = 'paused(restarted)',
+                 kickoff_state = CASE WHEN kickoff_state = 'enqueued' THEN 'pending' ELSE kickoff_state END,
+                 execution_wait_reason = NULL,
+                 execution_wait_since_ms = NULL,
+                 execution_wait_epoch = NULL,
+                 updated_at_ms = MAX(?, updated_at_ms + 1)
+             WHERE session_id = ? AND status = 'active' AND updated_at_ms < ?`,
+          )
+          .run(now, sessionId, beforeMs) as { changes?: number };
+        if ((result.changes ?? 0) === 0) return undefined;
+        const row = db
+          .prepare(`SELECT * FROM local_runtime_thread_goals WHERE session_id = ?`)
+          .get(sessionId) as ThreadGoalDbRow | undefined;
+        return rowToThreadGoalState(row);
+      }),
+    );
+  }
+
   /** Apply a final-admission typed stop only to the exact active Goal epoch. */
   async transitionActiveAtEpoch(
     goalId: string,

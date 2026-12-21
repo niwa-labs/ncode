@@ -96,6 +96,7 @@ function createHarness(
     currentGoal = undefined;
     return had;
   });
+  const recoverGoalOnSessionAttach = vi.fn(async (_sessionId: string) => undefined);
   const sendMessage = vi.fn(
     options.sendMessage ??
       (async function* (req: { id: string; turnId?: string }) {
@@ -177,6 +178,7 @@ function createHarness(
     createGoal,
     patchGoal,
     clearGoal,
+    recoverGoalOnSessionAttach,
     getDelegationSnapshot: vi.fn(async () => ({
       schemaVersion: 1 as const,
       rootSessionId: 'session-1',
@@ -214,6 +216,7 @@ function createHarness(
     getGoal,
     patchGoal,
     clearGoal,
+    recoverGoalOnSessionAttach,
     sendMessage,
     abortSession,
     currentGoal: () => currentGoal,
@@ -858,5 +861,51 @@ describe('ACP extended Session Goal capabilities & RPCs', () => {
       expect(busyHarness.createGoal).toHaveBeenCalledTimes(1);
       expect(busyHarness.clearGoal).toHaveBeenCalledWith(created.sessionId);
     });
+  });
+
+  it('calls recoverGoalOnSessionAttach on session/load and session/resume only when Goal is enabled', async () => {
+    const enabledHarness = createHarness({ goalEnabled: true });
+    const enabledAgent = createTuiAcpAgent({ runtime: enabledHarness.runtime, version: '1.0.0' });
+    await acp.client({ name: 'test' }).connectWith(enabledAgent, async (connection) => {
+      await connection.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      });
+      await connection.request(acp.methods.agent.session.load, {
+        sessionId: 'session-load-1',
+        cwd: '/workspace',
+        mcpServers: [],
+      });
+      await connection.request(acp.methods.agent.session.resume, {
+        sessionId: 'session-resume-1',
+        cwd: '/workspace',
+        mcpServers: [],
+      });
+    });
+    expect(enabledHarness.recoverGoalOnSessionAttach).toHaveBeenNthCalledWith(1, 'session-load-1');
+    expect(enabledHarness.recoverGoalOnSessionAttach).toHaveBeenNthCalledWith(
+      2,
+      'session-resume-1',
+    );
+
+    const disabledHarness = createHarness({ goalEnabled: false });
+    const disabledAgent = createTuiAcpAgent({ runtime: disabledHarness.runtime, version: '1.0.0' });
+    await acp.client({ name: 'test' }).connectWith(disabledAgent, async (connection) => {
+      await connection.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      });
+      await connection.request(acp.methods.agent.session.load, {
+        sessionId: 'session-load-disabled',
+        cwd: '/workspace',
+        mcpServers: [],
+      });
+      await connection.request(acp.methods.agent.session.resume, {
+        sessionId: 'session-resume-disabled',
+        cwd: '/workspace',
+        mcpServers: [],
+      });
+    });
+    expect(disabledHarness.recoverGoalOnSessionAttach).not.toHaveBeenCalled();
   });
 });

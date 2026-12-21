@@ -761,6 +761,14 @@ export class CliService {
     return this.requireCapability("goals", "Goal").clear(sessionId);
   }
 
+  recoverGoalOnSessionAttach(sessionId: string) {
+    return (
+      this.requireCapability("goals", "Goal").recoverOnSessionAttach?.(
+        sessionId,
+      ) ?? Promise.resolve(undefined)
+    );
+  }
+
   getWorkspaceGitMetadata(workspaceDir: string) {
     return this.requireCapability("workspace", "Workspace").git.getMetadata(
       workspaceDir,

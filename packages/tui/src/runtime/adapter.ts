@@ -594,6 +594,9 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   clearGoal(sessionId: string): Promise<boolean> {
     return this.goalAccess.clear(sessionId);
   }
+  recoverGoalOnSessionAttach(sessionId: string) {
+    return this.goalAccess.recoverOnSessionAttach(sessionId);
+  }
   getWorkspaceGitMetadata(
     workspaceDir: string,
   ): Promise<TuiWorkspaceGitMetadata> {

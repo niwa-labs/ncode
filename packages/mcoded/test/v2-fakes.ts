@@ -80,6 +80,7 @@ export function makeFakeCliService(): FakeCliService {
 		getGoal: vi.fn(asyncRecord('getGoal', undefined)),
 		patchGoal: vi.fn(asyncRecord('patchGoal', {})),
 		clearGoal: vi.fn(asyncRecord('clearGoal', true)),
+		recoverGoalOnSessionAttach: vi.fn(asyncRecord('recoverGoalOnSessionAttach', undefined)),
 		getWorkspaceReviewLink: vi.fn(asyncRecord('getWorkspaceReviewLink', undefined)),
 		getPermissionMode: vi.fn((...args: unknown[]) => {
 			record('getPermissionMode')(...args);

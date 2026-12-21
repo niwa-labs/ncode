@@ -1740,6 +1740,11 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['clearGoal']>>> {
 		return this.invoke('clearGoal', ...params);
 	}
+	recoverGoalOnSessionAttach(
+		...params: RemoteCallParams<'recoverGoalOnSessionAttach'>
+	): Promise<Awaited<ReturnType<CliService['recoverGoalOnSessionAttach']>>> {
+		return this.invoke('recoverGoalOnSessionAttach', ...params);
+	}
 	listBackgroundTasks(
 		...params: RemoteCallParams<'listBackgroundTasks'>
 	): Promise<Awaited<ReturnType<CliService['listBackgroundTasks']>>> {

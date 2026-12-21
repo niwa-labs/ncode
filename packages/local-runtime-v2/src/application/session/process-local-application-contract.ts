@@ -177,6 +177,7 @@ export interface LocalRuntimeApplication {
       >,
     ): Promise<GlobalThreadGoal>;
     clear(sessionId: string): Promise<boolean>;
+    recoverOnSessionAttach?(sessionId: string): Promise<GlobalThreadGoal | undefined>;
   };
   readonly pluginHookSessions?: {
     markNextSessionStart(sessionId: string, source: "clear" | "fork"): void;

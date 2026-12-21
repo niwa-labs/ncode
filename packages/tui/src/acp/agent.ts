@@ -1381,6 +1381,10 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
               },
             );
             runtimeSessionId = active.session.sessionId;
+            if (runtime.isGoalEnabled()) {
+              await runtime.recoverGoalOnSessionAttach?.(runtimeSessionId)?.catch(() => undefined);
+              assertLifecycleActive(requestSignal);
+            }
             // §2.2: load re-binds the mode (explicit `_meta` or `default`)
             // and lifts the lock; the lock re-arms on the first prompt after
             // the load.
@@ -1486,6 +1490,10 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
               },
             );
             runtimeSessionId = active.session.sessionId;
+            if (runtime.isGoalEnabled()) {
+              await runtime.recoverGoalOnSessionAttach?.(runtimeSessionId)?.catch(() => undefined);
+              assertLifecycleActive(requestSignal);
+            }
             // §2.2: resume re-binds exactly like load.
             await bindAcpSessionPermissionMode(
               runtime,

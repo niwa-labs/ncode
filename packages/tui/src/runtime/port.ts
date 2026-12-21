@@ -772,6 +772,7 @@ export interface TuiGoalPort {
     },
   ): Promise<GlobalThreadGoal>;
   clearGoal(sessionId: string): Promise<boolean>;
+  recoverGoalOnSessionAttach?(sessionId: string): Promise<GlobalThreadGoal | undefined>;
 }
 
 export interface TuiSessionTurnPort {

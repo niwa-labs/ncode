@@ -787,8 +787,14 @@ function createPeripheralApplication(
     host.apiHost.questionnaireServiceDeps(),
   );
   return {
-    goals: createThreadGoalApplication(host.apiHost.threadGoal, (sessionId) =>
-      host.apiHost.isReadOnlyLegacySession(sessionId),
+    goals: createThreadGoalApplication(
+      host.apiHost.threadGoal,
+      (sessionId) => host.apiHost.isReadOnlyLegacySession(sessionId),
+      (sessionId) =>
+        host.apiHost.recoverSessionThreadGoalOnAttach?.(
+          sessionId,
+          host.apiHost.runtimeConversation,
+        ) ?? Promise.resolve(undefined),
     ),
     questionnaires: {
       getPending: async (input) =>
@@ -1038,6 +1044,9 @@ type GoalApplicationPatch = Parameters<GoalApplication["patch"]>[1];
 function createThreadGoalApplication(
   integration: ThreadGoalIntegration,
   isReadOnlyLegacySession: (sessionId: string) => Promise<boolean>,
+  recoverSessionOnAttach?: (
+    sessionId: string,
+  ) => Promise<ThreadGoalState | undefined>,
 ): GoalApplication {
   const requireEnabled = () => {
     if (!integration.isEnabled()) throw new Error("Thread Goal is disabled.");
@@ -1116,6 +1125,13 @@ function createThreadGoalApplication(
         throw goalNotFound(normalizedSessionId);
       }
       return true;
+    },
+    recoverOnSessionAttach: async (sessionId) => {
+      if (!integration.isEnabled() || !recoverSessionOnAttach) return undefined;
+      const normalizedSessionId = requireGoalSessionId(sessionId);
+      if (await isReadOnlyLegacySession(normalizedSessionId)) return undefined;
+      const paused = await recoverSessionOnAttach(normalizedSessionId);
+      return paused ? toGlobalThreadGoal(paused) : undefined;
     },
   };
 }

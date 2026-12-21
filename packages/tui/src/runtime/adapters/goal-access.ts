@@ -73,4 +73,12 @@ export class TuiGoalAccess {
   clear(sessionId: string): Promise<boolean> {
     return this.context.service('goal.clear').clearGoal(sessionId);
   }
+
+  recoverOnSessionAttach(sessionId: string): Promise<GlobalThreadGoal | undefined> {
+    const service = this.context.service('goal.recover');
+    if (typeof service.recoverGoalOnSessionAttach !== 'function') {
+      return Promise.resolve(undefined);
+    }
+    return service.recoverGoalOnSessionAttach(sessionId);
+  }
 }

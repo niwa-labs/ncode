@@ -1454,6 +1454,17 @@ export class LocalRuntimeApiHost {
     if (!this.startupExecutionEnabled) return Promise.resolve();
     return this.threadGoalKickoffQueue.recover(conversation);
   }
+  public recoverSessionThreadGoalOnAttach(
+    sessionId: string,
+    conversation?: RuntimeConversation,
+  ): ReturnType<LocalThreadGoalKickoffQueue["recoverSessionOnAttach"]> {
+    if (this.startupExecutionEnabled) return Promise.resolve(undefined);
+    return this.threadGoalKickoffQueue.recoverSessionOnAttach(
+      sessionId,
+      this.staleCompactionCutoffMs,
+      conversation,
+    );
+  }
   private buildOwnerMavisCronAdapter() {
     return this.mavisCronAdapterProvider?.();
   }
