@@ -76,19 +76,59 @@ describe("LocalThreadGoalIntegration injected v2 Turn settlement", () => {
         usageIncomplete: true,
       }),
     });
+    // Unanchored active goal (no prior kickoff/full prompt recorded) emits full contract.
     expect(enqueuePostTurnContinuation).toHaveBeenCalledWith({
       sessionId: active.sessionId,
       turnId: "turn_int",
       message: expect.objectContaining({
         content: expect.stringContaining(
-          "follow the goal contract from the kickoff context",
+          `<objective>\n${active.objective}\n</objective>`,
         ),
         origin: expect.objectContaining({
           goalId: active.goalId,
           kind: "active",
+          reminderPhase: "full",
         }),
       }),
     });
+    expect(
+      (enqueuePostTurnContinuation.mock.calls[0] as unknown as [
+        { message: { content: string } },
+      ])[0].message.content,
+    ).toContain("Completion audit:");
+
+    // Anchored successor turn emitted through real settlement transitions to sparse.
+    const nextActive = goal({ turnsUsed: 1 });
+    await admitGoalTurn(integration, nextActive, "turn_int_2");
+    await integration.settleInjectedTurn({
+      sessionId: nextActive.sessionId,
+      turnId: "turn_int_2",
+      status: "completed",
+      tokens: 10,
+      retracted: false,
+      usageIncomplete: true,
+    });
+    expect(enqueuePostTurnContinuation).toHaveBeenLastCalledWith({
+      sessionId: nextActive.sessionId,
+      turnId: "turn_int_2",
+      message: expect.objectContaining({
+        content: expect.stringContaining(
+          "follow the goal contract from the kickoff context",
+        ),
+        origin: expect.objectContaining({
+          goalId: nextActive.goalId,
+          kind: "active",
+          reminderPhase: "sparse",
+        }),
+      }),
+    });
+    const sparseContent = (
+      enqueuePostTurnContinuation.mock.calls[1] as unknown as [
+        { message: { content: string } },
+      ]
+    )[0].message.content;
+    expect(sparseContent).not.toContain("<objective>");
+    expect(sparseContent).not.toContain("Completion audit:");
   });
 
   it("pauses a bound Goal with a distinct reason when accounting fails", async () => {
