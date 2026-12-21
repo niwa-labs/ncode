@@ -159,10 +159,14 @@ export function createTurnLlmCallObservation(input: {
       log.debug('llm call settled', fields);
     }
     if (trackCacheBreaks) {
+      // Error and aborted calls can carry partial/zero usage; neither is a
+      // comparable cache sample for the next call's drop baseline.
+      const cacheBreakSampleInvalid =
+        message.stopReason === 'error' || message.stopReason === 'aborted';
       const cacheBreak = cacheBreakTracker.settleResponse({
         sessionId: input.sessionId,
         turnId: input.turnId,
-        isError: message.stopReason === 'error',
+        isError: cacheBreakSampleInvalid,
         ...(usage
           ? {
               usage: {

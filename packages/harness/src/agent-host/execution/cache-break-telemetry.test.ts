@@ -271,6 +271,39 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
     );
     expect(marked.cacheControlHash).not.toBe(baseFingerprint.cacheControlHash);
 
+    // Provider-invisible message metadata cannot pollute cacheControlHash.
+    const metadataMarker = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'text', text: 'Fix bug' }],
+            timestamp: 1,
+            usage: { cacheRead: 1 },
+            details: { cache_control: { type: 'ephemeral' } },
+          },
+        ],
+      },
+      1,
+    );
+    const metadataOther = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'text', text: 'Fix bug' }],
+            timestamp: 2,
+            usage: { cacheRead: 9 },
+            details: { file: 'x' },
+          },
+        ],
+      },
+      1,
+    );
+    expect(metadataMarker.cacheControlHash).toBe(metadataOther.cacheControlHash);
+
     // Only the cache control changed: the diagnostic names cache_control as the cause.
     const tracker = new SessionCacheBreakTracker();
     tracker.prepareRequest('cache-control', { ...base, cacheControl: 'short' });
@@ -292,6 +325,41 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
     expect(diag!.cacheControlHashPrev).toHaveLength(16);
     expect(diag!.cacheControlHashCurr).toHaveLength(16);
     expect(diag!.cacheControlHashPrev).not.toBe(diag!.cacheControlHashCurr);
+  });
+
+  it('keeps fingerprint and cached-token baseline paired when an intermediate usage sample is missing', () => {
+    const tracker = new SessionCacheBreakTracker();
+    const base = makeReq();
+    const changed = { ...base, systemPrompt: `${base.systemPrompt}\nChanged.` };
+
+    tracker.prepareRequest('missing-usage', base);
+    tracker.settleResponse({
+      sessionId: 'missing-usage',
+      turnId: 't1',
+      usage: { inputTokens: 5_000, cacheReadTokens: 10_000 },
+    });
+
+    // Unmeasured response: no baseline advance.
+    tracker.prepareRequest('missing-usage', changed);
+    expect(
+      tracker.settleResponse({
+        sessionId: 'missing-usage',
+        turnId: 't1',
+        usage: { inputTokens: 5_000 },
+      }),
+    ).toBeUndefined();
+
+    tracker.prepareRequest('missing-usage', changed);
+    const diag = tracker.settleResponse({
+      sessionId: 'missing-usage',
+      turnId: 't1',
+      usage: { inputTokens: 5_000, cacheReadTokens: 8_000 },
+    });
+    expect(diag).toBeDefined();
+    expect(diag!.primaryCause).toBe('system');
+    expect(diag!.changedPieces).toEqual(['system']);
+    expect(diag!.prevCacheReadTokens).toBe(10_000);
+    expect(diag!.cacheReadDropTokens).toBe(2_000);
   });
 
   it('triggers only on a >= 2k drop in cached input tokens versus the preceding comparable request', () => {

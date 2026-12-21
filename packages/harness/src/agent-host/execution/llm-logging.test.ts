@@ -306,4 +306,60 @@ describe('createTurnLlmCallObservation cache-break tracking', () => {
     expect(events[0]?.cacheReadDropTokens).toBe(2_001);
     expect(events[0]?.cacheHitRatio).toBeGreaterThan(0.8);
   });
+
+  it('treats aborted calls as non-samples so partial usage neither emits nor poisons the baseline', () => {
+    const tracker = new SessionCacheBreakTracker();
+    const events: CacheBreakDiagnosticEvent[] = [];
+    const observation = createTurnLlmCallObservation({
+      sessionId: 'session-cache-abort',
+      turnId: 'turn-cache-abort',
+      cacheBreakTracker: tracker,
+      onCacheBreakDetected: (event) => events.push(event),
+    });
+    const messages = [{ role: 'user', content: 'hello', timestamp: 1 }];
+    const settle = (input: number, cacheRead: number, stopReason: string): void => {
+      observation.afterLlmCall({
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'ok' }],
+          api: 'anthropic-messages',
+          provider: 'minimax',
+          model: 'minimax-m2.7',
+          stopReason,
+          usage: {
+            input,
+            output: 5,
+            cacheRead,
+            cacheWrite: 0,
+            totalTokens: input + cacheRead + 5,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          timestamp: 2,
+        },
+      } as Parameters<typeof observation.afterLlmCall>[0]);
+    };
+
+    observation.onLlmCallPrepared(preparedInput(messages));
+    settle(1_000, 10_000, 'stop');
+    expect(events).toHaveLength(0);
+
+    // Aborted response with zero cached input must not emit or replace the baseline.
+    observation.onLlmCallPrepared({
+      ...preparedInput(messages),
+      systemPrompt: 'You are a changed test.',
+    });
+    settle(1_000, 0, 'aborted');
+    expect(events).toHaveLength(0);
+
+    // Next normal response still compares against the last measured call.
+    observation.onLlmCallPrepared({
+      ...preparedInput(messages),
+      systemPrompt: 'You are a changed test.',
+    });
+    settle(1_000, 8_000, 'stop');
+    expect(events).toHaveLength(1);
+    expect(events[0]?.primaryCause).toBe('system');
+    expect(events[0]?.prevCacheReadTokens).toBe(10_000);
+    expect(events[0]?.cacheReadDropTokens).toBe(2_000);
+  });
 });

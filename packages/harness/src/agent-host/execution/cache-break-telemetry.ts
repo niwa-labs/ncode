@@ -73,7 +73,11 @@ export interface CacheBreakPrepareTool {
 export interface CacheBreakPrepareInput {
   readonly systemPrompt: string;
   readonly tools: readonly CacheBreakPrepareTool[];
-  /** Explicit cache-control setting (for example the call's cacheRetention). */
+  /**
+   * Explicit cache-control setting (for example the call's cacheRetention).
+   * Provider wire transforms that inject cache_control run later (`onPayload`),
+   * so those later markers are not visible at prepare time.
+   */
   readonly cacheControl?: unknown;
   readonly effort?: string;
   readonly model: string;
@@ -160,7 +164,7 @@ function collectCacheControlMarkers(
         const entry = record[key];
         if (CACHE_CONTROL_KEYS.has(key)) {
           markers.push([`${path}.${key}`, entry]);
-        } else {
+        } else if (!(typeof record.role === 'string' && OMIT_MESSAGE_DETAIL_KEYS.has(key))) {
           visit(entry, `${path}.${key}`);
         }
       }
@@ -173,6 +177,14 @@ function collectCacheControlMarkers(
   return markers;
 }
 
+/**
+ * Cache-control identity visible at prepare time: explicit cacheControl intent
+ * (production passes cacheRetention) plus any markers already present in the
+ * prepared tools/messages. Message metadata subtrees (`details`, `timestamp`,
+ * `usage`) are skipped so large provider-invisible payloads stay off the hot
+ * path and cannot pollute the hash. Wire markers injected by a later
+ * `onPayload` transform are deliberately out of scope.
+ */
 function computeCacheControlHash(input: CacheBreakPrepareInput): string {
   return sha256(
     stableSerialize({
@@ -403,9 +415,14 @@ export class SessionCacheBreakTracker {
           ...(previousUsage !== undefined ? { previousUsage } : {}),
         });
     if (!input.isError) {
-      state.previous = current;
       const cacheReadTokens = nonNegativeFinite(input.usage?.cacheReadTokens);
-      if (cacheReadTokens !== undefined) state.previousCacheReadTokens = cacheReadTokens;
+      // Fingerprint and usage sample are one paired baseline. Advance both only
+      // when this response measured cached input tokens; otherwise the next
+      // call would diff one request against another request's usage.
+      if (cacheReadTokens !== undefined) {
+        state.previous = current;
+        state.previousCacheReadTokens = cacheReadTokens;
+      }
     }
     return diagnostic;
   }
