@@ -366,6 +366,22 @@ describe('mcode context modes contract', () => {
       expect(resolved.tools.some((tool) => tool.def.name === 'advisor')).toBe(true);
       expect(resolved.systemPrompt).toContain(ADVISOR_GUIDANCE);
     }
+    for (const purpose of [CORE_SESSION_PURPOSE, DEEP_SESSION_PURPOSE]) {
+      const nonInteractive = resolveProviderContextMode(
+        makeSession({ purpose }),
+        context,
+        'compaction',
+        { ...options, interactiveSurface: false },
+      );
+      const interactive = resolveProviderContextMode(
+        makeSession({ purpose }),
+        context,
+        'compaction',
+        { ...options, interactiveSurface: true },
+      );
+      expect(nonInteractive.systemPrompt).toContain('No one will answer questions:');
+      expect(interactive.systemPrompt).toContain('ask only when blocked');
+    }
   });
 });
 

@@ -96,6 +96,21 @@ describe("OpenAI compaction HTTP transport", () => {
         );
         return;
       }
+      if (Array.isArray(body.input)) {
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        const item = { id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: summary, annotations: [] }] };
+        const events = [
+          { type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', content: [] } },
+          { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: summary },
+          { type: 'response.output_item.done', output_index: 0, item },
+          { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [item], usage: { input_tokens: 100, output_tokens: 15, total_tokens: 115, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } } },
+        ];
+        for (const event of events) {
+          response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        }
+        response.end();
+        return;
+      }
       if (body.system) {
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         for (const event of [
@@ -637,5 +652,214 @@ describe("OpenAI compaction HTTP transport", () => {
       }
     },
   );
+
+  it('forks OpenAI Responses input payloads with exact prefix parity and fails closed on drift', async () => {
+    const responsesModel: Model<'openai-responses'> = {
+      ...model,
+      id: 'gpt-5-mini',
+      api: 'openai-responses',
+      provider: 'openai',
+      compat: { promptCacheKeyMode: 'enabled' },
+    };
+    const context = normalizeContext({
+      systemPrompt: 'Stable Responses system prompt.',
+      tools: [{ name: 'read', description: 'Read a file', parameters: Type.Object({ path: Type.String() }) }],
+      messages: history(responsesModel as unknown as Model<'openai-completions'>),
+    });
+    const options = {
+      apiKey: 'synthetic-key',
+      sessionId: 'responses-prefix-parity',
+      cacheRetention: 'long' as const,
+      maxTokens: 4096,
+    };
+    const fork = createRequestFork(streamSimple, responsesModel, context, options);
+    const mainRes = await (await fork.main()).result();
+    expect(mainRes.stopReason, mainRes.errorMessage).toBe('stop');
+    expect(fork.canFork()).toBe(true);
+    const forkRes = await (
+      await fork.stream(fork.prefixLength, 'Summarize the preceding transcript; do not call tools.', undefined, 1024)
+    ).result();
+    expect(forkRes.stopReason, forkRes.errorMessage).toBe('stop');
+    expect(requests).toHaveLength(2);
+    const mainBody = requests[0]!;
+    const forkBody = requests[1]!;
+    const omitMax = (body: Record<string, unknown>) =>
+      Object.fromEntries(
+        Object.entries(body).filter(
+          ([key]) => key !== 'input' && key !== 'max_output_tokens' && key !== 'max_completion_tokens' && key !== 'max_tokens',
+        ),
+      );
+    expect(JSON.stringify(omitMax(forkBody))).toBe(JSON.stringify(omitMax(mainBody)));
+    const mainInput = mainBody.input as Record<string, unknown>[];
+    const forkInput = forkBody.input as Record<string, unknown>[];
+    expect(forkInput).toHaveLength(mainInput.length + 1);
+    expect(JSON.stringify(forkInput.slice(0, mainInput.length))).toBe(JSON.stringify(mainInput));
+    expect(forkInput.at(-1)?.role).toBe('user');
+    expect(JSON.stringify(forkInput.at(-1))).toContain('Summarize the preceding transcript');
+
+    // Fail closed if an input prefix item changes before sending the fork.
+    requests.length = 0;
+    let calls = 0;
+    const driftedFork = createRequestFork(streamSimple, responsesModel, context, {
+      ...options,
+      onPayload: (payload) => {
+        calls += 1;
+        if (calls === 1) return payload;
+        const copy = structuredClone(payload) as { input: Record<string, unknown>[] };
+        copy.input[0] = { role: 'developer', content: 'drifted' };
+        return copy;
+      },
+    });
+    await (await driftedFork.main()).result();
+    const driftedRes = await (await driftedFork.stream(driftedFork.prefixLength, 'Summarize.')).result();
+    expect(driftedRes.stopReason).toBe('error');
+    expect(driftedRes.errorMessage).toContain('changed the encoded input prefix');
+    expect(requests).toHaveLength(1);
+  });
+
+  it('preserves Anthropic trailing mid-convo system updates after the appended user turn and fails closed on drift', async () => {
+    const anthropicModel: Model<'anthropic-messages'> = {
+      ...model,
+      id: 'claude-sonnet-4-5',
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      compat: {
+        supportsMidConvoSystemMessages: true,
+        supportsMidConvoToolChanges: true,
+      },
+    };
+    const context = normalizeContext({
+      systemPrompt: 'Stable system prompt.',
+      tools: [{ name: 'read', description: 'Read a file', parameters: Type.Object({ path: Type.String() }) }],
+      messages: [
+        { role: 'user', content: 'First task ' + 'x'.repeat(2_000), timestamp: 1 },
+        { role: 'system', content: 'Updated runtime guidance.', timestamp: 2 },
+      ],
+    });
+    const options = {
+      apiKey: 'synthetic-key',
+      sessionId: 'anthropic-trailing-system',
+      cacheRetention: 'short' as const,
+      maxTokens: 4096,
+    };
+    const fork = createRequestFork(streamSimple, anthropicModel, context, options);
+    expect((await (await fork.main()).result()).stopReason).toBe('stop');
+    const forkRes = await (
+      await fork.stream(fork.prefixLength, 'Summarize the preceding transcript.', undefined, 1024)
+    ).result();
+    expect(forkRes.stopReason, forkRes.errorMessage).toBe('stop');
+    expect(requests).toHaveLength(2);
+    const mainMessages = requests[0]!.messages as Record<string, unknown>[];
+    const forkMessages = requests[1]!.messages as Record<string, unknown>[];
+    expect(mainMessages.at(-1)?.role).toBe('system');
+    // Anthropic forbids system immediately before user (#11091): trailing system stays last.
+    expect(forkMessages).toHaveLength(mainMessages.length + 1);
+    expect(JSON.stringify(forkMessages.slice(0, -2))).toBe(JSON.stringify(mainMessages.slice(0, -1)));
+    expect(forkMessages.at(-2)?.role).toBe('user');
+    expect(JSON.stringify(forkMessages.at(-2))).toContain('Summarize the preceding transcript');
+    expect(JSON.stringify(forkMessages.at(-2))).not.toContain('cache_control');
+    expect(forkMessages.at(-1)?.role).toBe('system');
+    expect(JSON.stringify(forkMessages.at(-1))).toBe(JSON.stringify(mainMessages.at(-1)));
+
+    // Fail closed if the trailing system message mutates.
+    requests.length = 0;
+    let calls = 0;
+    const driftedFork = createRequestFork(streamSimple, anthropicModel, context, {
+      ...options,
+      onPayload: (payload) => {
+        calls += 1;
+        if (calls === 1) return payload;
+        const copy = structuredClone(payload) as { messages: { role: string; content: { text?: string }[] }[] };
+        const last = copy.messages.at(-1)!;
+        last.content = [{ ...last.content[0], text: 'tampered system update' } as never];
+        return copy;
+      },
+    });
+    await (await driftedFork.main()).result();
+    const driftedRes = await (await driftedFork.stream(driftedFork.prefixLength, 'Summarize.')).result();
+    expect(driftedRes.stopReason).toBe('error');
+    expect(driftedRes.errorMessage).toContain('changed the encoded message prefix');
+    expect(requests).toHaveLength(1);
+  });
+
+  it('preserves Anthropic trailing output_config.effort marker on full and partial forks and fails closed on drift', async () => {
+    const effortModel: Model<'anthropic-messages'> = {
+      ...model,
+      id: 'claude-opus-4-7',
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      reasoning: true,
+      compat: {
+        supportsMidConvoEffort: true,
+        forceAdaptiveThinking: true,
+      },
+    };
+    const context = normalizeContext({
+      systemPrompt: 'Stable effort system prompt.',
+      tools: [{ name: 'read', description: 'Read a file', parameters: Type.Object({ path: Type.String() }) }],
+      messages: [
+        { role: 'user', content: 'Turn 1', timestamp: 1 },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Reply 1' }],
+          api: effortModel.api,
+          provider: effortModel.provider,
+          model: effortModel.id,
+          stopReason: 'stop',
+          timestamp: 2,
+          usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        },
+        { role: 'user', content: 'Turn 2 retained tail', timestamp: 3 },
+      ],
+    });
+    const options = {
+      apiKey: 'synthetic-key',
+      sessionId: 'anthropic-trailing-effort',
+      cacheRetention: 'short' as const,
+      reasoning: 'high' as const,
+      maxTokens: 4096,
+    };
+    const fork = createRequestFork(streamSimple, effortModel, context, options);
+    const mainRes = await (await fork.main()).result();
+    expect(mainRes.stopReason, mainRes.errorMessage).toBe('stop');
+    // Full prefix fork
+    const fullForkRes = await (await fork.stream(fork.prefixLength, 'Summarize all.', undefined, 1024)).result();
+    expect(fullForkRes.stopReason, fullForkRes.errorMessage).toBe('stop');
+    // Partial prefix fork (through assistant reply, before Turn 2)
+    const partialForkRes = await (await fork.stream(3, 'Summarize turn 1.', undefined, 1024)).result();
+    expect(partialForkRes.stopReason, partialForkRes.errorMessage).toBe('stop');
+    expect(requests).toHaveLength(3);
+
+    const mainMessages = requests[0]!.messages as Record<string, unknown>[];
+    const fullMessages = requests[1]!.messages as Record<string, unknown>[];
+    const partialMessages = requests[2]!.messages as Record<string, unknown>[];
+    expect(mainMessages.at(-1)).toEqual({ role: 'system', content: [], output_config: { effort: 'high' } });
+    expect(JSON.stringify(fullMessages.slice(0, -2))).toBe(JSON.stringify(mainMessages.slice(0, -1)));
+    expect(fullMessages.at(-2)?.role).toBe('user');
+    expect(JSON.stringify(fullMessages.at(-2))).not.toContain('cache_control');
+    expect(fullMessages.at(-1)).toEqual(mainMessages.at(-1));
+    expect(JSON.stringify(partialMessages.slice(0, -2))).toBe(JSON.stringify(mainMessages.slice(0, 2)));
+    expect(partialMessages.at(-2)?.role).toBe('user');
+    expect(partialMessages.at(-1)).toEqual(mainMessages.at(-1));
+
+    // Fail closed if the trailing effort marker drifts.
+    requests.length = 0;
+    let calls = 0;
+    const driftedFork = createRequestFork(streamSimple, effortModel, context, {
+      ...options,
+      onPayload: (payload) => {
+        calls += 1;
+        if (calls === 1) return payload;
+        const copy = structuredClone(payload) as { messages: { output_config?: { effort: string } }[] };
+        copy.messages.at(-1)!.output_config = { effort: 'low' };
+        return copy;
+      },
+    });
+    await (await driftedFork.main()).result();
+    const driftedRes = await (await driftedFork.stream(driftedFork.prefixLength, 'Summarize.')).result();
+    expect(driftedRes.stopReason).toBe('error');
+    expect(driftedRes.errorMessage).toContain('changed the encoded message prefix');
+    expect(requests).toHaveLength(1);
+  });
 
 });

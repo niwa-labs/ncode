@@ -733,6 +733,9 @@ export class AgentHostCompactionExecutor<
       );
       const ptcActive =
         preparation.agentConfig.ptc_enabled === true || session.toolCallMode === 'ptc';
+      const interactiveSurface = compactionDependencies.resolveInteractiveSurface?.(
+        session.sessionId,
+      );
       const resolvedContext = resolveProviderContextMode(
         session,
         {
@@ -751,6 +754,7 @@ export class AgentHostCompactionExecutor<
           systemPromptPrefix: assembly.systemPromptPrefix,
           advisorActive,
           ptcActive,
+          ...(interactiveSurface === undefined ? {} : { interactiveSurface }),
         },
       );
       const providerContext = {

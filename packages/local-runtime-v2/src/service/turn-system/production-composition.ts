@@ -1053,6 +1053,7 @@ export async function createLocalAgentHost<
         segmentCompaction,
         contextWire,
         isProactiveCompactionDisabled,
+        sessionInteractiveSurfaces,
       ),
     ),
     model: { credential: (model) => options.preparation.credential(model) },
@@ -1349,6 +1350,7 @@ function createHostCompactionBinding<TAgent extends AgentExecutionSnapshot>(
   segmentCompaction: ProductionSegmentCompaction,
   contextWire: TurnContextWire | undefined,
   proactiveCompactionDisabled: (sessionId: string) => boolean,
+  sessionInteractiveSurfaces: Map<string, boolean>,
 ): HostCompactionBinding {
   const adaptedHistory = contextWire
     ? adaptCanonicalHistory(
@@ -1368,6 +1370,7 @@ function createHostCompactionBinding<TAgent extends AgentExecutionSnapshot>(
     segments: segmentCompaction.segments,
     segmentPrefixLength: segmentCompaction.segmentPrefixLength,
     proactiveCompactionDisabled,
+    resolveInteractiveSurface: (sessionId: string) => sessionInteractiveSurfaces.get(sessionId),
     ...(options.compactionLlmRetry ? { llmRetry: options.compactionLlmRetry } : {}),
     ...(contextWire ? { disableContextTriggers: true } : {}),
     ...(contextWire && adaptedHistory
@@ -1388,9 +1391,11 @@ function createHostCompactionBinding<TAgent extends AgentExecutionSnapshot>(
               turnId,
             });
             const model = prepared.llm.model;
+            const interactiveSurface = sessionInteractiveSurfaces.get(sessionId);
             contextWire.seed({
               sessionId,
               messages: history.messages,
+              ...(interactiveSurface === undefined ? {} : { interactiveSurface }),
               ...(Number.isFinite(model.contextWindow) && model.contextWindow > 0
                 ? {
                     model: {
