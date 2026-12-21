@@ -7907,6 +7907,7 @@ describe('LocalRuntimeTurnExecutor checkpoint policy wiring (SE-SW-002)', () => 
       },
     });
     expect(captured?.llm.cacheRetention).toBe('none');
+    expect((captured?.toolContext as { readonly isBtwSideSession?: boolean } | undefined)?.isBtwSideSession).toBe(true);
     expect(register).not.toHaveBeenCalled();
     expect(seed).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -7937,6 +7938,7 @@ describe('LocalRuntimeTurnExecutor checkpoint policy wiring (SE-SW-002)', () => 
       },
     });
     expect(captured?.llm.cacheRetention).toBe('long');
+    expect((captured?.toolContext as { readonly isBtwSideSession?: boolean } | undefined)?.isBtwSideSession).toBeUndefined();
     expect(register).toHaveBeenCalledTimes(1);
     expect(seed).toHaveBeenCalledWith(
       expect.objectContaining({

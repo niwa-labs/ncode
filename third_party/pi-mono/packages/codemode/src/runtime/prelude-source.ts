@@ -335,7 +335,8 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	}
 
 	// key -> JSON text. Sizes count key and JSON characters.
-	const stored = new Map(Object.entries(parse(storeJson)));
+	const storeEnabled = storeJson !== "null";
+	const stored = new Map(storeEnabled ? Object.entries(parse(storeJson)) : []);
 	const writes = new Map();
 	const writeDescs = new Map();
 	let storedChars = 0;
@@ -405,8 +406,10 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		return stringify(entries);
 	}
 
-	Object.defineProperty(globalThis, "store", { value: store, enumerable: true });
-	Object.defineProperty(globalThis, "load", { value: load, enumerable: true });
+	if (storeEnabled) {
+		Object.defineProperty(globalThis, "store", { value: store, enumerable: true });
+		Object.defineProperty(globalThis, "load", { value: load, enumerable: true });
+	}
 
 	let outputChars = 0;
 	let outputItems = 0;

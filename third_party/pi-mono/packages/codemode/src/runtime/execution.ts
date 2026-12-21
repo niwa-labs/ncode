@@ -192,7 +192,7 @@ interface ExecutionOptions {
 	maxComputeMs?: number;
 	signal: AbortSignal | undefined;
 	memoryLimitBytes: number | undefined;
-	store: Record<string, string>;
+	store: Record<string, string> | null;
 	scriptRoots?: CodemodeScriptRoots;
 	deterministic?: { startedAt: number; seed: number };
 	control?: Control;
@@ -562,7 +562,7 @@ export class CodemodeSandboxBase {
 			...(this.maxComputeMs !== undefined ? { maxComputeMs: this.maxComputeMs } : {}),
 			signal: options.signal,
 			memoryLimitBytes: this.memoryLimitBytes,
-			store: serializeStore(options.store),
+			store: options.disableStore ? null : serializeStore(options.store),
 			...(this.scriptRoots ? { scriptRoots: this.scriptRoots } : {}),
 			launch: this.launch,
 		});

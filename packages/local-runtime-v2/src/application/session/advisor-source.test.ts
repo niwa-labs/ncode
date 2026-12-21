@@ -388,4 +388,63 @@ describe('Advisor per-session overrides & standard modes (tool / verify / proact
     expect(secondFinal).toBeUndefined();
     expect(advisorCalls).toBe(1);
   });
+
+  it('LocalAgentPreparationService forces cacheRetention none only for peek_btw_session and preserves parent and Desktop Peek', async () => {
+    const configBuilder = {
+      buildPrepared: vi.fn(async () => ({
+        agentConfig: { name: 'main', prompt: 'sys', model: { provider_id: 'p', model_id: 'm' } },
+        outputRevisionInstruction: '',
+      })),
+      ptcStoreRequested: () => true,
+    };
+    const modelResolver = {
+      resolveModel: vi.fn(async () => ({
+        model: fakeModel('m', 'p'),
+        apiKey: 'k',
+        cacheRetention: 'long' as const,
+        streamFn: vi.fn(),
+      })),
+    };
+    const service = new LocalAgentPreparationService({
+      configBuilder: configBuilder as never,
+      modelResolver: modelResolver as never,
+    });
+    const prep = (session: Record<string, unknown>, turnId: string) =>
+      service.prepare({
+        session: session as never,
+        agent: { name: 'main', prompt: 'sys' } as never,
+        turnId,
+        history: { messages: [] } as never,
+        request: { input: {} } as never,
+      });
+
+    const parent = await prep(
+      { sessionId: 'parent', sessionKind: 'conversation', purpose: 'ordinary' },
+      't-parent',
+    );
+    const btw = await prep(
+      {
+        sessionId: 'btw',
+        parentSessionId: 'parent',
+        sessionKind: 'peek',
+        visibility: 'hidden',
+        purpose: 'peek_btw_session',
+      },
+      't-btw',
+    );
+    const desktopPeek = await prep(
+      {
+        sessionId: 'peek',
+        parentSessionId: 'parent',
+        sessionKind: 'peek',
+        visibility: 'hidden',
+        purpose: 'peek_one_shot',
+      },
+      't-peek',
+    );
+
+    expect(parent.llm.cacheRetention).toBe('long');
+    expect(btw.llm.cacheRetention).toBe('none');
+    expect(desktopPeek.llm.cacheRetention).toBe('long');
+  });
 });

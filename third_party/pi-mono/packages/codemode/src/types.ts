@@ -282,4 +282,6 @@ export interface CodemodeExecuteOptions {
 	 * `store()` calls come back as `result.storeWrites`; persisting them is up to the caller.
 	 */
 	store?: Readonly<Record<string, unknown>>;
+	/** When true, omits `store()` and `load()` globals from the QuickJS runtime completely. */
+	disableStore?: boolean;
 }

@@ -64,6 +64,8 @@ export interface CodemodeExecuteInput {
   readonly signal?: AbortSignal;
   /** Values the script reads with `load(key)`. */
   readonly store?: Readonly<Record<string, unknown>>;
+  /** When true, omits `store()` and `load()` globals from the QuickJS runtime completely. */
+  readonly disableStore?: boolean;
   /** Allowed local directories for `await import(...)` inside the script. */
   readonly scriptRoots?: CodemodeScriptRoots;
   readonly sandboxMode?: CodemodeSandboxMode;
@@ -367,14 +369,22 @@ export async function executeCodemodeScript(input: CodemodeExecuteInput): Promis
         ...(input.scriptRoots ? { moduleLoader: createPtcScriptModuleLoader(input.scriptRoots) } : {}),
       });
       try {
-        result = await sandbox.execute(code, { signal: wallClock.signal, store: input.store });
+        result = await sandbox.execute(code, {
+          signal: wallClock.signal,
+          store: input.store,
+          ...(input.disableStore ? { disableStore: true } : {}),
+        });
       } finally {
         await sandbox.close();
       }
     } else {
       const sandbox = new CodemodeSandbox(sandboxOptions);
       try {
-        result = await sandbox.execute(code, { signal: wallClock.signal, store: input.store });
+        result = await sandbox.execute(code, {
+          signal: wallClock.signal,
+          store: input.store,
+          ...(input.disableStore ? { disableStore: true } : {}),
+        });
       } finally {
         await sandbox.close();
       }
