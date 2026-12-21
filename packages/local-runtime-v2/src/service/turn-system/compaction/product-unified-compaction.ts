@@ -3,7 +3,11 @@ import { withRequestReceipts } from './request-receipts.js';
 import { captureContextDomainState } from '../../../../../harness/src/compaction/algorithm/checkpoint-format.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { currentGeneration, databaseFileName } from '@mavis/durable-backend-sqlite-zstd';
+import {
+  SqliteZstdBackend,
+  currentGeneration,
+  databaseFileName,
+} from '@mavis/durable-backend-sqlite-zstd';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { createLogger } from '@mavis/logging';
@@ -53,7 +57,7 @@ import type {
 import type { ProductionAgentPreparation } from '../production-composition.js';
 import { readSessionAgentExecutionSnapshot } from '@mavis/harness';
 import { safeHistoryPathSegment } from '../../../infra/file/canonical-history.js';
-import { resolveSessionHistoryPaths, type SessionRecord } from '../../session-system/index.js';
+import type { SessionRecord } from '../../session-system/index.js';
 
 /**
  * W10 (review w10-review-p1 item 2; W05 «Product switch = W10», w05.md:24) —
@@ -105,11 +109,27 @@ function safeDurableGeneration(directory: string): number {
   }
 }
 
+function hasCommittedSqliteEntries(directory: string, generation: number): boolean {
+  if (generation < 1) return false;
+  const dbPath = join(directory, databaseFileName(generation));
+  if (!existsSync(dbPath)) return false;
+  let backend: SqliteZstdBackend | undefined;
+  try {
+    backend = SqliteZstdBackend.open(directory, { readonly: true });
+    return backend.head > 0;
+  } catch {
+    return false;
+  } finally {
+    backend?.close();
+  }
+}
+
 /**
- * Resolves the verified on-disk event-log file holding pre-compaction history
- * for a session: per-session `sqlite-zstd` log first, then legacy monolith
- * `sqlite-zstd` log, then `messages.jsonl` if present on disk. Returns
- * `undefined` when no recovery file is verified to exist.
+ * Resolves the verified on-disk immutable event-log file holding committed
+ * pre-compaction history for a session: per-session `sqlite-zstd` log first,
+ * then legacy monolith `sqlite-zstd` log. Live `messages.jsonl` is never
+ * referenced because compaction replaces it in place. Returns `undefined` when
+ * no populated pre-compaction archive is verified on disk.
  */
 export async function resolveSessionRecoveryEventLog(input: {
   readonly dataDir: string;
@@ -119,25 +139,18 @@ export async function resolveSessionRecoveryEventLog(input: {
   const durableDir = join(input.dataDir, 'durable-history');
   const sessionLogDir = join(durableDir, 'sessions', safeHistoryPathSegment(input.sessionId));
   const sessionGen = safeDurableGeneration(sessionLogDir);
-  if (sessionGen >= 1) {
+  if (hasCommittedSqliteEntries(sessionLogDir, sessionGen)) {
     return {
       path: join(sessionLogDir, databaseFileName(sessionGen)),
       format: 'sqlite-zstd',
     };
   }
   const monolithGen = safeDurableGeneration(durableDir);
-  if (monolithGen >= 1) {
+  if (hasCommittedSqliteEntries(durableDir, monolithGen)) {
     return {
       path: join(durableDir, databaseFileName(monolithGen)),
       format: 'sqlite-zstd',
     };
-  }
-  const session = await input.getSession(input.sessionId);
-  if (session) {
-    const messagesPath = resolveSessionHistoryPaths(input.dataDir, session).messages;
-    if (existsSync(messagesPath)) {
-      return { path: messagesPath, format: 'jsonl' };
-    }
   }
   return undefined;
 }
@@ -1278,196 +1291,209 @@ function createPreparationSummaryTransport(
     const summaryDeadline = AbortSignal.timeout(timeoutMs);
     const combinedSignal = () =>
       combineSummarySignals(summaryDeadline, request.signal, sessionLog.summarySignal);
-    const forkEnabled =
-      typeof options.requestFork === 'function'
-        ? options.requestFork(sessionId)
-        : Boolean(options.requestFork);
-    if (forkEnabled && !sessionLog.requestFork && request.fork?.anchorWaitSignal && !request.fork.anchorWaitSignal.aborted) {
-      log.info('background compaction waits for the main request anchor', { session_id: sessionId });
-      await waitForRequestAnchor(sessionLog, request.fork.anchorWaitSignal, combinedSignal());
-    }
-    const summaryStartedAtMs = nowMs();
-    const candidate = forkEnabled ? sessionLog.requestFork : undefined;
-    if (request.fork && candidate && candidate.generation === sessionLog.generation &&
-        candidate.modelKey === summarizerIdentityOf(sessionLog.model)) {
-      const covered = new Set(request.fork.coveredEntryIds);
-      const present = new Set<string>();
-      let coveredPrefixLength = 0;
-      for (const sources of candidate.sources) {
-        if (!sources || sources.some((id) => !covered.has(id))) break;
-        sources.forEach((id) => present.add(id));
-        coveredPrefixLength += 1;
+    const throwIfAborted = (signal: AbortSignal) => {
+      if (signal.aborted) {
+        throw signal.reason ?? new DOMException('Compaction summary aborted', 'AbortError');
       }
-      const forkPrefixLength = candidate.request.prefixLength;
-      if (
-        request.fork.coveredEntryIds.length > 0 &&
-        coveredPrefixLength > 0 &&
-        coveredPrefixLength <= forkPrefixLength &&
-        request.fork.coveredEntryIds.every((id) => present.has(id))
-      ) {
-        const forkSignal = combinedSignal();
-        try {
-          // Reuse the entire image-free live main prefix through the final line so
-          // the provider can reuse its cache. Bound the summary to
-          // the first `coveredMessages` non-system wire messages.
-          const coveredMessages = candidate.isConversation
-            .slice(0, coveredPrefixLength)
-            .filter(Boolean).length;
-          const instruction = `Summarize only the first ${coveredMessages} conversation messages of the preceding transcript (system messages are not counted). Everything after that range is retained separately: do not include it in the summary. Apply the following task to that range only.\n\n${request.fork.instruction}`;
-          const stream = await candidate.request.stream(forkPrefixLength, instruction, forkSignal, request.maxOutputTokens);
-          const message = await stream.result();
-          sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
-          const usage = mapUsage(message.usage);
-          const forkFallbackReason = classifyForkFallback(message);
-          if (forkFallbackReason) {
-            if (forkSignal.aborted) throw forkSignal.reason ?? new DOMException('Compaction summary aborted', 'AbortError');
-            log.info('compaction request fork fell back to isolated cold request', {
-              session_id: sessionId,
-              reason: forkFallbackReason,
-            });
-          } else {
-            if (usage) {
-              options.onCompactionUsage?.({
-                sessionId,
-                model: candidate.modelKey,
-                usage,
-                path: 'request_fork',
-              });
+    };
+    const execute = async (): Promise<SummaryResponse> => {
+      const forkEnabled =
+        typeof options.requestFork === 'function'
+          ? options.requestFork(sessionId)
+          : Boolean(options.requestFork);
+      if (forkEnabled && !sessionLog.requestFork && request.fork?.anchorWaitSignal && !request.fork.anchorWaitSignal.aborted) {
+        log.info('background compaction waits for the main request anchor', { session_id: sessionId });
+        await waitForRequestAnchor(sessionLog, request.fork.anchorWaitSignal, combinedSignal());
+      }
+      const summaryStartedAtMs = nowMs();
+      const candidate = forkEnabled ? sessionLog.requestFork : undefined;
+      if (request.fork && candidate && candidate.generation === sessionLog.generation &&
+          candidate.modelKey === summarizerIdentityOf(sessionLog.model)) {
+        const covered = new Set(request.fork.coveredEntryIds);
+        const present = new Set<string>();
+        let coveredPrefixLength = 0;
+        for (const sources of candidate.sources) {
+          if (!sources || sources.some((id) => !covered.has(id))) break;
+          sources.forEach((id) => present.add(id));
+          coveredPrefixLength += 1;
+        }
+        const forkPrefixLength = candidate.request.prefixLength;
+        if (
+          request.fork.coveredEntryIds.length > 0 &&
+          coveredPrefixLength > 0 &&
+          coveredPrefixLength <= forkPrefixLength &&
+          request.fork.coveredEntryIds.every((id) => present.has(id))
+        ) {
+          const forkSignal = combinedSignal();
+          throwIfAborted(forkSignal);
+          try {
+            // Reuse the entire image-free live main prefix through the final line so
+            // the provider can reuse its cache. Bound the summary to
+            // the first `coveredMessages` non-system wire messages.
+            const coveredMessages = candidate.isConversation
+              .slice(0, coveredPrefixLength)
+              .filter(Boolean).length;
+            const instruction = `Summarize only the first ${coveredMessages} conversation messages of the preceding transcript (system messages are not counted). Everything after that range is retained separately: do not include it in the summary. Apply the following task to that range only.\n\n${request.fork.instruction}`;
+            const stream = await candidate.request.stream(forkPrefixLength, instruction, forkSignal, request.maxOutputTokens);
+            const message = await stream.result();
+            if (!forkSignal.aborted) {
+              sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
             }
-            log.info('compaction request fork completed', {
-              session_id: sessionId,
-              prefix_messages: forkPrefixLength,
-              covered_prefix_messages: coveredPrefixLength,
-              cache_read_tokens: message.usage.cacheRead,
-            });
-            return {
-              text: assistantText(message), stopReason: message.stopReason,
-              errorMessage: message.errorMessage, hasToolCall: hasToolCall(message), usage,
-            };
+            const usage = mapUsage(message.usage);
+            const forkFallbackReason = classifyForkFallback(message);
+            if (forkFallbackReason) {
+              throwIfAborted(forkSignal);
+              log.info('compaction request fork fell back to isolated cold request', {
+                session_id: sessionId,
+                reason: forkFallbackReason,
+              });
+            } else {
+              if (usage) {
+                options.onCompactionUsage?.({
+                  sessionId,
+                  model: candidate.modelKey,
+                  usage,
+                  path: 'request_fork',
+                });
+              }
+              log.info('compaction request fork completed', {
+                session_id: sessionId, prefix_messages: forkPrefixLength, covered_prefix_messages: coveredPrefixLength,
+                cache_read_tokens: message.usage.cacheRead,
+              });
+              return {
+                text: assistantText(message), stopReason: message.stopReason,
+                errorMessage: message.errorMessage, hasToolCall: hasToolCall(message), usage,
+              };
+            }
+          } catch (error) {
+            if (forkSignal.aborted) throw error;
+            // Only local prefix eligibility / overflow / image-limit failures may fall back.
+            if (!isForkFallbackError(error)) throw error;
+            log.info('compaction request fork ineligible', { session_id: sessionId, reason: error instanceof Error ? error.message : String(error) });
           }
-        } catch (error) {
-          if (forkSignal.aborted) throw error;
-          // Only local prefix eligibility / overflow / image-limit failures may fall back.
-          if (!isForkFallbackError(error)) throw error;
-          log.info('compaction request fork ineligible', { session_id: sessionId, reason: error instanceof Error ? error.message : String(error) });
         }
       }
-    }
-    const coldSignal = combinedSignal();
-    if (coldSignal.aborted) {
-      throw coldSignal.reason ?? new DOMException('Compaction summary aborted', 'AbortError');
-    }
-    log.info('compaction cold request fallback', {
-      session_id: sessionId,
-      reason: forkEnabled ? 'no-compatible-image-free-prefix' : 'isolated-request-shape',
-    });
-    const session = await options.sessions.get(sessionId);
-    if (!session) throw new Error(`Unified compaction transport: session ${sessionId} not found`);
-    const agent = await readSessionAgentExecutionSnapshot(options.agents, session);
-    if (!agent) throw new Error(`Unified compaction transport: agent of ${sessionId} not found`);
-    const selection = sessionLog.model?.selection;
-    const agentConfig = await options.preparation.buildAgentConfig({
-      session,
-      agent,
-      isSessionFirstTurn: false,
-      // The summarizer is bound to the turn's model (its budgets, its attempt
-      // key and its billing attribution name it), so the request reaches that
-      // model: the one the request named for the turn, else the session's own.
-      // No thinking selection rides along: the summary carries its own.
-      ...(selection === undefined
-        ? {}
-        : {
-            model: {
-              ...(selection.providerId === undefined ? {} : { provider_id: selection.providerId }),
-              ...(selection.modelId === undefined ? {} : { model_id: selection.modelId }),
-              ...(selection.contextLimit === undefined ? {} : { contextLimit: selection.contextLimit }),
-            },
-          }),
-    });
-    const coldTurnId = `unified-compaction:${request.sessionId}`;
-    const resolved = await options.preparation.resolveModel({
-      sessionId,
-      turnId: coldTurnId,
-      agentConfig,
-    });
-    const baseStreamFn = resolved.streamFn;
-    if (!baseStreamFn) {
-      throw new Error(`Unified compaction transport: session ${sessionId} resolved no streamFn`);
-    }
-    const retriedStreamFn = resolved.callLifecycle
-      ? withLLMRetry(baseStreamFn, {
-          sessionId,
-          turnId: coldTurnId,
-          scope: 'compaction',
-          lifecycle: resolved.callLifecycle,
-        })
-      : baseStreamFn;
-    const coldRequest = deriveIsolatedRequest(
-      {
-        ...resolved,
-        streamFn: retriedStreamFn,
-      },
-      {
-        purpose: 'compaction',
-        cacheRetention: 'none',
-        forbiddenSessionId: sessionId,
-        thinkingLevel: (request.reasoning === 'off' ? 'off' : request.reasoning) as never,
-        maxTokens: request.maxOutputTokens,
-        signal: coldSignal,
-        streamFn: retriedStreamFn,
-        turnPhase: 'compaction',
-        context: normalizeContext({
-          messages: [
-            {
-              role: 'user',
-              content: request.prompt,
-              timestamp: nowMs(),
-            },
-          ],
-        }),
-      },
-    );
-    // The model and the thinking the request goes out with. The daemon log
-    // names them: on 2026-11-28 the attempt key named the turn's model while
-    // the request itself went to another one, visible only in the provider's
-    // refusal.
-    log.info('compaction cold request', {
-      session_id: sessionId,
-      model: `${resolved.model.provider}/${resolved.model.id}`,
-      reasoning: request.reasoning,
-      max_output_tokens: request.maxOutputTokens,
-    });
-    const stream = await withRequestReceipts(
-      coldRequest.streamFn,
-      options.operations,
-      sessionId,
-      `unified-compaction:${sessionId}`,
-      'compaction',
-    )(
-      coldRequest.model,
-      coldRequest.context!,
-      coldRequest.options,
-    );
-    const message = await stream.result();
-    sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
-    const usage = mapUsage(Reflect.get(message, 'usage'));
-    if (usage) {
-      options.onCompactionUsage?.({
-        sessionId,
-        model: `${resolved.model.provider}/${resolved.model.id}`,
-        usage,
-        path: 'cold',
+      const coldSignal = combinedSignal();
+      throwIfAborted(coldSignal);
+      log.info('compaction cold request fallback', {
+        session_id: sessionId,
+        reason: forkEnabled ? 'no-compatible-image-free-prefix' : 'isolated-request-shape',
       });
-    }
-    return {
-      text: assistantText(message),
-      stopReason: readText(Reflect.get(message, 'stopReason')) || 'stop',
-      ...(Reflect.get(message, 'errorMessage') !== undefined
-        ? { errorMessage: readText(Reflect.get(message, 'errorMessage')) }
-        : {}),
-      hasToolCall: hasToolCall(message),
-      usage,
+      const session = await options.sessions.get(sessionId);
+      throwIfAborted(coldSignal);
+      if (!session) throw new Error(`Unified compaction transport: session ${sessionId} not found`);
+      const agent = await readSessionAgentExecutionSnapshot(options.agents, session);
+      throwIfAborted(coldSignal);
+      if (!agent) throw new Error(`Unified compaction transport: agent of ${sessionId} not found`);
+      const selection = sessionLog.model?.selection;
+      const agentConfig = await options.preparation.buildAgentConfig({
+        session,
+        agent,
+        isSessionFirstTurn: false,
+        // The summarizer is bound to the turn's model (its budgets, its attempt
+        // key and its billing attribution name it), so the request reaches that
+        // model: the one the request named for the turn, else the session's own.
+        // No thinking selection rides along: the summary carries its own.
+        ...(selection === undefined
+          ? {}
+          : {
+              model: {
+                ...(selection.providerId === undefined ? {} : { provider_id: selection.providerId }),
+                ...(selection.modelId === undefined ? {} : { model_id: selection.modelId }),
+                ...(selection.contextLimit === undefined ? {} : { contextLimit: selection.contextLimit }),
+              },
+            }),
+      });
+      throwIfAborted(coldSignal);
+      const coldTurnId = `unified-compaction:${request.sessionId}`;
+      const resolved = await options.preparation.resolveModel({
+        sessionId,
+        turnId: coldTurnId,
+        agentConfig,
+      });
+      throwIfAborted(coldSignal);
+      const baseStreamFn = resolved.streamFn;
+      if (!baseStreamFn) {
+        throw new Error(`Unified compaction transport: session ${sessionId} resolved no streamFn`);
+      }
+      const retriedStreamFn = resolved.callLifecycle
+        ? withLLMRetry(baseStreamFn, {
+            sessionId,
+            turnId: coldTurnId,
+            scope: 'compaction',
+            lifecycle: resolved.callLifecycle,
+          })
+        : baseStreamFn;
+      const coldRequest = deriveIsolatedRequest(
+        {
+          ...resolved,
+          streamFn: retriedStreamFn,
+        },
+        {
+          purpose: 'compaction',
+          cacheRetention: 'none',
+          forbiddenSessionId: sessionId,
+          thinkingLevel: (request.reasoning === 'off' ? 'off' : request.reasoning) as never,
+          maxTokens: request.maxOutputTokens,
+          signal: coldSignal,
+          streamFn: retriedStreamFn,
+          turnPhase: 'compaction',
+          context: normalizeContext({
+            messages: [
+              {
+                role: 'user',
+                content: request.prompt,
+                timestamp: nowMs(),
+              },
+            ],
+          }),
+        },
+      );
+      // The model and the thinking the request goes out with. The daemon log
+      // names them: on 2026-11-28 the attempt key named the turn's model while
+      // the request itself went to another one, visible only in the provider's
+      // refusal.
+      log.info('compaction cold request', {
+        session_id: sessionId,
+        model: `${resolved.model.provider}/${resolved.model.id}`,
+        reasoning: request.reasoning,
+        max_output_tokens: request.maxOutputTokens,
+      });
+      const stream = await withRequestReceipts(
+        coldRequest.streamFn,
+        options.operations,
+        sessionId,
+        `unified-compaction:${sessionId}`,
+        'compaction',
+      )(
+        coldRequest.model,
+        coldRequest.context!,
+        coldRequest.options,
+      );
+      const message = await stream.result();
+      if (!coldSignal.aborted) {
+        sessionLog.lastSummaryDurationMs = Math.max(0, nowMs() - summaryStartedAtMs);
+      }
+      const usage = mapUsage(Reflect.get(message, 'usage'));
+      if (usage) {
+        options.onCompactionUsage?.({
+          sessionId,
+          model: `${resolved.model.provider}/${resolved.model.id}`,
+          usage,
+          path: 'cold',
+        });
+      }
+      return {
+        text: assistantText(message),
+        stopReason: readText(Reflect.get(message, 'stopReason')) || 'stop',
+        ...(Reflect.get(message, 'errorMessage') !== undefined
+          ? { errorMessage: readText(Reflect.get(message, 'errorMessage')) }
+          : {}),
+        hasToolCall: hasToolCall(message),
+        usage,
+      };
     };
+    return raceWithAbortSignal(execute(), combinedSignal());
   };
 }
 
@@ -1553,6 +1579,35 @@ function mapUsage(usage: unknown): SummaryResponse['usage'] {
 function readCostCounter(cost: object, key: string): number | undefined {
   const value = Reflect.get(cost, key);
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function raceWithAbortSignal<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    work.catch(() => {});
+    return Promise.reject(
+      signal.reason ?? new DOMException('Compaction summary aborted', 'AbortError'),
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      reject(signal.reason ?? new DOMException('Compaction summary aborted', 'AbortError'));
+    };
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (error) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
 }
 
 function combineSummarySignals(

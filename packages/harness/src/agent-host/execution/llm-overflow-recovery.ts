@@ -268,7 +268,7 @@ function resolveEmergencyShrinkCapBytes(
       ? contextWindow
       : EMERGENCY_SHRINK_FALLBACK_WINDOW_TOKENS;
   const windowBytes = Math.floor(effectiveWindow * CHARS_PER_TOKEN);
-  return Math.max(EMERGENCY_SHRINK_MIN_BLOCK_BYTES, Math.floor(windowBytes * ratio));
+  return Math.max(1, Math.floor(windowBytes * ratio));
 }
 
 function measureMessageTextBytes(message: CanonicalHistoryMessage): number {
@@ -303,7 +303,7 @@ function computeWaterFillCap(sizes: readonly number[], budget: number): number {
       remainingBudget -= size;
       remainingCount -= 1;
     } else {
-      return Math.max(EMERGENCY_SHRINK_MIN_BLOCK_BYTES, fairShare);
+      return Math.max(1, fairShare);
     }
   }
   return positive[positive.length - 1]!;
@@ -342,10 +342,7 @@ function shrinkOversizedMessagesForOverflow(
       fixedBytes += size;
     }
   }
-  const targetShrinkableBudget = Math.max(
-    EMERGENCY_SHRINK_MIN_BLOCK_BYTES,
-    windowBudgetBytes - fixedBytes,
-  );
+  const targetShrinkableBudget = Math.max(1, windowBudgetBytes - fixedBytes);
   if (totalShrinkableBytes <= targetShrinkableBudget) {
     return { messages, shrankBytes: 0 };
   }
@@ -412,15 +409,11 @@ function shrinkOversizedMessagesForOverflow(
             continue;
           }
         } else {
+          const blockCap = computeWaterFillCap(textSizes, maxBytes);
           let messageShrank = false;
           const nextBlocks = content.map((block, index) => {
             const blockBytes = textSizes[index]!;
-            if (blockBytes <= 0) return block;
-            const blockCap = Math.max(
-              EMERGENCY_SHRINK_MIN_BLOCK_BYTES,
-              Math.floor((blockBytes / totalTextBytes) * maxBytes),
-            );
-            if (blockBytes <= blockCap) return block;
+            if (blockBytes <= 0 || blockBytes <= blockCap) return block;
             const rawText = Reflect.get(block, 'text') as string;
             const limited = limitDesktopHeadTailOutput(rawText, {
               maxBytes: blockCap,
