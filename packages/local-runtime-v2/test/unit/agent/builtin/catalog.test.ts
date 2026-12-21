@@ -156,6 +156,28 @@ describe('BuiltinAgentCatalog admitted tool prompt matrix', () => {
     expect(interactiveBase).toContain('`grep`');
     expect(interactiveBase).toContain('`glob`');
 
+    const forkedBase = await reader.readBasePrompt('worker', {
+      builtinCapabilities: capabilities,
+      admittedToolNames: ['read', 'bash', 'grep', 'glob', 'todowrite', 'memory'],
+      memoryEnabled: true,
+      surface: 'task-child',
+      isForkedTask: true,
+    });
+    expect(forkedBase).toContain('# Memory');
+    expect(forkedBase).toContain('Preamble messages');
+    expect(forkedBase).toContain('## Media Output');
+    const forkedSession = await reader.readSessionPrompt({
+      sessionType: 'branch',
+      agentName: 'worker',
+      surface: 'task-child',
+      isForkedTask: true,
+      builtinCapabilities: capabilities,
+      admittedToolNames: ['read', 'bash', 'grep', 'glob', 'todowrite', 'memory'],
+      memoryEnabled: true,
+    });
+    expect(forkedSession).toContain('## Session Role: Branch Session');
+    expect(forkedSession).not.toContain('Delegated Task Contract');
+
     const legacyBase = await catalog.renderSharedBasePrompt(
       {
         agentName: 'worker',

@@ -1105,6 +1105,7 @@ async function readStaticIdentity(
   const surface = resolveAgentPromptSurface(input.session, undefined);
   const metadata = input.agent.metadata;
   const trustedBuiltin = isTrustedBuiltinCreationSource(metadata?.creationSource);
+  const isForkedTask = isForkedTaskSession(input.session);
   const canonicalRole =
     typeof metadata?.canonicalViewName === 'string'
       ? metadata.canonicalViewName
@@ -1116,7 +1117,7 @@ async function readStaticIdentity(
         trustedBuiltin,
         ...(trustedBuiltin ? { canonicalRole } : {}),
         excludeAgentResources: metadata?.creationSource !== undefined && !trustedBuiltin,
-        isForkedTask: isForkedTaskSession(input.session),
+        isForkedTask,
         ...(admission.builtinToolAllowlist === undefined
           ? {}
           : { builtinToolAllowlist: admission.builtinToolAllowlist }),
@@ -1132,6 +1133,7 @@ async function readStaticIdentity(
   const gateOptions = {
     ...capabilityOptions,
     ...(admittedToolNames === undefined ? {} : { admittedToolNames }),
+    isForkedTask,
     surface,
   };
   const [basePrompt, sessionPrompt] = await Promise.all([
