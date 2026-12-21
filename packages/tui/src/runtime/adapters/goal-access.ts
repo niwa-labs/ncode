@@ -74,11 +74,24 @@ export class TuiGoalAccess {
     return this.context.service('goal.clear').clearGoal(sessionId);
   }
 
-  recoverOnSessionAttach(sessionId: string): Promise<GlobalThreadGoal | undefined> {
+  async recoverOnSessionAttach(sessionId: string): Promise<GlobalThreadGoal | undefined> {
     const service = this.context.service('goal.recover');
     if (typeof service.recoverGoalOnSessionAttach !== 'function') {
-      return Promise.resolve(undefined);
+      return undefined;
     }
-    return service.recoverGoalOnSessionAttach(sessionId);
+    try {
+      return await service.recoverGoalOnSessionAttach(sessionId);
+    } catch (error) {
+      if (isMethodNotAllowedError(error)) return undefined;
+      throw error;
+    }
   }
+}
+
+function isMethodNotAllowedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'METHOD_NOT_ALLOWED') return true;
+  const message = (error as { message?: unknown }).message;
+  return typeof message === 'string' && message.includes('METHOD_NOT_ALLOWED');
 }

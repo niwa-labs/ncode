@@ -131,17 +131,20 @@ export class LocalThreadGoalKickoffQueue {
       // continuation items belonging to those Goals.
       const pausedOnRestart = await this.pauseActiveGoalsOnRestart(integration);
       const activeConversation = conversation ?? this.deps.conversation;
-      if (activeConversation && pausedOnRestart.length > 0) {
+      if (pausedOnRestart.length > 0) {
         await Promise.all(
           pausedOnRestart.map(async (goal) => {
-            try {
-              await this.cancelStaleGoalQueueItems(activeConversation, goal);
-            } catch (error) {
-              this.deps.reportFailure(
-                goal.sessionId,
-                `thread_goal_restart_queue_cancel_failed:${formatUnknownError(error)}`,
-              );
+            if (activeConversation) {
+              try {
+                await this.cancelStaleGoalQueueItems(activeConversation, goal);
+              } catch (error) {
+                this.deps.reportFailure(
+                  goal.sessionId,
+                  `thread_goal_restart_queue_cancel_failed:${formatUnknownError(error)}`,
+                );
+              }
             }
+            integration.publishRestartPausedGoal(goal);
           }),
         );
       }
@@ -173,7 +176,7 @@ export class LocalThreadGoalKickoffQueue {
     const integration = this.deps.getIntegration();
     let paused: ThreadGoalState | undefined;
     try {
-      paused = await integration.pauseActiveGoalOnRestart(sessionId, beforeMs);
+      paused = await integration.pauseActiveGoalOnRestart(sessionId, beforeMs, { publish: false });
     } catch (error) {
       this.deps.reportFailure(
         sessionId,
@@ -185,7 +188,7 @@ export class LocalThreadGoalKickoffQueue {
     const activeConversation = conversation ?? this.deps.conversation ?? this.recoveryConversation;
     if (activeConversation) {
       try {
-        await this.cancelStaleGoalQueueItems(activeConversation, paused);
+        await this.cancelStaleGoalQueueItems(activeConversation, paused, beforeMs);
       } catch (error) {
         this.deps.reportFailure(
           sessionId,
@@ -193,6 +196,7 @@ export class LocalThreadGoalKickoffQueue {
         );
       }
     }
+    integration.publishRestartPausedGoal(paused);
     return paused;
   }
 
@@ -202,7 +206,7 @@ export class LocalThreadGoalKickoffQueue {
     Awaited<ReturnType<LocalThreadGoalIntegration['pauseActiveGoalsOnRestart']>>
   > {
     try {
-      return await integration.pauseActiveGoalsOnRestart();
+      return await integration.pauseActiveGoalsOnRestart({ publish: false });
     } catch (error) {
       this.deps.reportRecoveryFailure(
         `thread_goal_restart_pause_failed:${formatUnknownError(error)}`,
@@ -214,21 +218,27 @@ export class LocalThreadGoalKickoffQueue {
   private async cancelStaleGoalQueueItems(
     conversation: ConversationPort,
     goal: ThreadGoalState,
+    beforeMs?: number,
   ): Promise<void> {
     const listQueued = conversation.ingress.listQueued;
     const cancelQueued = conversation.ingress.cancelQueued;
     if (typeof listQueued !== 'function' || typeof cancelQueued !== 'function') return;
     const queued = await listQueued.call(conversation.ingress, goal.sessionId);
     const kickoffClientRequestId = threadGoalKickoffClientRequestId(goal.goalId);
+    const legacyCutoffMs = beforeMs ?? goal.updatedAt;
     for (const item of queued) {
       if (item.source !== 'thread-goal') continue;
       const continuationOrigin = readThreadGoalContinuationOrigin(item.message.origin);
       const kickoffOrigin = readThreadGoalKickoffOrigin(item.message.origin);
-      const belongsToGoal =
-        continuationOrigin?.goalId === goal.goalId ||
-        kickoffOrigin?.goalId === goal.goalId ||
-        item.clientRequestId === kickoffClientRequestId;
-      if (belongsToGoal) {
+      let isStale = false;
+      if (continuationOrigin?.goalId === goal.goalId) {
+        isStale = continuationOrigin.goalUpdatedAt < goal.updatedAt;
+      } else if (kickoffOrigin?.goalId === goal.goalId) {
+        isStale = kickoffOrigin.goalUpdatedAt < goal.updatedAt;
+      } else if (item.clientRequestId === kickoffClientRequestId) {
+        isStale = typeof item.createdAt === 'number' && item.createdAt < legacyCutoffMs;
+      }
+      if (isStale) {
         await cancelQueued.call(conversation.ingress, goal.sessionId, item.itemId);
       }
     }

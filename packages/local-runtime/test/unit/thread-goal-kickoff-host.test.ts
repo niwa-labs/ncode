@@ -44,11 +44,15 @@ const goal = {
 function makeQueueHost(
   options: {
     recoverInitialContinuation?: (goal: ThreadGoalState) => Promise<void>;
-    pauseActiveGoalsOnRestart?: () => Promise<ThreadGoalState[]>;
+    pauseActiveGoalsOnRestart?: (options?: {
+      readonly publish?: boolean;
+    }) => Promise<ThreadGoalState[]>;
     pauseActiveGoalOnRestart?: (
       sessionId: string,
       beforeMs: number,
+      options?: { readonly publish?: boolean },
     ) => Promise<ThreadGoalState | undefined>;
+    publishRestartPausedGoal?: (goal: ThreadGoalState) => void;
     recoverableGoals?: ThreadGoalState[];
     listRecoverableKickoffs?: () => Promise<ThreadGoalState[]>;
     recoverableContinuations?: ThreadGoalState[];
@@ -76,6 +80,7 @@ function makeQueueHost(
   const pauseActiveGoalOnRestart = vi.fn(
     options.pauseActiveGoalOnRestart ?? (async () => undefined),
   );
+  const publishRestartPausedGoal = vi.fn(options.publishRestartPausedGoal ?? (() => undefined));
   const clearStaleVerificationWaits = vi.fn(
     options.clearStaleVerificationWaits ?? (async () => 0),
   );
@@ -99,6 +104,7 @@ function makeQueueHost(
         recoverInitialContinuation,
         pauseActiveGoalsOnRestart,
         pauseActiveGoalOnRestart,
+        publishRestartPausedGoal,
         clearStaleVerificationWaits,
         shouldRecoverActiveContinuation:
           options.shouldRecoverActiveContinuation ?? (async () => true),
@@ -144,6 +150,7 @@ function makeQueueHost(
     recoverInitialContinuation,
     pauseActiveGoalsOnRestart,
     pauseActiveGoalOnRestart,
+    publishRestartPausedGoal,
     clearStaleVerificationWaits,
     reportFailure,
     reportRecoveryFailure,
@@ -167,6 +174,7 @@ describe("LocalThreadGoalKickoffQueue", () => {
       ...goal,
       status: "paused",
       statusReason: "paused(restarted)",
+      updatedAt: goal.updatedAt + 1,
       executionWait: null,
     };
     const cancelQueued = vi.fn(async () => true);
@@ -590,6 +598,7 @@ describe("LocalThreadGoalKickoffQueue", () => {
       ...goal,
       status: "paused",
       statusReason: "paused(restarted)",
+      updatedAt: 5_050,
       executionWait: null,
     };
     const cancelQueued = vi.fn(async () => true);
@@ -668,6 +677,165 @@ describe("LocalThreadGoalKickoffQueue", () => {
     expect(cancelQueued).toHaveBeenCalledWith(goal.sessionId, "queue-continuation");
     expect(cancelQueued).not.toHaveBeenCalledWith(goal.sessionId, "queue-user");
     expect(fixture.reportFailure).not.toHaveBeenCalled();
+  });
+
+  it("publishes paused(restarted) only after stale queue cancellation and skips freshly resumed items", async () => {
+    const events: string[] = [];
+    const beforeMs = 5_000;
+    const pausedTarget: ThreadGoalState = {
+      ...goal,
+      status: "paused",
+      statusReason: "paused(restarted)",
+      updatedAt: 5_050,
+      executionWait: null,
+    };
+    const queueItems = [
+      {
+        ...injectedQueueItem("thread-goal"),
+        itemId: "stale-continuation",
+        clientRequestId: "thread-goal-followup:stale",
+        createdAt: 4_000,
+        message: {
+          content: "stale continuation",
+          attachments: [],
+          origin: {
+            type: "thread-goal-continuation",
+            goalId: goal.goalId,
+            goalUpdatedAt: goal.updatedAt,
+            objectiveDigest: digestThreadGoalObjective(goal.objective),
+            kind: "active",
+          },
+        },
+      },
+      {
+        ...injectedQueueItem("thread-goal"),
+        itemId: "fresh-continuation",
+        clientRequestId: "thread-goal-followup:fresh",
+        createdAt: 5_100,
+        message: {
+          content: "fresh continuation",
+          attachments: [],
+          origin: {
+            type: "thread-goal-continuation",
+            goalId: goal.goalId,
+            goalUpdatedAt: 5_100,
+            objectiveDigest: digestThreadGoalObjective(goal.objective),
+            kind: "active",
+          },
+        },
+      },
+      {
+        ...injectedQueueItem("thread-goal"),
+        itemId: "stale-kickoff",
+        clientRequestId: threadGoalKickoffClientRequestId(goal.goalId),
+        createdAt: 4_000,
+        message: {
+          content: "stale kickoff",
+          attachments: [],
+          origin: {
+            type: "thread-goal-kickoff",
+            goalId: goal.goalId,
+            goalUpdatedAt: goal.updatedAt,
+            objectiveDigest: digestThreadGoalObjective(goal.objective),
+            displayContent: goal.objective,
+          },
+        },
+      },
+      {
+        ...injectedQueueItem("thread-goal"),
+        itemId: "fresh-kickoff",
+        clientRequestId: threadGoalKickoffClientRequestId(goal.goalId),
+        createdAt: 5_100,
+        message: {
+          content: "fresh kickoff",
+          attachments: [],
+          origin: {
+            type: "thread-goal-kickoff",
+            goalId: goal.goalId,
+            goalUpdatedAt: 5_100,
+            objectiveDigest: digestThreadGoalObjective(goal.objective),
+            displayContent: goal.objective,
+          },
+        },
+      },
+      {
+        ...injectedQueueItem("thread-goal"),
+        itemId: "legacy-stale-kickoff",
+        clientRequestId: threadGoalKickoffClientRequestId(goal.goalId),
+        createdAt: 4_500,
+        message: { content: "legacy stale", attachments: [] },
+      },
+      {
+        ...injectedQueueItem("thread-goal"),
+        itemId: "legacy-fresh-kickoff",
+        clientRequestId: threadGoalKickoffClientRequestId(goal.goalId),
+        createdAt: beforeMs,
+        message: { content: "legacy fresh", attachments: [] },
+      },
+      {
+        ...injectedQueueItem("thread-goal"),
+        itemId: "legacy-post-pause-kickoff",
+        clientRequestId: threadGoalKickoffClientRequestId(goal.goalId),
+        createdAt: 5_050,
+        message: { content: "legacy post-pause", attachments: [] },
+      },
+    ];
+    const cancelQueued = vi.fn(async (_sessionId: string, itemId: string) => {
+      events.push(`cancel:${itemId}`);
+      return true;
+    });
+    const makeFixture = () =>
+      makeQueueHost({
+        pauseActiveGoalsOnRestart: async (options) => {
+          events.push(`pause-all:${options?.publish}`);
+          return [pausedTarget];
+        },
+        pauseActiveGoalOnRestart: async (_sessionId, _beforeMs, options) => {
+          events.push(`pause-one:${options?.publish}`);
+          return pausedTarget;
+        },
+        publishRestartPausedGoal: (published) => {
+          events.push(`publish:${published.goalId}`);
+        },
+        conversation: {
+          query: {
+            getSession: async () => ({ ...session, status: "idle" }),
+            listSessions: async () => [session],
+          },
+          ingress: {
+            findQueuedByClientRequestId: async () => undefined,
+            listQueued: async () => queueItems,
+            cancelQueued,
+            submit: vi.fn(),
+            dispatchQueue: vi.fn(),
+          },
+        } as unknown as Pick<RuntimeConversation, "query" | "ingress">,
+      });
+
+    // Global recover() uses goal.updatedAt (5_050) as legacy cutoff when beforeMs is omitted.
+    events.length = 0;
+    cancelQueued.mockClear();
+    await makeFixture().host.recover();
+    expect(events).toEqual([
+      "pause-all:false",
+      "cancel:stale-continuation",
+      "cancel:stale-kickoff",
+      "cancel:legacy-stale-kickoff",
+      "cancel:legacy-fresh-kickoff",
+      `publish:${goal.goalId}`,
+    ]);
+
+    // Per-session recoverSessionOnAttach() uses beforeMs (5_000), so createdAt >= beforeMs is kept.
+    events.length = 0;
+    cancelQueued.mockClear();
+    await makeFixture().host.recoverSessionOnAttach(goal.sessionId, beforeMs);
+    expect(events).toEqual([
+      "pause-one:false",
+      "cancel:stale-continuation",
+      "cancel:stale-kickoff",
+      "cancel:legacy-stale-kickoff",
+      `publish:${goal.goalId}`,
+    ]);
   });
 });
 

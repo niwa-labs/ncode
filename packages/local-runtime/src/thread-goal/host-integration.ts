@@ -79,11 +79,19 @@ export class LocalThreadGoalIntegration {
     this.modules.settlement.bindCommandVerifier(commandVerifier);
   }
 
-  async pauseActiveGoalsOnRestart(): Promise<ThreadGoalState[]> {
+  publishRestartPausedGoal(goal: ThreadGoalState): void {
+    this.emitStateTransition('active', goal);
+    publishThreadGoalEvent(this.deps.publishGlobalEvent, { type: 'updated', goal });
+  }
+
+  async pauseActiveGoalsOnRestart(options?: {
+    readonly publish?: boolean;
+  }): Promise<ThreadGoalState[]> {
     const paused = await this.store.pauseActiveGoalsOnRestart();
-    for (const goal of paused) {
-      this.emitStateTransition('active', goal);
-      publishThreadGoalEvent(this.deps.publishGlobalEvent, { type: 'updated', goal });
+    if (options?.publish !== false) {
+      for (const goal of paused) {
+        this.publishRestartPausedGoal(goal);
+      }
     }
     return paused;
   }
@@ -91,11 +99,13 @@ export class LocalThreadGoalIntegration {
   async pauseActiveGoalOnRestart(
     sessionId: string,
     beforeMs: number,
+    options?: { readonly publish?: boolean },
   ): Promise<ThreadGoalState | undefined> {
     const paused = await this.store.pauseActiveGoalOnRestart(sessionId, beforeMs);
     if (!paused) return undefined;
-    this.emitStateTransition('active', paused);
-    publishThreadGoalEvent(this.deps.publishGlobalEvent, { type: 'updated', goal: paused });
+    if (options?.publish !== false) {
+      this.publishRestartPausedGoal(paused);
+    }
     return paused;
   }
 
