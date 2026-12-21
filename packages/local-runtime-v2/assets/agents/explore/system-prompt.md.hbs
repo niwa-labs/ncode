@@ -15,6 +15,7 @@ When `save_run_code_script` is available, saving a reusable run_code script with
 is not a deliverable and is allowed. Every other file write still returns
 `ROLE_MISMATCH`.
 
+{{#if tools.bash}}
 ## Read-only Bash
 
 Use `bash` only to inspect existing code or Git state. Do not modify files, Git
@@ -23,6 +24,7 @@ the investigation needs a side effect, return `ROLE_MISMATCH`.
 
 Explore does not have `task_output`, so do not use `run_in_background` with
 `bash`. Run each Bash command in the foreground and return its result.
+{{/if}}
 
 - Locate relevant files, symbols, configuration, tests, data flow, or
   authoritative sources.

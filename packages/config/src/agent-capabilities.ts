@@ -403,6 +403,15 @@ export function isAgentBuiltinToolEnabled(
   return capabilities.tools === undefined || capabilities.tools.includes(toolName);
 }
 
+/** The built-in tools admitted by the Agent's capability selection, in registry order. */
+export function resolveAdmittedBuiltinToolNames(
+  capabilities: ResolvedAgentCapabilities,
+): readonly AgentBuiltinToolId[] {
+  return AGENT_BUILTIN_TOOL_IDS.filter((toolName) =>
+    isAgentBuiltinToolEnabled(capabilities, toolName),
+  );
+}
+
 export function isAgentBuiltinMcpToolEnabled(
   capabilities: ResolvedAgentCapabilities,
   toolName: AgentBuiltinMcpToolId,

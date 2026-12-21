@@ -2,8 +2,7 @@ import Handlebars from 'handlebars';
 import yaml from 'yaml';
 import {
   AGENT_BUILTIN_TOOL_IDS,
-  isAgentBuiltinToolEnabled,
-  type AgentBuiltinToolId,
+  resolveAdmittedBuiltinToolNames,
   type ResolvedAgentCapabilities,
 } from '@mavis/config';
 import { roleDirectoryText } from '@mavis/agent-tools/desktop/subagent-roles';
@@ -17,12 +16,21 @@ export function createBuiltinPromptContext(
   featurePrompts: Readonly<Record<string, string>>,
 ): Record<string, unknown> {
   const capabilities: ResolvedAgentCapabilities = input.capabilities;
+  const admitted = new Set(
+    input.admittedToolNames ?? resolveAdmittedBuiltinToolNames(capabilities),
+  );
   const tools = Object.fromEntries(
-    AGENT_BUILTIN_TOOL_IDS.map((toolName) => [
-      toolName,
-      isAgentBuiltinToolEnabled(capabilities, toolName),
-    ]),
-  ) as Record<AgentBuiltinToolId, boolean>;
+    AGENT_BUILTIN_TOOL_IDS.map((toolName) => [toolName, admitted.has(toolName)]),
+  ) as Record<string, boolean>;
+  tools.task =
+    capabilities.features.delegation &&
+    (input.admittedToolNames === undefined
+      ? capabilities.tools === undefined ||
+        ['task_query', 'task_output', 'task_stop'].some((name) => admitted.has(name))
+      : admitted.has('task'));
+  const memoryRequested = input.memoryEnabled ?? capabilities.features.mavis;
+  tools.memory =
+    input.admittedToolNames === undefined ? memoryRequested : admitted.has('memory');
   const skills = Object.fromEntries(
     (capabilities.skills ?? []).map((skill) => [skill, true]),
   ) as Record<string, boolean>;
@@ -40,7 +48,7 @@ export function createBuiltinPromptContext(
       work: false,
       tui: true,
     },
-    memory: { enabled: input.memoryEnabled ?? capabilities.features.mavis },
+    memory: { enabled: memoryRequested && tools.memory },
     cron: { enabled: input.cronEnabled ?? capabilities.features.mavis },
     surface: {
       interactive: input.surface !== 'task-child' && input.interactiveSurface !== false,

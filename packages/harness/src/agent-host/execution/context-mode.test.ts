@@ -862,7 +862,7 @@ describe('LocalRuntimeTurnExecutor mini and core context modes', () => {
     const baseCtx = { systemPrompt: 'full prompt', tools: [makeTool('read')] };
     const defaultResult = resolveProviderContextMode(coreSession, baseCtx, 'turn');
     expect(defaultResult.systemPrompt).toBe(
-      `${buildCoreSystemPrompt(true)}\n\nWorking directory: /repo/app`,
+      `${buildCoreSystemPrompt(true, ['read'])}\n\nWorking directory: /repo/app`,
     );
     expect(defaultResult.systemPrompt).toContain(
       'Complete the task end-to-end, verify the result, and give a concise factual summary; ask only when blocked by a high-impact decision.',
@@ -872,7 +872,7 @@ describe('LocalRuntimeTurnExecutor mini and core context modes', () => {
       interactiveSurface: false,
     });
     expect(nonInteractive.systemPrompt).toBe(
-      `${buildCoreSystemPrompt(false)}\n\nWorking directory: /repo/app`,
+      `${buildCoreSystemPrompt(false, ['read'])}\n\nWorking directory: /repo/app`,
     );
     expect(nonInteractive.systemPrompt).toContain(
       'No one will answer questions: complete the task end-to-end, verify the result, and give a concise factual summary.',
@@ -894,7 +894,9 @@ describe('LocalRuntimeTurnExecutor mini and core context modes', () => {
     });
     expect(result.tools.map((tool) => tool.def.name)).toEqual(['read', 'apply_patch', 'advisor']);
     expect(result.systemPrompt).toContain(ADVISOR_GUIDANCE);
-    expect(result.systemPrompt).toContain(buildDeepSystemPrompt(false));
+    expect(result.systemPrompt).toContain(
+      buildDeepSystemPrompt(false, ['read', 'apply_patch', 'advisor']),
+    );
     expect(DEEP_SYSTEM_PROMPT).toContain(CORE_SYSTEM_PROMPT);
     expect(DEEP_SYSTEM_PROMPT).toContain(DEEP_VERIFICATION_SECTION);
     const deepIdx = result.systemPrompt.indexOf('Deep verification:');

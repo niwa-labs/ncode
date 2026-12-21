@@ -311,6 +311,9 @@ function frozenProfileRenderInput(
       locale: input.locale ?? resolveLocale(),
       promptChannel: input.promptChannel ?? 'online',
       capabilities,
+      ...(input.admittedToolNames === undefined
+        ? {}
+        : { admittedToolNames: input.admittedToolNames }),
       memoryEnabled: input.memoryEnabled,
       cronEnabled: input.cronEnabled,
       ...(input.dataDirToken === undefined ? {} : { dataDirToken: input.dataDirToken }),
@@ -593,6 +596,9 @@ async function renderCustomProfile(
       locale: context.input.locale ?? resolveLocale(),
       promptChannel: context.input.promptChannel ?? 'online',
       capabilities: context.capabilities,
+      ...(context.input.admittedToolNames === undefined
+        ? {}
+        : { admittedToolNames: context.input.admittedToolNames }),
       memoryEnabled: context.input.memoryEnabled,
       cronEnabled: context.input.cronEnabled,
       dataDirToken: context.input.dataDirToken,

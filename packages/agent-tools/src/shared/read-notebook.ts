@@ -33,6 +33,9 @@ import { extname } from 'node:path';
 
 import type { ToolResult, ToolResultContent } from '@mavis/agent-core/tools';
 
+export const READ_NOTEBOOK_EMPTY_REMINDER =
+  '<system-reminder>Warning: the notebook exists but has no cells.</system-reminder>';
+
 import { readErrorResult } from './read-result.js';
 
 /** reference CLI notebook.ts: LARGE_OUTPUT_THRESHOLD */
@@ -181,10 +184,7 @@ export async function readNotebookAsToolResult(opts: ReadNotebookOptions): Promi
   flushText();
 
   if (content.length === 0) {
-    content.push({
-      type: 'text',
-      text: '<system-reminder>Warning: the notebook exists but has no cells.</system-reminder>',
-    });
+    content.push({ type: 'text', text: READ_NOTEBOOK_EMPTY_REMINDER });
   }
 
   return {

@@ -102,7 +102,11 @@ export {
   type ProductRequestHooks,
   type ProductRequestTurn,
 } from './agent-host/execution/contracts.js';
-export { escapeQuotedTags } from './agent-host/execution/model-hooks/system-reminder-tags.js';
+export {
+  escapeQuotedTags,
+  escapeUntrustedToolResultText,
+  isUntrustedToolResultName,
+} from './agent-host/execution/model-hooks/system-reminder-tags.js';
 export { isAbandonedStreamClosingMessage } from '@mavis/agent-core/protocol';
 export { isFinalResponse } from './agent-host/execution/model-hooks/product-request-hooks.js';
 export {

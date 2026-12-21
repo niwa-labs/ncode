@@ -7,3 +7,5 @@ export * from './shared/builtin-tool-namespaces.js';
 export * from './skill-catalog-window/index.js';
 export * from './shared/multimodal-attachments.js';
 export * from './shared/read-video.js';
+export { READ_EMPTY_FILE_REMINDER } from './shared/read-postprocess.js';
+export { READ_NOTEBOOK_EMPTY_REMINDER } from './shared/read-notebook.js';

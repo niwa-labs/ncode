@@ -20,12 +20,14 @@ import {
   type SystemPromptMemoryFacts,
   type SystemPromptOverrides,
   type SystemPromptRuntimeRules,
+  resolveAgentPromptSurface,
 } from '@mavis/harness';
 import {
   isLegacyMemoryRecallEnabled,
   isMemoryV2Enabled,
   noBuiltinToolsFromEnv,
   resolveAgentCapabilities,
+  resolveAdmittedBuiltinToolNames,
   type ResolvedAgentCapabilities,
 } from '@mavis/config';
 import type { IAgentConfig } from '@mavis/protocol';
@@ -986,11 +988,34 @@ function createPromptCapabilityOptions(
   agent: AgentExecutionSnapshot,
   runtimeFacts: AgentRuntimeFacts,
   profile: LocalAgentExecutionProfile | undefined,
-): { readonly builtinCapabilities?: ResolvedAgentCapabilities } {
+): {
+  readonly builtinCapabilities?: ResolvedAgentCapabilities;
+  readonly admittedToolNames?: readonly string[];
+} {
   if (profile) {
-    return { builtinCapabilities: toResolvedAgentCapabilities(profile.capabilityCeiling) };
+    const builtinCapabilities = toResolvedAgentCapabilities(profile.capabilityCeiling);
+    return {
+      builtinCapabilities,
+      admittedToolNames: promptAdmittedToolNames(builtinCapabilities),
+    };
   }
-  return agent.builtinCapabilities ? { builtinCapabilities: runtimeFacts.builtinCapabilities } : {};
+  return agent.builtinCapabilities
+    ? {
+        builtinCapabilities: runtimeFacts.builtinCapabilities,
+        admittedToolNames: promptAdmittedToolNames(runtimeFacts.builtinCapabilities),
+      }
+    : {};
+}
+
+function promptAdmittedToolNames(capabilities: ResolvedAgentCapabilities): readonly string[] {
+  const names: string[] = [...resolveAdmittedBuiltinToolNames(capabilities)];
+  const taskControls = ['task_query', 'task_output', 'task_stop'] as const;
+  const hasTaskControls =
+    capabilities.tools === undefined ||
+    taskControls.some((toolName) => capabilities.tools?.includes(toolName));
+  if (capabilities.features.delegation && hasTaskControls) names.push('task');
+  if (capabilities.features.mavis) names.push('memory');
+  return names;
 }
 
 /**
@@ -1057,16 +1082,22 @@ async function readStaticIdentity(
   },
   runtimeFacts: AgentRuntimeFacts,
   staticPrompts: LocalStaticPromptReader,
-  capabilityOptions: { readonly builtinCapabilities?: ResolvedAgentCapabilities },
+  capabilityOptions: {
+    readonly builtinCapabilities?: ResolvedAgentCapabilities;
+    readonly admittedToolNames?: readonly string[];
+  },
 ): Promise<{ readonly basePrompt: string; readonly sessionPrompt: string }> {
+  const surface = resolveAgentPromptSurface(input.session, undefined);
   const [basePrompt, sessionPrompt] = await Promise.all([
     staticPrompts.readBasePrompt(input.agent.agentRole, {
       includeAllLayer: input.agent.systemPromptIncludesBase !== true,
+      surface,
       ...capabilityOptions,
     }),
     staticPrompts.readSessionPrompt({
       sessionType: input.session.sessionType ?? 'root',
       agentName: runtimeFacts.resourceAgentName,
+      surface,
       ...(input.agent.agentConfigDir ? { agentConfigDir: input.agent.agentConfigDir } : {}),
       ...capabilityOptions,
     }),

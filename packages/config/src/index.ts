@@ -389,6 +389,7 @@ export {
   isAgentBuiltinMcpToolEnabled,
   isAgentBuiltinSkillEnabled,
   isAgentBuiltinToolEnabled,
+  resolveAdmittedBuiltinToolNames,
   NCODE_NO_BUILTIN_TOOLS_ENV,
   NCODE_SESSION_MCP_ONLY_ENV,
   noBuiltinToolsFromEnv,
