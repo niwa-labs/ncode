@@ -79,6 +79,8 @@ export interface CodemodeRuntimeToolDeps {
   readonly writeReturnArtifact?: CodemodeReturnArtifactWriter;
   /** Allowed local directories for `await import(...)` inside scripts. */
   readonly scriptRoots?: CodemodeScriptRoots;
+  /** Optional predicate to omit `store()` and `load()` globals from QuickJS completely. */
+  readonly disableStore?: (ctx: ToolExecutionContext) => boolean;
   /** Session store for `load()`; `store()` writes are committed via `onStoreWrites`. */
   readonly readStore?: (
     ctx: ToolExecutionContext,
@@ -163,7 +165,9 @@ export function createCodemodeRuntimeTool(deps: CodemodeRuntimeToolDeps): Runtim
     impl: {
       async execute(ctx, input, signal): Promise<ToolResult> {
         const storeSnapshot = deps.readStore ? await deps.readStore(ctx) : undefined;
-        const disableStore = deps.readStore !== undefined && storeSnapshot === undefined;
+        const disableStore =
+          deps.disableStore?.(ctx) === true ||
+          (deps.readStore !== undefined && storeSnapshot === undefined);
         const effectiveTimeoutMs = input.timeout_ms ?? deps.timeoutMs;
         const spillOutput = deps.writeReturnArtifact
           ? buildSpillWriter(ctx, toolName, deps.writeReturnArtifact)

@@ -56,6 +56,7 @@ import {
   assertAgentHostDependenciesReady,
 } from './empty-dependencies.js';
 import { buildHostFailedEvent } from './events/host-failed-event.js';
+import { isBtwSideSession } from './runner/policy/tool-call-gate/side-session-approval.js';
 import type { CanonicalHistorySnapshot } from './history/contracts.js';
 import { AgentHostCommittedHistoryWriter } from './history/committed-history-writer.js';
 import { createBackgroundTaskReadSettlement } from './history/background/task-read-settlement.js';
@@ -364,7 +365,9 @@ export class LocalAgentHost<
           );
         }
         preflight = { ...prepared, assembly };
-        configHooks = await this.pluginHooks.loadConfigHooks(prepared.session);
+        configHooks = isBtwSideSession(prepared.session)
+          ? []
+          : await this.pluginHooks.loadConfigHooks(prepared.session);
       } catch (error) {
         return settleSegmentTurn(
           segmentTurn,
@@ -614,10 +617,12 @@ export class LocalAgentHost<
     toolCallContent?: TurnToolCallContent,
   ): LocalTurnExecutionInput<TAgent> {
     const { context, preflight, control } = scope;
-    const effectivePluginHooks = this.resolvePluginHooksForTurn(input.lease.sessionId, [
-      ...scope.configHooks,
-      ...(scope.capabilities?.hooks ?? []),
-    ]);
+    const effectivePluginHooks = isBtwSideSession(input.session)
+      ? []
+      : this.resolvePluginHooksForTurn(input.lease.sessionId, [
+          ...scope.configHooks,
+          ...(scope.capabilities?.hooks ?? []),
+        ]);
     const pluginHookRuntimeContext = effectivePluginHooks.length
       ? this.resolvePluginHookRuntimeContext(input, preflight)
       : undefined;
