@@ -824,7 +824,9 @@ export function createPtcRunCodeTool(
                   return commit;
                 },
               }
-            : {}),
+            : {
+                disableStore: (toolCtx) => isReadOnlyBtwToolContext(toolCtx),
+              }),
           ...resolvedWorker,
           finalizeResult: async (toolCtx, _execInput, output, baseResult) => {
             const finalCtx = toolCtx as LocalRuntimeTurnToolContext;

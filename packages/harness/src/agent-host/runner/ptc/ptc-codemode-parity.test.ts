@@ -2071,6 +2071,58 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
     expect(bashSpy).not.toHaveBeenCalled();
     expect(await store.snapshot('peek-ses')).toEqual({ peekKey: 42 });
     expect(await store.snapshot('parent-btw')).toEqual({ parentKey: 'keep-me' });
+
+    // Even when beta.ptcStore is off (no sessionStore passed), /btw still omits store()/load() globals.
+    const runCodeNoStore = createPtcRunCodeTool(childTools, { directToolNames: [] }, childTools);
+    let noStoreOutput = '';
+    const noStoreProvider = scriptedProvider([
+      assistant(
+        [
+          toolCallBlock('rc-btw-nostore', 'run_code', {
+            code: `
+              let storeErr = '';
+              try { store('k', 1); } catch (e) { storeErr = e.name || String(e); }
+              return { storeType: typeof store, loadType: typeof load, storeErr };
+            `,
+          }),
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'done' }], 'stop'),
+    ]);
+    await runner.runTurn({
+      sessionId: 'btw-no-store',
+      turnId: 'turn-btw-no-store',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'btw question' },
+      llm: { model, apiKey: 'test', streamFn: noStoreProvider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCodeNoStore],
+        ptcTools: childTools,
+        disableBuiltinToolFallback: true,
+        context: {
+          sessionId: 'btw-no-store',
+          turnId: 'turn-btw-no-store',
+          isBtwSideSession: true,
+          ptcFactCollector: createPtcToolFactCollector(),
+        } as unknown as LocalRuntimeTurnToolContext,
+      },
+      hooks: {
+        afterToolCallHook: [
+          (ctx) => {
+            if (ctx.toolCall.name === 'run_code') {
+              noStoreOutput = (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '';
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+    expect(noStoreOutput).toContain('"storeType":"undefined"');
+    expect(noStoreOutput).toContain('"loadType":"undefined"');
+    expect(noStoreOutput).toContain('"storeErr":"ReferenceError"');
     await store.close();
   }, 20000);
 });

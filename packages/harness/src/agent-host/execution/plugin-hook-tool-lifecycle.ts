@@ -67,6 +67,7 @@ import {
   type SavedPtcScriptSink,
 } from './ptc/saved-script-record.js';
 import { evaluatePtcChildToolPolicy } from '../runner/policy/local-turn-tool-ptc-policy.js';
+import { isBtwSideSession } from '../runner/policy/tool-call-gate/side-session-approval.js';
 import { PTC_MCP_INVOKE_UNAVAILABLE_MESSAGE } from '../assembly/local-turn-tool-ptc/ptc-unavailable-tools.js';
 import type { PtcTurnObserver } from '../runner/ptc/ptc-observability.js';
 import { readAuthorizedTurnTools, readPtcChildTools } from './ptc/catalog.js';
@@ -188,20 +189,19 @@ export function createControlledToolHooks<TAgent extends AgentExecutionSnapshot>
         });
         if (ptcDecision) return ptcDecision;
         const safetyDecision = await toolSafetyGuard?.beforeToolCall(effective, signal);
-        return (
-          safetyDecision ??
-          runPluginPreToolHook({
-            input,
-            pluginHookCoordinator,
-            pluginToolContexts,
-            context: effective,
-            signal,
-            delegated: delegatedToolCalls.get(context.toolCall.id),
-            tools: authorizedTools,
-            deferredExecutionReason,
-            ...(ptcFactCollector ? { ptcFactCollector } : {}),
-          })
-        );
+        if (safetyDecision) return safetyDecision;
+        if (isBtwSideSession(input.session)) return undefined;
+        return runPluginPreToolHook({
+          input,
+          pluginHookCoordinator,
+          pluginToolContexts,
+          context: effective,
+          signal,
+          delegated: delegatedToolCalls.get(context.toolCall.id),
+          tools: authorizedTools,
+          deferredExecutionReason,
+          ...(ptcFactCollector ? { ptcFactCollector } : {}),
+        });
       },
       async (context, signal) => {
         const effective = effectiveBeforeToolContext(delegatedToolCalls, context);

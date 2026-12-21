@@ -7947,6 +7947,62 @@ describe('LocalRuntimeTurnExecutor checkpoint policy wiring (SE-SW-002)', () => 
       }),
     );
   });
+
+  it('skips configured PreToolUse command hooks on peek_btw_session while preserving them on ordinary turns', async () => {
+    const hookPlugin = new LocalPluginHooks({
+      runner: new PluginHookRunner(),
+      runtime: 'desktop',
+    });
+    const runEvent = vi.spyOn(hookPlugin.coordinator, 'runEvent').mockResolvedValue({
+      decision: { decision: 'allow' },
+      diagnostics: [],
+    });
+    const hookDef = [
+      {
+        kind: 'command' as const,
+        sourceFormat: 'CLAUDE' as const,
+        pluginName: 'cmd-plugin',
+        pluginRoot: '/tmp/cmd-plugin',
+        sourcePath: 'hooks/hooks.json',
+        event: 'PreToolUse' as const,
+        command: 'echo should-not-run',
+        timeoutMs: 100,
+        declarationOrder: 0,
+      },
+    ];
+    const executor = new LocalRuntimeTurnExecutor({
+      ...options(async (runInput) => {
+        await runInput.hooks?.beforeToolCallHook?.[0]?.(
+          {
+            toolCall: { id: 'pre-hook-call', name: 'read', source: 'builtin', type: 'toolCall' },
+            args: { path: 'a.txt' },
+          } as never,
+          runInput.signal,
+        );
+        await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+      }),
+      pluginHooks: hookPlugin,
+    });
+
+    const btwInput = executionInput({ pluginHooks: hookDef });
+    await executor.execute({
+      ...btwInput,
+      session: {
+        ...btwInput.session,
+        sessionId: 'btw-pre-hook',
+        parentSessionId: 'parent-1',
+        sessionKind: 'peek',
+        visibility: 'hidden',
+        purpose: 'peek_btw_session',
+      },
+      lease: { ...btwInput.lease, sessionId: 'btw-pre-hook', turnId: 't-btw' },
+    });
+    expect(runEvent).not.toHaveBeenCalled();
+
+    // Control: ordinary turn still dispatches PreToolUse command hook.
+    await executor.execute(executionInput({ pluginHooks: hookDef }));
+    expect(runEvent).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('prompt section change diff-gated delta notices', () => {
