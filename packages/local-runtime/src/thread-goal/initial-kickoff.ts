@@ -25,6 +25,7 @@ type InitialKickoffExternal = Pick<
 interface GoalInitialKickoffCoordinatorDeps {
   readonly store: () => InitialKickoffStore;
   readonly preparePrompt: (goal: ThreadGoalState) => Promise<PreparedGoalPrompt>;
+  readonly onEnqueued?: (goal: ThreadGoalState) => void;
   readonly external: InitialKickoffExternal;
 }
 
@@ -95,6 +96,7 @@ export class GoalInitialKickoffCoordinator {
         clientRequestId,
         prompt.internalPromptRead,
       );
+      this.deps.onEnqueued?.(goal);
     }
     this.awaitingRedelivery.delete(goal.goalId);
     if (goal.kickoffState === 'pending') {

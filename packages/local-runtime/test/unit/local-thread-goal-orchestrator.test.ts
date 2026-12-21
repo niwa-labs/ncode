@@ -13,6 +13,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  DEFAULT_GOAL_CONTINUATION_TEMPLATE,
   ThreadGoalAlreadyExistsError,
   type ThreadGoalBreakerResult,
   type ThreadGoalCreateInput,
@@ -20,6 +21,11 @@ import {
   type ThreadGoalState,
   type ThreadGoalStore,
 } from "@mavis/goal";
+
+import { GoalContinuation } from "../../src/thread-goal/continuation.js";
+import { GoalDependencyGates } from "../../src/thread-goal/dependency-gates.js";
+import { GoalTimeAccounting } from "../../src/thread-goal/time-accounting.js";
+import { GoalTurnContextRegistry } from "../../src/thread-goal/turn-context.js";
 
 import {
   createThreadGoalContinuationOrchestrator,
@@ -488,5 +494,170 @@ describe("goal reminder phases (full/sparse/exit)", () => {
     expect(notice.startsWith("<system-reminder>")).toBe(true);
     expect(notice.endsWith("</system-reminder>")).toBe(true);
     expect(notice).toContain("status: complete");
+  });
+
+  it("emits real GoalContinuation runtime prompts through kickoff(full) -> sparse -> changed objective(full) -> audit/recovery(full) -> one-shot exit -> inactive(none) with promptSnapshots", async () => {
+    const store = new InMemoryThreadGoalStore();
+    const enqueuedKickoffs: string[] = [];
+    const enqueuedContinuations: string[] = [];
+    const startedContinuations: string[] = [];
+    const emitRuntimeEvent = vi.fn();
+    const pendingKickoffs = new Set<string>();
+    const testPatch = async (goalId: string, input: Partial<ThreadGoalState>) => {
+      const current = await store.getById(goalId);
+      if (!current) throw new Error(`goal ${goalId} not found`);
+      const next: ThreadGoalState = { ...current, ...input, updatedAt: current.updatedAt + 1 };
+      (store as unknown as { byId: Map<string, ThreadGoalState> }).byId.set(goalId, next);
+      (store as unknown as { bySession: Map<string, ThreadGoalState> }).bySession.set(
+        current.sessionId,
+        next,
+      );
+      return next;
+    };
+    const promptSnapshots = {
+      capture: async () => ({}),
+      read: async (_snapshot: unknown, key: string) =>
+        key === "workflow/goal/continuation.md"
+          ? { kind: "found" as const, content: DEFAULT_GOAL_CONTINUATION_TEMPLATE }
+          : { kind: "missing" as const },
+    };
+
+    const continuation = new GoalContinuation({
+      store: () =>
+        Object.assign(store, {
+          transitionKickoffState: async (
+            goalId: string,
+            expected: ThreadGoalState["kickoffState"],
+            next: ThreadGoalState["kickoffState"],
+          ) => {
+            const current = await store.getById(goalId);
+            if (!current || current.kickoffState !== expected) return undefined;
+            return testPatch(goalId, { kickoffState: next });
+          },
+        }),
+      timeAccounting: new GoalTimeAccounting(() => 1_000),
+      turnContext: new GoalTurnContextRegistry(),
+      gates: new GoalDependencyGates(
+        {
+          isSessionBusy: () => false,
+          hasPendingQuestionnaire: async () => false,
+          hasPendingPermission: async () => false,
+          hasAutomationOwnerConflict: async () => false,
+          hasRequiredBackgroundWork: async () => false,
+        },
+        { report: vi.fn(), format: String },
+      ),
+      turnTimingReader: {
+        getBySession: () => undefined,
+        onFinished: () => () => undefined,
+      } as never,
+      promptSnapshots: () => promptSnapshots as never,
+      internalTurnPromptReads: () => undefined,
+      runtime: {
+        isEnabled: () => true,
+        nowMs: () => 2_000,
+        publishGlobalEvent: vi.fn(),
+        emitRuntimeEvent,
+        abortVerification: vi.fn(),
+      },
+      external: {
+        startContinuationTurn: vi.fn(async (_sessionId, msg) => {
+          startedContinuations.push(msg.content);
+          return "started" as const;
+        }),
+        enqueuePostTurnContinuation: vi.fn(async ({ message }) => {
+          enqueuedContinuations.push(message.content);
+        }),
+        enqueueInitialContinuationTurn: vi.fn(async (_goal, msg, clientRequestId) => {
+          pendingKickoffs.add(clientRequestId);
+          enqueuedKickoffs.push(msg.content);
+        }),
+        hasPendingInitialContinuation: vi.fn(async (_sid, id) => pendingKickoffs.has(id)),
+        cancelInitialContinuation: vi.fn(async (_sid, id) => {
+          pendingKickoffs.delete(id);
+        }),
+        requestQueueDispatch: vi.fn(),
+        retireGoalQuestionnaire: vi.fn(async () => undefined),
+        pauseActiveGoalForRetraction: vi.fn(async () => undefined),
+        reportFailure: vi.fn(),
+        formatError: String,
+      },
+    });
+
+    // Inactive session has no exit notice (no churn).
+    expect(continuation.consumeExitNotice("sess-lifecycle")).toBeUndefined();
+
+    const created = await store.create({
+      sessionId: "sess-lifecycle",
+      objective: "Build phase wiring",
+    });
+
+    // 1. First turn: kickoff emits FULL contract even when promptSnapshots supplies continuation.md.
+    expect(await continuation.reconcileInitial(created, true)).toBe("enqueued");
+    expect(enqueuedKickoffs).toHaveLength(1);
+    expect(enqueuedKickoffs[0]).toContain("<objective>\nBuild phase wiring\n</objective>");
+    expect(enqueuedKickoffs[0]).toContain("Completion audit:");
+
+    // Mark kickoff consumed and advance turn counter.
+    pendingKickoffs.clear();
+    await testPatch(created.goalId, { kickoffState: "consumed", turnsUsed: 1 });
+
+    // 2. Subsequent active turn: SPARSE compact hint (NO full kickoff contract repeat!).
+    await continuation.enqueueActive({ sessionId: "sess-lifecycle", turnId: "t1" });
+    expect(enqueuedContinuations).toHaveLength(1);
+    expect(enqueuedContinuations[0]).toContain("Continue working toward the active thread goal");
+    expect(enqueuedContinuations[0]).not.toContain("<objective>");
+    expect(enqueuedContinuations[0]).not.toContain("Completion audit:");
+    expect(enqueuedContinuations[0]!.length).toBeLessThan(enqueuedKickoffs[0]!.length / 4);
+
+    // 3. Another active turn with same objective: still SPARSE (no churn).
+    await testPatch(created.goalId, { turnsUsed: 2 });
+    await continuation.enqueueActive({ sessionId: "sess-lifecycle", turnId: "t2" });
+    expect(enqueuedContinuations[1]).toBe(enqueuedContinuations[0]);
+
+    // 4. Changed objective: FULL contract emitted again with new objective.
+    await testPatch(created.goalId, { turnsUsed: 3, objective: "Build revised phase wiring" });
+    await continuation.enqueueActive({ sessionId: "sess-lifecycle", turnId: "t3" });
+    expect(enqueuedContinuations[2]).toContain("<objective>\nBuild revised phase wiring\n</objective>");
+    expect(enqueuedContinuations[2]).toContain("Completion audit:");
+
+    // 5. Turn 4 with same revised objective: back to SPARSE.
+    await testPatch(created.goalId, { turnsUsed: 4 });
+    await continuation.enqueueActive({ sessionId: "sess-lifecycle", turnId: "t4" });
+    expect(enqueuedContinuations[3]).not.toContain("<objective>");
+
+    // 6. Scheduled terminal audit (turn 5): FULL contract preserving audit instructions.
+    await testPatch(created.goalId, { turnsUsed: 5 });
+    await continuation.enqueueActive({ sessionId: "sess-lifecycle", turnId: "t5" });
+    expect(enqueuedContinuations[4]).toContain("Goal status audit:");
+    expect(enqueuedContinuations[4]).toContain("Completion audit:");
+    expect(emitRuntimeEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "goal.reminder_injected" }),
+    );
+
+    // 7. Terminal transition (`complete`): does NOT spawn any extra model turn; arms one-shot exit notice.
+    const completed = await testPatch(created.goalId, { status: "complete", turnsUsed: 6 });
+    continuation.handleChanged({ type: "updated", goal: completed });
+    expect(startedContinuations).toHaveLength(0);
+    expect(enqueuedContinuations).toHaveLength(5);
+    const exitNotice = continuation.consumeExitNotice("sess-lifecycle");
+    expect(exitNotice).toContain("<system-reminder>");
+    expect(exitNotice).toContain("The active Goal has ended (status: complete).");
+    // Second consumption returns undefined (no churn).
+    expect(continuation.consumeExitNotice("sess-lifecycle")).toBeUndefined();
+
+    // 8. Repeated inactive event never re-arms exit notice.
+    continuation.handleChanged({ type: "updated", goal: completed });
+    expect(continuation.consumeExitNotice("sess-lifecycle")).toBeUndefined();
+
+    // 9. Re-activating before exit notice is consumed clears the stale exit notice.
+    const reactivated = await testPatch(created.goalId, { status: "active", turnsUsed: 7 });
+    continuation.handleChanged({ type: "updated", goal: reactivated });
+    await vi.waitFor(() => expect(startedContinuations).toHaveLength(1));
+    expect(startedContinuations[0]).toContain("<objective>\nBuild revised phase wiring\n</objective>");
+    const paused = await testPatch(created.goalId, { status: "paused", turnsUsed: 8 });
+    continuation.handleChanged({ type: "updated", goal: paused });
+    continuation.handleChanged({ type: "updated", goal: reactivated });
+    expect(continuation.consumeExitNotice("sess-lifecycle")).toBeUndefined();
   });
 });
