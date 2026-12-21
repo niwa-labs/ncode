@@ -200,10 +200,10 @@ describe('product-unified-compaction verbatim user-message retention', () => {
           timestamp: 7,
         },
         canonicalAnswer(8, 120_000, pad),
-        // Kept tail turn (after cut point):
+        // Kept tail turn (after cut point; >=24k adaptive 200k runway tail):
         {
           role: 'user',
-          content: `Kept tail turn ${'k'.repeat(24_000)}`,
+          content: `Kept tail turn ${'k'.repeat(36_000)}`,
           timestamp: 9,
         },
         canonicalAnswer(10, 190_000, 'n'.repeat(60_000)),

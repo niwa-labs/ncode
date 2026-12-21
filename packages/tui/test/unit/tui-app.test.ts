@@ -7411,7 +7411,7 @@ describe("createTuiApp", () => {
     expect(panel).toBeDefined();
     const rendered = stripAnsi(panel!.render(104).join("\n"));
     expect(rendered).toContain("Auto-Compaction");
-    expect(rendered).toContain("280k/400k");
+    expect(rendered).toContain("300k/400k");
     expect(rendered).toContain("340k/400k");
     expect(rendered).not.toContain("/1M");
   });

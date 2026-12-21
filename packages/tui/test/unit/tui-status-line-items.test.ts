@@ -1103,21 +1103,21 @@ describe('2-row dashboard explicit item toggles', () => {
       render(
         {
           ...fast400k,
-          contextUsage: { usedTokens: 288_000, contextWindowTokens: 400_000 },
-          compactionBuffer: { status: 'preparing', steps: 14, tokensBefore: 288_000 },
+          contextUsage: { usedTokens: 308_000, contextWindowTokens: 400_000 },
+          compactionBuffer: { status: 'preparing', steps: 14, tokensBefore: 308_000 },
         },
         160,
       ),
     );
     expect(preparing).toContain('◌ bg 14st…');
-    expect(preparing).not.toContain('70%↻');
+    expect(preparing).not.toContain('75%↻');
 
     const readyMid = stripAnsi(
       render(
         {
           ...fast400k,
-          contextUsage: { usedTokens: 310_000, contextWindowTokens: 400_000 },
-          compactionBuffer: { status: 'ready', steps: 14, tokensBefore: 288_000, estimatedTokensAfter: 52_000 },
+          contextUsage: { usedTokens: 320_000, contextWindowTokens: 400_000 },
+          compactionBuffer: { status: 'ready', steps: 14, tokensBefore: 308_000, estimatedTokensAfter: 52_000 },
         },
         160,
       ),
@@ -1129,7 +1129,7 @@ describe('2-row dashboard explicit item toggles', () => {
         {
           ...fast400k,
           contextUsage: { usedTokens: 336_000, contextWindowTokens: 400_000 },
-          compactionBuffer: { status: 'ready', steps: 14, tokensBefore: 288_000, estimatedTokensAfter: 52_000 },
+          compactionBuffer: { status: 'ready', steps: 14, tokensBefore: 308_000, estimatedTokensAfter: 52_000 },
         },
         160,
       ),
