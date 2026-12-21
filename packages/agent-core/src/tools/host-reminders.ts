@@ -31,14 +31,21 @@ export interface HostToolReminder {
   readonly sections: readonly HostToolReminderSection[];
 }
 
-/** Attaches reminders to a tool result object under the host-private symbol. */
+/**
+ * Attaches reminders to a tool result object under the host-private symbol.
+ * A result may combine several Host producers (for example directory
+ * instructions plus an empty-file notice), so existing reminders are kept in
+ * order before the new ones.
+ */
 export function attachHostToolReminders<T extends object>(
   target: T,
   reminders: readonly HostToolReminder[],
 ): T {
   if (reminders.length === 0) return target;
+  const existing = readHostToolReminders(target);
+  const combined = existing.length === 0 ? reminders : [...existing, ...reminders];
   Object.defineProperty(target, HOST_TOOL_REMINDERS, {
-    value: reminders,
+    value: combined,
     enumerable: true,
     configurable: true,
     writable: true,

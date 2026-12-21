@@ -8,13 +8,15 @@ import type { JsonObject } from '@earendil-works/pi-ai';
 import {
   isRuntimeToolInputValid,
   markToolRejection,
+  readHostToolReminders,
   readToolRejectionReason,
+  type HostToolReminder,
   type PtcRetainedFact,
   type PtcToolFactCollector,
   type RuntimeTool,
 } from '@mavis/agent-core/tools';
 import type { PluginHookCoordinator, PluginHookRunResult } from '@mavis/plugin-hooks';
-import { READ_EMPTY_FILE_REMINDER, READ_NOTEBOOK_EMPTY_REMINDER } from '@mavis/agent-tools';
+import { wrapSystemReminderBlocks } from '@mavis/system-reminder';
 import {
   isFlightRecorderEnabled,
   markFlightEventRecorded,
@@ -40,6 +42,7 @@ import {
 // package from its assembly, preparation, runner and tools modules.
 import type { AgentCoordinationConfig, AgentExecutionSnapshot } from '../preparation/contracts.js';
 import {
+  escapeQuotedTags,
   escapeUntrustedToolResultText,
   isUntrustedToolResultName,
 } from './model-hooks/system-reminder-tags.js';
@@ -677,6 +680,9 @@ async function finalizeAfterToolCallForHistory<TAgent extends AgentExecutionSnap
 }): Promise<{ readonly context: AfterToolCallContext; readonly decision: AfterToolCallDecision }> {
   const { input, context, decision, finalizer, signal } = options;
   const effectiveContext = decision ? applyAfterToolDecision(context, decision) : context;
+  const hostReminders = effectiveContext.isError
+    ? []
+    : readHostToolReminders(effectiveContext.result);
   const historyDecision = await finalizer?.(
     {
       sessionId: input.lease.sessionId,
@@ -687,18 +693,20 @@ async function finalizeAfterToolCallForHistory<TAgent extends AgentExecutionSnap
     },
     signal,
   );
-  const escapedContent =
-    options.untrustedToolResult === true ||
-    (options.untrustedToolResult === undefined &&
-      isUntrustedToolResultName(context.toolCall.name))
-      ? escapeToolResultContent(
-          historyDecision?.content ?? effectiveContext.result.content,
-        )
-      : undefined;
+  const finalizedContent = finalizeToolResultContent(
+    historyDecision?.content ?? effectiveContext.result.content,
+    {
+      escapeUntrusted:
+        options.untrustedToolResult === true ||
+        (options.untrustedToolResult === undefined &&
+          isUntrustedToolResultName(context.toolCall.name)),
+      hostReminders: historyDecision?.isError === true ? [] : hostReminders,
+    },
+  );
   const finalizedHistoryDecision =
-    escapedContent === undefined
+    finalizedContent === undefined
       ? historyDecision
-      : { ...(historyDecision ?? {}), content: escapedContent };
+      : { ...(historyDecision ?? {}), content: finalizedContent };
   return {
     context: effectiveContext,
     decision: finalizedHistoryDecision
@@ -707,24 +715,72 @@ async function finalizeAfterToolCallForHistory<TAgent extends AgentExecutionSnap
   };
 }
 
-const TRUSTED_TOOL_RESULT_REMINDERS = [
-  READ_EMPTY_FILE_REMINDER,
-  READ_NOTEBOOK_EMPTY_REMINDER,
-] as const;
+const HOST_REMINDER_TAG_NAMES = ['system-reminder'] as const;
 
-function escapeToolResultContent(
+/**
+ * Escapes external text first, then appends Host reminders carried under the
+ * host-private symbol as trusted blocks. Host sections are quoted material, so
+ * their tags are made inert before they enter the wrapper; a producer that
+ * already escaped them with the same rule is unchanged.
+ */
+function finalizeToolResultContent(
   content: AfterToolCallContext['result']['content'],
+  options: {
+    readonly escapeUntrusted: boolean;
+    readonly hostReminders: readonly HostToolReminder[];
+  },
 ): NonNullable<AfterToolCallDecision>['content'] | undefined {
-  if (!Array.isArray(content)) return undefined;
+  const reminders = options.hostReminders
+    .map(renderHostToolReminder)
+    .filter((block) => block.length > 0);
+  if (!Array.isArray(content)) {
+    return reminders.length > 0 ? [{ type: 'text', text: reminders.join('\n\n') }] : undefined;
+  }
   let changed = false;
   const escaped = content.map((block) => {
-    if (block.type !== 'text' || typeof block.text !== 'string') return block;
-    const text = escapeUntrustedToolResultText(block.text, TRUSTED_TOOL_RESULT_REMINDERS);
+    if (block.type !== 'text') return block;
+    const text = options.escapeUntrusted
+      ? escapeUntrustedToolResultText(block.text)
+      : block.text;
     if (text === block.text) return block;
     changed = true;
     return { ...block, text };
   });
+  if (reminders.length > 0) {
+    appendHostReminderText(escaped, reminders.join('\n\n'));
+    changed = true;
+  }
   return changed ? escaped : undefined;
+}
+
+function appendHostReminderText(
+  content: AfterToolCallContext['result']['content'],
+  reminderText: string,
+): void {
+  for (let index = content.length - 1; index >= 0; index -= 1) {
+    const block = content[index];
+    if (block?.type !== 'text') continue;
+    content[index] = {
+      ...block,
+      text: block.text ? `${block.text}\n\n${reminderText}` : reminderText,
+    };
+    return;
+  }
+  content.push({ type: 'text', text: reminderText });
+}
+
+function renderHostToolReminder(reminder: HostToolReminder): string {
+  const sections = reminder.sections
+    .map((section) => {
+      const label = escapeQuotedTags(section.label, HOST_REMINDER_TAG_NAMES);
+      const text = escapeQuotedTags(section.text, HOST_REMINDER_TAG_NAMES);
+      const header = label.length > 0 ? `[${label}]` : '';
+      return [header, text].filter((line) => line.length > 0).join('\n');
+    })
+    .filter((section) => section.length > 0);
+  const header = escapeQuotedTags(reminder.header, HOST_REMINDER_TAG_NAMES);
+  const body = [header, ...sections].filter((part) => part.length > 0).join('\n\n');
+  return body.length > 0 ? wrapSystemReminderBlocks([body]) : '';
 }
 
 interface PluginPreToolHookInvocation<TAgent extends AgentExecutionSnapshot> {

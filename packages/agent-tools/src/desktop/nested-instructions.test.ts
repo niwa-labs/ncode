@@ -284,4 +284,39 @@ describe('lazy nested AGENTS.md / CLAUDE.md discovery', () => {
     const canonicalWorkspace = await realpath(workspace);
     expect(reminderText(result)).toContain(join(canonicalWorkspace, 'paths', 'AGENTS.md'));
   });
+
+  it('keeps empty-file and directory-instruction host reminders on the same result', async () => {
+    await instruction(join(workspace, 'empty-dir'), 'AGENTS.md', 'empty directory rules');
+    const target = join(workspace, 'empty-dir', 'empty.txt');
+    await file(target, '');
+    const read = new LocalReadTool(workspace);
+
+    const result = await read.execute(context('nested-empty-file'), {
+      file_path: 'empty-dir/empty.txt',
+    });
+    expect(readHostToolReminders(result)).toHaveLength(2);
+    expect(reminderText(result)).toContain(
+      'Warning: the file exists but the contents are empty.',
+    );
+    expect(reminderText(result)).toContain('empty directory rules');
+    expect(result.text).not.toContain(REMINDER_OPEN);
+    expect(result.content.every((block) => block.type !== 'text' || !block.text.includes(REMINDER_OPEN))).toBe(true);
+  });
+
+  it('keeps empty-notebook and directory-instruction host reminders on the same result', async () => {
+    await instruction(join(workspace, 'notebook-dir'), 'AGENTS.md', 'notebook directory rules');
+    const target = join(workspace, 'notebook-dir', 'empty.ipynb');
+    await file(target, JSON.stringify({ cells: [] }));
+    const read = new LocalReadTool(workspace);
+
+    const result = await read.execute(context('nested-empty-notebook'), {
+      file_path: 'notebook-dir/empty.ipynb',
+    });
+    expect(readHostToolReminders(result)).toHaveLength(2);
+    expect(reminderText(result)).toContain(
+      'Warning: the notebook exists but has no cells.',
+    );
+    expect(reminderText(result)).toContain('notebook directory rules');
+    expect(result.text).not.toContain(REMINDER_OPEN);
+  });
 });

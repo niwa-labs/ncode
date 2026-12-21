@@ -1642,4 +1642,16 @@ describe('HOST_TOOL_REMINDERS host-private channel', () => {
     expect(result.content).toEqual([{ type: 'text', text: 'raw output' }]);
     expect(readHostToolReminders({ ...result })).toEqual([reminder]);
   });
+
+  it('keeps reminders from earlier Host producers when attaching more', () => {
+    const first: HostToolReminder = {
+      kind: 'read-empty-file',
+      header: 'Warning: the file exists but the contents are empty.',
+      sections: [],
+    };
+    const result = { tool_name: 'read', text: '', content: [], details: {} };
+    attachHostToolReminders(result, [first]);
+    attachHostToolReminders(result, [reminder]);
+    expect(readHostToolReminders(result)).toEqual([first, reminder]);
+  });
 });

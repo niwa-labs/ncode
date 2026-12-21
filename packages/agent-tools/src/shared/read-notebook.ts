@@ -31,12 +31,24 @@ import type { CoreToolFs } from '../core-tools/ports.js';
 import { physicalToolFs } from './physical-fs.js';
 import { extname } from 'node:path';
 
-import type { ToolResult, ToolResultContent } from '@mavis/agent-core/tools';
+import {
+  attachHostToolReminders,
+  type HostToolReminder,
+  type ToolResult,
+  type ToolResultContent,
+} from '@mavis/agent-core/tools';
+
+import { readErrorResult } from './read-result.js';
 
 export const READ_NOTEBOOK_EMPTY_REMINDER =
   '<system-reminder>Warning: the notebook exists but has no cells.</system-reminder>';
 
-import { readErrorResult } from './read-result.js';
+/** Host reminder attached (under `HOST_TOOL_REMINDERS`) for an empty notebook read. */
+export const READ_NOTEBOOK_EMPTY_HOST_REMINDER: HostToolReminder = {
+  kind: 'read-notebook-empty',
+  header: 'Warning: the notebook exists but has no cells.',
+  sections: [],
+};
 
 /** reference CLI notebook.ts: LARGE_OUTPUT_THRESHOLD */
 export const NOTEBOOK_LARGE_OUTPUT_CHARS = 10_000;
@@ -183,11 +195,7 @@ export async function readNotebookAsToolResult(opts: ReadNotebookOptions): Promi
   }
   flushText();
 
-  if (content.length === 0) {
-    content.push({ type: 'text', text: READ_NOTEBOOK_EMPTY_REMINDER });
-  }
-
-  return {
+  const result: ToolResult = {
     tool_name: toolName,
     text: content
       .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
@@ -196,6 +204,9 @@ export async function readNotebookAsToolResult(opts: ReadNotebookOptions): Promi
     content,
     details: { notebook: { total_cells: cells.length } },
   };
+  return content.length === 0
+    ? attachHostToolReminders(result, [READ_NOTEBOOK_EMPTY_HOST_REMINDER])
+    : result;
 }
 
 function notebookLanguage(metadata: Record<string, unknown> | undefined): string {
