@@ -1300,6 +1300,81 @@ describe('buildTurnPayloadTransforms', () => {
     expect(payload).not.toHaveProperty('tool_choice');
     expect(payload.output_config).toEqual({ effort: 'high' });
   });
+
+  it('strips cache_control on peek_btw_session without mutating tool_use input', async () => {
+    const policy = { type: 'ephemeral', ttl: '1h' };
+    const btwTransforms = buildTurnPayloadTransforms(
+      {
+        ...input,
+        session: { purpose: 'peek_btw_session' },
+        preparation: {
+          ...input.preparation,
+          agentConfig: {
+            ...input.preparation.agentConfig,
+            system_prompt: 'Original full prompt',
+            cacheablePrompt: {
+              system: 'Identity',
+              runtimePrefix: 'Shared',
+              projectContext: 'Project rules',
+              runtime: 'Session rules',
+            },
+          },
+        },
+      } as never,
+      undefined,
+      {},
+    );
+    const payload: Record<string, unknown> = {
+      system: [{ type: 'text', text: 'Original full prompt', cache_control: policy }],
+      tools: [{ name: 'read', input_schema: { type: 'object' }, cache_control: policy }],
+      messages: [
+        {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'prev', cache_control: policy },
+            { type: 'tool_use', id: 'tu_1', name: 'read', input: { cache_control: 'keep-me' } },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tu_1',
+              content: [{ type: 'text', text: 'data', cache_control: policy }],
+              cache_control: policy,
+            },
+          ],
+        },
+        { role: 'user', content: [{ type: 'text', text: 'btw question', cache_control: policy }] },
+      ],
+    };
+    const result = await btwTransforms.payloadTransform?.(payload, {
+      ...messagesApiModel,
+      id: 'MiniMax-M3.1-Flash',
+    });
+    expect(result).toBe(payload);
+    expect(payload.system).toEqual([{ type: 'text', text: 'Identity' }]);
+    expect(payload.tools).toEqual([{ name: 'read', input_schema: { type: 'object' } }]);
+    const serialized = JSON.stringify(payload);
+    expect(serialized).not.toContain('"cache_control":{"type":"ephemeral"');
+    expect(serialized).toContain('"cache_control":"keep-me"');
+  });
+
+  it('keeps cache_control for ordinary sessions', async () => {
+    const policy = { type: 'ephemeral' };
+    const transforms = buildTurnPayloadTransforms(
+      { ...input, session: { purpose: 'ordinary' } } as never,
+      undefined,
+      {},
+    );
+    const payload: Record<string, unknown> = {
+      system: [{ type: 'text', text: 'sys', cache_control: policy }],
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi', cache_control: policy }] }],
+    };
+    await transforms.payloadTransform?.(payload, messagesApiModel);
+    expect(JSON.stringify(payload)).toContain('"cache_control":{"type":"ephemeral"}');
+  });
 });
 
 describe('resolveCoordinatorGenuineUserQueryText', () => {

@@ -15,6 +15,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { LocalTurnPermissionGate } from '../../../../harness/src/agent-host/runner/policy/local-turn-permission-gate.js';
+import {
+  BTW_READ_ONLY_DENY_REASON,
+  SIDE_SESSION_APPROVAL_REASON,
+} from '../../../../harness/src/agent-host/runner/policy/tool-call-gate/side-session-approval.js';
 
 type GateOptions = ConstructorParameters<typeof LocalTurnPermissionGate>[0];
 type ApprovalOwnerInput = Parameters<NonNullable<GateOptions['approval']>['request']>[0];
@@ -173,5 +177,145 @@ describe('LocalTurnPermissionGate bypass-immune asks', () => {
     });
     const result = await gate.beforeToolCall(gateInput());
     expect(result).toMatchObject({ block: true, blockedBy: 'permission' });
+  });
+});
+
+describe('LocalTurnPermissionGate /btw (peek_btw_session) read-only enforcement', () => {
+  it.each([
+    { name: 'read', source: 'builtin' },
+    { name: 'grep', source: 'builtin' },
+    { name: 'glob', source: 'builtin' },
+    { name: 'read', source: 'builtin-matrix' },
+    { name: 'grep', source: 'builtin-matrix' },
+    { name: 'glob', source: 'builtin-matrix' },
+    { name: 'run_code', source: 'builtin' },
+  ])('allows trusted read-only built-in $name ($source) without prompting', async (tool) => {
+    const request = vi.fn(async () => 'deny' as const);
+    const check = vi.fn(async () => ({ behavior: 'allow' as const }));
+    const gate = new LocalTurnPermissionGate({
+      decisions: { check },
+      approval: { request },
+    });
+    const result = await gate.beforeToolCall(
+      gateInput({
+        readOnlySideSession: true,
+        toolContext: { toolCall: { id: 'call-ro', ...tool }, args: {} } as never,
+      }),
+    );
+    expect(result).toBeUndefined();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'bash', source: 'builtin' },
+    { name: 'write', source: 'builtin' },
+    { name: 'edit', source: 'builtin' },
+    { name: 'apply_patch', source: 'builtin' },
+    { name: 'task', source: 'builtin' },
+    { name: 'mavis', source: 'builtin' },
+    { name: 'mcp_invoke', source: 'builtin' },
+    { name: 'ask_user', source: 'builtin' },
+    { name: 'read', source: 'mcp' },
+    { name: 'grep', source: 'configured' },
+    { name: 'glob', source: 'plugin' },
+    { name: 'run_code', source: 'mcp' },
+    { name: 'read', source: '' },
+    { name: 'bash', source: 'builtin', parentToolCallId: 'ptc-1' },
+    { name: 'write', source: 'builtin', parentToolCallId: 'ptc-1' },
+    { name: 'mcp_write', source: 'configured', parentToolCallId: 'ptc-1' },
+  ])(
+    'mechanically blocks $name ($source) without prompting or checking rules',
+    async ({ parentToolCallId, ...tool }) => {
+      const request = vi.fn(async () => 'allowOnce' as const);
+      const check = vi.fn(async () => ({ behavior: 'allow' as const }));
+      const gate = new LocalTurnPermissionGate({
+        decisions: { check },
+        approval: { request },
+        enforceBuiltinTools: false,
+      });
+      const result = await gate.beforeToolCall(
+        gateInput({
+          readOnlySideSession: true,
+          toolContext: {
+            toolCall: { id: 'call-deny', ...tool },
+            args: {},
+            ...(parentToolCallId ? { parentToolCallId } : {}),
+          } as never,
+        }),
+      );
+      expect(result).toMatchObject({
+        block: true,
+        blockedBy: 'permission',
+        reason: expect.stringContaining(BTW_READ_ONLY_DENY_REASON),
+      });
+      expect(request).not.toHaveBeenCalled();
+      expect(check).not.toHaveBeenCalled();
+    },
+  );
+
+  it('enforces read-only via sideSessions.isReadOnlySideSession and fails closed on lookup error', async () => {
+    const request = vi.fn(async () => 'allowOnce' as const);
+    const check = vi.fn(async () => ({ behavior: 'allow' as const }));
+    const gate = new LocalTurnPermissionGate({
+      decisions: { check },
+      approval: { request },
+      sideSessions: {
+        isSideSession: async () => false,
+        isReadOnlySideSession: async () => true,
+      },
+    });
+    const denied = await gate.beforeToolCall(
+      gateInput({
+        toolContext: { toolCall: { id: 'c1', name: 'bash', source: 'builtin' }, args: {} } as never,
+      }),
+    );
+    expect(denied).toMatchObject({
+      block: true,
+      blockedBy: 'permission',
+      reason: expect.stringContaining(BTW_READ_ONLY_DENY_REASON),
+    });
+    expect(request).not.toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
+
+    const failingGate = new LocalTurnPermissionGate({
+      decisions: { check },
+      approval: { request },
+      sideSessions: {
+        isSideSession: async () => false,
+        isReadOnlySideSession: async () => {
+          throw new Error('db unavailable');
+        },
+      },
+    });
+    const failClosed = await failingGate.beforeToolCall(
+      gateInput({
+        toolContext: { toolCall: { id: 'c2', name: 'bash', source: 'builtin' }, args: {} } as never,
+      }),
+    );
+    expect(failClosed).toMatchObject({ block: true, blockedBy: 'permission' });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('preserves Desktop Peek approval prompts when isReadOnlySideSession is false', async () => {
+    const request = vi.fn(async () => 'deny' as const);
+    const gate = new LocalTurnPermissionGate({
+      decisions: { check: async () => ({ behavior: 'allow' as const }) },
+      approval: { request },
+      sideSessions: {
+        isSideSession: async () => true,
+        isReadOnlySideSession: async () => false,
+      },
+    });
+    const result = await gate.beforeToolCall(
+      gateInput({
+        toolContext: { toolCall: { id: 'c3', name: 'bash', source: 'builtin' }, args: {} } as never,
+      }),
+    );
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      block: true,
+      blockedBy: 'permission',
+      reason: expect.stringContaining(SIDE_SESSION_APPROVAL_REASON),
+    });
   });
 });

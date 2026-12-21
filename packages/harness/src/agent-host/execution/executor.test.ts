@@ -7783,4 +7783,79 @@ describe('LocalRuntimeTurnExecutor checkpoint policy wiring (SE-SW-002)', () => 
     expect(JSON.stringify(refused.details)).toContain('tool-outcome-unknown');
     expect(tool.impl.execute).toHaveBeenCalledTimes(1);
   });
+
+  it('forces cacheRetention none, skipCacheWrite, and leaves parent prefix registry untouched on peek_btw_session', async () => {
+    const register = vi.fn();
+    const seed = vi.fn();
+    let captured: LocalRuntimeTurnRunnerInput<LocalToolContext> | undefined;
+    const executorOptions = {
+      ...options(async (runInput) => {
+        captured = runInput;
+        await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+      }),
+      activeTurnPrefixes: { register, unregister: vi.fn(), get: vi.fn(), getForChild: vi.fn() } as never,
+      contextWire: {
+        seed,
+        projection: () => undefined,
+        observeCommit: vi.fn(),
+        reseed: vi.fn(),
+        compactionBarrier: () => undefined,
+      } as never,
+    };
+    const base = executionInput();
+    await new LocalRuntimeTurnExecutor(executorOptions).execute({
+      ...base,
+      session: {
+        ...base.session,
+        sessionId: 'btw-session-1',
+        parentSessionId: 'parent-session-1',
+        sessionKind: 'peek',
+        visibility: 'hidden',
+        purpose: 'peek_btw_session',
+      },
+      lease: { ...base.lease, sessionId: 'btw-session-1', turnId: 'turn-btw-1' },
+      preparation: {
+        ...base.preparation,
+        llm: { ...base.preparation.llm, cacheRetention: 'long' },
+      },
+    });
+    expect(captured?.llm.cacheRetention).toBe('none');
+    expect(register).not.toHaveBeenCalled();
+    expect(seed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'btw-session-1',
+        model: expect.objectContaining({ cacheRetention: 'none' }),
+      }),
+    );
+    const payload = {
+      system: [{ type: 'text', text: 'sys', cache_control: { type: 'ephemeral' } }],
+      tools: [{ name: 'read', cache_control: { type: 'ephemeral' } }],
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'q', cache_control: { type: 'ephemeral' } }] },
+      ],
+    };
+    await captured?.llm.payloadTransform?.(payload, captured.llm.model);
+    expect(JSON.stringify(payload)).not.toContain('cache_control');
+
+    // Control: ordinary turn retains configured cacheRetention and registers its prefix.
+    captured = undefined;
+    register.mockClear();
+    seed.mockClear();
+    const control = executionInput();
+    await new LocalRuntimeTurnExecutor(executorOptions).execute({
+      ...control,
+      preparation: {
+        ...control.preparation,
+        llm: { ...control.preparation.llm, cacheRetention: 'long' },
+      },
+    });
+    expect(captured?.llm.cacheRetention).toBe('long');
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(seed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'session-1',
+        model: expect.objectContaining({ cacheRetention: 'long' }),
+      }),
+    );
+  });
 });

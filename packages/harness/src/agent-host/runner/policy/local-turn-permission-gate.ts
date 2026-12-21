@@ -21,7 +21,9 @@ import { assertAgentHostCapabilityAvailable } from '../../empty-dependencies.js'
 import type { AgentHostMcpRuleSubject } from '../contracts.js';
 import { observePtcChildPermission, type PtcMetrics } from '../ptc/ptc-observability.js';
 import {
+  BTW_READ_ONLY_DENY_REASON,
   SIDE_SESSION_APPROVAL_REASON,
+  btwSideSessionDeniesTool,
   sideSessionRequiresApproval,
 } from './tool-call-gate/side-session-approval.js';
 import {
@@ -191,12 +193,14 @@ export interface LocalTurnPermissionGateOptions {
   readonly enforceBuiltinTools?: boolean;
   /**
    * Resolves whether a Session is a temporary side Session (`/btw` / Peek).
-   * A mutation-capable tool there always requires one explicit user approval,
-   * regardless of the current permission mode, because the parent Turn may
-   * still be writing to the same workspace.
+   * - `isReadOnlySideSession`: `/btw` (`peek_btw_session`) — every non-read-only
+   *   tool is denied unconditionally before rules, bypass modes, or approvals run.
+   * - `isSideSession`: Desktop Peek — a mutation-capable tool requires one
+   *   explicit user approval, regardless of the current permission mode.
    */
   readonly sideSessions?: {
     isSideSession(sessionId: string): Promise<boolean>;
+    isReadOnlySideSession?(sessionId: string): Promise<boolean>;
   };
   /**
    * Mini App Agent approval router (structural `MiniAppApprovalRouter`; AgentHost
@@ -252,6 +256,8 @@ interface BeforeToolCallInput {
   readonly sessionLineage?: LocalTurnSessionLineage;
   /** Metrics-only kind from the Turn's trusted `SessionRecord`, so approval needs no lookup. */
   readonly sessionKind?: string;
+  /** True for `/btw` (`peek_btw_session`) turns: non-read-only tools are denied unconditionally. */
+  readonly readOnlySideSession?: boolean;
   /** Whether Plan Mode is active for this Turn (observability only). */
   readonly planMode?: boolean;
   /** Compatible-compatible PreToolUse permission request. Policy deny always wins. */
@@ -402,15 +408,28 @@ export class LocalTurnPermissionGate {
       }
     | undefined
   > {
-    const sideSessions = this.options.sideSessions;
-    if (!sideSessions) return undefined;
     if (
       !sideSessionRequiresApproval({ toolName: request.toolName, toolSource: request.toolSource })
     )
       return undefined;
-    // The lookup runs only for a tool that would need confirmation, so an
+    if (
+      input.readOnlySideSession === true &&
+      btwSideSessionDeniesTool({ toolName: request.toolName, toolSource: request.toolSource })
+    ) {
+      return { block: this.blockReadOnlyBtwTool(input, request) };
+    }
+    const sideSessions = this.options.sideSessions;
+    if (!sideSessions) return undefined;
+    // The lookup runs only for a tool that would need confirmation/denial, so an
     // ordinary read in a side Session and every tool elsewhere pay nothing.
     try {
+      if (
+        input.readOnlySideSession !== false &&
+        sideSessions.isReadOnlySideSession &&
+        (await sideSessions.isReadOnlySideSession(input.sessionId))
+      ) {
+        return { block: this.blockReadOnlyBtwTool(input, request) };
+      }
       return (await sideSessions.isSideSession(input.sessionId))
         ? { approvalRequired: true }
         : undefined;
@@ -438,6 +457,25 @@ export class LocalTurnPermissionGate {
         ),
       };
     }
+  }
+
+  private blockReadOnlyBtwTool(
+    input: BeforeToolCallInput,
+    request: PermissionToolRequest,
+  ): { readonly block: true; readonly reason: string } {
+    this.logEnforcement(input, request, {
+      policy_behavior: 'deny',
+      gate_result: 'blocked',
+      decision_source: 'policy',
+      rewrite_applied: false,
+      side_session: true,
+    });
+    emitPermissionFlightEvent(input, request, {
+      decision: 'blocked',
+      reason: 'btw_read_only_denied',
+      argsReplaced: false,
+    });
+    return permissionBlock(request.toolName, BTW_READ_ONLY_DENY_REASON, 'policy');
   }
 
   /** One explicit user approval for a bypass-eligible built-in tool in a side Session. */

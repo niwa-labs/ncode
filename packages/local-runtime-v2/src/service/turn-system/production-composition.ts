@@ -137,6 +137,7 @@ import {
   readSessionAgentExecutionSnapshot,
   resolveExecutorCheckpointBarrier,
   scopeSegmentCompaction,
+  isBtwSideSession,
   UNBOUNDED_HARNESS_LIMITS,
 } from '@mavis/harness';
 import {
@@ -555,7 +556,8 @@ export function createProductionRootArchiveTitleModel<
 }
 
 /**
- * Desktop Peek adds mutation approval; BTW shares the ordinary runtime permission policy.
+ * Desktop Peek adds mutation approval; `/btw` (`peek_btw_session`) is
+ * mechanically read-only at execution (non-read-only tools denied unconditionally).
  * A Mini App Agent session's ask waits only while its run has a listener to answer it.
  */
 function createHostPermissionPolicy<TAgent extends AgentExecutionSnapshot>(
@@ -623,7 +625,11 @@ function createHostPermissionPolicy<TAgent extends AgentExecutionSnapshot>(
     sideSessions: {
       isSideSession: async (sessionId: string) => {
         const session = await options.sessions.sessions.execution.getExecutionSnapshot(sessionId);
-        return session ? session.purpose !== 'peek_btw_session' && isPeekSession(session) : false;
+        return session ? !isBtwSideSession(session) && isPeekSession(session) : false;
+      },
+      isReadOnlySideSession: async (sessionId: string) => {
+        const session = await options.sessions.sessions.execution.getExecutionSnapshot(sessionId);
+        return isBtwSideSession(session);
       },
     },
     // Paths the runtime hands the Agent inside its private data directory are

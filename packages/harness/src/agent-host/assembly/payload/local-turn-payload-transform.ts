@@ -11,7 +11,9 @@ import type {
   TurnOutputContract,
 } from '../../preparation/contracts.js';
 import { resolveInputWakeReason } from '../../preparation/turn-wake-reasons.js';
+import type { SessionContext } from '../../../contracts/session.js';
 import type { LocalTurnExecutionInput } from '../../runner/contracts.js';
+import { isBtwSideSession } from '../../runner/policy/tool-call-gate/side-session-approval.js';
 import { resolveGatewayFileUploadEndpoint } from './file-api-endpoint.js';
 import { readTrustedAgentCoordination } from '../local-turn-tool-catalog-source.js';
 import {
@@ -44,6 +46,8 @@ export interface LocalTurnPayloadTransformOptions {
   readonly logger?: MessagesFileApiPatcherLogger;
   readonly outputContract?: TurnOutputContract;
   readonly supportsJsonObjectOutput?: boolean;
+  /** Strip `cache_control` markers from `system`, `tools`, and `messages` (e.g. `/btw` side sessions). */
+  readonly skipCacheWrite?: boolean;
 }
 
 type FileApiPatcher = ReturnType<typeof buildMessagesFileApiPatcher>;
@@ -94,6 +98,7 @@ export function buildLocalTurnPayloadTransform(
       outputContract: options.outputContract,
       jsonObjectOutputEnabled: options.supportsJsonObjectOutput === true,
       maxRequestBodyBytes: options.maxRequestBodyBytes,
+      skipCacheWrite: options.skipCacheWrite === true,
     });
 }
 
@@ -152,6 +157,7 @@ export function buildLocalRequestPayloadTransform(
     readonly sessionId: string;
     readonly signal: AbortSignal;
     readonly outputContract?: TurnOutputContract;
+    readonly skipCacheWrite?: boolean;
   },
   runtime: {
     readonly fileApi?: {
@@ -176,6 +182,7 @@ export function buildLocalRequestPayloadTransform(
     signal: input.signal,
     ...(input.outputContract ? { outputContract: input.outputContract } : {}),
     supportsJsonObjectOutput: input.llm.supportsJsonObjectOutput === true,
+    ...(input.skipCacheWrite === true ? { skipCacheWrite: true } : {}),
   });
 }
 
@@ -205,7 +212,9 @@ export function buildPromptSuggestionPayloadTransform(
 }
 
 export function buildTurnPayloadTransforms<TAgent extends AgentExecutionSnapshot>(
-  input: Pick<LocalTurnExecutionInput<TAgent>, 'lease' | 'preparation'>,
+  input: Pick<LocalTurnExecutionInput<TAgent>, 'lease' | 'preparation'> & {
+    readonly session?: Pick<SessionContext, 'purpose' | 'sessionKind'>;
+  },
   outputContract: TurnOutputContract | undefined,
   options: Parameters<typeof buildLocalRequestPayloadTransform>[1],
 ): Pick<LLMModelConfig, 'payloadTransform' | 'auxiliaryPayloadTransform'> {
@@ -214,6 +223,7 @@ export function buildTurnPayloadTransforms<TAgent extends AgentExecutionSnapshot
     llm: input.preparation.llm,
     sessionId: input.lease.sessionId,
     signal: input.lease.signal,
+    ...(isBtwSideSession(input.session) ? { skipCacheWrite: true } : {}),
   };
   const payloadTransform = buildLocalRequestPayloadTransform(
     { ...transformInput, outputContract },
@@ -285,10 +295,12 @@ async function transformLocalTurnPayload(input: {
   readonly outputContract: TurnOutputContract | undefined;
   readonly jsonObjectOutputEnabled: boolean;
   readonly maxRequestBodyBytes: number | undefined;
+  readonly skipCacheWrite: boolean;
 }): Promise<unknown | undefined> {
   if (!isRecord(input.payload)) return undefined;
   const changed = await patchProtocolPayload({ ...input, payload: input.payload });
   const cachePrefixChanged = patchCacheablePrompt(input.payload, input.model, input.agentConfig);
+  const skipCacheWriteChanged = input.skipCacheWrite ? stripAllCacheControl(input.payload) : false;
   const requestPatchChanged = patchRequestPayload(input.payload, input.thinkingRequestPatch);
   const outputFormatChanged = patchOutputFormatPayload(
     input.payload,
@@ -297,7 +309,58 @@ async function transformLocalTurnPayload(input: {
     input.jsonObjectOutputEnabled,
   );
   assertRequestBodyFits(input.payload, input.maxRequestBodyBytes);
-  return changed || cachePrefixChanged || requestPatchChanged || outputFormatChanged ? input.payload : undefined;
+  return changed ||
+    cachePrefixChanged ||
+    skipCacheWriteChanged ||
+    requestPatchChanged ||
+    outputFormatChanged
+    ? input.payload
+    : undefined;
+}
+
+/**
+ * Remove `cache_control` markers from provider-bound `system`, `tools`, and
+ * `messages` blocks (including nested `tool_result` content blocks) so
+ * ephemeral `/btw` requests never trigger a cache write even when a caller or
+ * proxy pre-populates breakpoints. Tool-call `input` objects are untouched.
+ */
+function stripAllCacheControl(payload: Record<string, unknown>): boolean {
+  let changed = false;
+  for (const field of ['system', 'tools'] as const) {
+    const entries = payload[field];
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (isRecord(entry) && 'cache_control' in entry) {
+        delete entry.cache_control;
+        changed = true;
+      }
+    }
+  }
+  if (!Array.isArray(payload.messages)) return changed;
+  for (const message of payload.messages) {
+    if (!isRecord(message)) continue;
+    if ('cache_control' in message) {
+      delete message.cache_control;
+      changed = true;
+    }
+    if (!Array.isArray(message.content)) continue;
+    for (const block of message.content) {
+      if (!isRecord(block)) continue;
+      if ('cache_control' in block) {
+        delete block.cache_control;
+        changed = true;
+      }
+      if (block.type === 'tool_result' && Array.isArray(block.content)) {
+        for (const nested of block.content) {
+          if (isRecord(nested) && 'cache_control' in nested) {
+            delete nested.cache_control;
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  return changed;
 }
 
 /**

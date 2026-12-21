@@ -327,6 +327,12 @@ export {
   type SkillPreloadTrigger,
 } from './agent-host/assembly/skill-preload.js';
 export { createLocalCuScreenshotPruner } from './agent-host/runner/local-cu-screenshot-pruner.js';
+export {
+  BTW_READ_ONLY_DENY_REASON,
+  BTW_SIDE_SESSION_PURPOSE,
+  btwSideSessionDeniesTool,
+  isBtwSideSession,
+} from './agent-host/runner/policy/tool-call-gate/side-session-approval.js';
 export { isManualNothingToCompactError } from './agent-host/compaction/agent-host-compaction-executor.js';
 export type {
   ContextWireCommitInput,
