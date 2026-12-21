@@ -63,4 +63,19 @@ describe('manual compaction discovery', () => {
     await expect(catalog.dispatch('/compact')).resolves.toMatchObject({ status: 'handled' });
     expect(compact).toHaveBeenCalledOnce();
   });
+
+  it('submits bare /goal on Enter while keeping argument completions available', () => {
+    const catalog = createTuiCommandCatalog([], {}, () => ({
+      hasSession: true,
+      hasParentSession: false,
+      managedTokenPresent: false,
+      queueEnabled: true,
+      hasLiveRun: false,
+      queuedCount: 0,
+      canRetry: false,
+    }));
+    const goal = catalog.slashCommands.find(({ name }) => name === 'goal');
+    expect(goal?.submitOnEnter).toBe(true);
+    expect(goal?.getArgumentCompletions).toBeTypeOf('function');
+  });
 });

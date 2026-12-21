@@ -775,16 +775,28 @@ function isNonActionSuggestion(text: string): boolean {
 const ABSTAIN_WORDS =
   /^(?:empty|none|nothing|null|n\/?a|无|暂无|没有|空|无建议|没有建议|无需操作|不需要|无下一步)$/iu;
 
+const ABSTAIN_PHRASES: readonly RegExp[] = [
+  /^(?:there (?:is|are) )?no (?:clearly )?(?:useful|clear|obvious|meaningful|concrete|specific|appropriate|relevant|further|evident|next)\b.*(?:action|step|suggestion|follow[- ]?up|task)/iu,
+  /^(?:there (?:is|are) )?no (?:next\s+)?(?:action|step|suggestion)s?(?:\s+(?:is|are))?(?:\s+(?:supported|needed|required|available|applicable|suggested|recommended))?(?:$|[\s.;,:!?—-])/iu,
+  /^nothing (?:useful |clear |further |concrete )?(?:to suggest|to do|needed|remains|is supported)(?:$|[\s.;,:!?—-])/iu,
+  /^(?:the )?(?:user (?:hasn't|has not|didn't|did not) (?:stated|provided|given|specified|described|asked)|task (?:is|appears|seems) (?:already )?(?:complete|completed|done|finished)|no task (?:has been )?(?:stated|provided|given|specified))/iu,
+  /^i (?:cannot|can't|have no|don't have|do not have) (?:suggest|recommend|find|see|provide) (?:a |any )?(?:useful |clear |concrete |next )?(?:action|step|suggestion)/iu,
+  /^(?:нет|отсутствует)\s+(?:явно\s+)?(?:(?:полезн\p{L}*|подходящ\p{L}*|следующ\p{L}*|конкретн\p{L}*|явн\p{L}*|очевидн\p{L}*|дальнейш\p{L}*)\s+)+(?:действи\p{L}*|шаг\p{L}*|предложени\p{L}*)|^(?:нечего предложить|пользователь (?:ещё )?не (?:указал|задал|сформулировал) задачу|задача (?:уже )?(?:выполнена|завершена))/iu,
+  /^(?:没有|无|暂无)(?:明显|明确|具体|合适)?(?:有用|可用|必要)?的?(?:下一步|后续)?(?:操作|行动|步骤|建议)|^(?:任务已完成|用户(?:尚未|还没有|未)(?:提出|说明|指定)任务)/iu,
+];
+
 /**
  * Models asked to "return nothing" sometimes write a placeholder instead, such
- * as "(empty)" or "无". A whole reply wrapped in brackets, or one of these
- * words alone, is an abstention rather than a suggestion.
+ * as "(empty)" or "无", or echo the abstention rule as a prose refusal. A whole
+ * reply wrapped in brackets, a bare abstention token, or a leading meta-refusal
+ * sentence is treated as an abstention rather than a suggestion.
  */
 function isAbstention(text: string): boolean {
   return (
     /^[(（[【].*[)）\]】]$/su.test(text) ||
     ABSTAIN_WORDS.test(text) ||
-    ABSTAIN_WORDS.test(normalizeSuggestion(text))
+    ABSTAIN_WORDS.test(normalizeSuggestion(text)) ||
+    ABSTAIN_PHRASES.some((pattern) => pattern.test(text))
   );
 }
 

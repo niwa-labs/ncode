@@ -187,6 +187,7 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     description: 'Open Goal menu, or start/manage the current Session Goal',
     category: 'Session',
     argumentHint: '[prefixes] <objective> | [action]',
+    submitOnEnter: true,
     getArgumentCompletions: argumentCompleter([
       ['status', 'Show the current Goal summary'],
       ['verify', 'Set or clear the shell verify command'],

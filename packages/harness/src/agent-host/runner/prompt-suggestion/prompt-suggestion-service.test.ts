@@ -1024,7 +1024,18 @@ describe('reply from a model that keeps thinking on (forced_on)', () => {
 });
 
 describe('abstention written as text', () => {
-  it.each(['(empty)', '（无）', 'None', '无', '[no suggestion]'])(
+  it.each([
+    '(empty)',
+    '（无）',
+    'None',
+    '无',
+    '[no suggestion]',
+    "No clearly useful action is supported; the user hasn't stated a task.",
+    "The user hasn't stated a task yet.",
+    'Nothing to suggest; the task is complete.',
+    'Нет полезного следующего действия.',
+    '没有明确的下一步操作建议。',
+  ])(
     'treats %j as abstaining',
     async (text) => {
       const f = recentFixture(async () => replyWith([{ type: 'text', text }]));
@@ -1039,6 +1050,14 @@ describe('abstention written as text', () => {
   it('keeps a real suggestion that merely contains brackets', async () => {
     const f = recentFixture(async () =>
       replyWith([{ type: 'text', text: '把 (a, b) 两个参数的校验补上' }]),
+    );
+    f.service.schedule('s', 't', f.capture);
+    await waitFor(() => expect(publishedSuggestions(f.publish)).toHaveLength(1));
+  });
+
+  it('keeps a real actionable suggestion that mentions task completion or suggestions', async () => {
+    const f = recentFixture(async () =>
+      replyWith([{ type: 'text', text: 'Check why no suggestion appears after greeting' }]),
     );
     f.service.schedule('s', 't', f.capture);
     await waitFor(() => expect(publishedSuggestions(f.publish)).toHaveLength(1));
