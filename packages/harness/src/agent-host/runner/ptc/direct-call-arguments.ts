@@ -1,5 +1,10 @@
 import { validateToolArguments } from '@earendil-works/pi-ai';
-import { repairRuntimeToolInput, type RuntimeTool } from '@mavis/agent-core/tools';
+import {
+  isAnswersWithoutRunning,
+  markAnswersWithoutRunning,
+  repairRuntimeToolInput,
+  type RuntimeTool,
+} from '@mavis/agent-core/tools';
 import { readPtcMavisChildTarget } from '@mavis/agent-tools/ptc';
 import { isMavisBackedTool } from '@mavis/agent-tools/namespaced-tools';
 
@@ -71,9 +76,8 @@ export function prepareDirectCallArguments(
  * resolved tool per name for a batch, so this depends on the arguments only.
  */
 export function withDirectCallArguments(tool: RuntimeTool): RuntimeTool {
-  return {
+  const wrapped: RuntimeTool = {
     ...tool,
-    ...(tool.answersWithoutRunning === true ? { answersWithoutRunning: true } : {}),
     def: {
       ...tool.def,
       prepareArguments: (args: unknown) => {
@@ -83,6 +87,7 @@ export function withDirectCallArguments(tool: RuntimeTool): RuntimeTool {
       },
     },
   };
+  return isAnswersWithoutRunning(tool) ? markAnswersWithoutRunning(wrapped) : wrapped;
 }
 
 /** English like the other host lines the model reads; same call forms as the v10 rejection. */

@@ -287,8 +287,6 @@ export interface RuntimeTool<
   readonly def: ToolDefinition<S>;
   readonly impl: ToolImpl<S, TCtx>;
   readonly source?: RuntimeToolSource;
-  /** True for synthetic refusal tools that answer immediately without running an effect. */
-  readonly answersWithoutRunning?: boolean;
   /** Turn-local display attribution; never affects execution or permission semantics. */
   readonly toolCallProvenanceResolver?: ToolCallProvenanceResolver;
 }

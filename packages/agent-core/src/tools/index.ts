@@ -79,6 +79,8 @@ export {
 } from './ptc.js';
 export {
   defineRuntimeTool,
+  isAnswersWithoutRunning,
+  markAnswersWithoutRunning,
   TOOL_STEER_INTERRUPTION_ERROR_NAME,
   createToolSteerInterruptionError,
   isToolSteerInterruptionSignal,

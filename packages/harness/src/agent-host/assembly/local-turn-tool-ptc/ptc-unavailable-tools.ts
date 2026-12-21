@@ -5,7 +5,11 @@
  * listed in the SDK, the reminder or `Object.keys(tools)`.
  */
 
-import type { RuntimeTool, ToolResult } from '@mavis/agent-core/tools';
+import {
+  markAnswersWithoutRunning,
+  type RuntimeTool,
+  type ToolResult,
+} from '@mavis/agent-core/tools';
 import { createMcpInvokeTool } from '@mavis/agent-tools/mcp-disclosure';
 import {
   coordinatorHiddenToolNames,
@@ -106,21 +110,20 @@ function refusalTool(input: {
   readonly event?: string;
   readonly result: () => ToolResult;
 }): RuntimeTool {
-  return {
+  return markAnswersWithoutRunning({
     def: {
       name: input.name,
       description: `Refuses a ${input.name} call this turn cannot serve.`,
       schema: REFUSAL_ARGUMENTS,
     },
     source: 'builtin',
-    answersWithoutRunning: true,
     impl: {
       execute: async (context: LocalRuntimeTurnToolContext) => {
         if (input.event) logRefusal(context, input.event, input.name);
         return input.result();
       },
     },
-  };
+  });
 }
 
 /** One line per refused call; the tool name only, never arguments. */

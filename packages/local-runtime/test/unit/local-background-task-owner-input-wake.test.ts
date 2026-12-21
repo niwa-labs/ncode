@@ -2,8 +2,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { LocalTaskRunnerHostWithSessionLookup } from '../../src/api/local-task-host.js';
+import {
+  closeLocalBackgroundTaskDelivery,
+  scheduleLocalBackgroundTaskDelivery,
+} from '../../src/background-task/delivery.js';
 import { LocalBackgroundTaskService } from '../../src/background-task/service.js';
 import { FsLocalTaskOutputStore, SqliteLocalBackgroundTaskStore } from '../../src/background-task/store.js';
 import { closeLocalRuntimeDb } from '../../src/persistence/db.js';
@@ -286,5 +291,101 @@ describe('bounded task_output wait releases on accepted owner input', () => {
         output_bytes: 0,
       }),
     ]);
+  });
+
+  it('waitTasks releases early with releasedFromOwnerInput when owner input generation bumps mid-wait', async () => {
+    const { service, bumpGeneration } = await makeService(true);
+    await seedRunningTask(service, 'bg_batch_wake');
+
+    const startedAt = Date.now();
+    const pending = service.waitTasks(toolContext(OWNER), ['bg_batch_wake'], {
+      waitMs: 30_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    bumpGeneration();
+    const result = await pending;
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(10_000);
+    expect(result.allTerminal).toBe(false);
+    expect(result.timedOut).toBe(false);
+    expect(result.releasedFromOwnerInput).toBe(true);
+    expect(result.tasks).toEqual([
+      expect.objectContaining({
+        task_id: 'bg_batch_wake',
+        status: 'running',
+      }),
+    ]);
+  });
+
+  it('delivers the remaining undelivered task in a coalesced batch when a sibling was already delivered', async () => {
+    const t1 = {
+      taskId: 'bg_coalesced_1',
+      ownerSessionId: OWNER,
+      kind: 'bash' as const,
+      status: 'succeeded' as const,
+      description: 'already read in context',
+      createdAt: NOW_MS,
+      updatedAt: NOW_MS + 1,
+      endedAt: NOW_MS + 1,
+      deliveredAt: NOW_MS + 2,
+    };
+    const t2 = {
+      taskId: 'bg_coalesced_2',
+      ownerSessionId: OWNER,
+      kind: 'bash' as const,
+      status: 'succeeded' as const,
+      description: 'still undelivered',
+      createdAt: NOW_MS,
+      updatedAt: NOW_MS + 1,
+      endedAt: NOW_MS + 1,
+    };
+    const map = new Map([
+      [t1.taskId, t1],
+      [t2.taskId, t2],
+    ]);
+    let getCallsForT1 = 0;
+    const steer = vi.fn(async () => ({ turnId: 'turn-delivery', mode: 'steered' as const }));
+    const metrics = vi.fn();
+    const host = {
+      runtimeConversation: { ingress: { steer } },
+      backgroundTaskService: {
+        get: async (taskId: string) => {
+          if (taskId === t1.taskId) {
+            getCallsForT1 += 1;
+            // Enqueue sees t1 as undelivered so both t1 and t2 coalesce into one batch;
+            // re-read inside deliverBatch sees t1 already deliveredAt.
+            return getCallsForT1 === 1 ? { ...t1, deliveredAt: undefined } : t1;
+          }
+          return map.get(taskId);
+        },
+        reminderSnapshot: async () => ({ tasks: [], undeliveredTotal: 1, terminalTotal: 2 }),
+      },
+      metricsClient: { counter: metrics },
+      nowMs: () => NOW_MS + 100,
+      getSessionById: async () => ({
+        sessionId: OWNER,
+        sessionType: 'root',
+        sessionKind: 'conversation',
+        archived: false,
+      }),
+    } as unknown as LocalTaskRunnerHostWithSessionLookup;
+
+    try {
+      scheduleLocalBackgroundTaskDelivery(host, t1.taskId);
+      scheduleLocalBackgroundTaskDelivery(host, t2.taskId);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      expect(steer).toHaveBeenCalledTimes(1);
+      const steerArg = steer.mock.calls[0]?.[0] as unknown as {
+        message: { origin: { taskIds: string[] } };
+      };
+      expect(steerArg.message.origin.taskIds).toEqual([t2.taskId]);
+      expect(metrics).toHaveBeenCalledWith('background_task_delivery_suppressed_total', 1, {
+        reason: 'delivered_in_context',
+      });
+    } finally {
+      closeLocalBackgroundTaskDelivery(host);
+    }
   });
 });

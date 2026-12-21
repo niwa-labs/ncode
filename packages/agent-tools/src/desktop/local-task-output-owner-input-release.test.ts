@@ -82,6 +82,28 @@ describe('LocalTaskOutputTool owner-input release receipt', () => {
     const result = await tool.execute(context, { task_id: 'bg_wake_1' });
     expect(result.programmatic?.completeness).toEqual({ truncated: true });
   });
+
+  it('batch wait receipt surfaces releasedFromOwnerInput hint and marker', async () => {
+    const adapter: LocalTaskControlAdapter = {
+      ...adapterWith({}),
+      waitTasks: async (_ctx, ids) => ({
+        tasks: ids.map((id) => ({
+          task_id: id,
+          kind: 'bash' as const,
+          status: 'running' as const,
+          output_bytes: 4,
+        })),
+        allTerminal: false,
+        timedOut: false,
+        releasedFromOwnerInput: true,
+      }),
+    };
+    const tool = new LocalTaskOutputTool(adapter);
+    const result = await tool.execute(context, { task_ids: ['bg_batch_1'], wait_ms: 30_000 });
+    expect(result.text).toContain('batch wait was in flight');
+    expect(result.details).toMatchObject({ released: 'owner_input', timed_out: false });
+    expect(result.programmatic?.data).toMatchObject({ released: 'owner_input', timed_out: false });
+  });
 });
 
 describe('LocalTaskOutputTool batch wait & PTC no-progress batch guard', () => {

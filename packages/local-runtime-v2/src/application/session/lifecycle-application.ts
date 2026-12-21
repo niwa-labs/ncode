@@ -452,7 +452,7 @@ async function waitWithinForegroundBudget(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      operation,
+      operation.catch(() => undefined),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, remainingMs);
         timer.unref?.();

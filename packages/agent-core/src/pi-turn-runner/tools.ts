@@ -32,6 +32,7 @@ import {
   type ToolRejectionReason,
 } from '../tools/result-error.js';
 import { steerInterruptibleSignal } from '../tools/steer-interruption.js';
+import { isAnswersWithoutRunning } from '../tools/define.js';
 import { attachHostToolReminders, readHostToolReminders } from '../tools/host-reminders.js';
 import type { RuntimeTool, ToolExecutionContext, ToolResult } from '../tools/index.js';
 import type { NestedToolEventSink, RuntimeToolSource } from '../tools/types.js';
@@ -39,30 +40,32 @@ import type { turnState } from './turn.js';
 
 type SourcedAgentTool = AgentTool<any> & {
   source?: RuntimeToolSource;
-  answersWithoutRunning?: boolean;
 };
 type ToolCallContextWithSource<TContext extends { toolCall: { name: string } }> = TContext & {
   toolCall: TContext['toolCall'] & { source?: RuntimeToolSource };
 };
 
 const afterToolErrorOrigins = new WeakMap<AfterToolCallResult, 'tool' | 'hook'>();
-const answersWithoutRunningByTurn = new WeakMap<turnState, Set<string>>();
+const answersWithoutRunningCallIdsByTurn = new WeakMap<turnState, Set<string>>();
+const bypassedRefusalCallIdsByTurn = new WeakMap<turnState, Set<string>>();
 
 /**
- * Registers a dynamically resolved tool (from `resolveMissingTool`) so
- * `beforeToolCall` can bypass permission prompts when it only answers a refusal.
+ * Registers a dynamically resolved tool call ID (from `resolveMissingTool`) so
+ * `beforeToolCall` can bypass permission prompts strictly for that single call
+ * when the resolved tool carries the unforgeable host-internal refusal brand.
  */
 export function registerResolvedAnswersWithoutRunning(
   turn: turnState,
-  tool: Pick<RuntimeTool, 'def' | 'answersWithoutRunning'>,
+  toolCallId: string,
+  tool: RuntimeTool,
 ): void {
-  if (tool.answersWithoutRunning !== true) return;
-  let set = answersWithoutRunningByTurn.get(turn);
+  if (!isAnswersWithoutRunning(tool)) return;
+  let set = answersWithoutRunningCallIdsByTurn.get(turn);
   if (!set) {
     set = new Set<string>();
-    answersWithoutRunningByTurn.set(turn, set);
+    answersWithoutRunningCallIdsByTurn.set(turn, set);
   }
-  set.add(tool.def.name);
+  set.add(toolCallId);
 }
 
 /**
@@ -177,11 +180,6 @@ export function setToolHooks(agent: Agent, turn: turnState): void {
   }
 
   turn.metrics?.enableBeforeToolHookTracking();
-  const staticAnswersWithoutRunning = new Set(
-    turn.tools
-      .filter((tool) => (tool as SourcedAgentTool).answersWithoutRunning === true)
-      .map((tool) => tool.name),
-  );
   agent.beforeToolCall = async (toolContext, signal) => {
     turn.metrics?.observeToolReachedBeforeHook(toolContext.toolCall.id);
     const parentToolCallId =
@@ -189,9 +187,14 @@ export function setToolHooks(agent: Agent, turn: turnState): void {
       turn.input.toolConfig.context?.parentToolCallId;
     if (
       parentToolCallId === undefined &&
-      (staticAnswersWithoutRunning.has(toolContext.toolCall.name) ||
-        answersWithoutRunningByTurn.get(turn)?.has(toolContext.toolCall.name) === true)
+      answersWithoutRunningCallIdsByTurn.get(turn)?.delete(toolContext.toolCall.id) === true
     ) {
+      let bypassed = bypassedRefusalCallIdsByTurn.get(turn);
+      if (!bypassed) {
+        bypassed = new Set<string>();
+        bypassedRefusalCallIdsByTurn.set(turn, bypassed);
+      }
+      bypassed.add(toolContext.toolCall.id);
       return undefined;
     }
     if (turn.hooks.beforeTool.length === 0) return undefined;
@@ -229,6 +232,9 @@ export function setToolHooks(agent: Agent, turn: turnState): void {
   }
 
   agent.afterToolCall = async (toolContext, signal) => {
+    if (bypassedRefusalCallIdsByTurn.get(turn)?.delete(toolContext.toolCall.id) === true) {
+      return toolResultErrorPatch(toolContext);
+    }
     const baseContext = attachRuntimeToolSource(toolContext, sourceByToolName);
     let merged = toolResultErrorPatch(toolContext);
     let errorOrigin: 'tool' | 'hook' | undefined = merged?.isError !== undefined ? 'tool' : undefined;
@@ -330,7 +336,6 @@ export function newRuntimeTool<TCtx extends ToolExecutionContext>(
     // W04 pin tool contract: expose the programmatic result schema.
     ...(b.def.outputSchema ? { outputSchema: b.def.outputSchema } : {}),
     ...(b.source !== undefined ? { source: b.source } : {}),
-    ...(b.answersWithoutRunning === true ? { answersWithoutRunning: true } : {}),
     async execute(
       toolCallId,
       params,

@@ -312,7 +312,7 @@ function resolveMissingTool(turn: turnState, toolCall: AgentToolCall): AgentTool
     arguments: toolCall.arguments,
   });
   if (runtimeTool?.def.name !== toolCall.name) return undefined;
-  registerResolvedAnswersWithoutRunning(turn, runtimeTool);
+  registerResolvedAnswersWithoutRunning(turn, toolCall.id, runtimeTool);
   turn.metrics?.registerResolvedTool(runtimeTool);
   return newRuntimeTool(
     runtimeTool,

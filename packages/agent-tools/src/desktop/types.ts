@@ -830,6 +830,7 @@ export interface LocalTaskBatchWaitResult {
   readonly tasks: readonly LocalTaskBatchWaitItem[];
   readonly allTerminal: boolean;
   readonly timedOut: boolean;
+  readonly releasedFromOwnerInput?: true;
 }
 
 export interface LocalTaskControlAdapter {

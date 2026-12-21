@@ -196,11 +196,16 @@ export class LocalTaskOutputTool implements ToolImpl<
       signal?.aborted || !waitMsClamped || !waitResult.timedOut
         ? ''
         : '<task_output_hint>Your requested wait_ms exceeded 30000 ms and was capped at 30000 ms (30 seconds). This batch wait reached its wait limit; no background task was stopped. Use wait_ms=30000 or less for future waits.</task_output_hint>\n';
+    const releasedHint =
+      waitResult.releasedFromOwnerInput !== true
+        ? ''
+        : '<task_output_hint>The user sent a new message while this batch wait was in flight, so the wait returned early with the current task statuses. The tasks keep running in the background; do not re-issue a waiting read — completion notices will arrive automatically. Respond to the user\'s latest message now.</task_output_hint>\n';
 
     const lines = waitResult.tasks.map((item) => JSON.stringify(item));
     const text = [
       `<task_output_batch all_terminal="${waitResult.allTerminal}" timed_out="${waitResult.timedOut}">`,
       ...(waitLimitHint ? [waitLimitHint.trimEnd()] : []),
+      ...(releasedHint ? [releasedHint.trimEnd()] : []),
       ...(noProgressHint ? [noProgressHint.trimEnd()] : []),
       ...lines,
       'Call task_output({ task_id }) to read the output body of a finished task when needed.',
@@ -214,6 +219,7 @@ export class LocalTaskOutputTool implements ToolImpl<
       timed_out: waitResult.timedOut,
       effective_wait_ms: effectiveWaitMs,
       wait_ms_clamped: waitMsClamped,
+      ...(waitResult.releasedFromOwnerInput === true ? { released: 'owner_input' } : {}),
     };
 
     return withProgrammaticResult(

@@ -1758,13 +1758,26 @@ function createSteeringModelChangedDetector<TAgent extends AgentExecutionSnapsho
     | undefined,
 ): (selection?: SteeringModelSelection) => Promise<boolean> {
   const agentModel = input.preparation.agentConfig.model as
-    | { readonly providerId?: string; readonly provider?: string; readonly modelId?: string; readonly id?: string }
+    | {
+        readonly provider_id?: string;
+        readonly providerId?: string;
+        readonly provider?: string;
+        readonly model_id?: string;
+        readonly modelId?: string;
+        readonly id?: string;
+      }
     | undefined;
   const llmModel = input.preparation.llm.model;
   const turnProvider = String(
-    agentModel?.providerId ?? agentModel?.provider ?? llmModel.provider ?? '',
+    agentModel?.provider_id ??
+      agentModel?.providerId ??
+      agentModel?.provider ??
+      llmModel.provider ??
+      '',
   ).trim();
-  const turnModelId = String(agentModel?.modelId ?? agentModel?.id ?? llmModel.id ?? '').trim();
+  const turnModelId = String(
+    agentModel?.model_id ?? agentModel?.modelId ?? agentModel?.id ?? llmModel.id ?? '',
+  ).trim();
   const turnModelRef = `${turnProvider}/${turnModelId}`;
   return async (selection?: SteeringModelSelection): Promise<boolean> => {
     const providerId = selection?.providerId?.trim() ?? '';

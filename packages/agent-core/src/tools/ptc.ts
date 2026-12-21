@@ -406,6 +406,8 @@ export interface PtcExecutionDetails {
   readonly sources?: readonly PtcScriptSourceRecord[];
   /** Host-authored mandatory prefix already present in the outer run_code content. */
   readonly host_forced_content?: string;
+  /** True when the outer run_code return value was truncated before reaching the model. */
+  readonly return_truncated?: boolean;
 }
 
 /**

@@ -96,3 +96,20 @@ export function createSteerInterruptibleSignal(
   check();
   return baseSignal ? AbortSignal.any([baseSignal, controller.signal]) : controller.signal;
 }
+
+/**
+ * Unforgeable host-internal brand for synthetic refusal tools that answer
+ * immediately without executing any effect or prompting for permissions.
+ * Stored in a module-private WeakSet so arbitrary tool objects carrying a
+ * plain `answersWithoutRunning: true` property can never spoof a bypass.
+ */
+const ANSWERS_WITHOUT_RUNNING = new WeakSet<object>();
+
+export function markAnswersWithoutRunning<T extends object>(tool: T): T {
+  ANSWERS_WITHOUT_RUNNING.add(tool);
+  return tool;
+}
+
+export function isAnswersWithoutRunning(tool: unknown): boolean {
+  return typeof tool === 'object' && tool !== null && ANSWERS_WITHOUT_RUNNING.has(tool);
+}

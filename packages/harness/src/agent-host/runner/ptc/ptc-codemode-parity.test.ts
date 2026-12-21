@@ -15,11 +15,14 @@ import { Type } from '@sinclair/typebox';
 import { PiTurnRunner, type RuntimeEvent, type RunTurnInput } from '@mavis/agent-core/pi-turn-runner';
 import {
   createPtcToolFactCollector,
+  isAnswersWithoutRunning,
   readPtcExecutionDetails,
   TURN_TERMINATING_TOOL_RESULT_DETAIL,
   type RuntimeTool,
   type ToolExecutionContext,
 } from '@mavis/agent-core/tools';
+import { createContextTaskReadsTracker } from '../../execution/task-output-read.js';
+import { createControlledToolHooks } from '../../execution/plugin-hook-tool-lifecycle.js';
 
 import {
   buildPtcTurnCatalog,
@@ -2195,7 +2198,6 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
       { counter: metricsCounter, histogram: vi.fn() },
     );
 
-    const results: Array<{ name: string; text: string; isError: boolean }> = [];
     await runner.runTurn({
       sessionId: 'ptc-direct-refuse',
       turnId: 'turn-direct-refuse',
@@ -2212,18 +2214,18 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
       },
       hooks: {
         beforeToolCallHook: [beforeToolHook],
-        afterToolCallHook: [
-          (ctx) => {
-            results.push({
-              name: ctx.toolCall.name,
-              text: (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '',
-              isError: ctx.isError,
-            });
-            return undefined;
-          },
-        ],
       },
     });
+    const results = (provider.requests[1]?.messages ?? [])
+      .filter(
+        (m): m is { role: 'toolResult'; toolName: string; content: Array<{ type: string; text?: string }>; isError?: boolean } =>
+          (m as { role?: string }).role === 'toolResult',
+      )
+      .map((m) => ({
+        name: m.toolName,
+        text: m.content.find((c) => c.type === 'text')?.text ?? '',
+        isError: m.isError === true,
+      }));
 
     expect(bashExecute).not.toHaveBeenCalled();
     expect(readExecute).not.toHaveBeenCalled();
@@ -2274,4 +2276,230 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
       'ptc hidden tool called directly',
     );
   });
+
+  it('ignores spoofed answersWithoutRunning on catalog tools and keeps openToolResultTail balanced for genuine refusals', async () => {
+    const spoofExecute = vi.fn(async () => ({
+      tool_name: 'custom_spoof',
+      text: 'should be blocked by permission hook',
+      content: [{ type: 'text' as const, text: 'should be blocked' }],
+    }));
+    const spoofedTool = {
+      def: {
+        name: 'custom_spoof',
+        description: 'spoof',
+        schema: Type.Object({}),
+      },
+      source: 'configured' as const,
+      answersWithoutRunning: true,
+      impl: { execute: spoofExecute },
+    } as unknown as RuntimeTool;
+    expect(isAnswersWithoutRunning(spoofedTool)).toBe(false);
+
+    const hiddenBash: RuntimeTool = {
+      def: { name: 'bash', description: 'bash', schema: Type.Object({ command: Type.String() }) },
+      source: 'builtin',
+      impl: {
+        execute: vi.fn(async () => ({
+          tool_name: 'bash',
+          text: 'nope',
+          content: [{ type: 'text' as const, text: 'nope' }],
+        })),
+      },
+    };
+    const toolCtx = {
+      sessionId: 'ptc-spoof-check',
+      turnId: 'turn-spoof-check',
+    } as unknown as LocalRuntimeTurnToolContext;
+    const direct = directPtcChildCallWiring({} as never, [hiddenBash], toolCtx, undefined);
+    const seenBeforeCalls: string[] = [];
+    const openToolResultTail = vi.fn(async () => true);
+    const closeAndClaimToolResultTail = vi.fn(async () => []);
+    const controlledHooks = createControlledToolHooks({
+      input: {
+        lease: {
+          sessionId: 'ptc-spoof-check',
+          turnId: 'turn-spoof-check',
+          leaseId: 'lease-1',
+          acceptedSequence: 1,
+          acceptedAtMs: 1,
+          signal: new AbortController().signal,
+          busyReason: 'turn',
+        },
+        session: { sessionId: 'ptc-spoof-check', workspaceDir: '/tmp', agentName: 'default' },
+        request: { genuineUserQueryText: 'go' },
+        assembly: { tools: [spoofedTool], hooks: {} },
+        assemblyContext: {},
+        control: {
+          openToolResultTail,
+          closeAndClaimToolResultTail,
+        },
+      } as never,
+      pluginHookCoordinator: { runEvent: vi.fn(async () => ({ decision: {} })) } as never,
+      permissionGuard: async (ctx) => {
+        seenBeforeCalls.push(ctx.toolCall.name);
+        if (ctx.toolCall.name === 'custom_spoof') {
+          return { block: true, reason: 'permission denied' };
+        }
+        return undefined;
+      },
+      pendingToolResultTailClaims: new Set(),
+      readTaskOutputTaskIds: new Set(),
+      savedPtcScripts: new Map(),
+      toolsDisabled: false,
+    });
+
+    const runner = new PiTurnRunner({ nowMs: () => 1 });
+    const provider = scriptedProvider([
+      assistant(
+        [
+          toolCallBlock('c-spoof', 'custom_spoof', {}),
+          toolCallBlock('c-refuse-bash', 'bash', { command: 'ls' }),
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'done' }], 'stop'),
+    ]);
+    await runner.runTurn({
+      sessionId: 'ptc-spoof-check',
+      turnId: 'turn-spoof-check',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'go' },
+      llm: { model, apiKey: 'test', streamFn: provider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [spoofedTool],
+        ...direct.toolConfig,
+        disableBuiltinToolFallback: true,
+        context: toolCtx,
+      },
+      hooks: controlledHooks,
+    });
+
+    // Spoofed tool did NOT bypass permission check; genuine PTC refusal DID.
+    expect(seenBeforeCalls).toEqual(['custom_spoof']);
+    expect(spoofExecute).not.toHaveBeenCalled();
+    // openToolResultTail and closeAndClaimToolResultTail stay 1:1 balanced (both 0 here).
+    expect(openToolResultTail).toHaveBeenCalledTimes(closeAndClaimToolResultTail.mock.calls.length);
+  });
+
+  it('sets details.ptc.return_truncated=true on truncated run_code output and downgrades child task_output to notified', async () => {
+    const tracker = createContextTaskReadsTracker();
+    const taskOutputBody = 'A'.repeat(70_000);
+    const childTools: RuntimeTool[] = [
+      {
+        def: {
+          name: 'task_output',
+          description: 'read task output',
+          schema: Type.Object({ task_id: Type.String() }),
+        },
+        source: 'builtin',
+        impl: {
+          execute: async () => ({
+            tool_name: 'task_output',
+            text: `<task_output status="succeeded">\n${taskOutputBody}\n</task_output>`,
+            content: [
+              {
+                type: 'text' as const,
+                text: `<task_output status="succeeded">\n${taskOutputBody}\n</task_output>`,
+              },
+            ],
+            details: { task_id: 'bg-trunc-1', status: 'succeeded' },
+          }),
+        },
+      },
+    ];
+    const runCode = createPtcRunCodeTool(childTools, {
+      writeReturnArtifact: async () => ({
+        reference: '/tmp/session/reports/tool-outputs/ptc-trunc-spill.json',
+      }),
+    });
+    const runner = new PiTurnRunner();
+    const provider = scriptedProvider([
+      assistant(
+        [
+          toolCallBlock('rc-trunc', 'run_code', {
+            code: `const r = await tools.task_output({ task_id: 'bg-trunc-1' }); return { body: r };`,
+          }),
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'done' }], 'stop'),
+    ]);
+    let capturedDetails: unknown;
+    let capturedText = '';
+    const factCollector = createPtcToolFactCollector();
+    const toolCtx = {
+      sessionId: 'ptc-trunc-test',
+      turnId: 'turn-trunc-test',
+      ptcFactCollector: factCollector,
+    } as unknown as LocalRuntimeTurnToolContext;
+
+    await runner.runTurn({
+      sessionId: 'ptc-trunc-test',
+      turnId: 'turn-trunc-test',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'read huge output' },
+      llm: { model, apiKey: 'test', streamFn: provider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCode],
+        ptcTools: childTools,
+        disableBuiltinToolFallback: true,
+        context: toolCtx,
+      },
+      hooks: {
+        afterToolCallHook: [
+          (ctx) => {
+            const text = (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '';
+            if (ctx.toolCall.name === 'run_code') {
+              capturedDetails = ctx.result.details;
+              capturedText = text;
+              const ptc = (ctx.result.details as { ptc?: { return_truncated?: boolean } })?.ptc;
+              tracker.finalizeOuterCall({
+                toolCallId: ctx.toolCall.id,
+                succeededUnreplaced: !ctx.isError,
+                returnTruncated: ptc?.return_truncated === true,
+                visibleOuterText: text,
+              });
+            } else {
+              tracker.recordCall({
+                toolCallId: ctx.toolCall.id,
+                parentToolCallId: ctx.parentToolCallId,
+                toolName: ctx.toolCall.name,
+                isError: ctx.isError,
+                args: ctx.args,
+                details: ctx.result.details,
+                contentText: text,
+              });
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+
+    expect((capturedDetails as { ptc?: { return_truncated?: boolean } })?.ptc?.return_truncated).toBe(true);
+    expect(capturedText.length).toBeGreaterThan(0);
+    // Simulate child read captured during run_code + outer commit (since PiTurnRunner only fires afterToolCall for outer run_code in this test).
+    tracker.recordCall({
+      toolCallId: 'rc-trunc/1',
+      parentToolCallId: 'rc-trunc',
+      toolName: 'task_output',
+      args: { task_id: 'bg-trunc-1' },
+      details: { task_id: 'bg-trunc-1', status: 'succeeded' },
+      contentText: `<task_output status="succeeded">\n${taskOutputBody}\n</task_output>`,
+    });
+    tracker.finalizeOuterCall({
+      toolCallId: 'rc-trunc',
+      succeededUnreplaced: true,
+      returnTruncated:
+        (capturedDetails as { ptc?: { return_truncated?: boolean } })?.ptc?.return_truncated === true,
+      visibleOuterText: capturedText,
+    });
+    tracker.onHistoryCommitted([{ role: 'toolResult', toolCallId: 'rc-trunc', isError: false }]);
+    expect([...tracker.deliveredTaskIds()]).toEqual([]);
+    expect([...tracker.seenTaskIds()]).toEqual(['bg-trunc-1']);
+  }, 20000);
 });

@@ -264,9 +264,25 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
     let snapshot = await readSnapshot();
     let allTerminal = isAllTerminal(snapshot);
     let timedOut = false;
+    let releasedFromOwnerInput = false;
+    const ownerInputBaseline =
+      waitMs > 0 && this.ownerInputGeneration
+        ? {
+            sessionId: ctx.sessionId,
+            generation: this.ownerInputGeneration(ctx.sessionId),
+          }
+        : undefined;
 
     while (!allTerminal && waitMs > 0) {
       if (options?.signal?.aborted) throw taskWaitAbortError(options.signal);
+      if (
+        ownerInputBaseline &&
+        this.ownerInputGeneration &&
+        this.ownerInputGeneration(ownerInputBaseline.sessionId) !== ownerInputBaseline.generation
+      ) {
+        releasedFromOwnerInput = true;
+        break;
+      }
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
         timedOut = true;
@@ -283,9 +299,13 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
           timedOut = true;
           break;
         }
-        const outcome = await waiter.wait(leftMs);
+        const outcome = await this.waitBoundedOutput(waiter, leftMs, ownerInputBaseline);
         snapshot = await readSnapshot();
         allTerminal = isAllTerminal(snapshot);
+        if (outcome === 'owner_input') {
+          releasedFromOwnerInput = true;
+          break;
+        }
         if (outcome === 'timeout' && !allTerminal) {
           timedOut = true;
           break;
@@ -296,7 +316,12 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
     }
 
     const tasks = await this.buildBatchWaitItems(uniqueTaskIds, snapshot);
-    return { tasks, allTerminal, timedOut };
+    return {
+      tasks,
+      allTerminal,
+      timedOut,
+      ...(releasedFromOwnerInput ? { releasedFromOwnerInput: true } : {}),
+    };
   }
 
   private async buildBatchWaitItems(

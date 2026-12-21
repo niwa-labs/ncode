@@ -136,9 +136,6 @@ async function deliverBatch(
   if (alreadyDeliveredIds.length > 0) {
     recordDeliverySuppressed(host, 'delivered_in_context', alreadyDeliveredIds.length);
     logDeliverySuppressed(host, ownerSessionId, alreadyDeliveredIds, 'delivered_in_context');
-    if (tasks.length > 0) {
-      return 'busy';
-    }
   }
   // Every candidate was suppressed or already consumed: nothing to say, and a
   // retry would say the same thing, so `skipped` (no reschedule) is correct.

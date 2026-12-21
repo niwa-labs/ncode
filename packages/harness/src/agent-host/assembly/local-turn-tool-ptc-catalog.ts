@@ -976,6 +976,7 @@ export function createPtcRunCodeTool(
                 ? { task_output_reads: snapshotTaskOutputReads }
                 : {}),
               ...(outer.forcedContent ? { host_forced_content: outer.forcedContent } : {}),
+              ...(outer.returnTruncated !== undefined ? { return_truncated: true } : {}),
             });
             const shouldTerminate =
               snapshotTerminateOuter ||

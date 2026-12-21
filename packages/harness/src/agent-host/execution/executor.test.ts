@@ -9106,4 +9106,73 @@ describe('post-switch in-flight steer uses new model', () => {
     expect(restoreSteering).not.toHaveBeenCalled();
     expect(miniStop).toBe(false);
   });
+
+  it('prefers snake_case provider_id/model_id on agentConfig.model when comparing explicit steer model', async () => {
+    const restoreSteering = vi.fn(async () => undefined);
+    const matchingSnakeSteer = {
+      producerId: 'composer-steer',
+      idempotencyKey: 'snake-match',
+      genuineUserQueryText: 'same model',
+      message: {
+        text: 'same model',
+        attachments: [],
+        model: { providerId: 'snake-provider', modelId: 'snake-model' },
+      },
+      provenance: { source: 'desktop' as const },
+    };
+    const changedSnakeSteer = {
+      producerId: 'composer-steer',
+      idempotencyKey: 'snake-diff',
+      genuineUserQueryText: 'different model',
+      message: {
+        text: 'different model',
+        attachments: [],
+        model: { providerId: 'openai', modelId: 'gpt-4o' },
+      },
+      provenance: { source: 'desktop' as const },
+    };
+    let polledMatch: unknown[] = [];
+    let stopMatch = true;
+    let polledDiff: unknown[] = [];
+    let stopDiff = false;
+    const baseInput = executionInput();
+    const withSnakeConfig = (steerItem: unknown) =>
+      executionInput({
+        session: { ...baseInput.session, sessionKind: 'conversation' },
+        preparation: {
+          ...baseInput.preparation,
+          agentConfig: {
+            ...baseInput.preparation.agentConfig,
+            model: { provider_id: 'snake-provider', model_id: 'snake-model' },
+          },
+        },
+        control: {
+          ...baseInput.control,
+          drainSteering: vi.fn(async () => [steerItem as never]),
+          restoreSteering,
+        },
+      });
+
+    await new LocalRuntimeTurnExecutor(
+      options(async (runInput) => {
+        polledMatch = (await runInput.getSteeringMessages?.({ boundary: 'mid-turn' })) ?? [];
+        stopMatch = runInput.shouldStopAfterSteering?.() ?? false;
+        await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+      }),
+    ).execute(withSnakeConfig(matchingSnakeSteer));
+    expect(polledMatch).toHaveLength(1);
+    expect(stopMatch).toBe(false);
+    expect(restoreSteering).not.toHaveBeenCalled();
+
+    await new LocalRuntimeTurnExecutor(
+      options(async (runInput) => {
+        polledDiff = (await runInput.getSteeringMessages?.({ boundary: 'mid-turn' })) ?? [];
+        stopDiff = runInput.shouldStopAfterSteering?.() ?? false;
+        await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+      }),
+    ).execute(withSnakeConfig(changedSnakeSteer));
+    expect(polledDiff).toEqual([]);
+    expect(stopDiff).toBe(true);
+    expect(restoreSteering).toHaveBeenCalledWith([changedSnakeSteer]);
+  });
 });
