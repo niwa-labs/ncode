@@ -16,6 +16,7 @@
 
 import { describe, expect, it, beforeEach, vi } from "vitest";
 
+import { CreateGoalToolDef, UpdateGoalToolDef } from "../../../src/tool-defs.js";
 import {
   CreateGoalTool,
   UpdateGoalTool,
@@ -70,8 +71,14 @@ class InMemoryThreadGoalStore implements ThreadGoalStore {
       turnsUsed: 0,
       timeUsedSeconds: 0,
       tokenBudget: input.tokenBudget ?? null,
+      turnBudget: input.turnBudget ?? null,
+      timeBudgetSeconds: input.timeBudgetSeconds ?? null,
+      verifyCommand: input.verifyCommand ?? null,
+      verifyTimeoutSeconds: input.verifyTimeoutSeconds ?? null,
+      verificationMode: input.verificationMode ?? null,
       replyFingerprint: null,
       noProgressStreak: 0,
+      noToolStreak: 0,
       lastVerification: undefined,
       statusReason: null,
       kickoffAttachments: (input.kickoffAttachments ?? []).map(
@@ -79,7 +86,8 @@ class InMemoryThreadGoalStore implements ThreadGoalStore {
           ...attachment,
         }),
       ),
-      kickoffState: "pending",
+      kickoffState: input.deferKickoff ? "deferred" : "pending",
+      executionWait: null,
     };
     this.bySession.set(input.sessionId, goal);
     this.byId.set(goal.goalId, goal);
@@ -889,5 +897,86 @@ describe("thread-goal tool impls", () => {
         expect(payload.goal.status).toBe(status);
       },
     );
+
+    it("exposes extended limits, operator verify settings, and command_check in get_goal", async () => {
+      const created = await store.create({
+        sessionId: ctx.sessionId,
+        objective: "Verify everything",
+        turnBudget: 25,
+        timeBudgetSeconds: 3600,
+        verifyCommand: "pnpm test:auth",
+        verifyTimeoutSeconds: 180,
+        verificationMode: "subagent",
+      });
+      await store.patch(created.goalId, {});
+      const withCheck: ThreadGoalState = {
+        ...created,
+        lastVerification: {
+          v: 1,
+          backend: "command",
+          verdict: "not_met",
+          reason: "exit 1",
+          missing: ["fix auth"],
+          notMetStreak: 1,
+          turnId: "t1",
+          objectiveDigest: "d",
+          at: 1_700_000_000_111,
+          commandCheck: {
+            command: "pnpm test:auth",
+            exitCode: 1,
+            timedOut: false,
+            durationMs: 420,
+            passed: false,
+            outputExcerpt: "FAIL",
+            fullOutputRef: "cas://sha256/abc",
+          },
+        },
+      };
+      vi.spyOn(store, "getBySession").mockResolvedValueOnce(withCheck);
+
+      const result = await new GetGoalTool(store).execute(ctx, {});
+      const payload = JSON.parse(result.text) as { goal: Record<string, unknown> };
+
+      expect(payload.goal).toMatchObject({
+        turn_budget: 25,
+        time_budget_seconds: 3600,
+        verify_command: "pnpm test:auth",
+        verify_timeout_seconds: 180,
+        verification_mode: "subagent",
+        last_verification: {
+          backend: "command",
+          verdict: "not_met",
+          reason: "exit 1",
+          missing: ["fix auth"],
+          not_met_streak: 1,
+          at: 1_700_000_000_111,
+          command_check: {
+            command: "pnpm test:auth",
+            exit_code: 1,
+            timed_out: false,
+            duration_ms: 420,
+            passed: false,
+            output_excerpt: "FAIL",
+            full_output_ref: "cas://sha256/abc",
+          },
+        },
+      });
+    });
+
+    it("never exposes operator verification fields on create_goal or update_goal schemas", () => {
+      const createProps = Object.keys(CreateGoalToolDef.schema.properties);
+      const updateProps = Object.keys(UpdateGoalToolDef.schema.properties);
+      for (const forbidden of [
+        "verifyCommand",
+        "verifyTimeoutSeconds",
+        "verificationMode",
+        "verify_command",
+        "verify_timeout_seconds",
+        "verification_mode",
+      ]) {
+        expect(createProps).not.toContain(forbidden);
+        expect(updateProps).not.toContain(forbidden);
+      }
+    });
   });
 });

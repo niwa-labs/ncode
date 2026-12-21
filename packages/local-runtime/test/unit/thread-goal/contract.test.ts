@@ -32,6 +32,11 @@ const STATE: ThreadGoalState = {
   turnsUsed: 3,
   timeUsedSeconds: 42,
   tokenBudget: 50_000,
+  turnBudget: null,
+  timeBudgetSeconds: null,
+  verifyCommand: null,
+  verifyTimeoutSeconds: null,
+  verificationMode: null,
   replyFingerprint: "abc123",
   noProgressStreak: 1,
   noToolStreak: 0,
@@ -107,6 +112,42 @@ describe("goalStateToGoalState", () => {
   it("omits tokenBudget when the cap is null (uncapped → absent on wire)", () => {
     const out = goalStateToGoalState({ ...STATE, tokenBudget: null });
     expect("tokenBudget" in out).toBe(false);
+  });
+
+  it("projects extended limits, verify settings, and lastVerification.commandCheck", () => {
+    const commandCheck = {
+      command: "pnpm test:auth",
+      exitCode: 1,
+      timedOut: false,
+      durationMs: 420,
+      passed: false,
+      outputExcerpt: "FAIL",
+      fullOutputRef: "cas://sha256/abc",
+    };
+    const projected = goalStateToGoalState({
+      ...STATE,
+      turnBudget: 25,
+      timeBudgetSeconds: 1800,
+      verifyCommand: "pnpm test:auth",
+      verifyTimeoutSeconds: 120,
+      verificationMode: "subagent",
+      lastVerification: {
+        ...STATE.lastVerification!,
+        backend: "command",
+        commandCheck,
+      },
+    });
+    expect(projected).toMatchObject({
+      turnBudget: 25,
+      timeBudgetSeconds: 1800,
+      verifyCommand: "pnpm test:auth",
+      verifyTimeoutSeconds: 120,
+      verificationMode: "subagent",
+      lastVerification: {
+        backend: "command",
+        commandCheck,
+      },
+    });
   });
 
   it("projects the execution wait without changing the Goal decision epoch", () => {

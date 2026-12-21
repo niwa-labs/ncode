@@ -56,6 +56,11 @@ function goal(overrides: Partial<ThreadGoalState> = {}): ThreadGoalState {
     turnsUsed: 0,
     timeUsedSeconds: 0,
     tokenBudget: null,
+    turnBudget: null,
+    timeBudgetSeconds: null,
+    verifyCommand: null,
+    verifyTimeoutSeconds: null,
+    verificationMode: null,
     replyFingerprint: null,
     noProgressStreak: 0,
     noToolStreak: 0,
@@ -96,6 +101,7 @@ type HostGoalStore = ThreadGoalStore &
       readonly expectedUpdatedAt: number;
     }): Promise<ThreadGoalState | undefined>;
     pauseActiveBySession(): Promise<ThreadGoalState | undefined>;
+    pauseActiveGoalsOnRestart(): Promise<ThreadGoalState[]>;
     listRecoverableKickoffs(): Promise<ThreadGoalState[]>;
     listRecoverableActiveGoals(): Promise<ThreadGoalState[]>;
     listRecoverableBudgetLimitSummaries(): Promise<ThreadGoalState[]>;
@@ -133,6 +139,7 @@ function makeStore(overrides: StoreOverrides = {}): HostGoalStore {
     setExecutionWaitAtEpoch: async () => undefined,
     clearExecutionWaitAtEpoch: async () => undefined,
     pauseActiveBySession: async () => undefined,
+    pauseActiveGoalsOnRestart: async () => [],
     delete: async () => undefined,
     listRecoverableKickoffs: async () => [],
     listRecoverableActiveGoals: async () => [],

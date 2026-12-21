@@ -4,6 +4,7 @@ import {
   ThreadGoalBudgetLimitedError,
   ThreadGoalEpochConflictError,
   ThreadGoalTokenBudgetExhaustedError,
+  type ThreadGoalBudgetLimits,
   type ThreadGoalCreateInput,
   type ThreadGoalPatchInput,
   type ThreadGoalSignalCollector,
@@ -23,7 +24,11 @@ import { sumPiTurnUsageTokens } from '../usage/api.js';
 import type { GoalContinuation } from './continuation.js';
 import type { GoalDependencyGates } from './dependency-gates.js';
 import type { ThreadGoalChangedEvent, ThreadGoalRuntimeEventSink } from './events.js';
-import { ThreadGoalAutomationOwnerConflictError } from './gate.js';
+import {
+  resolveThreadGoalBudgetLimits,
+  ThreadGoalAutomationOwnerConflictError,
+  type ThreadGoalGateConfig,
+} from './gate.js';
 import type { GoalTimeAccounting } from './time-accounting.js';
 import type { GoalTurnContextRegistry } from './turn-context.js';
 import { buildThreadGoalRuntimeTools, publishThreadGoalEvent } from './wiring.js';
@@ -31,7 +36,11 @@ import type { DataDirInput } from '../persistence/db.js';
 import { withPreparedGoalResources } from './objective-resources.js';
 
 type GoalLifecycleStore = ThreadGoalStore & {
-  patchByUser(goalId: string, input: ThreadGoalPatchInput): Promise<ThreadGoalState>;
+  patchByUser(
+    goalId: string,
+    input: ThreadGoalPatchInput,
+    defaultLimits?: ThreadGoalBudgetLimits,
+  ): Promise<ThreadGoalState>;
   pauseActiveBySession(
     sessionId: string,
     reason: NonNullable<ThreadGoalState['statusReason']>,
@@ -41,6 +50,7 @@ type GoalLifecycleStore = ThreadGoalStore & {
 interface GoalLifecycleRuntime {
   readonly isEnabled: () => boolean;
   readonly nowMs: () => number;
+  readonly configGetter?: () => ThreadGoalGateConfig;
   readonly publishGlobalEvent: GlobalEventPublisher;
   readonly emitRuntimeEvent: ThreadGoalRuntimeEventSink;
   readonly emitStateTransition: (from: ThreadGoalState['status'], goal: ThreadGoalState) => void;
@@ -88,6 +98,13 @@ export class GoalLifecycle {
         sessionId: created.sessionId,
       },
     });
+    if (input.deferKickoff === true) {
+      publishThreadGoalEvent(this.deps.runtime.publishGlobalEvent, {
+        type: 'created',
+        goal: created,
+      });
+      return created;
+    }
     if (!options.requireKickoffAdmission) {
       await this.handleCreated(created);
       return created;
@@ -152,9 +169,15 @@ export class GoalLifecycle {
         code: 'GOAL_CHANGED',
       });
     }
+    if (patch.status === 'paused') {
+      this.deps.runtime.abortVerification(sessionId, 'paused(user_requested)');
+    }
     if (patch.status === 'active' && existing.status === 'paused') {
       await this.getGoalForResponse(sessionId, existing);
     }
+    const defaultLimits = this.deps.runtime.configGetter
+      ? resolveThreadGoalBudgetLimits({ tokenBudget: null }, this.deps.runtime.configGetter)
+      : undefined;
     const updated = await withPreparedGoalResources(
       this.deps.dataDir,
       sessionId,
@@ -172,6 +195,7 @@ export class GoalLifecycle {
                 }
               : {}),
           }),
+          defaultLimits,
         ),
     );
     this.deps.runtime.emitStateTransition(existing.status, updated);
@@ -300,6 +324,7 @@ export class GoalLifecycle {
   async deleteGoal(sessionId: string): Promise<boolean> {
     const existing = await this.deps.store().getBySession(sessionId);
     if (!existing) return false;
+    this.deps.runtime.abortVerification(sessionId, 'goal_deleted');
     await this.deps.continuation.cancelInitial(existing);
     await this.deps.store().delete(existing.goalId);
     this.deps.runtime.handleChanged({

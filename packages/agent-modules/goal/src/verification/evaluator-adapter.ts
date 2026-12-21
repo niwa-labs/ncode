@@ -358,7 +358,10 @@ function buildEvaluatorPrompt(attempt: VerificationAttempt, serializedTail: stri
     outputSchema: VERDICT_SCHEMA,
     hostContext: {
       trust: 'host_fact',
-      value: attempt.hostContext,
+      value: {
+        ...attempt.hostContext,
+        ...(attempt.commandCheck ? { commandCheck: attempt.commandCheck } : {}),
+      },
     },
     evaluationInput: {
       objective: { trust: 'untrusted_data', value: attempt.objective },

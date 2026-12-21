@@ -8,7 +8,7 @@ import { LocalThreadGoalKickoffQueue } from "../../src/thread-goal/kickoff-host.
 import {
   buildThreadGoalKickoffMessage,
   threadGoalBudgetLimitClientRequestId,
-  threadGoalRecoveryClientRequestId,
+  threadGoalKickoffClientRequestId,
 } from "../../src/thread-goal/kickoff.js";
 
 const session = {
@@ -25,6 +25,11 @@ const goal = {
   tokensUsed: 0,
   timeUsedSeconds: 0,
   tokenBudget: null,
+  turnBudget: null,
+  timeBudgetSeconds: null,
+  verifyCommand: null,
+  verifyTimeoutSeconds: null,
+  verificationMode: null,
   kickoffAttachments: [
     {
       type: "file",
@@ -39,6 +44,7 @@ const goal = {
 function makeQueueHost(
   options: {
     recoverInitialContinuation?: (goal: ThreadGoalState) => Promise<void>;
+    pauseActiveGoalsOnRestart?: () => Promise<ThreadGoalState[]>;
     recoverableGoals?: ThreadGoalState[];
     listRecoverableKickoffs?: () => Promise<ThreadGoalState[]>;
     recoverableContinuations?: ThreadGoalState[];
@@ -59,6 +65,9 @@ function makeQueueHost(
 ) {
   const recoverInitialContinuation = vi.fn(
     options.recoverInitialContinuation ?? (async () => undefined),
+  );
+  const pauseActiveGoalsOnRestart = vi.fn(
+    options.pauseActiveGoalsOnRestart ?? (async () => []),
   );
   const clearStaleVerificationWaits = vi.fn(
     options.clearStaleVerificationWaits ?? (async () => 0),
@@ -81,6 +90,7 @@ function makeQueueHost(
             options.recoverableBudgetLimitSummaries ?? [],
         },
         recoverInitialContinuation,
+        pauseActiveGoalsOnRestart,
         clearStaleVerificationWaits,
         shouldRecoverActiveContinuation:
           options.shouldRecoverActiveContinuation ?? (async () => true),
@@ -124,6 +134,7 @@ function makeQueueHost(
   return {
     host,
     recoverInitialContinuation,
+    pauseActiveGoalsOnRestart,
     clearStaleVerificationWaits,
     reportFailure,
     reportRecoveryFailure,
@@ -142,58 +153,123 @@ describe("LocalThreadGoalKickoffQueue", () => {
     ).toBe("thread-goal-followup:budget-limit:tg_1:1700000000123");
   });
 
-  it("recovers Goal-owned pending kickoffs and reports scan failures", async () => {
-    const recovery = makeQueueHost({ recoverableGoals: [goal] });
+  it("pauses active Goals on restart instead of auto-resuming kickoffs or continuations", async () => {
+    const pausedGoal: ThreadGoalState = {
+      ...goal,
+      status: "paused",
+      statusReason: "paused(restarted)",
+      executionWait: null,
+    };
+    const cancelQueued = vi.fn(async () => true);
+    const submit = vi.fn();
+    const listQueued = vi.fn(async () => [
+      {
+        ...injectedQueueItem("thread-goal"),
+        itemId: "queue-kickoff",
+        clientRequestId: threadGoalKickoffClientRequestId(goal.goalId),
+        message: {
+          content: "kickoff",
+          attachments: [],
+          origin: {
+            type: "thread-goal-kickoff",
+            goalId: goal.goalId,
+            goalUpdatedAt: goal.updatedAt,
+            objectiveDigest: digestThreadGoalObjective(goal.objective),
+            displayContent: goal.objective,
+          },
+        },
+      },
+      {
+        ...injectedQueueItem("thread-goal"),
+        itemId: "queue-continuation",
+        clientRequestId: "thread-goal-followup:turn-1",
+        message: {
+          content: "continuation",
+          attachments: [],
+          origin: {
+            type: "thread-goal-continuation",
+            goalId: goal.goalId,
+            goalUpdatedAt: goal.updatedAt,
+            objectiveDigest: digestThreadGoalObjective(goal.objective),
+            kind: "active",
+          },
+        },
+      },
+      {
+        ...injectedQueueItem("api"),
+        itemId: "queue-user",
+        clientRequestId: "user-req-1",
+      },
+    ]);
+    const recovery = makeQueueHost({
+      recoverableGoals: [goal],
+      recoverableContinuations: [{ ...goal, kickoffState: "consumed" }],
+      pauseActiveGoalsOnRestart: async () => [pausedGoal],
+      conversation: {
+        query: {
+          getSession: async () => ({ ...session, status: "idle" }),
+          listSessions: async () => [session],
+        },
+        ingress: {
+          findQueuedByClientRequestId: async () => undefined,
+          listQueued,
+          cancelQueued,
+          submit,
+          dispatchQueue: vi.fn(),
+        },
+      } as unknown as Pick<RuntimeConversation, "query" | "ingress">,
+    });
 
     await recovery.host.recover();
 
-    expect(recovery.recoverInitialContinuation).toHaveBeenCalledWith(goal);
+    expect(recovery.pauseActiveGoalsOnRestart).toHaveBeenCalledOnce();
+    expect(recovery.recoverInitialContinuation).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect(cancelQueued).toHaveBeenCalledWith(goal.sessionId, "queue-kickoff");
+    expect(cancelQueued).toHaveBeenCalledWith(goal.sessionId, "queue-continuation");
+    expect(cancelQueued).not.toHaveBeenCalledWith(goal.sessionId, "queue-user");
     expect(recovery.reportRecoveryFailure).not.toHaveBeenCalled();
+  });
 
+  it("reports pauseActiveGoalsOnRestart failures without crashing recovery", async () => {
     const failed = makeQueueHost({
-      listRecoverableKickoffs: async () => {
-        throw new Error("goal scan failed");
+      pauseActiveGoalsOnRestart: async () => {
+        throw new Error("goal pause failed");
       },
     });
     await failed.host.recover();
     expect(failed.reportRecoveryFailure).toHaveBeenCalledWith(
-      "goal scan failed",
+      "thread_goal_restart_pause_failed:goal pause failed",
     );
   });
 
   /**
    * A verification wait cannot survive the process that issued it, so startup
-   * must retire it. The cleanup runs ahead of every recovery scan on purpose:
-   * continuation recovery skips Goals for unrelated reasons (runtime disabled,
-   * a session already started, an existing queue entry), and those are exactly
-   * the Goals that would otherwise be left reading "Verifying" forever.
+   * must retire it before pausing active Goals.
    */
-  it("clears stale verification waits before any gated recovery scan", async () => {
+  it("clears stale verification waits before pausing active Goals on restart", async () => {
     const order: string[] = [];
     const recovery = makeQueueHost({
-      recoverableGoals: [goal],
       clearStaleVerificationWaits: async () => {
         order.push("cleanup");
         return 1;
       },
-      recoverInitialContinuation: async () => {
-        order.push("kickoff-recovery");
+      pauseActiveGoalsOnRestart: async () => {
+        order.push("pause-on-restart");
+        return [];
       },
     });
 
     await recovery.host.recover();
 
     expect(recovery.clearStaleVerificationWaits).toHaveBeenCalledOnce();
-    expect(order).toEqual(["cleanup", "kickoff-recovery"]);
+    expect(order).toEqual(["cleanup", "pause-on-restart"]);
   });
 
-  it("still clears stale verification waits when recovery gates skip every Goal", async () => {
+  it("still clears stale verification waits when no active Goals exist", async () => {
     const recovery = makeQueueHost({
       recoverableGoals: [],
-      recoverableContinuations: [goal],
-      // The gate that made this reachable in the field: recovery declines, so
-      // nothing downstream would ever touch the wait.
-      shouldRecoverActiveContinuation: async () => false,
+      recoverableContinuations: [],
       conversation: {
         query: {
           getSession: async () => session,
@@ -214,9 +290,8 @@ describe("LocalThreadGoalKickoffQueue", () => {
     expect(recovery.reportRecoveryFailure).not.toHaveBeenCalled();
   });
 
-  it("reports a cleanup failure without stopping the recovery scans behind it", async () => {
+  it("reports a cleanup failure without stopping restart pause behind it", async () => {
     const recovery = makeQueueHost({
-      recoverableGoals: [goal],
       clearStaleVerificationWaits: async () => {
         throw new Error("cleanup unavailable");
       },
@@ -227,10 +302,10 @@ describe("LocalThreadGoalKickoffQueue", () => {
     expect(recovery.reportRecoveryFailure).toHaveBeenCalledWith(
       "thread_goal_stale_verification_wait_cleanup_failed:cleanup unavailable",
     );
-    expect(recovery.recoverInitialContinuation).toHaveBeenCalledWith(goal);
+    expect(recovery.pauseActiveGoalsOnRestart).toHaveBeenCalledOnce();
   });
 
-  it("materializes and recovers kickoffs only through the injected queue", async () => {
+  it("materializes kickoffs through the injected queue and does not auto-resume on restart", async () => {
     const submit = vi.fn(async () => acceptedQueueTurn());
     const dispatchQueue = vi.fn(async () => undefined);
     const findQueuedByClientRequestId = vi.fn(async () => undefined);
@@ -282,7 +357,8 @@ describe("LocalThreadGoalKickoffQueue", () => {
     expect(dispatchQueue).not.toHaveBeenCalled();
 
     await fixture.host.recover();
-    expect(fixture.recoverInitialContinuation).toHaveBeenCalledWith(goal);
+    expect(fixture.pauseActiveGoalsOnRestart).toHaveBeenCalledOnce();
+    expect(fixture.recoverInitialContinuation).not.toHaveBeenCalled();
     expect(dispatchQueue).not.toHaveBeenCalled();
 
     fixture.host.integrationDeps().requestQueueDispatch(session.sessionId);
@@ -327,54 +403,6 @@ describe("LocalThreadGoalKickoffQueue", () => {
       internalPromptRead,
       "turn-v2",
     );
-  });
-
-  it("recovers a consumed active Goal when no Turn or Goal continuation survived restart", async () => {
-    const consumed = {
-      ...goal,
-      kickoffState: "consumed" as const,
-      kickoffAttachments: [],
-    };
-    const submit = vi.fn(async () => acceptedQueueTurn());
-    const listQueued = vi.fn(async () => []);
-    const fixture = makeQueueHost({
-      recoverableContinuations: [consumed],
-      conversation: {
-        query: {
-          getSession: async () => ({ ...session, status: "idle" }),
-          listSessions: async () => [session],
-        },
-        ingress: {
-          findQueuedByClientRequestId: vi.fn(async () => undefined),
-          listQueued,
-          submit,
-          dispatchQueue: vi.fn(async () => undefined),
-        },
-      } as Pick<RuntimeConversation, "query" | "ingress">,
-    });
-
-    await fixture.host.recover();
-
-    expect(listQueued).toHaveBeenCalledWith(consumed.sessionId);
-    expect(submit).toHaveBeenCalledWith({
-      sessionId: consumed.sessionId,
-      source: "thread-goal",
-      allowQueue: true,
-      message: expect.objectContaining({
-        hideUserMessage: true,
-        content: expect.stringContaining("call get_goal"),
-        origin: expect.objectContaining({
-          type: "thread-goal-continuation",
-          goalId: consumed.goalId,
-          kind: "active",
-        }),
-      }),
-      clientRequestId: threadGoalRecoveryClientRequestId(consumed),
-    });
-    const recoveredContent = submit.mock.calls[0]?.[0].message.content;
-    expect(recoveredContent).toContain("call get_goal");
-    expect(recoveredContent).not.toContain(consumed.objective);
-    expect(recoveredContent).not.toContain("<objective>");
   });
 
   it("replays a crashed budget-limit transition once with its stable identity", async () => {

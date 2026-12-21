@@ -12,6 +12,7 @@ import {
 import type { GlobalEventPublisher } from '../events/global-events.js';
 import type { LocalActiveTurnTimingReader } from '../turns/active-turn-timing.js';
 import type { GoalBreaker } from './breaker.js';
+import type { GoalCommandVerifier } from './command-verifier.js';
 import type { GoalContinuation } from './continuation.js';
 import type { GoalDependencyGates } from './dependency-gates.js';
 import type { ThreadGoalRuntimeEventSink } from './events.js';
@@ -109,6 +110,10 @@ export class GoalSettlement {
 
   bindVerifier(verifier: VerifierPort, transcriptWindowReader: TranscriptWindowReader): void {
     this.verification.bind(verifier, transcriptWindowReader);
+  }
+
+  bindCommandVerifier(commandVerifier: GoalCommandVerifier): void {
+    this.verification.bindCommandVerifier(commandVerifier);
   }
 
   abortVerification(sessionId: string, reason: string): void {
@@ -384,6 +389,9 @@ export class GoalSettlement {
     context: ThreadGoalSettlementContext,
   ): Promise<ThreadGoalSettlementDecision | undefined> {
     if (context.verificationAlreadyRecorded) return undefined;
+    if (context.commandVerification && !context.verificationAttempt) {
+      if (context.commandVerification.result.verdict !== 'not_met') return undefined;
+    }
     if (context.verificationOutcome?.type === 'result') {
       const verdict = normalizeVerificationResult(context.verificationOutcome.result).verdict
         .verdict;

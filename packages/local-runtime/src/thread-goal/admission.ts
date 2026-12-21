@@ -69,6 +69,11 @@ type GoalAdmissionStore = Pick<ThreadGoalStore, 'getById' | 'getBySession'> &
         readonly statusReason: NonNullable<ThreadGoalState['statusReason']>;
       },
     ): Promise<ThreadGoalState | undefined>;
+    transitionKickoffState?(
+      goalId: string,
+      expected: ThreadGoalState['kickoffState'],
+      next: ThreadGoalState['kickoffState'],
+    ): Promise<ThreadGoalState | undefined>;
   };
 
 interface GoalAdmissionEvents {
@@ -131,12 +136,13 @@ export class GoalAdmission {
       ) {
         return this.prepareGoalQuestionnaireResume(input, input.userInputResume.owner.goalId);
       }
-      return isExplicitUserTurnSource(input.provenance.source)
-        ? this.deps.prepareExplicitUserBreakerReset({
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-          })
-        : undefined;
+      if (!isExplicitUserTurnSource(input.provenance.source)) return undefined;
+      const deferred = await this.prepareDeferredKickoffTurn(input);
+      if (deferred !== undefined) return deferred;
+      return this.deps.prepareExplicitUserBreakerReset({
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+      });
     }
 
     const origin = input.provenance.sourceContext?.origin;
@@ -326,15 +332,122 @@ export class GoalAdmission {
     );
   }
 
+  private async prepareDeferredKickoffTurn(
+    input: ThreadGoalTurnAdmissionInput,
+  ): Promise<ThreadGoalTurnAdmissionPreparation> {
+    let goal: ThreadGoalState | undefined;
+    try {
+      goal = await this.deps.store().getBySession(input.sessionId);
+    } catch (error) {
+      this.deps.failures.report(
+        input.sessionId,
+        `thread_goal_deferred_kickoff_read_failed:${this.deps.failures.format(error)}`,
+      );
+      return undefined;
+    }
+    if (!goal || goal.status !== 'active' || goal.kickoffState !== 'deferred') {
+      return undefined;
+    }
+
+    let result: ThreadGoalFinalRecheckResult;
+    try {
+      result = await finalRecheck(
+        {
+          getGoalBySession: async () => goal,
+          hasPendingQuestionnaire: (sessionId, goalId) =>
+            this.deps.gates.hasPendingQuestionnaire(sessionId, goalId),
+          hasPendingPermission: (sessionId) => this.deps.gates.hasPendingPermission(sessionId),
+          hasPendingPlan: input.hasPendingPlan,
+          hasRequiredBackgroundWork: (sessionId) =>
+            this.deps.gates.hasRequiredBackgroundWork(sessionId),
+          hasAutomationOwnerConflict: (sessionId) =>
+            this.deps.gates.hasAutomationOwnerConflict(sessionId),
+          // This explicit user turn IS the deferred Turn 1, so never reject it
+          // as blocked behind priority mailbox work.
+          hasPriorityMailboxWork: async () => false,
+        },
+        {
+          sessionId: input.sessionId,
+          goalId: goal.goalId,
+          expectedUpdatedAt: goal.updatedAt,
+          expectedObjectiveDigest: digestThreadGoalObjective(goal.objective),
+          turnId: input.turnId,
+        },
+        this.deps.configGetter,
+      );
+    } catch (error) {
+      this.deps.failures.report(
+        input.sessionId,
+        `thread_goal_final_recheck_failed:${this.deps.failures.format(error)}`,
+      );
+      await this.projectExecutionWait(
+        { goalId: goal.goalId, sessionId: input.sessionId, updatedAt: goal.updatedAt },
+        'dependency_unavailable',
+      );
+      this.emitAdmissionDecision(
+        input.sessionId,
+        goal.goalId,
+        'deferred',
+        'final_recheck',
+        'deferred(dependency_unavailable)',
+      );
+      return {
+        status: 'rejected',
+        reason: 'policy:goal-final-recheck:deferred(final_recheck_unavailable)',
+        queueDisposition: 'defer',
+      };
+    }
+
+    if (result.decision === 'ready') {
+      return this.readyTurnBindingPreparation(input, result.binding, 'main', {
+        consumeDeferredKickoff: true,
+      });
+    }
+    if (result.decision === 'pause' && result.goal) {
+      const transitioned = await this.deps
+        .store()
+        .transitionActiveAtEpoch(result.goal.goalId, result.goal.updatedAt, {
+          status: 'budget_limited',
+          statusReason: result.reason,
+        });
+      if (transitioned) {
+        this.deps.events.emitStateTransition(result.goal.status, transitioned);
+        publishThreadGoalEvent(this.deps.events.publishGlobalEvent, {
+          type: 'updated',
+          goal: transitioned,
+        });
+      }
+    }
+    this.emitAdmissionDecision(
+      input.sessionId,
+      goal.goalId,
+      result.decision === 'defer' ? 'deferred' : 'cancelled',
+      'final_recheck',
+      result.reason,
+    );
+    if ('waitReason' in result && result.waitReason && result.goal) {
+      await this.projectExecutionWait(result.goal, result.waitReason);
+    } else if (result.decision === 'cancel' && result.goal) {
+      await this.clearExecutionWait(input.sessionId, goal.goalId, goal.updatedAt);
+    }
+    return rejectedAdmission(result.decision === 'defer' ? 'defer' : 'cancel', result.reason);
+  }
+
   private readyTurnBindingPreparation(
     input: ThreadGoalTurnAdmissionInput,
     binding: GoalTurnBinding,
     kind: BoundGoalTurnKind,
+    options: { readonly consumeDeferredKickoff?: boolean } = {},
   ): Exclude<ThreadGoalTurnAdmissionPreparation, undefined | { readonly status: 'rejected' }> {
     this.emitAdmissionDecision(input.sessionId, binding.goalId, 'ready', 'final_recheck');
     return {
       status: 'ready',
       commit: async () => {
+        if (options.consumeDeferredKickoff && this.deps.store().transitionKickoffState) {
+          await this.deps
+            .store()
+            .transitionKickoffState!(binding.goalId, 'deferred', 'consumed');
+        }
         this.deps.turnContext.setBinding(input.turnId, {
           sessionId: input.sessionId,
           binding,

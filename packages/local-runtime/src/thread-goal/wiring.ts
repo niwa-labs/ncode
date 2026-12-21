@@ -60,6 +60,11 @@ export function publishThreadGoalEvent(
         turnsUsed: event.goal.turnsUsed,
         timeUsedSeconds: event.goal.timeUsedSeconds,
         tokenBudget: event.goal.tokenBudget,
+        turnBudget: event.goal.turnBudget,
+        timeBudgetSeconds: event.goal.timeBudgetSeconds,
+        verifyCommand: event.goal.verifyCommand,
+        verifyTimeoutSeconds: event.goal.verifyTimeoutSeconds,
+        verificationMode: event.goal.verificationMode,
         statusReason: event.goal.statusReason,
         executionWait: event.goal.executionWait,
         ...(event.goal.lastVerification !== undefined
@@ -71,6 +76,9 @@ export function publishThreadGoalEvent(
                 missing: [...event.goal.lastVerification.missing],
                 notMetStreak: event.goal.lastVerification.notMetStreak,
                 at: event.goal.lastVerification.at,
+                ...(event.goal.lastVerification.commandCheck !== undefined
+                  ? { commandCheck: { ...event.goal.lastVerification.commandCheck } }
+                  : {}),
               },
             }
           : {}),

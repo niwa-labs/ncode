@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import * as acp from '@agentclientprotocol/sdk';
 
 import { pendingQuestionnaireForTurn } from '../application/pending-questionnaire.js';
+import type { GlobalThreadGoal } from '@mavis/shared/global-events';
 import type { TuiDelegationSnapshot, TuiSession } from '../runtime/port.js';
 import { projectTuiAcpHistoryMessage } from './history-updates.js';
 import type { TuiAcpRuntime } from './runtime.js';
@@ -53,6 +55,41 @@ export const TUI_ACP_EXTENSION_NOTIFICATIONS = [
   'mcode/session/goal_update',
   'mcode/session/delegation_update',
 ] as const;
+
+export const TUI_ACP_GOAL_CAPABILITIES = {
+  version: 1,
+  perGoalLimits: ['tokenBudget', 'turnBudget', 'timeBudgetSeconds'],
+  verifyCommand: true,
+  verificationModes: ['none', 'evaluator', 'subagent'],
+  promptMetaKeys: ['minimax-code/goal', 'ncode/goal'],
+  deferKickoff: true,
+  pauseOnRestart: true,
+  cancelPausesGoal: true,
+} as const;
+
+export const ACP_GOAL_PROMPT_META_KEYS = ['minimax-code/goal', 'ncode/goal'] as const;
+
+export function tuiAcpGoalCapabilities(): {
+  readonly version: 1;
+  readonly perGoalLimits: string[];
+  readonly verifyCommand: true;
+  readonly verificationModes: string[];
+  readonly promptMetaKeys: string[];
+  readonly deferKickoff: true;
+  readonly pauseOnRestart: true;
+  readonly cancelPausesGoal: true;
+} {
+  return {
+    version: TUI_ACP_GOAL_CAPABILITIES.version,
+    perGoalLimits: [...TUI_ACP_GOAL_CAPABILITIES.perGoalLimits],
+    verifyCommand: TUI_ACP_GOAL_CAPABILITIES.verifyCommand,
+    verificationModes: [...TUI_ACP_GOAL_CAPABILITIES.verificationModes],
+    promptMetaKeys: [...TUI_ACP_GOAL_CAPABILITIES.promptMetaKeys],
+    deferKickoff: TUI_ACP_GOAL_CAPABILITIES.deferKickoff,
+    pauseOnRestart: TUI_ACP_GOAL_CAPABILITIES.pauseOnRestart,
+    cancelPausesGoal: TUI_ACP_GOAL_CAPABILITIES.cancelPausesGoal,
+  };
+}
 
 export function tuiAcpExtensionCapabilities(runtime: Pick<TuiAcpRuntime, 'isGoalEnabled'>): {
   readonly methods: readonly string[];
@@ -378,32 +415,68 @@ export function registerTuiAcpExtensions(options: RegisterTuiAcpExtensionsOption
   options.app.onRequest('mcode/session/goal/create', parseGoalCreateRequest, async ({ params }) => {
     requireGoalEnabled();
     await resolveForWrite(params.sessionId);
-    return {
-      goal: await options.runtime.createGoal({
-        sessionId: params.sessionId,
-        objective: params.objective,
-        ...(params.tokenBudget !== undefined ? { tokenBudget: params.tokenBudget } : {}),
-      }),
-    };
+    try {
+      return {
+        goal: await options.runtime.createGoal({
+          sessionId: params.sessionId,
+          objective: params.objective,
+          ...(params.tokenBudget !== undefined ? { tokenBudget: params.tokenBudget } : {}),
+          ...(params.turnBudget !== undefined ? { turnBudget: params.turnBudget } : {}),
+          ...(params.timeBudgetSeconds !== undefined
+            ? { timeBudgetSeconds: params.timeBudgetSeconds }
+            : {}),
+          ...(params.verifyCommand !== undefined ? { verifyCommand: params.verifyCommand } : {}),
+          ...(params.verifyTimeoutSeconds !== undefined
+            ? { verifyTimeoutSeconds: params.verifyTimeoutSeconds }
+            : {}),
+          ...(params.verificationMode !== undefined
+            ? { verificationMode: params.verificationMode }
+            : {}),
+          ...(params.deferKickoff !== undefined ? { deferKickoff: params.deferKickoff } : {}),
+        }),
+      };
+    } catch (error) {
+      throw mapGoalRpcError(error);
+    }
   });
 
   options.app.onRequest('mcode/session/goal/patch', parseGoalPatchRequest, async ({ params }) => {
     requireGoalEnabled();
     await resolveForWrite(params.sessionId);
-    return {
-      goal: await options.runtime.patchGoal(params.sessionId, {
-        ...(params.status !== undefined ? { status: params.status } : {}),
-        ...(params.objective !== undefined ? { objective: params.objective } : {}),
-        ...(params.tokenBudget !== undefined ? { tokenBudget: params.tokenBudget } : {}),
-      }),
-    };
+    try {
+      return {
+        goal: await options.runtime.patchGoal(params.sessionId, {
+          ...(params.status !== undefined ? { status: params.status } : {}),
+          ...(params.objective !== undefined ? { objective: params.objective } : {}),
+          ...(params.tokenBudget !== undefined ? { tokenBudget: params.tokenBudget } : {}),
+          ...(params.turnBudget !== undefined ? { turnBudget: params.turnBudget } : {}),
+          ...(params.timeBudgetSeconds !== undefined
+            ? { timeBudgetSeconds: params.timeBudgetSeconds }
+            : {}),
+          ...(params.verifyCommand !== undefined ? { verifyCommand: params.verifyCommand } : {}),
+          ...(params.verifyTimeoutSeconds !== undefined
+            ? { verifyTimeoutSeconds: params.verifyTimeoutSeconds }
+            : {}),
+          ...(params.verificationMode !== undefined
+            ? { verificationMode: params.verificationMode }
+            : {}),
+        }),
+      };
+    } catch (error) {
+      throw mapGoalRpcError(error);
+    }
   });
 
   options.app.onRequest('mcode/session/goal/clear', parseSessionRequest, async ({ params }) => {
     requireGoalEnabled();
     resolve(params.sessionId);
     if (isPending(params.sessionId)) return { cleared: false };
-    return { cleared: await options.runtime.clearGoal(params.sessionId) };
+    try {
+      return { cleared: await options.runtime.clearGoal(params.sessionId) };
+    } catch (error) {
+      if (isGoalNotFoundError(error)) return { cleared: false };
+      throw mapGoalRpcError(error);
+    }
   });
 
   /** A delegated agent is addressed through an attached Session of the same delegation tree. */
@@ -728,29 +801,155 @@ function parseQueueTextRequest(value: unknown): {
   };
 }
 
+export interface ParsedAcpPromptGoal {
+  readonly objective: string;
+  readonly tokenBudget?: number | null;
+  readonly turnBudget?: number | null;
+  readonly timeBudgetSeconds?: number | null;
+  readonly verifyCommand?: string | null;
+  readonly verifyTimeoutSeconds?: number | null;
+  readonly verificationMode?: GlobalThreadGoal['verificationMode'];
+}
+
+export function hasAcpPromptGoalMeta(meta: unknown): boolean {
+  if (!isRecord(meta)) return false;
+  return (
+    meta[ACP_GOAL_PROMPT_META_KEYS[0]] !== undefined ||
+    meta[ACP_GOAL_PROMPT_META_KEYS[1]] !== undefined
+  );
+}
+
+export function parseAcpPromptGoalMeta(
+  meta: unknown,
+  fallbackObjective: string,
+): ParsedAcpPromptGoal | undefined {
+  if (!isRecord(meta)) return undefined;
+  const primary = meta[ACP_GOAL_PROMPT_META_KEYS[0]];
+  const alias = meta[ACP_GOAL_PROMPT_META_KEYS[1]];
+  if (primary === undefined && alias === undefined) return undefined;
+  if (primary !== undefined && alias !== undefined && !isDeepStrictEqual(primary, alias)) {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      'Conflicting Goal metadata keys: minimax-code/goal and ncode/goal must match.',
+    );
+  }
+  const raw = primary !== undefined ? primary : alias;
+  if (!isRecord(raw)) {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      'Prompt Goal metadata must be an object.',
+    );
+  }
+  const objective =
+    raw.objective === undefined
+      ? requireText(fallbackObjective, 'objective')
+      : requireText(raw.objective, 'objective');
+  return {
+    objective,
+    ...parseGoalLimitAndVerificationFields(raw),
+  };
+}
+
+export function mapGoalRpcError(error: unknown): acp.RequestError {
+  if (error instanceof acp.RequestError) return error;
+  const message =
+    error instanceof Error ? error.message : typeof error === 'string' ? error : 'Goal request failed.';
+  const record = isRecord(error) ? error : undefined;
+  const rawCode = record?.code;
+  const code = typeof rawCode === 'string' ? rawCode : undefined;
+  const rawStatus = record?.status ?? record?.statusCode;
+  const status = typeof rawStatus === 'number' && Number.isFinite(rawStatus) ? rawStatus : undefined;
+  const data =
+    code !== undefined || status !== undefined
+      ? {
+          ...(code !== undefined ? { code } : {}),
+          ...(status !== undefined ? { status } : {}),
+        }
+      : undefined;
+  return acp.RequestError.internalError(data, message);
+}
+
+function parseGoalLimitAndVerificationFields(record: Record<string, unknown>): {
+  tokenBudget?: number | null;
+  turnBudget?: number | null;
+  timeBudgetSeconds?: number | null;
+  verifyCommand?: string | null;
+  verifyTimeoutSeconds?: number | null;
+  verificationMode?: GlobalThreadGoal['verificationMode'];
+} {
+  return {
+    ...(record.tokenBudget === undefined
+      ? {}
+      : { tokenBudget: optionalPositiveInt(record.tokenBudget, 'tokenBudget') }),
+    ...(record.turnBudget === undefined
+      ? {}
+      : { turnBudget: optionalPositiveInt(record.turnBudget, 'turnBudget') }),
+    ...(record.timeBudgetSeconds === undefined
+      ? {}
+      : { timeBudgetSeconds: optionalPositiveInt(record.timeBudgetSeconds, 'timeBudgetSeconds') }),
+    ...(record.verifyCommand === undefined
+      ? {}
+      : { verifyCommand: optionalVerifyCommand(record.verifyCommand) }),
+    ...(record.verifyTimeoutSeconds === undefined
+      ? {}
+      : {
+          verifyTimeoutSeconds: optionalPositiveInt(
+            record.verifyTimeoutSeconds,
+            'verifyTimeoutSeconds',
+          ),
+        }),
+    ...(record.verificationMode === undefined
+      ? {}
+      : { verificationMode: optionalVerificationMode(record.verificationMode) }),
+  };
+}
+
 function parseGoalCreateRequest(value: unknown): {
   sessionId: string;
   objective: string;
   tokenBudget?: number | null;
+  turnBudget?: number | null;
+  timeBudgetSeconds?: number | null;
+  verifyCommand?: string | null;
+  verifyTimeoutSeconds?: number | null;
+  verificationMode?: GlobalThreadGoal['verificationMode'];
+  deferKickoff?: boolean;
 } {
   const record = requireRecord(value);
+  const deferKickoff = record.deferKickoff;
+  if (deferKickoff !== undefined && typeof deferKickoff !== 'boolean') {
+    throw acp.RequestError.invalidParams(undefined, 'deferKickoff must be a boolean.');
+  }
   return {
     sessionId: requireText(record.sessionId, 'sessionId'),
     objective: requireText(record.objective, 'objective'),
-    ...(record.tokenBudget === undefined
-      ? {}
-      : { tokenBudget: optionalBudget(record.tokenBudget, 'tokenBudget') }),
+    ...parseGoalLimitAndVerificationFields(record),
+    ...(deferKickoff === undefined ? {} : { deferKickoff }),
   };
 }
 
-const GOAL_STATUSES = ['active', 'paused', 'blocked', 'complete', 'budget_limited'] as const;
+const GOAL_STATUSES = [
+  'active',
+  'paused',
+  'blocked',
+  'complete',
+  'budget_limited',
+  'usage_limited',
+] as const;
 type GoalStatus = (typeof GOAL_STATUSES)[number];
+
+const GOAL_VERIFICATION_MODES = ['none', 'evaluator', 'subagent'] as const;
 
 function parseGoalPatchRequest(value: unknown): {
   sessionId: string;
   status?: GoalStatus;
   objective?: string;
   tokenBudget?: number | null;
+  turnBudget?: number | null;
+  timeBudgetSeconds?: number | null;
+  verifyCommand?: string | null;
+  verifyTimeoutSeconds?: number | null;
+  verificationMode?: GlobalThreadGoal['verificationMode'];
 } {
   const record = requireRecord(value);
   const status = record.status;
@@ -762,9 +961,7 @@ function parseGoalPatchRequest(value: unknown): {
     ...(record.objective === undefined
       ? {}
       : { objective: requireText(record.objective, 'objective') }),
-    ...(record.tokenBudget === undefined
-      ? {}
-      : { tokenBudget: optionalBudget(record.tokenBudget, 'tokenBudget') }),
+    ...parseGoalLimitAndVerificationFields(record),
   };
   if (Object.keys(patch).length === 0) {
     throw acp.RequestError.invalidParams(undefined, 'Goal patch must change at least one field.');
@@ -772,12 +969,45 @@ function parseGoalPatchRequest(value: unknown): {
   return { sessionId: requireText(record.sessionId, 'sessionId'), ...patch };
 }
 
-function optionalBudget(value: unknown, label: string): number | null {
+function isGoalNotFoundError(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  return error.code === 'GOAL_NOT_FOUND' || error.status === 404 || error.statusCode === 404;
+}
+
+function optionalPositiveInt(value: unknown, label: string): number | null {
   if (value === null) return null;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    throw acp.RequestError.invalidParams(undefined, `${label} must be null or a positive number.`);
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      `${label} must be null or a positive integer.`,
+    );
   }
   return value;
+}
+
+function optionalVerifyCommand(value: unknown): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'string' || !value.trim()) {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      'verifyCommand must be null or a non-empty string.',
+    );
+  }
+  return value.trim();
+}
+
+function optionalVerificationMode(value: unknown): GlobalThreadGoal['verificationMode'] {
+  if (value === null) return null;
+  if (
+    typeof value !== 'string' ||
+    !GOAL_VERIFICATION_MODES.some((candidate) => candidate === value)
+  ) {
+    throw acp.RequestError.invalidParams(
+      undefined,
+      'verificationMode must be null, "none", "evaluator", or "subagent".',
+    );
+  }
+  return value as GlobalThreadGoal['verificationMode'];
 }
 
 function requireText(value: unknown, label: string): string {

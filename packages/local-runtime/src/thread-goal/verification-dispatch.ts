@@ -1,4 +1,5 @@
 import {
+  type GoalCommandCheck,
   type GoalTurnSignal,
   type ThreadGoalDecisionStaleReason,
   type ThreadGoalSettleBoundTurnInput,
@@ -17,6 +18,11 @@ import { resolveModelCallRoute } from '@mavis/config';
 import { parseSourceQualifiedModelKey } from '../config/model-key.js';
 import { loadUserImages } from '../messages/input.js';
 import { classifyThreadGoalBindingStale } from './binding-stale.js';
+import {
+  DEFAULT_GOAL_VERIFY_TIMEOUT_SECONDS,
+  type GoalCommandVerifier,
+  type GoalCommandVerifyOutcome,
+} from './command-verifier.js';
 import type { ThreadGoalRuntimeEvent } from './events.js';
 import {
   threadGoalEvaluatorMaxTokens,
@@ -25,6 +31,12 @@ import {
   type ThreadGoalGateConfig,
 } from './gate.js';
 import type { ThreadGoalVerificationSettlementContext } from './verification-context.js';
+
+export interface VerificationWaitTarget {
+  readonly goalId: string;
+  readonly sessionId: string;
+  readonly goalUpdatedAt: number;
+}
 
 interface ThreadGoalVerificationDispatchDeps {
   readonly store: Pick<ThreadGoalStore, 'getById'>;
@@ -40,13 +52,14 @@ interface ThreadGoalVerificationDispatchDeps {
    * failures so a projection problem can never change whether a Goal gets
    * verified.
    */
-  readonly projectVerificationWait: (attempt: VerificationAttempt) => Promise<void>;
-  readonly clearVerificationWait: (attempt: VerificationAttempt) => Promise<void>;
+  readonly projectVerificationWait: (target: VerificationWaitTarget) => Promise<void>;
+  readonly clearVerificationWait: (target: VerificationWaitTarget) => Promise<void>;
 }
 
 export class ThreadGoalVerificationDispatcher {
   private verifier?: VerifierPort;
   private transcriptWindowReader?: TranscriptWindowReader;
+  private commandVerifier?: GoalCommandVerifier;
   /**
    * In-flight verifier dispatches, keyed by session. A verification can run for
    * an unbounded amount of time when no timeout is configured, so the host must
@@ -60,6 +73,10 @@ export class ThreadGoalVerificationDispatcher {
   bind(verifier: VerifierPort, transcriptWindowReader: TranscriptWindowReader): void {
     this.verifier = verifier;
     this.transcriptWindowReader = transcriptWindowReader;
+  }
+
+  bindCommandVerifier(commandVerifier: GoalCommandVerifier): void {
+    this.commandVerifier = commandVerifier;
   }
 
   /**
@@ -77,82 +94,173 @@ export class ThreadGoalVerificationDispatcher {
   }
 
   async applyPolicy(context: ThreadGoalVerificationSettlementContext): Promise<void> {
+    const verifyCommand = context.goal.verifyCommand ?? null;
     const verification = this.resolveMode(context);
-    if (verification === 'none' || !claimsCompletion(context)) {
+    if (!claimsCompletion(context) || (verifyCommand === null && verification === 'none')) {
       context.proposedTransition = workerProposalTransition(context.signal);
       return;
     }
-    if (!this.verifier || !this.transcriptWindowReader) {
+    if (verifyCommand !== null && !this.commandVerifier) {
       context.proposedTransition = unavailableTransition();
       return;
     }
-    if (!context.input.workerModelKey) {
+    if (verification !== 'none' && (!this.verifier || !this.transcriptWindowReader)) {
+      context.proposedTransition = unavailableTransition();
+      return;
+    }
+    if (verification !== 'none' && !context.input.workerModelKey) {
       context.proposedTransition = routeUnavailableTransition();
       return;
     }
 
     const canDispatch = await this.preflight(context);
     if (!canDispatch) return;
-    const maxTokens = this.verifierMaxTokens(verification);
 
-    const transcriptWindow = await this.captureTranscript(context);
-    if (!transcriptWindow) return;
-
-    const attempt: VerificationAttempt = {
+    const waitTarget: VerificationWaitTarget = {
       goalId: context.goal.goalId,
       sessionId: context.input.sessionId,
       goalUpdatedAt: context.goal.updatedAt,
-      hostContext: {
-        completionProposal: {
-          observed: true,
-          status: 'complete',
-          turnId: context.input.turnId,
-        },
-        settlement: {
-          phase: 'awaiting_verifier',
-          durableStatusAtDispatch: 'active',
-          transitionOnMet: 'complete(verifier_met)',
-        },
-      },
-      objective: context.goal.objective,
-      objectiveResources: context.goal.objectiveResources,
-      objectiveDigest: context.accounting.boundTurn.binding.objectiveDigest,
-      turnId: context.input.turnId,
-      transcriptWindow,
-      evidence: assembleVerificationEvidence({
-        mode: threadGoalVerifierEvidenceMode(this.deps.configGetter),
-        objectiveDigest: context.accounting.boundTurn.binding.objectiveDigest,
-        claim: context.signal?.summary?.trim() || context.input.finalAssistantText,
-        transcriptWindow,
-      }),
-      ...(context.input.finalAssistantText !== undefined
-        ? { finalAssistantText: context.input.finalAssistantText }
-        : {}),
-      ...(context.signal?.summary ? { completionSummary: context.signal.summary } : {}),
-      backend: verification,
-      workerModelKey: context.input.workerModelKey,
-      ...(maxTokens !== undefined ? { maxTokens } : {}),
     };
-    context.verificationAttempt = attempt;
-    this.emitDispatched(attempt);
-    // Announce the wait *before* awaiting. A verifier is a real child agent and
-    // routinely runs for minutes, during which the Goal is `active` but running
-    // no Turn — without this projection both clients render a Goal that looks
-    // stuck. The write is epoch-stamped, so any decision that advances the epoch
-    // (the verdict itself, a user PATCH, a pause) retires it automatically.
-    await this.deps.projectVerificationWait(attempt);
+    // Announce the wait *before* awaiting Stage 1 or Stage 2. A verification
+    // command or child agent can legitimately run for minutes, during which the
+    // Goal is `active` but running no Turn.
+    await this.deps.projectVerificationWait(waitTarget);
+    const controller = this.registerInFlight(context.input.sessionId);
     try {
-      context.verificationOutcome = await this.dispatch(attempt);
+      let passedCommandCheck: GoalCommandCheck | undefined;
+      if (verifyCommand !== null) {
+        const commandOutcome = await this.runCommandStage(context, verifyCommand, controller);
+        if (commandOutcome.kind === 'aborted') {
+          context.proposedTransition = {
+            status: 'paused',
+            statusReason: 'paused(verifier_aborted)',
+          };
+          return;
+        }
+        if (commandOutcome.kind !== 'passed') {
+          context.commandCheck = commandOutcome.commandCheck;
+          context.commandVerification = buildCommandVerification(
+            context,
+            this.deps.nowMs(),
+            commandOutcome,
+          );
+          return;
+        }
+        passedCommandCheck = commandOutcome.commandCheck;
+        context.commandCheck = passedCommandCheck;
+        if (verification === 'none') {
+          context.commandVerification = buildCommandVerification(
+            context,
+            this.deps.nowMs(),
+            commandOutcome,
+          );
+          return;
+        }
+      }
+
+      if (verification === 'none') {
+        context.proposedTransition = workerProposalTransition(context.signal);
+        return;
+      }
+
+      const maxTokens = this.verifierMaxTokens(verification);
+      const transcriptWindow = await this.captureTranscript(context);
+      if (!transcriptWindow) return;
+
+      const attempt: VerificationAttempt = {
+        goalId: context.goal.goalId,
+        sessionId: context.input.sessionId,
+        goalUpdatedAt: context.goal.updatedAt,
+        hostContext: {
+          completionProposal: {
+            observed: true,
+            status: 'complete',
+            turnId: context.input.turnId,
+          },
+          settlement: {
+            phase: 'awaiting_verifier',
+            durableStatusAtDispatch: 'active',
+            transitionOnMet: 'complete(verifier_met)',
+          },
+        },
+        objective: context.goal.objective,
+        objectiveResources: context.goal.objectiveResources,
+        objectiveDigest: context.accounting.boundTurn.binding.objectiveDigest,
+        turnId: context.input.turnId,
+        transcriptWindow,
+        evidence: assembleVerificationEvidence({
+          mode: threadGoalVerifierEvidenceMode(this.deps.configGetter),
+          objectiveDigest: context.accounting.boundTurn.binding.objectiveDigest,
+          claim: context.signal?.summary?.trim() || context.input.finalAssistantText,
+          transcriptWindow,
+        }),
+        ...(context.input.finalAssistantText !== undefined
+          ? { finalAssistantText: context.input.finalAssistantText }
+          : {}),
+        ...(context.signal?.summary ? { completionSummary: context.signal.summary } : {}),
+        backend: verification,
+        workerModelKey: context.input.workerModelKey ?? '',
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(passedCommandCheck ? { commandCheck: passedCommandCheck } : {}),
+      };
+      context.verificationAttempt = attempt;
+      this.emitDispatched(attempt);
+      context.verificationOutcome = await this.dispatch(attempt, controller);
     } finally {
-      // Belt and braces for the paths that do *not* advance the epoch: a
-      // dispatch failure settles later in the pipeline, and an abort may settle
-      // nowhere at all. Clearing here is epoch-guarded, so when the verdict has
-      // already moved the epoch this is a no-op rather than a second event.
-      await this.deps.clearVerificationWait(attempt);
+      this.releaseInFlight(context.input.sessionId, controller);
+      await this.deps.clearVerificationWait(waitTarget);
+    }
+  }
+
+  private async runCommandStage(
+    context: ThreadGoalVerificationSettlementContext,
+    command: string,
+    controller: AbortController,
+  ): Promise<GoalCommandVerifyOutcome> {
+    this.deps.emitRuntimeEvent({
+      type: 'goal.verification_dispatched',
+      at: this.deps.nowMs(),
+      payload: {
+        goalId: context.goal.goalId,
+        sessionId: context.input.sessionId,
+        turnId: context.input.turnId,
+        backend: 'command',
+        goalUpdatedAt: context.goal.updatedAt,
+      },
+    });
+    const timeoutSeconds =
+      context.goal.verifyTimeoutSeconds ?? DEFAULT_GOAL_VERIFY_TIMEOUT_SECONDS;
+    try {
+      return await this.commandVerifier!.run({
+        sessionId: context.input.sessionId,
+        goalId: context.goal.goalId,
+        turnId: context.input.turnId,
+        command,
+        timeoutSeconds,
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (controller.signal.aborted) return { kind: 'aborted' };
+      const message = this.deps.formatError(error);
+      this.report(context, 'thread_goal_command_verifier_failed', error);
+      return {
+        kind: 'runtime_error',
+        reason: `Verification command failed to run: ${message}`,
+        commandCheck: {
+          command,
+          exitCode: null,
+          timedOut: false,
+          durationMs: 0,
+          passed: false,
+        },
+      };
     }
   }
 
   private resolveMode(context: ThreadGoalVerificationSettlementContext): ThreadGoalVerification {
+    if (context.goal.verificationMode !== null && context.goal.verificationMode !== undefined) {
+      return context.goal.verificationMode;
+    }
     const config = this.deps.configGetter();
     const configured = config.goal?.verification;
     if (configured !== undefined) return configured;
@@ -204,8 +312,8 @@ export class ThreadGoalVerificationDispatcher {
 
   private async dispatch(
     attempt: VerificationAttempt,
+    controller: AbortController,
   ): Promise<NonNullable<ThreadGoalVerificationSettlementContext['verificationOutcome']>> {
-    const controller = this.registerInFlight(attempt.sessionId);
     try {
       // The evaluator has no tools. Reload the persisted screenshots under
       // the dispatch abort controller so restart and compaction lose no images.
@@ -249,8 +357,6 @@ export class ThreadGoalVerificationDispatcher {
           };
     } catch (error) {
       return { type: 'failure', error: this.dispatchFailure(controller, error) };
-    } finally {
-      this.releaseInFlight(attempt.sessionId, controller);
     }
   }
 
@@ -327,6 +433,72 @@ export class ThreadGoalVerificationDispatcher {
     error: unknown,
   ): void {
     this.deps.reportFailure(context.input.sessionId, `${code}:${this.deps.formatError(error)}`);
+  }
+}
+
+function buildCommandVerification(
+  context: ThreadGoalVerificationSettlementContext,
+  at: number,
+  outcome: Exclude<GoalCommandVerifyOutcome, { readonly kind: 'aborted' }>,
+): NonNullable<ThreadGoalVerificationSettlementContext['commandVerification']> {
+  const base = {
+    v: 1 as const,
+    backend: 'command' as const,
+    notMetStreak: 0,
+    turnId: context.input.turnId,
+    objectiveDigest: context.accounting.boundTurn.binding.objectiveDigest,
+    at,
+    commandCheck: outcome.commandCheck,
+  };
+  switch (outcome.kind) {
+    case 'passed':
+      return {
+        result: {
+          ...base,
+          verdict: 'met',
+          reason: 'Verification command exited with code 0.',
+          missing: [],
+        },
+        decision: { status: 'complete', statusReason: 'complete(verifier_met)' },
+      };
+    case 'timeout':
+      return {
+        result: {
+          ...base,
+          verdict: 'inconclusive',
+          reason: 'Verification command timed out.',
+          missing: [],
+        },
+        decision: { status: 'paused', statusReason: 'paused(verifier_timeout)' },
+      };
+    case 'runtime_error':
+      return {
+        result: {
+          ...base,
+          verdict: 'inconclusive',
+          reason: outcome.reason,
+          missing: [],
+        },
+        decision: { status: 'paused', statusReason: 'paused(verifier_runtime)' },
+      };
+    case 'failed': {
+      const codeLabel =
+        outcome.commandCheck.exitCode === null
+          ? 'signal termination'
+          : `exit code ${outcome.commandCheck.exitCode}`;
+      const missingItem = `Verification command "${outcome.commandCheck.command}" failed (${codeLabel}). Fix the failure and rerun verification.`;
+      return {
+        result: {
+          ...base,
+          verdict: 'not_met',
+          reason:
+            outcome.commandCheck.exitCode === null
+              ? 'Verification command terminated by signal.'
+              : `Verification command exited with code ${outcome.commandCheck.exitCode}.`,
+          missing: [missingItem],
+        },
+      };
+    }
   }
 }
 

@@ -17,12 +17,30 @@ export class TuiGoalAccess {
     readonly sessionId: string;
     readonly objective: string;
     readonly tokenBudget?: number | null;
+    readonly turnBudget?: number | null;
+    readonly timeBudgetSeconds?: number | null;
+    readonly verifyCommand?: string | null;
+    readonly verifyTimeoutSeconds?: number | null;
+    readonly verificationMode?: GlobalThreadGoal['verificationMode'];
+    readonly deferKickoff?: boolean;
     readonly attachments?: readonly TuiAttachment[];
   }): Promise<GlobalThreadGoal> {
     return this.context.service('goal.create').createGoal({
       sessionId: input.sessionId,
       objective: input.objective,
       ...(input.tokenBudget !== undefined ? { tokenBudget: input.tokenBudget } : {}),
+      ...(input.turnBudget !== undefined ? { turnBudget: input.turnBudget } : {}),
+      ...(input.timeBudgetSeconds !== undefined
+        ? { timeBudgetSeconds: input.timeBudgetSeconds }
+        : {}),
+      ...(input.verifyCommand !== undefined ? { verifyCommand: input.verifyCommand } : {}),
+      ...(input.verifyTimeoutSeconds !== undefined
+        ? { verifyTimeoutSeconds: input.verifyTimeoutSeconds }
+        : {}),
+      ...(input.verificationMode !== undefined
+        ? { verificationMode: input.verificationMode }
+        : {}),
+      ...(input.deferKickoff !== undefined ? { deferKickoff: input.deferKickoff } : {}),
       ...(input.attachments?.length
         ? {
             kickoffAttachments: input.attachments.map((attachment) => ({
@@ -42,6 +60,11 @@ export class TuiGoalAccess {
       readonly status?: GlobalThreadGoal['status'];
       readonly objective?: string;
       readonly tokenBudget?: number | null;
+      readonly turnBudget?: number | null;
+      readonly timeBudgetSeconds?: number | null;
+      readonly verifyCommand?: string | null;
+      readonly verifyTimeoutSeconds?: number | null;
+      readonly verificationMode?: GlobalThreadGoal['verificationMode'];
     },
   ): Promise<GlobalThreadGoal> {
     return this.context.service('goal.patch').patchGoal(sessionId, patch);

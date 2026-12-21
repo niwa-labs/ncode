@@ -1,6 +1,8 @@
 import type {
+  GoalCommandCheck,
   GoalTurnBinding,
   GoalTurnSignal,
+  LastVerificationV1,
   ThreadGoalSettleBoundTurnInput,
   ThreadGoalState,
   VerificationAttempt,
@@ -38,6 +40,11 @@ export interface ThreadGoalVerificationSettlementContext {
   readonly signal?: GoalTurnSignal;
   goal: ThreadGoalState;
   proposedTransition?: ThreadGoalSettleBoundTurnInput['next'];
+  commandCheck?: GoalCommandCheck;
+  commandVerification?: {
+    readonly result: LastVerificationV1;
+    readonly decision?: ThreadGoalSettleBoundTurnInput['next'];
+  };
   verificationAttempt?: VerificationAttempt;
   verificationOutcome?:
     | { readonly type: 'result'; readonly result: VerificationResult }

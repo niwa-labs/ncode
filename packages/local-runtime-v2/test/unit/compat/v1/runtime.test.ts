@@ -894,6 +894,11 @@ const goal: ThreadGoalState = {
   turnsUsed: 1,
   timeUsedSeconds: 2,
   tokenBudget: null,
+  turnBudget: null,
+  timeBudgetSeconds: null,
+  verifyCommand: null,
+  verifyTimeoutSeconds: null,
+  verificationMode: null,
   replyFingerprint: "reply-fingerprint",
   noProgressStreak: 0,
   noToolStreak: 0,
@@ -943,6 +948,13 @@ function createThreadGoalFixture() {
       async (_sessionId: string, patch: Partial<ThreadGoalState>) => ({
         ...goal,
         ...patch,
+      }),
+    ),
+    pauseGoalByUser: vi.fn<ThreadGoalIntegration["pauseGoalByUser"]>(
+      async (_sessionId: string) => ({
+        ...goal,
+        status: "paused",
+        statusReason: "paused(user_requested)",
       }),
     ),
     deleteGoal: vi.fn(async (_sessionId: string) => true),
@@ -1106,9 +1118,106 @@ describe("createThreadGoalApplication", () => {
     const fixture = createThreadGoalFixture();
 
     await expect(fixture.application.patch("session-1", {})).rejects.toThrow(
-      "Goal patch must include status, objective, or tokenBudget.",
+      "Goal patch must include status, objective, tokenBudget, turnBudget, timeBudgetSeconds, verifyCommand, verifyTimeoutSeconds, or verificationMode.",
     );
     expect(fixture.integration.patchGoal).not.toHaveBeenCalled();
+  });
+
+  it("forwards extended limits, verification fields, deferKickoff, and commandCheck", async () => {
+    const fixture = createThreadGoalFixture();
+    const commandCheck = {
+      command: "pnpm test:auth",
+      exitCode: 1,
+      timedOut: false,
+      durationMs: 4200,
+      passed: false,
+      outputExcerpt: "FAIL auth",
+      fullOutputRef: "cas://sha256/abc",
+    };
+    fixture.integration.createGoal.mockResolvedValueOnce({
+      ...goal,
+      turnBudget: 50,
+      timeBudgetSeconds: 7200,
+      verifyCommand: "pnpm test:auth",
+      verifyTimeoutSeconds: 180,
+      verificationMode: "subagent",
+      lastVerification: {
+        v: 1,
+        backend: "command",
+        verdict: "not_met",
+        reason: "Verification command exited with code 1.",
+        missing: ["Fix failing test."],
+        notMetStreak: 1,
+        turnId: "turn-1",
+        objectiveDigest: "digest",
+        at: 30,
+        commandCheck,
+      },
+    });
+
+    const created = await fixture.application.create({
+      sessionId: "session-1",
+      objective: "Ship extended Goal",
+      turnBudget: 50,
+      timeBudgetSeconds: 7200,
+      verifyCommand: "pnpm test:auth",
+      verifyTimeoutSeconds: 180,
+      verificationMode: "subagent",
+      deferKickoff: true,
+      kickoffAttachments: [
+        {
+          type: "file",
+          filePath: "/repo/spec.md",
+          fileName: "spec.md",
+          mimeType: "text/markdown",
+        },
+      ],
+    });
+    expect(fixture.integration.createGoal).toHaveBeenCalledWith({
+      sessionId: "session-1",
+      objective: "Ship extended Goal",
+      turnBudget: 50,
+      timeBudgetSeconds: 7200,
+      verifyCommand: "pnpm test:auth",
+      verifyTimeoutSeconds: 180,
+      verificationMode: "subagent",
+      deferKickoff: true,
+      kickoffAttachments: [expect.objectContaining({ fileName: "spec.md" })],
+    });
+    expect(created).toMatchObject({
+      turnBudget: 50,
+      timeBudgetSeconds: 7200,
+      verifyCommand: "pnpm test:auth",
+      verifyTimeoutSeconds: 180,
+      verificationMode: "subagent",
+      lastVerification: {
+        backend: "command",
+        verdict: "not_met",
+        commandCheck,
+      },
+    });
+
+    await fixture.application.patch("session-1", { status: "paused" });
+    expect(fixture.integration.pauseGoalByUser).toHaveBeenCalledWith("session-1");
+    expect(fixture.integration.patchGoal).not.toHaveBeenCalled();
+
+    await fixture.application.patch("session-1", {
+      status: "paused",
+      turnBudget: 100,
+      timeBudgetSeconds: null,
+      verifyCommand: null,
+      verifyTimeoutSeconds: 90,
+      verificationMode: "none",
+    });
+    expect(fixture.integration.pauseGoalByUser).toHaveBeenCalledTimes(1);
+    expect(fixture.integration.patchGoal).toHaveBeenCalledWith("session-1", {
+      status: "paused",
+      turnBudget: 100,
+      timeBudgetSeconds: null,
+      verifyCommand: null,
+      verifyTimeoutSeconds: 90,
+      verificationMode: "none",
+    });
   });
 
   it("preserves objective validation and the missing-Goal patch contract", async () => {

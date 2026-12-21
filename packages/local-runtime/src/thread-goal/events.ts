@@ -123,7 +123,7 @@ export interface ThreadGoalRuntimeEventPayloadMap {
     goalId: string;
     sessionId: string;
     turnId: string;
-    backend: 'evaluator' | 'subagent';
+    backend: 'command' | 'evaluator' | 'subagent';
     goalUpdatedAt: number;
   };
   'goal.verification_child_started': {
@@ -138,8 +138,8 @@ export interface ThreadGoalRuntimeEventPayloadMap {
     goalId: string;
     sessionId: string;
     turnId: string;
-    backend: 'evaluator' | 'subagent';
-    source: 'verifier';
+    backend: 'command' | 'evaluator' | 'subagent';
+    source: 'verifier' | 'command';
     verdict: 'met' | 'not_met' | 'impossible' | 'inconclusive';
     disposition: 'accepted' | 'budget_limited' | 'stale' | 'unavailable';
     failureCode?: string;

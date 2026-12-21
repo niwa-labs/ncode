@@ -64,11 +64,15 @@ import {
 } from './control-state.js';
 import {
   createTuiAcpSessionAwaitingDecisionError,
+  hasAcpPromptGoalMeta,
+  mapGoalRpcError,
+  parseAcpPromptGoalMeta,
   registerTuiAcpExtensions,
   resolveRootSessionId,
   supportsTuiAcpExtensionNotifications,
   TUI_ACP_EXTENSION_VERSION,
   tuiAcpExtensionCapabilities,
+  tuiAcpGoalCapabilities,
 } from './extensions.js';
 import { projectTuiAcpHistoryMessage } from './history-updates.js';
 import { runTuiAcpInteractions, type TuiAcpRuntimeProjection } from './interactions.js';
@@ -883,6 +887,9 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           methods: [...extensionCapabilities.methods],
           notifications: [...extensionCapabilities.notifications],
         },
+        ...(runtime.isGoalEnabled()
+          ? { 'minimax-code/goalCapabilities': tuiAcpGoalCapabilities() }
+          : {}),
       },
     };
   });
@@ -1745,8 +1752,37 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     });
   });
 
+  const pauseActiveGoalForCancel = async (sessionId: string): Promise<void> => {
+    if (!runtime.isGoalEnabled()) return;
+    const active = sessions.get(sessionId);
+    if (!active || active.pending) return;
+    try {
+      const goal = await runtime.getGoal(sessionId);
+      if (goal?.status === 'active') {
+        await runtime.patchGoal(sessionId, { status: 'paused' });
+      }
+    } catch {
+      // Turn abort is authoritative; ignore missing/terminal goal errors or read failures.
+    }
+  };
+
+  const cancelActivePrompt = async (active: AcpSession): Promise<boolean> => {
+    const [aborted] = await Promise.all([
+      active.coordinator.abort(),
+      pauseActiveGoalForCancel(active.session.sessionId),
+    ]);
+    return aborted;
+  };
+
   app.onRequest(acp.methods.agent.session.prompt, async (context) => {
     const contextStrategyRequest = parseAcpContextStrategyMeta(context.params._meta);
+    const hasGoalMeta = hasAcpPromptGoalMeta(context.params._meta);
+    if (hasGoalMeta && !runtime.isGoalEnabled()) {
+      throw acp.RequestError.invalidParams(
+        undefined,
+        'Goal extensions are disabled by the Runtime feature configuration.',
+      );
+    }
     if (
       !promptQueue.isActive(context.params.sessionId) &&
       promptCancelLatches.delete(context.params.sessionId)
@@ -1768,6 +1804,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
     }
     try {
       const prompt = preparedPrompt.decode();
+      const promptGoalMeta = parseAcpPromptGoalMeta(context.params._meta, prompt.content);
       const admissionCancelEpoch = promptCancelEpochs.get(context.params.sessionId) ?? 0;
       const admission = await runSessionLifecycle(context.params.sessionId, async (signal) => {
         const isCancelled = () =>
@@ -1886,6 +1923,44 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         ) {
           throw acp.RequestError.invalidParams(undefined, 'Invalid native Turn ID.');
         }
+        if (isCancelled()) return { cancelled: true as const };
+
+        let createdGoalForPrompt = false;
+        if (promptGoalMeta) {
+          try {
+            await runtime.createGoal({
+              sessionId: active.session.sessionId,
+              objective: promptGoalMeta.objective,
+              ...(promptGoalMeta.tokenBudget !== undefined
+                ? { tokenBudget: promptGoalMeta.tokenBudget }
+                : {}),
+              ...(promptGoalMeta.turnBudget !== undefined
+                ? { turnBudget: promptGoalMeta.turnBudget }
+                : {}),
+              ...(promptGoalMeta.timeBudgetSeconds !== undefined
+                ? { timeBudgetSeconds: promptGoalMeta.timeBudgetSeconds }
+                : {}),
+              ...(promptGoalMeta.verifyCommand !== undefined
+                ? { verifyCommand: promptGoalMeta.verifyCommand }
+                : {}),
+              ...(promptGoalMeta.verifyTimeoutSeconds !== undefined
+                ? { verifyTimeoutSeconds: promptGoalMeta.verifyTimeoutSeconds }
+                : {}),
+              ...(promptGoalMeta.verificationMode !== undefined
+                ? { verificationMode: promptGoalMeta.verificationMode }
+                : {}),
+              deferKickoff: true,
+            });
+            createdGoalForPrompt = true;
+          } catch (error) {
+            throw mapGoalRpcError(error);
+          }
+          if (isCancelled()) {
+            await runtime.clearGoal(active.session.sessionId).catch(() => undefined);
+            return { cancelled: true as const };
+          }
+        }
+
         const turnId = requestedTurnId ?? createTurnId();
         const promptController = new AbortController();
         const activePrompt: NonNullable<AcpSession['activePrompt']> = {
@@ -1914,6 +1989,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           promptController,
           submittedModeIntent,
           turnId,
+          createdGoalForPrompt,
         };
       });
       if ('cancelled' in admission) {
@@ -1924,12 +2000,20 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         return { stopReason: 'end_turn' };
       }
 
-      const { active, activePrompt, previousMode, promptController, submittedModeIntent, turnId } =
-        admission;
+      const {
+        active,
+        activePrompt,
+        previousMode,
+        promptController,
+        submittedModeIntent,
+        turnId,
+        createdGoalForPrompt,
+      } = admission;
       let modeIntentAccepted = false;
+      let turnAccepted = false;
       const cancel = () => {
         promptController.abort(context.signal.reason);
-        activePrompt.cancellation ??= active.coordinator.abort();
+        activePrompt.cancellation ??= cancelActivePrompt(active);
       };
       context.signal.addEventListener('abort', cancel, { once: true });
       if (context.signal.aborted) cancel();
@@ -1995,6 +2079,7 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         };
         const onRunAccepted = () => {
           modeIntentAccepted = true;
+          turnAccepted = true;
           if (!promptController.signal.aborted && active.activePrompt === activePrompt) {
             activePrompt.steerableTurnId = turnId;
           }
@@ -2032,6 +2117,9 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           if (promptController.signal.aborted || !retriesAfterBusyWait(retryWait)) break;
         }
         activePrompt.steerableTurnId = undefined;
+        if (isLocalSessionBusyResult(result)) {
+          turnAccepted = false;
+        }
         // session/cancel during the busy retry wait finds no coordinator run to stop, so the busy
         // result of the rejected attempt is still here. The user cancelled: answer `cancelled`
         // (nothing ran) instead of a retryable busy error that would make the Client resend it.
@@ -2125,6 +2213,9 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
           result.error ? `NCode Runtime failed: ${result.error}` : 'NCode Runtime failed.',
         );
       } finally {
+        if (createdGoalForPrompt && !turnAccepted) {
+          await runtime.clearGoal(active.session.sessionId).catch(() => undefined);
+        }
         // The local reader can close before the daemon has released its Turn.
         // A cancelled response must not invite the next prompt into that gap.
         await activePrompt.cancellation;
@@ -2171,7 +2262,10 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
   app.onNotification(acp.methods.agent.session.cancel, async ({ params }) => {
     const active = sessions.get(params.sessionId);
     const hasActiveSlot = promptQueue.isActive(params.sessionId);
-    if (!active && !runSessionLifecycle.has(params.sessionId) && !hasActiveSlot) return;
+    if (!active && !runSessionLifecycle.has(params.sessionId) && !hasActiveSlot) {
+      await pauseActiveGoalForCancel(params.sessionId);
+      return;
+    }
     promptQueue.cancelWaiting(params.sessionId);
     promptCancelEpochs.set(params.sessionId, (promptCancelEpochs.get(params.sessionId) ?? 0) + 1);
     // A Prompt still in admission or running a pre-turn slash command ends its wait now.
@@ -2185,10 +2279,11 @@ export function createTuiAcpAgent(options: CreateTuiAcpAgentOptions): acp.AgentA
         const clear = setImmediate(() => promptCancelLatches.delete(params.sessionId));
         clear.unref();
       }
+      await pauseActiveGoalForCancel(params.sessionId);
       return;
     }
     const prompt = active.activePrompt;
-    prompt.cancellation ??= active.coordinator.abort();
+    prompt.cancellation ??= cancelActivePrompt(active);
     prompt.controller.abort(new Error('ACP session cancelled.'));
     await prompt.cancellation;
   });

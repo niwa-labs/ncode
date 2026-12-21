@@ -18,6 +18,7 @@ import type {
   ThreadGoalTurnAdmissionInput,
   ThreadGoalTurnAdmissionPreparation,
 } from './admission.js';
+import type { GoalCommandVerifier } from './command-verifier.js';
 import { composeGoalHostModules, type GoalHostModules, type HostGoalStore } from './composition.js';
 import {
   emitThreadGoalRuntimeEvent,
@@ -72,6 +73,19 @@ export class LocalThreadGoalIntegration {
 
   bindVerifier(verifier: VerifierPort, transcriptWindowReader: TranscriptWindowReader): void {
     this.modules.settlement.bindVerifier(verifier, transcriptWindowReader);
+  }
+
+  bindCommandVerifier(commandVerifier: GoalCommandVerifier): void {
+    this.modules.settlement.bindCommandVerifier(commandVerifier);
+  }
+
+  async pauseActiveGoalsOnRestart(): Promise<ThreadGoalState[]> {
+    const paused = await this.store.pauseActiveGoalsOnRestart();
+    for (const goal of paused) {
+      this.emitStateTransition('active', goal);
+      publishThreadGoalEvent(this.deps.publishGlobalEvent, { type: 'updated', goal });
+    }
+    return paused;
   }
 
   recordVerifierChildStarted(input: {

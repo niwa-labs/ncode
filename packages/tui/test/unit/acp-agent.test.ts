@@ -2736,6 +2736,16 @@ describe('MiniMax Code ACP agent', () => {
               'mcode/session/delegation_update',
             ],
           },
+          'minimax-code/goalCapabilities': {
+            version: 1,
+            perGoalLimits: ['tokenBudget', 'turnBudget', 'timeBudgetSeconds'],
+            verifyCommand: true,
+            verificationModes: ['none', 'evaluator', 'subagent'],
+            promptMetaKeys: ['minimax-code/goal', 'ncode/goal'],
+            deferKickoff: true,
+            pauseOnRestart: true,
+            cancelPausesGoal: true,
+          },
         },
       });
 

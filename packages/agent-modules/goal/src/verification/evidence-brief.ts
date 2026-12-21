@@ -7,7 +7,7 @@ import { isInternalContextMessage } from '../internal-context-fragment.js';
 import { readPtcExecutionDetails, type PtcExecutionDetails } from '@mavis/agent-core/tools';
 
 export const MAX_VERIFICATION_BRIEF_CHARS = 14_000;
-export const MAX_SUBAGENT_VERIFICATION_PROMPT_CHARS = 16_000;
+export const MAX_SUBAGENT_VERIFICATION_PROMPT_CHARS = 18_000;
 export const MAX_EVALUATOR_TAIL_CHARS = 32_000;
 export const MAX_EVALUATOR_TAIL_MESSAGES = 20;
 export const MAX_TRANSCRIPT_FALLBACK_CHARS = 512_000;

@@ -2,6 +2,7 @@ import { getConfig, isManagedRuntime } from "@mavis/config";
 import { createLogger } from "@mavis/logging";
 
 import { LocalRuntimeApiHost } from "../api/host.js";
+import { createLocalGoalCommandVerifier } from "../thread-goal/command-verifier.js";
 import { copyV2LayoutMigrationReceipt } from "../persistence/migration/v2-migration.js";
 import type { LocalRuntimeConfig } from "../config/types.js";
 import { logger } from "../common/logger.js";
@@ -249,6 +250,16 @@ export function createLocalRuntimeHost(
     runtimeMode: options.runtimeMode,
     legacyOpencodeEnabled,
   });
+  apiHost.bindThreadGoalCommandVerifier(
+    createLocalGoalCommandVerifier({
+      dataDir: () => apiHost.configGetter().dataDir,
+      resolveSessionCwd: async (sessionId) => (await controller.getSession(sessionId))?.workspaceDir,
+      ...(options.sandboxOperationsFactory
+        ? { sandboxOperationsFactory: options.sandboxOperationsFactory }
+        : {}),
+      nowMs,
+    }),
+  );
   if (options.sandboxOperationsFactory) {
     const buildOwnerTurnToolSources =
       apiHost.buildOwnerTurnToolSources.bind(apiHost);

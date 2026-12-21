@@ -27,6 +27,7 @@ import type { ConversationId, Tx } from '@earendil-works/pi-durable';
 
 import {
 	ThreadGoalAlreadyExistsError,
+	ThreadGoalBudgetLimitExhaustedError,
 	ThreadGoalBudgetLimitedError,
 	ThreadGoalEpochConflictError,
 	ThreadGoalObjectiveConflictError,
@@ -123,8 +124,14 @@ export class DurableThreadGoalStore implements ThreadGoalStore {
 				turnsUsed: 0,
 				timeUsedSeconds: 0,
 				tokenBudget: input.tokenBudget ?? null,
+				turnBudget: input.turnBudget ?? null,
+				timeBudgetSeconds: input.timeBudgetSeconds ?? null,
+				verifyCommand: normalizeOptionalVerifyCommand(input.verifyCommand),
+				verifyTimeoutSeconds: input.verifyTimeoutSeconds ?? null,
+				verificationMode: input.verificationMode ?? null,
 				replyFingerprint: null,
 				noProgressStreak: 0,
+				kickoffState: input.deferKickoff ? 'deferred' : 'pending',
 			};
 			const draft = await tx.doc(GoalStateDocs, conversationId, goalId, state);
 			// Family seed initializes a new incarnation; for a REPLACEMENT over a
@@ -153,16 +160,42 @@ export class DurableThreadGoalStore implements ThreadGoalStore {
 				throw new ThreadGoalEpochConflictError(goalId, located.value.updatedAt, input.rejectIfUpdatedAtChangedFrom);
 			}
 			if (input.status !== undefined && input.status !== located.value.status) {
-				// `complete` is final; `budget_limited` → `active` only via a
-				// guarded token-budget rearm that actually unexhausts the cap.
+				// `complete` is final; `budget_limited` → `active` only when every
+				// effective budget dimension is within cap and the limited dimension
+				// is resolved by this patch or already has an unexhausted finite cap.
 				if (located.value.status === 'complete') {
 					throw new ThreadGoalStatusConflictError(goalId, located.value.status);
 				}
 				if (input.status === 'active' && located.value.status === 'budget_limited') {
-					const budget = input.tokenBudget === undefined ? located.value.tokenBudget : input.tokenBudget;
-					if (budget !== null && budget > 0 && located.value.tokensUsed >= budget) {
+					const tokenCap = input.tokenBudget === undefined ? located.value.tokenBudget : input.tokenBudget;
+					const turnCap = input.turnBudget === undefined ? (located.value.turnBudget ?? null) : input.turnBudget;
+					const timeCap = input.timeBudgetSeconds === undefined ? (located.value.timeBudgetSeconds ?? null) : input.timeBudgetSeconds;
+					const resolvedReason = isBudgetReasonResolved({
+						statusReason: located.value.statusReason,
+						tokensUsed: located.value.tokensUsed,
+						turnsUsed: located.value.turnsUsed,
+						timeUsedSeconds: located.value.timeUsedSeconds,
+						tokenCap,
+						turnCap,
+						timeCap,
+						editedToken: input.tokenBudget !== undefined,
+						editedTurn: input.turnBudget !== undefined,
+						editedTime: input.timeBudgetSeconds !== undefined,
+					});
+					if (
+						!resolvedReason ||
+						firstExhaustedDimension(
+							located.value.tokensUsed,
+							located.value.turnsUsed,
+							located.value.timeUsedSeconds,
+							tokenCap,
+							turnCap,
+							timeCap,
+						) !== undefined
+					) {
 						throw new ThreadGoalBudgetLimitedError(goalId);
 					}
+					draft.statusReason = null;
 				}
 				draft.status = input.status;
 			}
@@ -177,6 +210,69 @@ export class DurableThreadGoalStore implements ThreadGoalStore {
 					throw new ThreadGoalTokenBudgetExhaustedError(goalId, located.value.tokensUsed, nextBudget);
 				}
 				draft.tokenBudget = nextBudget;
+			}
+			if (input.turnBudget !== undefined) {
+				const nextTurnBudget = input.turnBudget;
+				if (nextTurnBudget !== null && nextTurnBudget > 0 && located.value.turnsUsed >= nextTurnBudget) {
+					throw new ThreadGoalBudgetLimitExhaustedError(goalId, 'main_turn', located.value.turnsUsed, nextTurnBudget);
+				}
+				draft.turnBudget = nextTurnBudget;
+			}
+			if (input.timeBudgetSeconds !== undefined) {
+				const nextTimeBudget = input.timeBudgetSeconds;
+				if (nextTimeBudget !== null && nextTimeBudget > 0 && located.value.timeUsedSeconds >= nextTimeBudget) {
+					throw new ThreadGoalBudgetLimitExhaustedError(goalId, 'active_time', located.value.timeUsedSeconds, nextTimeBudget);
+				}
+				draft.timeBudgetSeconds = nextTimeBudget;
+			}
+			if (input.verifyCommand !== undefined) {
+				draft.verifyCommand = normalizeOptionalVerifyCommand(input.verifyCommand);
+			}
+			if (input.verifyTimeoutSeconds !== undefined) {
+				draft.verifyTimeoutSeconds = input.verifyTimeoutSeconds;
+			}
+			if (input.verificationMode !== undefined) {
+				draft.verificationMode = input.verificationMode;
+			}
+			const nextTokenCap = draft.tokenBudget;
+			const nextTurnCap = draft.turnBudget ?? null;
+			const nextTimeCap = draft.timeBudgetSeconds ?? null;
+			const remainingExhausted = firstExhaustedDimension(
+				draft.tokensUsed,
+				draft.turnsUsed,
+				draft.timeUsedSeconds,
+				nextTokenCap,
+				nextTurnCap,
+				nextTimeCap,
+			);
+			const budgetEdited =
+				input.tokenBudget !== undefined ||
+				input.turnBudget !== undefined ||
+				input.timeBudgetSeconds !== undefined;
+			const resolvedExhaustedReason = isBudgetReasonResolved({
+				statusReason: located.value.statusReason,
+				tokensUsed: draft.tokensUsed,
+				turnsUsed: draft.turnsUsed,
+				timeUsedSeconds: draft.timeUsedSeconds,
+				tokenCap: nextTokenCap,
+				turnCap: nextTurnCap,
+				timeCap: nextTimeCap,
+				editedToken: input.tokenBudget !== undefined,
+				editedTurn: input.turnBudget !== undefined,
+				editedTime: input.timeBudgetSeconds !== undefined,
+			});
+			if (
+				located.value.status === 'budget_limited' &&
+				budgetEdited &&
+				resolvedExhaustedReason &&
+				input.status === undefined
+			) {
+				if (remainingExhausted === undefined) {
+					draft.status = 'active';
+					draft.statusReason = null;
+				} else if (input.statusReason === undefined) {
+					draft.statusReason = `budget_limited(${remainingExhausted})`;
+				}
 			}
 			draft.updatedAt = this.#now();
 			return detachGoal(draft);
@@ -303,9 +399,62 @@ export class DurableThreadGoalStore implements ThreadGoalStore {
 function detachGoal(draft: { -readonly [K in keyof GoalDocValue]: GoalDocValue[K] }): ThreadGoalState {
 	const copy: GoalDocValue = {
 		...draft,
+		turnBudget: draft.turnBudget ?? null,
+		timeBudgetSeconds: draft.timeBudgetSeconds ?? null,
+		verifyCommand: draft.verifyCommand ?? null,
+		verifyTimeoutSeconds: draft.verifyTimeoutSeconds ?? null,
+		verificationMode: draft.verificationMode ?? null,
 		objectiveResources: draft.objectiveResources.map((attachment) => ({ ...attachment })),
 	};
 	return copy as unknown as ThreadGoalState;
+}
+
+function normalizeOptionalVerifyCommand(value: string | null | undefined): string | null {
+	if (value === undefined || value === null) return null;
+	const trimmed = value.trim();
+	return trimmed.length > 0 ? trimmed : null;
+}
+
+function isDimExhausted(usage: number, cap: number | null): boolean {
+	return cap !== null && Number.isFinite(cap) && cap > 0 && usage >= cap;
+}
+
+function firstExhaustedDimension(
+	tokensUsed: number,
+	turnsUsed: number,
+	timeUsedSeconds: number,
+	tokenCap: number | null,
+	turnCap: number | null,
+	timeCap: number | null,
+): 'token' | 'main_turn' | 'active_time' | undefined {
+	if (isDimExhausted(tokensUsed, tokenCap)) return 'token';
+	if (isDimExhausted(turnsUsed, turnCap)) return 'main_turn';
+	if (isDimExhausted(timeUsedSeconds, timeCap)) return 'active_time';
+	return undefined;
+}
+
+function isBudgetReasonResolved(input: {
+	readonly statusReason: GoalDocValue['statusReason'];
+	readonly tokensUsed: number;
+	readonly turnsUsed: number;
+	readonly timeUsedSeconds: number;
+	readonly tokenCap: number | null;
+	readonly turnCap: number | null;
+	readonly timeCap: number | null;
+	readonly editedToken: boolean;
+	readonly editedTurn: boolean;
+	readonly editedTime: boolean;
+}): boolean {
+	switch (input.statusReason) {
+		case 'budget_limited(token)':
+			return input.editedToken || (input.tokenCap !== null && input.tokenCap > 0 && input.tokensUsed < input.tokenCap);
+		case 'budget_limited(main_turn)':
+			return input.editedTurn || (input.turnCap !== null && input.turnCap > 0 && input.turnsUsed < input.turnCap);
+		case 'budget_limited(active_time)':
+			return input.editedTime || (input.timeCap !== null && input.timeCap > 0 && input.timeUsedSeconds < input.timeCap);
+		default:
+			return input.editedToken || input.editedTurn || input.editedTime;
+	}
 }
 
 /**
@@ -325,6 +474,11 @@ function placeholderSeed(goalId: string): GoalDocValue {
 		turnsUsed: 0,
 		timeUsedSeconds: 0,
 		tokenBudget: null,
+		turnBudget: null,
+		timeBudgetSeconds: null,
+		verifyCommand: null,
+		verifyTimeoutSeconds: null,
+		verificationMode: null,
 		replyFingerprint: null,
 		noProgressStreak: 0,
 		objectiveResources: [],

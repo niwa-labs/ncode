@@ -136,6 +136,7 @@ export type GlobalThreadGoalStatusReason =
   | "complete(verifier_met)"
   | "complete(user_requested)"
   | "paused(user_requested)"
+  | "paused(restarted)"
   | "paused(retracted)"
   | "paused(message_undelivered)"
   | "paused(infra_retryable)"
@@ -171,6 +172,16 @@ export type GlobalThreadGoalWaitReason =
   | "verification"
   | "unknown";
 
+export type GlobalThreadGoalCommandCheck = {
+  command: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  durationMs: number;
+  passed: boolean;
+  outputExcerpt?: string;
+  fullOutputRef?: string;
+};
+
 export type GlobalThreadGoal = {
   goalId: string;
   sessionId: string;
@@ -188,14 +199,20 @@ export type GlobalThreadGoal = {
   turnsUsed: number;
   timeUsedSeconds: number;
   tokenBudget: number | null;
+  turnBudget: number | null;
+  timeBudgetSeconds: number | null;
+  verifyCommand: string | null;
+  verifyTimeoutSeconds: number | null;
+  verificationMode: "none" | "evaluator" | "subagent" | null;
   statusReason: GlobalThreadGoalStatusReason | null;
   lastVerification?: {
-    backend: "evaluator" | "subagent";
+    backend: "command" | "evaluator" | "subagent";
     verdict: "met" | "not_met" | "impossible" | "inconclusive";
     reason: string;
     missing: string[];
     notMetStreak: number;
     at: number;
+    commandCheck?: GlobalThreadGoalCommandCheck;
   };
   hasKickoffAttachments: boolean;
   /**

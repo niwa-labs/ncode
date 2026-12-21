@@ -178,7 +178,13 @@ describe("normalizeTuiRuntimeEvent", () => {
         turnsUsed: 3,
         timeUsedSeconds: 42,
         tokenBudget: null,
+        turnBudget: null,
+        timeBudgetSeconds: null,
+        verifyCommand: null,
+        verifyTimeoutSeconds: null,
+        verificationMode: null,
         statusReason: "paused(verifier_unavailable)",
+        executionWait: null,
         lastVerification: {
           backend: "evaluator",
           verdict: "not_met",
@@ -296,6 +302,117 @@ describe("normalizeTuiRuntimeEvent", () => {
     expect(event).toMatchObject({
       type: "thread_goal.updated",
       goal: { executionWait: { reason: "verification", sinceMs: 106 } },
+    });
+  });
+
+  it("preserves explicit executionWait: null when a wait is cleared", () => {
+    const event = normalizeTuiRuntimeEvent({
+      type: "thread_goal.updated",
+      timestamp: 114,
+      source: "local-runtime",
+      payload: {
+        goal: {
+          goalId: "goal-1",
+          sessionId: "session-1",
+          objective: "Cleared wait",
+          status: "active",
+          createdAt: 100,
+          updatedAt: 114,
+          tokensUsed: 0,
+          timeUsedSeconds: 4,
+          tokenBudget: null,
+          executionWait: null,
+          hasKickoffAttachments: false,
+        },
+      },
+    });
+
+    expect(event.type).toBe("thread_goal.updated");
+    if (event.type !== "thread_goal.updated") return;
+    expect("executionWait" in event.goal).toBe(true);
+    expect(event.goal.executionWait).toBeNull();
+  });
+
+  it("preserves extended Goal limits, command verification, and paused(restarted)", () => {
+    const commandCheck = {
+      command: "pnpm test:auth",
+      exitCode: 1,
+      timedOut: false,
+      durationMs: 4820,
+      passed: false,
+      outputExcerpt: "FAIL auth-refresh",
+      fullOutputRef: "cas://sha256/9c8f4b2a1e",
+    };
+    const event = normalizeTuiRuntimeEvent({
+      type: "thread_goal.updated",
+      timestamp: 114,
+      source: "local-runtime",
+      payload: {
+        goal: {
+          goalId: "goal-2",
+          sessionId: "session-1",
+          objective: "Ship extended Goal",
+          status: "paused",
+          createdAt: 100,
+          updatedAt: 114,
+          tokensUsed: 100,
+          turnsUsed: 2,
+          timeUsedSeconds: 20,
+          tokenBudget: 5000,
+          turnBudget: 50,
+          timeBudgetSeconds: 7200,
+          verifyCommand: "pnpm test:auth",
+          verifyTimeoutSeconds: 180,
+          verificationMode: "subagent",
+          statusReason: "paused(restarted)",
+          lastVerification: {
+            backend: "command",
+            verdict: "not_met",
+            reason: "Verification command exited with code 1.",
+            missing: ["Fix failing test."],
+            notMetStreak: 1,
+            at: 113,
+            commandCheck,
+          },
+          hasKickoffAttachments: false,
+        },
+      },
+    });
+
+    expect(event).toEqual({
+      type: "thread_goal.updated",
+      timestampMs: 114,
+      source: "local-runtime",
+      sessionId: "session-1",
+      goal: {
+        goalId: "goal-2",
+        sessionId: "session-1",
+        objective: "Ship extended Goal",
+        status: "paused",
+        createdAt: 100,
+        updatedAt: 114,
+        tokensUsed: 100,
+        turnsUsed: 2,
+        timeUsedSeconds: 20,
+        tokenBudget: 5000,
+        turnBudget: 50,
+        timeBudgetSeconds: 7200,
+        verifyCommand: "pnpm test:auth",
+        verifyTimeoutSeconds: 180,
+        verificationMode: "subagent",
+        statusReason: "paused(restarted)",
+        executionWait: null,
+        lastVerification: {
+          backend: "command",
+          verdict: "not_met",
+          reason: "Verification command exited with code 1.",
+          missing: ["Fix failing test."],
+          notMetStreak: 1,
+          at: 113,
+          commandCheck,
+        },
+        hasKickoffAttachments: false,
+      },
     });
   });
 

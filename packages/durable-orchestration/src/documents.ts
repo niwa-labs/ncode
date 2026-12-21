@@ -23,7 +23,11 @@
 import { defineDoc, defineDocFamily } from '@earendil-works/pi-durable';
 
 import type { BackgroundTaskKind } from '@mavis/background-task';
-import type { ThreadGoalStatus, ThreadGoalStatusReason } from '@mavis/goal';
+import type {
+	ThreadGoalStatus,
+	ThreadGoalStatusReason,
+	ThreadGoalVerification,
+} from '@mavis/goal';
 
 import type { JsonValue } from '@earendil-works/chord/json';
 
@@ -91,11 +95,16 @@ export type GoalDocValue = {
 	readonly turnsUsed: number;
 	readonly timeUsedSeconds: number;
 	readonly tokenBudget: number | null;
+	readonly turnBudget?: number | null;
+	readonly timeBudgetSeconds?: number | null;
+	readonly verifyCommand?: string | null;
+	readonly verifyTimeoutSeconds?: number | null;
+	readonly verificationMode?: ThreadGoalVerification | null;
 	readonly replyFingerprint: string | null;
 	readonly noProgressStreak: number;
 	readonly lastVerification?: JsonValue | null;
 	readonly lastWorkerProposal?: JsonValue | null;
-	readonly kickoffState?: 'pending' | 'enqueued' | 'consumed';
+	readonly kickoffState?: 'pending' | 'enqueued' | 'deferred' | 'consumed';
 	readonly executionWait?: ExecutionWaitJson | null;
 };
 

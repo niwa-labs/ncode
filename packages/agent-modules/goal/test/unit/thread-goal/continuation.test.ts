@@ -22,7 +22,9 @@ import {
 } from '../../../src/continuation.js';
 import {
   compareThreadGoalReplyFingerprints,
+  createSubagentVerifierAdapter,
   fingerprintThreadGoalToolCall,
+  MAX_VERIFICATION_BRIEF_CHARS,
 } from '../../../src/index.js';
 
 describe('thread-goal renderKickoffPrompt', () => {
@@ -247,6 +249,67 @@ describe('thread-goal renderContinuationPrompt', () => {
 
     expect(prompt).not.toContain('Latest verifier feedback:');
   });
+
+  it('renders failing commandCheck details and fullOutputRef read/grep guidance', () => {
+    const prompt = renderContinuationPrompt({
+      objective: 'x',
+      lastVerification: {
+        v: 1,
+        backend: 'command',
+        verdict: 'not_met',
+        reason: 'Command exited with code 1.',
+        missing: ['Fix failing tests'],
+        notMetStreak: 1,
+        turnId: 'turn-cmd',
+        objectiveDigest: 'digest',
+        at: 1_700_000_000_000,
+        commandCheck: {
+          command: 'pnpm test:auth && echo <bad>',
+          exitCode: 1,
+          timedOut: false,
+          durationMs: 420,
+          passed: false,
+          outputExcerpt: 'FAIL auth > <token>',
+          fullOutputRef: 'cas://sha256/9c8f4b2a',
+        },
+      },
+    });
+
+    expect(prompt).toContain('Latest verification command failed:');
+    expect(prompt).toContain('pnpm test:auth &amp;&amp; echo &lt;bad&gt;');
+    expect(prompt).toContain('exit_code: 1');
+    expect(prompt).toContain('FAIL auth &gt; &lt;token&gt;');
+    expect(prompt).toContain('cas://sha256/9c8f4b2a');
+    expect(prompt).toContain('read / grep');
+    expect(prompt).toContain('Fix failing tests');
+  });
+
+  it('does not render command failure section when commandCheck passed', () => {
+    const prompt = renderContinuationPrompt({
+      objective: 'x',
+      lastVerification: {
+        v: 1,
+        backend: 'evaluator',
+        verdict: 'not_met',
+        reason: 'Missing doc',
+        missing: ['Update README'],
+        notMetStreak: 1,
+        turnId: 'turn-cmd-pass',
+        objectiveDigest: 'digest',
+        at: 1_700_000_000_000,
+        commandCheck: {
+          command: 'pnpm test',
+          exitCode: 0,
+          timedOut: false,
+          durationMs: 120,
+          passed: true,
+        },
+      },
+    });
+
+    expect(prompt).not.toContain('Latest verification command failed:');
+    expect(prompt).toContain('Update README');
+  });
 });
 
 describe('thread-goal renderNudgePrompt', () => {
@@ -347,5 +410,86 @@ describe('thread-goal terminal audit reminders', () => {
     expect(prompt).toContain(
       'call update_goal with status "complete", then write the final reply as the update_goal result instructs',
     );
+  });
+});
+
+describe('subagent verifier prompt budgeting', () => {
+  it('accepts a max-size 14 KB brief with a 4 KB Stage 1 command output excerpt', async () => {
+    let seenPrompt = '';
+    const adapter = createSubagentVerifierAdapter({
+      profile: 'verifier',
+      requiredProfile: 'verifier',
+      execution: {
+        run: async (input) => {
+          seenPrompt = input.prompt;
+          return {
+            finalText: 'VERDICT: PASS\nVerified.',
+            verdictProse: 'Verified.',
+            modelVerdict: 'pass',
+            tokens: 50,
+            childTurns: 1,
+            incomplete: false,
+          };
+        },
+      },
+    });
+
+    const maxBrief = 'b'.repeat(MAX_VERIFICATION_BRIEF_CHARS);
+    const largeExcerpt = 'x'.repeat(4_096);
+    const result = await adapter.dispatch(
+      {
+        goalId: 'tg_1',
+        sessionId: 'sess_1',
+        goalUpdatedAt: 1,
+        hostContext: {
+          completionProposal: { observed: true, status: 'complete', turnId: 'turn_1' },
+          settlement: {
+            phase: 'awaiting_verifier',
+            durableStatusAtDispatch: 'active',
+            transitionOnMet: 'complete(verifier_met)',
+          },
+        },
+        objective: 'Ship feature',
+        objectiveDigest: 'digest',
+        turnId: 'turn_1',
+        transcriptWindow: { messages: [], truncated: false },
+        evidence: {
+          mode: 'brief',
+          serializedBrief: maxBrief,
+          briefChars: maxBrief.length,
+          serializedEvaluatorTail: '[]',
+          evaluatorTailTruncated: false,
+          serializedTranscript: '[]',
+          transcriptTruncated: false,
+        },
+        backend: 'subagent',
+        workerModelKey: 'minimax/minimax-m2.5',
+        commandCheck: {
+          command: 'pnpm test',
+          exitCode: 0,
+          timedOut: false,
+          durationMs: 1_200,
+          passed: true,
+          outputExcerpt: largeExcerpt,
+          fullOutputRef: 'cas://sha256/abcdef',
+        },
+      },
+      new AbortController().signal,
+    );
+
+    expect(result.verdict).toEqual({ verdict: 'met', reason: 'Verified.' });
+    expect(seenPrompt).toContain('<host_command_check trust="host_fact">');
+    expect(seenPrompt).toContain('cas://sha256/abcdef');
+    const match = seenPrompt.match(
+      /<host_command_check trust="host_fact">\n([\s\S]*?)\n<\/host_command_check>/,
+    );
+    expect(match).toBeTruthy();
+    const parsedCheck = JSON.parse(match![1]!) as {
+      outputExcerpt: string;
+      fullOutputRef: string;
+    };
+    expect(parsedCheck.outputExcerpt.length).toBeLessThanOrEqual(1_024);
+    expect(parsedCheck.outputExcerpt.endsWith('... [truncated]')).toBe(true);
+    expect(parsedCheck.fullOutputRef).toBe('cas://sha256/abcdef');
   });
 });

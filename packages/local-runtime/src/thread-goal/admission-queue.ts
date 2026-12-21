@@ -60,7 +60,7 @@ async function classifyKickoffQueueItem(
   if (!origin) return 'cancel';
   const goal = await deps.getGoalBySession(item.sessionId);
   if (!goal || goal.goalId !== origin.goalId || goal.status === 'complete') return 'cancel';
-  if (goal.kickoffState === 'consumed') return 'cancel';
+  if (goal.kickoffState === 'consumed' || goal.kickoffState === 'deferred') return 'cancel';
   if (goal.status !== 'active') return 'defer';
   return classifyAgainstBlockers(goal, hasPendingPlan, deps);
 }

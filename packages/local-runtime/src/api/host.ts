@@ -1430,6 +1430,13 @@ export class LocalRuntimeApiHost {
   ): void {
     this.threadGoal.bindVerifier(verifier, transcriptWindowReader);
   }
+  public bindThreadGoalCommandVerifier(
+    commandVerifier: Parameters<
+      LocalThreadGoalIntegration["bindCommandVerifier"]
+    >[0],
+  ): void {
+    this.threadGoal.bindCommandVerifier(commandVerifier);
+  }
   /**
    * Runs the Goal verifier child on this host's ordinary foreground delegation
    * path. The caller owns the per-run counter the child's Turn hooks feed, so

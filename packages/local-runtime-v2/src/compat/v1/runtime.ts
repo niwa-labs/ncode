@@ -1062,6 +1062,12 @@ function createThreadGoalApplication(
       sessionId,
       objective: rawObjective,
       tokenBudget,
+      turnBudget,
+      timeBudgetSeconds,
+      verifyCommand,
+      verifyTimeoutSeconds,
+      verificationMode,
+      deferKickoff,
       kickoffAttachments,
     }) => {
       requireEnabled();
@@ -1072,11 +1078,18 @@ function createThreadGoalApplication(
         sessionId: normalizedSessionId,
         objective,
         ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+        ...(turnBudget !== undefined ? { turnBudget } : {}),
+        ...(timeBudgetSeconds !== undefined ? { timeBudgetSeconds } : {}),
+        ...(verifyCommand !== undefined ? { verifyCommand } : {}),
+        ...(verifyTimeoutSeconds !== undefined ? { verifyTimeoutSeconds } : {}),
+        ...(verificationMode !== undefined ? { verificationMode } : {}),
+        ...(deferKickoff === true ? { deferKickoff: true } : {}),
         ...(kickoffAttachments?.length ? { kickoffAttachments } : {}),
       };
-      const created = kickoffAttachments?.length
-        ? await integration.createGoal(input, { requireKickoffAdmission: true })
-        : await integration.createGoal(input);
+      const created =
+        deferKickoff !== true && kickoffAttachments?.length
+          ? await integration.createGoal(input, { requireKickoffAdmission: true })
+          : await integration.createGoal(input);
       return toGlobalThreadGoal(created);
     },
     patch: async (sessionId, patch) => {
@@ -1123,13 +1136,18 @@ function normalizeGoalObjectivePatch(
 
 /**
  * A bare `status: 'paused'` carries the user's intent to leave the Goal.
- * Anything paired with an objective or budget edit stays a field patch.
+ * Anything paired with an objective, budget, or verification edit stays a field patch.
  */
 function isBareUserPause(patch: GoalApplicationPatch): boolean {
   return (
     patch.status === "paused" &&
     patch.objective === undefined &&
-    patch.tokenBudget === undefined
+    patch.tokenBudget === undefined &&
+    patch.turnBudget === undefined &&
+    patch.timeBudgetSeconds === undefined &&
+    patch.verifyCommand === undefined &&
+    patch.verifyTimeoutSeconds === undefined &&
+    patch.verificationMode === undefined
   );
 }
 
@@ -1140,10 +1158,15 @@ function normalizeProcessLocalGoalPatch(
   if (
     patch.status === undefined &&
     objective === undefined &&
-    patch.tokenBudget === undefined
+    patch.tokenBudget === undefined &&
+    patch.turnBudget === undefined &&
+    patch.timeBudgetSeconds === undefined &&
+    patch.verifyCommand === undefined &&
+    patch.verifyTimeoutSeconds === undefined &&
+    patch.verificationMode === undefined
   ) {
     throw new Error(
-      "Goal patch must include status, objective, or tokenBudget.",
+      "Goal patch must include status, objective, tokenBudget, turnBudget, timeBudgetSeconds, verifyCommand, verifyTimeoutSeconds, or verificationMode.",
     );
   }
   return {
@@ -1151,6 +1174,19 @@ function normalizeProcessLocalGoalPatch(
     ...(objective !== undefined ? { objective } : {}),
     ...(patch.tokenBudget !== undefined
       ? { tokenBudget: patch.tokenBudget }
+      : {}),
+    ...(patch.turnBudget !== undefined ? { turnBudget: patch.turnBudget } : {}),
+    ...(patch.timeBudgetSeconds !== undefined
+      ? { timeBudgetSeconds: patch.timeBudgetSeconds }
+      : {}),
+    ...(patch.verifyCommand !== undefined
+      ? { verifyCommand: patch.verifyCommand }
+      : {}),
+    ...(patch.verifyTimeoutSeconds !== undefined
+      ? { verifyTimeoutSeconds: patch.verifyTimeoutSeconds }
+      : {}),
+    ...(patch.verificationMode !== undefined
+      ? { verificationMode: patch.verificationMode }
       : {}),
   };
 }
@@ -1167,6 +1203,11 @@ function toGlobalThreadGoal(state: ThreadGoalState): GlobalThreadGoal {
     turnsUsed: state.turnsUsed,
     timeUsedSeconds: state.timeUsedSeconds,
     tokenBudget: state.tokenBudget,
+    turnBudget: state.turnBudget,
+    timeBudgetSeconds: state.timeBudgetSeconds,
+    verifyCommand: state.verifyCommand,
+    verifyTimeoutSeconds: state.verifyTimeoutSeconds,
+    verificationMode: state.verificationMode,
     statusReason: state.statusReason,
     executionWait: state.executionWait,
     ...(state.lastVerification !== undefined
@@ -1178,6 +1219,11 @@ function toGlobalThreadGoal(state: ThreadGoalState): GlobalThreadGoal {
             missing: [...state.lastVerification.missing],
             notMetStreak: state.lastVerification.notMetStreak,
             at: state.lastVerification.at,
+            ...(state.lastVerification.commandCheck !== undefined
+              ? {
+                  commandCheck: { ...state.lastVerification.commandCheck },
+                }
+              : {}),
           },
         }
       : {}),

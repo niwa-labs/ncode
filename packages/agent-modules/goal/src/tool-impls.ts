@@ -186,8 +186,42 @@ function serializeGoal(
     tokensUsed: goal.tokensUsed,
     timeUsedSeconds: goal.timeUsedSeconds,
     tokenBudget: goal.tokenBudget,
+    turn_budget: goal.turnBudget ?? null,
+    time_budget_seconds: goal.timeBudgetSeconds ?? null,
+    verify_command: goal.verifyCommand ?? null,
+    verify_timeout_seconds: goal.verifyTimeoutSeconds ?? null,
+    verification_mode: goal.verificationMode ?? null,
     requestLimit: goal.requestLimit ?? null,
     activeSecondsLimit: goal.activeSecondsLimit ?? null,
+    ...(goal.lastVerification
+      ? {
+          last_verification: {
+            backend: goal.lastVerification.backend,
+            verdict: goal.lastVerification.verdict,
+            reason: goal.lastVerification.reason,
+            missing: [...goal.lastVerification.missing],
+            not_met_streak: goal.lastVerification.notMetStreak,
+            at: goal.lastVerification.at,
+            ...(goal.lastVerification.commandCheck
+              ? {
+                  command_check: {
+                    command: goal.lastVerification.commandCheck.command,
+                    exit_code: goal.lastVerification.commandCheck.exitCode,
+                    timed_out: goal.lastVerification.commandCheck.timedOut,
+                    duration_ms: goal.lastVerification.commandCheck.durationMs,
+                    passed: goal.lastVerification.commandCheck.passed,
+                    ...(goal.lastVerification.commandCheck.outputExcerpt !== undefined
+                      ? { output_excerpt: goal.lastVerification.commandCheck.outputExcerpt }
+                      : {}),
+                    ...(goal.lastVerification.commandCheck.fullOutputRef !== undefined
+                      ? { full_output_ref: goal.lastVerification.commandCheck.fullOutputRef }
+                      : {}),
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
     ...(limitsOf ? { effectiveLimits: serializeEffectiveLimits(limitsOf(goal)) } : {}),
     ...(goal.accounting ? serializeRequestAccounting(goal.accounting) : {}),
   };

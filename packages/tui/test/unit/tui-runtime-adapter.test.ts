@@ -306,6 +306,11 @@ describe("TuiRuntimeAdapter process-local facades", () => {
       turnsUsed: 0,
       timeUsedSeconds: 0,
       tokenBudget: null,
+      turnBudget: null,
+      timeBudgetSeconds: null,
+      verifyCommand: null,
+      verifyTimeoutSeconds: null,
+      verificationMode: null,
       statusReason: null,
       hasKickoffAttachments: true,
     };
@@ -325,6 +330,12 @@ describe("TuiRuntimeAdapter process-local facades", () => {
         sessionId: "session-1",
         objective: goal.objective,
         tokenBudget: 50_000,
+        turnBudget: 25,
+        timeBudgetSeconds: 3600,
+        verifyCommand: "pnpm test",
+        verifyTimeoutSeconds: 120,
+        verificationMode: "subagent",
+        deferKickoff: true,
         attachments: [
           {
             type: "file",
@@ -340,6 +351,11 @@ describe("TuiRuntimeAdapter process-local facades", () => {
       adapter.patchGoal("session-1", {
         status: "paused",
         tokenBudget: null,
+        turnBudget: 40,
+        timeBudgetSeconds: null,
+        verifyCommand: null,
+        verifyTimeoutSeconds: 90,
+        verificationMode: "none",
       }),
     ).resolves.toMatchObject({ status: "paused" });
     await expect(adapter.clearGoal("session-1")).resolves.toBe(true);
@@ -347,6 +363,12 @@ describe("TuiRuntimeAdapter process-local facades", () => {
       sessionId: "session-1",
       objective: goal.objective,
       tokenBudget: 50_000,
+      turnBudget: 25,
+      timeBudgetSeconds: 3600,
+      verifyCommand: "pnpm test",
+      verifyTimeoutSeconds: 120,
+      verificationMode: "subagent",
+      deferKickoff: true,
       kickoffAttachments: [
         {
           type: "file",
@@ -359,6 +381,11 @@ describe("TuiRuntimeAdapter process-local facades", () => {
     expect(cliService.patchGoal).toHaveBeenCalledWith("session-1", {
       status: "paused",
       tokenBudget: null,
+      turnBudget: 40,
+      timeBudgetSeconds: null,
+      verifyCommand: null,
+      verifyTimeoutSeconds: 90,
+      verificationMode: "none",
     });
   });
 

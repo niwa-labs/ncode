@@ -24,18 +24,35 @@
 
 import {
   validateThreadGoalObjective,
+  type GoalCommandCheck,
   type ThreadGoalAttachment,
   type ThreadGoalCreateInput,
   type ThreadGoalPatchInput,
   type ThreadGoalState,
   type ThreadGoalStatus,
+  type ThreadGoalVerification,
 } from "@mavis/goal";
 import type {
   AttachmentInput,
   CreateGoalInput as CreateGoalInput,
   GoalState,
+  GoalVerificationSummary,
   PatchGoalInput as PatchGoalInput,
 } from "@mavis/protocol/local";
+
+export interface ExtendedGoalVerificationSummary
+  extends GoalVerificationSummary {
+  commandCheck?: GoalCommandCheck;
+}
+
+export interface ExtendedGoalState extends GoalState {
+  turnBudget?: number;
+  timeBudgetSeconds?: number;
+  verifyCommand?: string;
+  verifyTimeoutSeconds?: number;
+  verificationMode?: ThreadGoalVerification;
+  lastVerification?: ExtendedGoalVerificationSummary;
+}
 
 const VALID_STATUSES: ReadonlySet<ThreadGoalStatus> = new Set([
   "active",
@@ -83,7 +100,9 @@ export class ThreadGoalContractError extends Error {
 }
 
 /** Map the internal canonical goal record onto the generated flat GoalState. */
-export function goalStateToGoalState(state: ThreadGoalState): GoalState {
+export function goalStateToGoalState(
+  state: ThreadGoalState,
+): ExtendedGoalState {
   return {
     goalId: state.goalId,
     sessionId: state.sessionId,
@@ -115,11 +134,29 @@ export function goalStateToGoalState(state: ThreadGoalState): GoalState {
             missing: [...state.lastVerification.missing],
             notMetStreak: state.lastVerification.notMetStreak,
             at: state.lastVerification.at,
+            ...(state.lastVerification.commandCheck !== undefined
+              ? {
+                  commandCheck: { ...state.lastVerification.commandCheck },
+                }
+              : {}),
           },
         }
       : {}),
     // `null` cap surfaces as omitted (0 / absent = uncapped on the wire).
     ...(state.tokenBudget !== null ? { tokenBudget: state.tokenBudget } : {}),
+    ...(state.turnBudget !== null ? { turnBudget: state.turnBudget } : {}),
+    ...(state.timeBudgetSeconds !== null
+      ? { timeBudgetSeconds: state.timeBudgetSeconds }
+      : {}),
+    ...(state.verifyCommand !== null
+      ? { verifyCommand: state.verifyCommand }
+      : {}),
+    ...(state.verifyTimeoutSeconds !== null
+      ? { verifyTimeoutSeconds: state.verifyTimeoutSeconds }
+      : {}),
+    ...(state.verificationMode !== null
+      ? { verificationMode: state.verificationMode }
+      : {}),
     // Omitted entirely when nothing blocks the Goal, so an unblocked Goal looks
     // identical to one from a runtime that predates this field.
     ...(state.executionWait !== null
@@ -321,6 +358,12 @@ export function toThreadGoalContractError(
   }
   if (candidate.name === "ThreadGoalBudgetLimitedError") {
     return new ThreadGoalContractError(409, message, "GOAL_BUDGET_LIMITED");
+  }
+  if (candidate.name === "ThreadGoalBudgetLimitExhaustedError") {
+    return new ThreadGoalContractError(409, message, "GOAL_BUDGET_EXHAUSTED");
+  }
+  if (candidate.name === "ThreadGoalTokenBudgetExhaustedError") {
+    return new ThreadGoalContractError(409, message, "GOAL_TOKEN_BUDGET_EXHAUSTED");
   }
   if (candidate.name === "ThreadGoalStatusConflictError") {
     return new ThreadGoalContractError(409, message, "GOAL_STATUS_CONFLICT");

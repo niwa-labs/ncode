@@ -5,6 +5,13 @@ import type { Component } from '../../rendering/component.js';
 import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
 import { truncateToWidth, visibleWidth } from '../../rendering/text.js';
 import { tuiChalk, tuiColors as colors } from '../../theme/runtime.js';
+import {
+  formatGoalTimeCompact,
+  formatGoalTimeLimit,
+  formatGoalTokenLimit,
+  formatGoalVerificationMode,
+  formatGoalVerifyTimeout,
+} from './presets.js';
 
 export interface TuiGoalBannerOptions {
   readonly animate?: boolean;
@@ -75,7 +82,8 @@ export class TuiGoalBanner implements Component {
     if (!goal || goal.status === 'complete' || width === 0) return [];
 
     const presentation = goalPresentation(goal);
-    const elapsed = formatGoalElapsed(this.elapsedSeconds(this.now()));
+    const elapsedSeconds = this.elapsedSeconds(this.now());
+    const elapsed = formatGoalElapsed(elapsedSeconds);
     const attachment = goal.hasKickoffAttachments ? ' · Attachment' : '';
     let header =
       this.chalk.hex(colors.dim)('  ') +
@@ -90,7 +98,7 @@ export class TuiGoalBanner implements Component {
         this.chalk.bold.hex(presentation.color)(presentation.label) +
         this.chalk.hex(colors.muted)(` · ${elapsed}`);
     }
-    const policy = goalPolicySummary(goal);
+    const policy = goalPolicySummary(goal, elapsedSeconds);
     const verification = latestVerificationSummary(goal.lastVerification);
     const objective = oneLine(goal.objective) || 'Untitled Goal';
     const actions = actionHint(goal.status);
@@ -142,16 +150,60 @@ export function formatGoalCompletionReceipt(goal: GlobalThreadGoal): string {
 }
 
 export function formatGoalSummary(goal: GlobalThreadGoal): string {
+  const timeUsed = formatGoalElapsed(goal.timeUsedSeconds);
+  const timeLimit =
+    goal.timeBudgetSeconds != null ? ` / ${formatGoalTimeLimit(goal.timeBudgetSeconds)}` : '';
+  const tokensText =
+    goal.tokenBudget != null
+      ? `${formatGoalCount(goal.tokensUsed)}/${formatGoalTokenLimit(goal.tokenBudget)} tokens`
+      : `${formatGoalCount(goal.tokensUsed)} tokens`;
+  const turnsText =
+    goal.turnBudget != null
+      ? `${formatGoalCount(goal.turnsUsed)}/${formatGoalCount(goal.turnBudget)} turns`
+      : `${formatGoalCount(goal.turnsUsed)} turns`;
+
   const lines = [
     `Goal · ${goalPresentation(goal).label}`,
     `Objective: ${oneLine(goal.objective) || 'Untitled Goal'}`,
-    `Time used: ${formatGoalElapsed(goal.timeUsedSeconds)}`,
-    `${formatGoalCount(goal.tokensUsed)} tokens · ${formatGoalCount(goal.turnsUsed)} turns`,
+    `Time used: ${timeUsed}${timeLimit}`,
+    `${tokensText} · ${turnsText}`,
   ];
+  if (goal.verifyCommand) {
+    lines.push(
+      `Verify command: ${oneLine(goal.verifyCommand)} (timeout ${formatGoalVerifyTimeout(goal.verifyTimeoutSeconds)})`,
+    );
+  } else if (goal.verifyTimeoutSeconds != null) {
+    lines.push(`Verify timeout: ${formatGoalVerifyTimeout(goal.verifyTimeoutSeconds)}`);
+  }
+  lines.push(`LLM verifier: ${formatGoalVerificationMode(goal.verificationMode)}`);
   const verification = latestVerificationSummary(goal.lastVerification);
   if (verification) lines.push(verification);
+  const excerpt = goal.lastVerification?.commandCheck?.outputExcerpt;
+  if (excerpt && oneLine(excerpt)) {
+    lines.push(`Verify output: ${truncateToWidth(oneLine(excerpt), 200, '…')}`);
+  }
   lines.push(actionHint(goal.status));
   return lines.join('\n');
+}
+
+export function formatGoalPolicyMetrics(
+  goal: GlobalThreadGoal,
+  elapsedSeconds = goal.timeUsedSeconds,
+): string {
+  const items: string[] = [];
+  const turns =
+    goal.turnBudget != null
+      ? `${formatGoalCount(goal.turnsUsed)}/${formatGoalCount(goal.turnBudget)} turns`
+      : `${formatGoalCount(goal.turnsUsed)} turns`;
+  const tokens =
+    goal.tokenBudget != null
+      ? `${formatGoalCount(goal.tokensUsed)}/${formatGoalTokenLimit(goal.tokenBudget)} tokens`
+      : `${formatGoalCount(goal.tokensUsed)} tokens`;
+  items.push(tokens, turns);
+  if (goal.timeBudgetSeconds != null) {
+    items.push(`${formatGoalTimeCompact(elapsedSeconds)}/${formatGoalTimeLimit(goal.timeBudgetSeconds)}`);
+  }
+  return items.join(' · ');
 }
 
 function actionHint(status: GlobalThreadGoal['status']): string {
@@ -160,7 +212,7 @@ function actionHint(status: GlobalThreadGoal['status']): string {
     return '/goal <objective> starts a new Goal · /goal clear removes this Goal';
   }
   if (status === 'budget_limited') {
-    return '/goal clear, then /goal <objective> starts a new Goal';
+    return '/goal raise/clear limits to resume · /goal clear';
   }
   if (status === 'paused') {
     return '/goal resume · /goal edit · /goal clear';
@@ -190,11 +242,14 @@ function statusPresentation(status: GlobalThreadGoal['status']): {
  * elsewhere, and the status check here keeps that true even for a client fed a
  * stale projection.
  */
-function goalPresentation(goal: GlobalThreadGoal): {
+export function goalPresentation(goal: GlobalThreadGoal): {
   readonly label: string;
   readonly color: string;
 } {
   const presentation = statusPresentation(goal.status);
+  if (goal.status === 'paused' && goal.statusReason === 'paused(restarted)') {
+    return { ...presentation, label: 'Paused · restarted — /goal resume' };
+  }
   const wait = goal.status === 'active' ? goal.executionWait : undefined;
   return wait ? { ...presentation, label: WAIT_LABELS[wait.reason] } : presentation;
 }
@@ -216,20 +271,26 @@ const WAIT_LABELS: Record<NonNullable<GlobalThreadGoal['executionWait']>['reason
   unknown: 'Waiting for requirements',
 };
 
-function goalPolicySummary(goal: GlobalThreadGoal): string {
-  const items = [
-    `${formatGoalCount(goal.tokensUsed)} tokens`,
-    `${formatGoalCount(goal.turnsUsed)} turns`,
-  ];
+function goalPolicySummary(goal: GlobalThreadGoal, elapsedSeconds: number): string {
+  const items = [formatGoalPolicyMetrics(goal, elapsedSeconds)];
+  if (goal.verifyCommand) {
+    items.push(`✓ verify: ${oneLine(goal.verifyCommand)}`);
+  }
   if (goal.status === 'usage_limited') items.push('Resume after provider access recovers');
   return items.join(' · ');
 }
 
-function latestVerificationSummary(
+export function latestVerificationSummary(
   verification: GlobalThreadGoal['lastVerification'],
 ): string | undefined {
   if (!verification) return undefined;
-  const items = [`Latest verifier: ${verdictPresentation(verification.verdict)}`];
+  const items: string[] = [];
+  if (verification.commandCheck) {
+    items.push(commandCheckLabel(verification.commandCheck));
+  }
+  if (verification.backend !== 'command' || !verification.commandCheck) {
+    items.push(`Latest verifier: ${verdictPresentation(verification.verdict)}`);
+  }
   if (verification.verdict === 'not_met') {
     items.push(`not-met streak ${Math.max(0, Math.floor(verification.notMetStreak))}`);
     const missing = verification.missing.map(oneLine).filter(Boolean);
@@ -240,6 +301,14 @@ function latestVerificationSummary(
     }
   }
   return items.join(' · ');
+}
+
+function commandCheckLabel(
+  check: NonNullable<NonNullable<GlobalThreadGoal['lastVerification']>['commandCheck']>,
+): string {
+  if (check.timedOut) return 'Verify command timed out';
+  if (check.passed) return `Verify command passed (exit ${check.exitCode ?? 0})`;
+  return `Verify command failed (exit ${check.exitCode ?? 'unknown'})`;
 }
 
 function verdictPresentation(
@@ -255,7 +324,8 @@ export function formatGoalCount(rawValue: number): string {
   const value = Math.max(0, Math.floor(rawValue));
   if (value < 1_000) return String(value);
   if (value < 1_000_000) return `${formatCompactCount(value / 1_000)}K`;
-  return `${formatCompactCount(value / 1_000_000)}M`;
+  if (value < 1_000_000_000) return `${formatCompactCount(value / 1_000_000)}M`;
+  return `${formatCompactCount(value / 1_000_000_000)}B`;
 }
 
 function formatCompactCount(value: number): string {

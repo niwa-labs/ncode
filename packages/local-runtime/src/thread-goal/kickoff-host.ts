@@ -8,8 +8,9 @@ import type {
 import {
   buildThreadGoalContinuationMessage,
   readThreadGoalContinuationOrigin,
+  readThreadGoalKickoffOrigin,
   threadGoalBudgetLimitClientRequestId,
-  threadGoalRecoveryClientRequestId,
+  threadGoalKickoffClientRequestId,
 } from './kickoff.js';
 
 type InitialContinuationDeps = Pick<
@@ -121,38 +122,28 @@ export class LocalThreadGoalKickoffQueue {
       const integration = this.deps.getIntegration();
       // Before any gated recovery. A verifier only exists inside the process
       // that dispatched it, so a `verification` wait that survived restart is
-      // always stale — and nothing downstream would clear it: the epoch guard
-      // needs a writer, and every recovery path below can legitimately skip a
-      // Goal (runtime disabled, permissions, dependencies, a session already
-      // started, an existing queue entry). Running the cleanup after those
-      // would leave exactly the skipped Goals showing "Verifying" forever.
+      // always stale — and nothing downstream would clear it.
       await this.clearStaleVerificationWaits(integration);
-      const recoverable = await integration.store.listRecoverableKickoffs();
-      await Promise.all(
-        recoverable.map(async (goal) => {
-          try {
-            await integration.recoverInitialContinuation(goal);
-          } catch (error) {
-            this.deps.reportFailure(
-              goal.sessionId,
-              `thread_goal_kickoff_recovery_failed:${formatUnknownError(error)}`,
-            );
-          }
-        }),
-      );
-      const continuationCandidates = await integration.store.listRecoverableActiveGoals();
-      await Promise.all(
-        continuationCandidates.map(async (goal) => {
-          try {
-            await this.recoverActiveContinuation(conversation ?? this.requireConversation(), goal);
-          } catch (error) {
-            this.deps.reportFailure(
-              goal.sessionId,
-              `thread_goal_continuation_recovery_failed:${formatUnknownError(error)}`,
-            );
-          }
-        }),
-      );
+      // Active Goals are NEVER silently auto-resumed after a runtime/daemon
+      // restart. Atomically pause them with `paused(restarted)`, publish
+      // `thread_goal.updated`, and cancel any stale queued kickoff or
+      // continuation items belonging to those Goals.
+      const pausedOnRestart = await this.pauseActiveGoalsOnRestart(integration);
+      const activeConversation = conversation ?? this.deps.conversation;
+      if (activeConversation && pausedOnRestart.length > 0) {
+        await Promise.all(
+          pausedOnRestart.map(async (goal) => {
+            try {
+              await this.cancelStaleGoalQueueItems(activeConversation, goal);
+            } catch (error) {
+              this.deps.reportFailure(
+                goal.sessionId,
+                `thread_goal_restart_queue_cancel_failed:${formatUnknownError(error)}`,
+              );
+            }
+          }),
+        );
+      }
       const budgetLimitCandidates = await integration.store.listRecoverableBudgetLimitSummaries();
       await Promise.all(
         budgetLimitCandidates.map(async (goal) => {
@@ -173,6 +164,46 @@ export class LocalThreadGoalKickoffQueue {
     }
   }
 
+  private async pauseActiveGoalsOnRestart(
+    integration: LocalThreadGoalIntegration,
+  ): Promise<
+    Awaited<ReturnType<LocalThreadGoalIntegration['pauseActiveGoalsOnRestart']>>
+  > {
+    try {
+      return await integration.pauseActiveGoalsOnRestart();
+    } catch (error) {
+      this.deps.reportRecoveryFailure(
+        `thread_goal_restart_pause_failed:${formatUnknownError(error)}`,
+      );
+      return [];
+    }
+  }
+
+  private async cancelStaleGoalQueueItems(
+    conversation: ConversationPort,
+    goal: Awaited<
+      ReturnType<LocalThreadGoalIntegration['pauseActiveGoalsOnRestart']>
+    >[number],
+  ): Promise<void> {
+    const listQueued = conversation.ingress.listQueued;
+    const cancelQueued = conversation.ingress.cancelQueued;
+    if (typeof listQueued !== 'function' || typeof cancelQueued !== 'function') return;
+    const queued = await listQueued.call(conversation.ingress, goal.sessionId);
+    const kickoffClientRequestId = threadGoalKickoffClientRequestId(goal.goalId);
+    for (const item of queued) {
+      if (item.source !== 'thread-goal') continue;
+      const continuationOrigin = readThreadGoalContinuationOrigin(item.message.origin);
+      const kickoffOrigin = readThreadGoalKickoffOrigin(item.message.origin);
+      const belongsToGoal =
+        continuationOrigin?.goalId === goal.goalId ||
+        kickoffOrigin?.goalId === goal.goalId ||
+        item.clientRequestId === kickoffClientRequestId;
+      if (belongsToGoal) {
+        await cancelQueued.call(conversation.ingress, goal.sessionId, item.itemId);
+      }
+    }
+  }
+
   /**
    * Cleanup is an independent correction, not a step of kickoff recovery: a
    * failure here must not stop the recovery scans that follow, so it reports
@@ -188,43 +219,6 @@ export class LocalThreadGoalKickoffQueue {
         `thread_goal_stale_verification_wait_cleanup_failed:${formatUnknownError(error)}`,
       );
     }
-  }
-
-  private async recoverActiveContinuation(
-    conversation: ConversationPort,
-    goal: Awaited<
-      ReturnType<LocalThreadGoalIntegration['store']['listRecoverableActiveGoals']>
-    >[number],
-  ): Promise<void> {
-    const integration = this.deps.getIntegration();
-    if (!(await integration.shouldRecoverActiveContinuation(goal))) return;
-    const session = await conversation.query.getSession(goal.sessionId);
-    if (!session || session.status === 'started') return;
-    const queued = await conversation.ingress.listQueued(goal.sessionId);
-    if (
-      queued.some((item) => {
-        if (item.source !== 'thread-goal') return false;
-        return readThreadGoalContinuationOrigin(item.message.origin)?.goalId === goal.goalId;
-      })
-    ) {
-      return;
-    }
-    const clientRequestId = threadGoalRecoveryClientRequestId(goal);
-    if (await conversation.ingress.findQueuedByClientRequestId(goal.sessionId, clientRequestId)) {
-      return;
-    }
-    const prompt = await integration.prepareRecoveryPrompt(goal);
-    await this.submitRecoveredPrompt(
-      conversation,
-      goal.sessionId,
-      clientRequestId,
-      {
-        ...buildThreadGoalContinuationMessage(goal, prompt.content, 'active'),
-        hideUserMessage: true,
-      },
-      prompt.internalPromptRead,
-    );
-    integration.recordPromptSubmitted(goal, prompt.kind);
   }
 
   private async recoverBudgetLimitSummary(

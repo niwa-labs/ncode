@@ -149,14 +149,18 @@ export async function finalRecheck(
 }
 
 export function resolveThreadGoalBudgetLimits(
-  goal: Pick<ThreadGoalState, 'tokenBudget'>,
+  goal: Pick<ThreadGoalState, 'tokenBudget'> &
+    Partial<Pick<ThreadGoalState, 'turnBudget' | 'timeBudgetSeconds' | 'activeSecondsLimit'>>,
   configGetter?: () => ThreadGoalGateConfig,
 ): ThreadGoalBudgetLimits {
   const budget = configGetter?.().goal?.budget;
   return {
     tokens: goal.tokenBudget ?? positiveIntegerOrNull(budget?.defaultTokens),
-    mainTurns: positiveIntegerOrNull(budget?.defaultMainTurns),
-    activeSeconds: positiveIntegerOrNull(budget?.defaultActiveSeconds),
+    mainTurns: goal.turnBudget ?? positiveIntegerOrNull(budget?.defaultMainTurns),
+    activeSeconds:
+      goal.timeBudgetSeconds ??
+      goal.activeSecondsLimit ??
+      positiveIntegerOrNull(budget?.defaultActiveSeconds),
   };
 }
 

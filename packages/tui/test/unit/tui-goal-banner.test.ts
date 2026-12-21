@@ -20,6 +20,11 @@ const activeGoal: GlobalThreadGoal = {
   turnsUsed: 3,
   timeUsedSeconds: 42,
   tokenBudget: null,
+  turnBudget: null,
+  timeBudgetSeconds: null,
+  verifyCommand: null,
+  verifyTimeoutSeconds: null,
+  verificationMode: null,
   statusReason: null,
   hasKickoffAttachments: true,
 };
@@ -189,7 +194,7 @@ describe("TuiGoalBanner", () => {
     expect(banner.render(100)).toEqual([]);
   });
 
-  it("guides a budget-limited Goal to replacement without offering resume", () => {
+  it("guides a budget-limited Goal to raise or clear limits without offering bare resume", () => {
     const banner = new TuiGoalBanner({
       animate: false,
       chalk: createTuiChalk({ noColor: true }),
@@ -198,7 +203,7 @@ describe("TuiGoalBanner", () => {
 
     const output = banner.render(100).join("\n");
     expect(output).toContain(
-      "/goal clear, then /goal <objective> starts a new Goal",
+      "/goal raise/clear limits to resume · /goal clear",
     );
     expect(output).not.toContain("/goal resume");
   });
@@ -279,5 +284,127 @@ describe("TuiGoalBanner", () => {
     expect(formatGoalElapsed(62)).toBe("1min2s");
     expect(formatGoalElapsed(7_320)).toBe("2h2min0s");
     expect(formatGoalElapsed(7_770)).toBe("2h9min30s");
+  });
+
+  it("shows active limits only when set and renders verify command indicator", () => {
+    const banner = new TuiGoalBanner({
+      animate: false,
+      chalk: createTuiChalk({ noColor: true }),
+    });
+    const goal: GlobalThreadGoal = {
+      ...activeGoal,
+      tokensUsed: 1_200_000,
+      tokenBudget: 50_000_000,
+      turnsUsed: 3,
+      turnBudget: 200,
+      timeUsedSeconds: 1_080,
+      timeBudgetSeconds: 43_200,
+      verifyCommand: "pnpm test && pnpm lint",
+      verifyTimeoutSeconds: 300,
+      verificationMode: "subagent",
+    };
+    banner.setGoal(goal);
+
+    const wide = banner.render(160);
+    expect(wide[1]).toContain("1.2M/50M tokens");
+    expect(wide[1]).toContain("3/200 turns");
+    expect(wide[1]).toContain("18m/12h");
+    expect(wide[1]).toContain("✓ verify: pnpm test && pnpm lint");
+
+    const narrow = banner.render(28);
+    expect(narrow.every((line) => visibleWidth(line) <= 28)).toBe(true);
+
+    const summary = formatGoalSummary(goal);
+    expect(summary).toContain("Time used: 18min0s / 12h");
+    expect(summary).toContain("1.2M/50M tokens · 3/200 turns");
+    expect(summary).toContain("Verify command: pnpm test && pnpm lint (timeout 5m)");
+    expect(summary).toContain("LLM verifier: Subagent");
+  });
+
+  it("renders paused(restarted) with a clear resume label", () => {
+    const banner = new TuiGoalBanner({
+      animate: false,
+      chalk: createTuiChalk({ noColor: true }),
+    });
+    banner.setGoal({
+      ...activeGoal,
+      status: "paused",
+      statusReason: "paused(restarted)",
+    });
+
+    const output = banner.render(140).join("\n");
+    expect(output).toContain("Goal · Paused · restarted — /goal resume");
+  });
+
+  it.each([
+    [
+      { command: "pnpm test", exitCode: 0, timedOut: false, durationMs: 900, passed: true },
+      "Verify command passed (exit 0)",
+    ],
+    [
+      { command: "pnpm test", exitCode: 1, timedOut: false, durationMs: 1200, passed: false, outputExcerpt: "2 tests failed" },
+      "Verify command failed (exit 1)",
+    ],
+    [
+      { command: "pnpm test", exitCode: null, timedOut: true, durationMs: 120000, passed: false },
+      "Verify command timed out",
+    ],
+  ] as const)("renders commandCheck result: %s", (commandCheck, expected) => {
+    const banner = new TuiGoalBanner({
+      animate: false,
+      chalk: createTuiChalk({ noColor: true }),
+    });
+    const goal: GlobalThreadGoal = {
+      ...activeGoal,
+      verifyCommand: "pnpm test",
+      lastVerification: {
+        backend: "command",
+        verdict: commandCheck.passed ? "met" : "not_met",
+        reason: expected,
+        missing: [],
+        notMetStreak: commandCheck.passed ? 0 : 1,
+        at: 1_700_000_000_000,
+        commandCheck: { ...commandCheck },
+      },
+    };
+    banner.setGoal(goal);
+
+    expect(banner.render(160).join("\n")).toContain(expected);
+    const summary = formatGoalSummary(goal);
+    expect(summary).toContain(expected);
+    if ("outputExcerpt" in commandCheck && commandCheck.outputExcerpt) {
+      expect(summary).toContain("Verify output: 2 tests failed");
+    }
+  });
+
+  it("renders both commandCheck and LLM verifier verdict when both ran", () => {
+    const banner = new TuiGoalBanner({
+      animate: false,
+      chalk: createTuiChalk({ noColor: true }),
+    });
+    banner.setGoal({
+      ...activeGoal,
+      verifyCommand: "pnpm test",
+      lastVerification: {
+        backend: "subagent",
+        verdict: "not_met",
+        reason: "Docs missing",
+        missing: ["update README"],
+        notMetStreak: 1,
+        at: 1_700_000_000_000,
+        commandCheck: {
+          command: "pnpm test",
+          exitCode: 0,
+          timedOut: false,
+          durationMs: 400,
+          passed: true,
+        },
+      },
+    });
+
+    const line = banner.render(180)[2]!;
+    expect(line).toContain("Verify command passed (exit 0)");
+    expect(line).toContain("Latest verifier: Not met");
+    expect(line).toContain("missing: update README");
   });
 });

@@ -154,11 +154,27 @@ export interface LocalRuntimeApplication {
       sessionId: string;
       objective: string;
       tokenBudget?: number | null;
+      turnBudget?: number | null;
+      timeBudgetSeconds?: number | null;
+      verifyCommand?: string | null;
+      verifyTimeoutSeconds?: number | null;
+      verificationMode?: GlobalThreadGoal["verificationMode"];
+      deferKickoff?: boolean;
       kickoffAttachments?: readonly ThreadGoalAttachment[];
     }): Promise<GlobalThreadGoal>;
     patch(
       sessionId: string,
-      patch: Pick<ThreadGoalPatchInput, "status" | "objective" | "tokenBudget">,
+      patch: Pick<
+        ThreadGoalPatchInput,
+        | "status"
+        | "objective"
+        | "tokenBudget"
+        | "turnBudget"
+        | "timeBudgetSeconds"
+        | "verifyCommand"
+        | "verifyTimeoutSeconds"
+        | "verificationMode"
+      >,
     ): Promise<GlobalThreadGoal>;
     clear(sessionId: string): Promise<boolean>;
   };

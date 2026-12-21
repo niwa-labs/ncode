@@ -22,6 +22,7 @@
  */
 
 export type {
+  GoalCommandCheck,
   GoalTurnSignal,
   GoalTurnBinding,
   ThreadGoalAttachment,
@@ -76,6 +77,7 @@ export type {
 } from './store-port.js';
 export {
   ThreadGoalAlreadyExistsError,
+  ThreadGoalBudgetLimitExhaustedError,
   ThreadGoalBudgetLimitedError,
   ThreadGoalEpochConflictError,
   ThreadGoalObjectiveConflictError,

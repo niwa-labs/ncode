@@ -14,6 +14,7 @@ import {
 } from '@mavis/goal';
 
 import type { GlobalEventPublisher } from '../events/global-events.js';
+import type { GoalCommandVerifier } from './command-verifier.js';
 import type { ThreadGoalRuntimeEvent } from './events.js';
 import {
   resolveThreadGoalBudgetLimits,
@@ -92,6 +93,10 @@ export class ThreadGoalVerificationSettlement {
     this.dispatcher.bind(verifier, transcriptWindowReader);
   }
 
+  bindCommandVerifier(commandVerifier: GoalCommandVerifier): void {
+    this.dispatcher.bindCommandVerifier(commandVerifier);
+  }
+
   async applyPolicy(context: ThreadGoalVerificationSettlementContext): Promise<void> {
     await this.dispatcher.applyPolicy(context);
   }
@@ -106,6 +111,9 @@ export class ThreadGoalVerificationSettlement {
   ): Promise<ThreadGoalVerificationDecision | undefined> {
     if (context.verificationPreDispatchStale) return context.verificationPreDispatchStale;
     if (context.verificationAlreadyRecorded) return alreadyRecordedDecision(context.goal);
+    if (context.commandVerification && !context.verificationAttempt) {
+      return this.recordCommandResult(context, context.commandVerification);
+    }
     const attempt = context.verificationAttempt;
     const outcome = context.verificationOutcome;
     if (!attempt || !outcome) return undefined;
@@ -239,6 +247,100 @@ export class ThreadGoalVerificationSettlement {
         ...(acceptedVerification ? { notMetStreak: acceptedVerification.notMetStreak } : {}),
       },
     });
+  }
+
+  private async recordCommandResult(
+    context: ThreadGoalVerificationSettlementContext,
+    commandVerification: NonNullable<ThreadGoalVerificationSettlementContext['commandVerification']>,
+  ): Promise<ThreadGoalVerificationDecision | undefined> {
+    let recorded: ThreadGoalDecisionResult;
+    const workerProposal = threadGoalWorkerProposalInput(context.signal, context.input.turnId);
+    try {
+      recorded = await this.deps.store.recordVerification({
+        goalId: context.goal.goalId,
+        expectedEpoch: context.goal.updatedAt,
+        objectiveDigest: context.accounting.boundTurn.binding.objectiveDigest,
+        result: commandVerification.result,
+        repeatedNotMetLimit: threadGoalRepeatedNotMetLimit(this.deps.configGetter),
+        ...(workerProposal ? { workerProposal } : {}),
+        ...(commandVerification.decision ? { decision: commandVerification.decision } : {}),
+      });
+    } catch (error) {
+      this.report(context, 'thread_goal_verification_record_failed', error);
+      throw error;
+    }
+    const emitCommandDecision = (
+      disposition: 'accepted' | 'stale',
+      acceptedVerification?: LastVerificationV1,
+    ): void => {
+      const check = acceptedVerification?.commandCheck ?? commandVerification.result.commandCheck;
+      this.deps.emitRuntimeEvent({
+        type: 'goal.verification_decided',
+        at: this.deps.nowMs(),
+        payload: {
+          goalId: context.goal.goalId,
+          sessionId: context.input.sessionId,
+          turnId: context.input.turnId,
+          backend: 'command',
+          source: 'command',
+          verdict: commandVerification.result.verdict,
+          disposition,
+          reportedTokens: 0,
+          activeSeconds: check ? Math.max(0, Math.ceil(check.durationMs / 1_000)) : 0,
+          reasonPresent: Boolean(
+            acceptedVerification?.reason.trim() ?? commandVerification.result.reason.trim(),
+          ),
+          missingCount:
+            acceptedVerification?.verdict === 'not_met'
+              ? acceptedVerification.missing.length
+              : commandVerification.result.verdict === 'not_met'
+                ? commandVerification.result.missing.length
+                : 0,
+          ...(acceptedVerification?.missingFingerprint
+            ? { missingFingerprint: acceptedVerification.missingFingerprint }
+            : {}),
+          ...(acceptedVerification ? { notMetStreak: acceptedVerification.notMetStreak } : {}),
+        },
+      });
+    };
+    if (recorded.status === 'stale') {
+      emitCommandDecision('stale');
+      emitThreadGoalWorkerProposalDecision({
+        signal: context.signal,
+        sessionId: context.input.sessionId,
+        turnId: context.input.turnId,
+        result: recorded,
+        at: this.deps.nowMs(),
+        emit: this.deps.emitRuntimeEvent,
+      });
+      return {
+        stage: 7,
+        action: 'stale',
+        reason: recorded.staleReason,
+        ...(recorded.goal ? { goalId: recorded.goal.goalId } : {}),
+      };
+    }
+    this.deps.emitStateTransition(context.goal.status, recorded.goal);
+    publishThreadGoalEvent(this.deps.publishGlobalEvent, { type: 'updated', goal: recorded.goal });
+    emitCommandDecision('accepted', recorded.goal.lastVerification);
+    emitThreadGoalWorkerProposalDecision({
+      signal: context.signal,
+      sessionId: context.input.sessionId,
+      turnId: context.input.turnId,
+      result: recorded,
+      at: this.deps.nowMs(),
+      emit: this.deps.emitRuntimeEvent,
+    });
+    context.goal = recorded.goal;
+    if (recorded.goal.status === 'active') return undefined;
+    return {
+      stage: 7,
+      action: 'settled',
+      reason:
+        recorded.goal.statusReason ?? `verification(${commandVerification.result.verdict})`,
+      goalId: recorded.goal.goalId,
+      decisionEpoch: recorded.decisionEpoch,
+    };
   }
 
   private async recordResult(
@@ -409,6 +511,7 @@ function lastVerification(
     turnId: context.input.turnId,
     objectiveDigest: context.accounting.boundTurn.binding.objectiveDigest,
     at,
+    ...(context.commandCheck ? { commandCheck: context.commandCheck } : {}),
   };
 }
 

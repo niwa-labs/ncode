@@ -459,6 +459,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     banner: goal,
     editor,
     surfaceHost,
+    surface: interactionSurface,
     append: appendLocalCell,
     scheduleDraft: () => draftLifecycle?.schedule(),
     chrome: () => chromeFlow,

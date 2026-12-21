@@ -22,6 +22,7 @@ export type HostGoalStore = ThreadGoalStore &
     | 'listRecoverableActiveGoals'
     | 'listGoalsWaitingOnVerification'
     | 'pauseActiveBySession'
+    | 'pauseActiveGoalsOnRestart'
     | 'patchByUser'
     | 'recordVerification'
     | 'resetBreakerAtEpoch'
@@ -155,6 +156,7 @@ export function composeGoalHostModules(input: GoalCompositionInput): GoalHostMod
     runtime: {
       isEnabled: input.isEnabled,
       nowMs: deps.nowMs,
+      configGetter: input.configGetter,
       publishGlobalEvent: deps.publishGlobalEvent,
       emitRuntimeEvent: input.emitRuntimeEvent,
       emitStateTransition: input.emitStateTransition,

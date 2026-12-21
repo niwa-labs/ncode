@@ -49,6 +49,9 @@ import {
   newThreadGoalId,
   positiveOrNull,
   rowToThreadGoalState,
+  validateOptionalPositiveInteger,
+  validateOptionalVerificationMode,
+  validateOptionalVerifyCommand,
   type ThreadGoalDbRow,
 } from './store-row.js';
 
@@ -103,6 +106,49 @@ export class SqliteThreadGoalStore implements ThreadGoalStore {
         .get(sessionId) as ThreadGoalDbRow | undefined;
       return rowToThreadGoalState(row);
     });
+  }
+
+  /**
+   * Atomically pause every `active` Goal during runtime/daemon startup recovery
+   * and clear any stale execution wait projection. Active Goals are never
+   * silently auto-resumed after a restart.
+   */
+  async pauseActiveGoalsOnRestart(): Promise<ThreadGoalState[]> {
+    return this.withDb((db) =>
+      runInImmediateTransaction(db, () => {
+        const now = this.nowMs();
+        const activeRows = db
+          .prepare(`SELECT goal_id FROM local_runtime_thread_goals WHERE status = 'active'`)
+          .all() as Array<{ goal_id?: string }>;
+        const goalIds = activeRows
+          .map((row) => row.goal_id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0);
+        if (goalIds.length === 0) return [];
+        db.prepare(
+          `UPDATE local_runtime_thread_goals
+           SET status = 'paused',
+               status_reason = 'paused(restarted)',
+               kickoff_state = CASE WHEN kickoff_state = 'enqueued' THEN 'pending' ELSE kickoff_state END,
+               execution_wait_reason = NULL,
+               execution_wait_since_ms = NULL,
+               execution_wait_epoch = NULL,
+               updated_at_ms = MAX(?, updated_at_ms + 1)
+           WHERE status = 'active'`,
+        ).run(now);
+        const placeholders = goalIds.map(() => '?').join(', ');
+        return db
+          .prepare(
+            `SELECT * FROM local_runtime_thread_goals
+             WHERE goal_id IN (${placeholders})
+             ORDER BY updated_at_ms, goal_id`,
+          )
+          .all(...goalIds)
+          .flatMap((row) => {
+            const state = rowToThreadGoalState(row as ThreadGoalDbRow);
+            return state ? [state] : [];
+          });
+      }),
+    );
   }
 
   /** Apply a final-admission typed stop only to the exact active Goal epoch. */
@@ -185,6 +231,18 @@ export class SqliteThreadGoalStore implements ThreadGoalStore {
         const now = this.nowMs();
         const goalId = this.genId();
         const tokenBudget = positiveOrNull(input.tokenBudget ?? null);
+        const turnBudget = validateOptionalPositiveInteger(input.turnBudget, 'turnBudget');
+        const timeBudgetSeconds = validateOptionalPositiveInteger(
+          input.timeBudgetSeconds,
+          'timeBudgetSeconds',
+        );
+        const verifyCommand = validateOptionalVerifyCommand(input.verifyCommand);
+        const verifyTimeoutSeconds = validateOptionalPositiveInteger(
+          input.verifyTimeoutSeconds,
+          'verifyTimeoutSeconds',
+        );
+        const verificationMode = validateOptionalVerificationMode(input.verificationMode);
+        const kickoffState: ThreadGoalKickoffState = input.deferKickoff ? 'deferred' : 'pending';
         const kickoffAttachments = (input.kickoffAttachments ?? []).map((attachment) => ({
           ...attachment,
         }));
@@ -192,9 +250,11 @@ export class SqliteThreadGoalStore implements ThreadGoalStore {
           `INSERT INTO local_runtime_thread_goals
          (
            goal_id, session_id, objective, status, created_at_ms, updated_at_ms,
-           token_budget, kickoff_attachments_json, kickoff_state, objective_resources_json
+           token_budget, turn_budget, time_budget_seconds,
+           verify_command, verify_timeout_seconds, verification_mode,
+           kickoff_attachments_json, kickoff_state, objective_resources_json
          )
-         VALUES (?, ?, ?, 'active', ?, ?, ?, ?, 'pending', ?)`,
+         VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           goalId,
           input.sessionId,
@@ -202,7 +262,13 @@ export class SqliteThreadGoalStore implements ThreadGoalStore {
           now,
           now,
           tokenBudget,
+          turnBudget,
+          timeBudgetSeconds,
+          verifyCommand,
+          verifyTimeoutSeconds,
+          verificationMode,
           JSON.stringify(kickoffAttachments),
+          kickoffState,
           JSON.stringify(input.objectiveResources ?? []),
         );
 
@@ -218,13 +284,18 @@ export class SqliteThreadGoalStore implements ThreadGoalStore {
           turnsUsed: 0,
           timeUsedSeconds: 0,
           tokenBudget,
+          turnBudget,
+          timeBudgetSeconds,
+          verifyCommand,
+          verifyTimeoutSeconds,
+          verificationMode,
           replyFingerprint: null,
           noProgressStreak: 0,
           noToolStreak: 0,
           lastVerification: undefined,
           statusReason: null,
           kickoffAttachments,
-          kickoffState: 'pending',
+          kickoffState,
           executionWait: null,
         };
       }),
@@ -236,8 +307,12 @@ export class SqliteThreadGoalStore implements ThreadGoalStore {
   }
 
   /** User-authored Goal mutations; kept distinct from host settlement CAS. */
-  async patchByUser(goalId: string, input: ThreadGoalPatchInput): Promise<ThreadGoalState> {
-    return this.patch(goalId, input);
+  async patchByUser(
+    goalId: string,
+    input: ThreadGoalPatchInput,
+    defaultLimits?: ThreadGoalBudgetLimits,
+  ): Promise<ThreadGoalState> {
+    return this.withDb((db) => patchThreadGoal(db, this.nowMs, goalId, input, defaultLimits));
   }
 
   async bumpBoundUsage(

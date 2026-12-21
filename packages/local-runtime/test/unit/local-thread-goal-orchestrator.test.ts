@@ -59,6 +59,11 @@ class InMemoryThreadGoalStore implements ThreadGoalStore {
       turnsUsed: 0,
       timeUsedSeconds: 0,
       tokenBudget: input.tokenBudget ?? null,
+      turnBudget: input.turnBudget ?? null,
+      timeBudgetSeconds: input.timeBudgetSeconds ?? null,
+      verifyCommand: input.verifyCommand ?? null,
+      verifyTimeoutSeconds: input.verifyTimeoutSeconds ?? null,
+      verificationMode: input.verificationMode ?? null,
       replyFingerprint: null,
       noProgressStreak: 0,
       noToolStreak: 0,
@@ -69,7 +74,8 @@ class InMemoryThreadGoalStore implements ThreadGoalStore {
           ...attachment,
         }),
       ),
-      kickoffState: "pending",
+      kickoffState: input.deferKickoff ? "deferred" : "pending",
+      executionWait: null,
     };
     this.bySession.set(input.sessionId, goal);
     this.byId.set(goal.goalId, goal);

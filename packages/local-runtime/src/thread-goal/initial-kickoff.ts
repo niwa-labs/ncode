@@ -57,11 +57,17 @@ export class GoalInitialKickoffCoordinator {
       goal.sessionId,
       clientRequestId,
     );
-    if (goal.status === 'complete' || goal.kickoffState === 'consumed') {
+    if (
+      goal.status === 'complete' ||
+      goal.kickoffState === 'consumed' ||
+      goal.kickoffState === 'deferred'
+    ) {
       if (queued)
         await this.deps.external.cancelInitialContinuation(goal.sessionId, clientRequestId);
-      if (goal.kickoffState !== 'consumed') await this.consume(goal);
-      return 'consumed';
+      if (goal.kickoffState !== 'consumed' && goal.kickoffState !== 'deferred') {
+        await this.consume(goal);
+      }
+      return goal.kickoffState === 'deferred' ? 'deferred' : 'consumed';
     }
     if (goal.kickoffState === 'enqueued' && !queued && !this.awaitingRedelivery.has(goal.goalId)) {
       await this.consume(goal);
@@ -107,7 +113,8 @@ export class GoalInitialKickoffCoordinator {
         !current ||
         current.goalId !== observed.goalId ||
         current.status !== 'active' ||
-        current.kickoffState === 'consumed'
+        current.kickoffState === 'consumed' ||
+        current.kickoffState === 'deferred'
       ) {
         return undefined;
       }

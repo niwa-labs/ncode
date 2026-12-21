@@ -50,6 +50,7 @@ export async function settleTuiAcpSession(options: {
   const deadline = now() + (options.settle.maxWaitMs ?? DEFAULT_SETTLE_MAX_WAIT_MS);
   const followed = new Set(options.followedTurnIds);
   let polled = false;
+  let goalActive = false;
   while (!options.signal.aborted) {
     let next = options.continuation.takeStartedTurn(followed);
     if (!next) {
@@ -64,6 +65,7 @@ export async function settleTuiAcpSession(options: {
       if (!activity && !polled) return 'end_turn';
       polled = true;
       if (activity) {
+        goalActive = hasActiveThreadGoal(activity, options.sessionId);
         next = activity.items?.find(
           (item) =>
             item.kind === SessionActivityKind.Turn &&
@@ -85,10 +87,21 @@ export async function settleTuiAcpSession(options: {
       await followTurn(options, next);
       continue;
     }
-    if (now() >= deadline) return 'end_turn';
+    if (!goalActive && now() >= deadline) return 'end_turn';
     await options.continuation.waitForEvent(options.signal, pollMs);
   }
   return 'cancelled';
+}
+
+function hasActiveThreadGoal(
+  activity: GetSessionActivityResp,
+  sessionId: string,
+): boolean {
+  return (
+    activity.items?.some(
+      (item) => item.kind === SessionActivityKind.ThreadGoal && item.sessionId === sessionId,
+    ) === true
+  );
 }
 
 async function followTurn(

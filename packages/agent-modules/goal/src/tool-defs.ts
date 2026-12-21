@@ -192,7 +192,7 @@ export const GetGoalToolDef = {
   name: 'get_goal',
   executionMode: 'parallel',
   description:
-    'Get the current goal for this thread, including status, timestamps, usage, its own limits (token budget `tokenBudget`, request limit `requestLimit`, time limit `activeSecondsLimit` in seconds), and the limits in force (`effectiveLimits`, null = unlimited). ' +
+    'Get the current goal for this thread, including status, timestamps, usage, its own limits (token budget `tokenBudget`, request limit `requestLimit`, time limit `activeSecondsLimit` in seconds, `turn_budget`, `time_budget_seconds`), operator verification settings (`verify_command`, `verify_timeout_seconds`, `verification_mode`), `last_verification` (including `command_check` when a shell check ran), and the limits in force (`effectiveLimits`, null = unlimited). ' +
     'Returns an empty result if no goal is set.',
   schema: Type.Object({}),
 } as const satisfies ToolDefinition;

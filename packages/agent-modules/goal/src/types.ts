@@ -92,6 +92,7 @@ export const THREAD_GOAL_STATUS_REASONS = [
   'complete(verifier_met)',
   'complete(user_requested)',
   'paused(user_requested)',
+  'paused(restarted)',
   'paused(retracted)',
   // A user side message the runtime received but could neither steer nor
   // queue while the Goal was active; the running Turn may still finish.
@@ -123,9 +124,19 @@ export const THREAD_GOAL_STATUS_REASONS = [
 
 export type ThreadGoalStatusReason = (typeof THREAD_GOAL_STATUS_REASONS)[number];
 
+export interface GoalCommandCheck {
+  readonly command: string;
+  readonly exitCode: number | null;
+  readonly timedOut: boolean;
+  readonly durationMs: number;
+  readonly passed: boolean;
+  readonly outputExcerpt?: string;
+  readonly fullOutputRef?: string;
+}
+
 export interface LastVerificationV1 {
   readonly v: 1;
-  readonly backend: 'evaluator' | 'subagent';
+  readonly backend: 'command' | 'evaluator' | 'subagent';
   readonly verdict: 'met' | 'not_met' | 'impossible' | 'inconclusive';
   readonly reason: string;
   readonly missing: readonly string[];
@@ -134,6 +145,7 @@ export interface LastVerificationV1 {
   readonly turnId: string;
   readonly objectiveDigest: string;
   readonly at: number;
+  readonly commandCheck?: GoalCommandCheck;
 }
 
 /** Latest model-authored terminal proposal accepted by the host decision CAS. */
@@ -147,7 +159,7 @@ export interface LastWorkerProposalV1 {
   readonly at: number;
 }
 
-export type ThreadGoalKickoffState = 'pending' | 'enqueued' | 'consumed';
+export type ThreadGoalKickoffState = 'pending' | 'enqueued' | 'deferred' | 'consumed';
 
 /**
  * Immutable attachment snapshot retained for the Goal lifetime. The Queue
@@ -345,6 +357,31 @@ export interface ThreadGoalState {
    */
   readonly tokenBudget: number | null;
   /**
+   * Optional per-goal cap on main autonomous Goal rounds. `null` inherits the
+   * runtime default or runs uncapped if unset.
+   */
+  readonly turnBudget: number | null;
+  /**
+   * Optional per-goal cap on active execution seconds. `null` inherits the
+   * runtime default or runs uncapped if unset.
+   */
+  readonly timeBudgetSeconds: number | null;
+  /**
+   * Operator-only shell verification command executed in the session working
+   * directory inside the session sandbox.
+   */
+  readonly verifyCommand: string | null;
+  /**
+   * Operator-only timeout in seconds for `verifyCommand` (positive integer).
+   * Defaults to `120` when `verifyCommand` is set and this field is `null`.
+   */
+  readonly verifyTimeoutSeconds: number | null;
+  /**
+   * Operator-only LLM verifier mode. `null` inherits the runtime/route default.
+   * Setting `verifyCommand` never disables an already-enabled LLM verifier.
+   */
+  readonly verificationMode: ThreadGoalVerification | null;
+  /**
    * This Goal's own work-request cap; `null`/absent means it has none and the
    * host's global default (if any) applies. Same tri-state as `tokenBudget`.
    */
@@ -379,7 +416,9 @@ export interface ThreadGoalState {
    * Durable materialization state for the one-shot kickoff Turn.
    *
    * `pending` means the Goal exists but its Queue snapshot may not; `enqueued`
-   * means the snapshot was committed; `consumed` means no retry is needed.
+   * means the snapshot was committed; `deferred` means the caller owns Turn 1
+   * and admission will bind it on the next user turn; `consumed` means no retry
+   * is needed.
    */
   readonly kickoffState: ThreadGoalKickoffState;
   /**

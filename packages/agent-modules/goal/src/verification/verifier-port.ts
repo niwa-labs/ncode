@@ -1,4 +1,4 @@
-import type { ThreadGoalAttachment } from '../types.js';
+import type { GoalCommandCheck, ThreadGoalAttachment } from '../types.js';
 
 /** Fixed, readonly transcript captured before verifier dispatch. */
 export interface TranscriptWindow {
@@ -61,6 +61,8 @@ export interface VerificationAttempt {
   readonly workerModelKey: string;
   /** Optional host-owned output cap. Absent means this verification is uncapped. */
   readonly maxTokens?: number;
+  /** Host-verified Stage 1 shell check result when `verifyCommand` passed before Stage 2. */
+  readonly commandCheck?: GoalCommandCheck;
 }
 
 export interface TranscriptWindowReader {

@@ -8,6 +8,7 @@ import { TuiGoalFlow } from './controller/product/goal-flow.js';
 import { resolveTuiAttachment } from './features/composer/attachments.js';
 import { TuiComposerDraft } from './features/composer/draft.js';
 import type { TuiGoalBanner } from './features/goal/banner.js';
+import type { TuiInteractionSurface } from './shell/interaction-surface.js';
 import type { TuiSurfaceHost } from './shell/surface-host.js';
 import type { Editor, EditorAttachmentPlaceholder } from './widgets/editor/editor.js';
 
@@ -17,6 +18,7 @@ interface TuiGoalCompositionOptions {
   readonly banner: TuiGoalBanner;
   readonly editor: Editor;
   readonly surfaceHost: TuiSurfaceHost;
+  readonly surface?: Pick<TuiInteractionSurface, 'show' | 'close' | 'request'>;
   readonly append: (content: string, kind?: 'warning' | 'error') => void;
   readonly scheduleDraft: () => void;
   readonly chrome: () => TuiChromeFlow | undefined;
@@ -114,6 +116,7 @@ export function createTuiGoalComposition(options: TuiGoalCompositionOptions): {
     composerDraft,
     editor: options.editor,
     surfaceHost: options.surfaceHost,
+    ...(options.surface ? { surface: options.surface } : {}),
     append: options.append,
     setHint: (message) => options.chrome()?.setHint(message),
     ...(options.hasLiveRun ? { hasLiveRun: options.hasLiveRun } : {}),

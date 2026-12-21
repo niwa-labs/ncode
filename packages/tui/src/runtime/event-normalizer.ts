@@ -442,11 +442,34 @@ function readThreadGoal(value: unknown): GlobalThreadGoal | undefined {
     turnsUsed: isFiniteNumber(value.turnsUsed) ? value.turnsUsed : 0,
     timeUsedSeconds: value.timeUsedSeconds,
     tokenBudget: value.tokenBudget,
+    turnBudget: readNullableNumber(value.turnBudget ?? value.turn_budget),
+    timeBudgetSeconds: readNullableNumber(value.timeBudgetSeconds ?? value.time_budget_seconds),
+    verifyCommand: readNullableString(value.verifyCommand ?? value.verify_command),
+    verifyTimeoutSeconds: readNullableNumber(
+      value.verifyTimeoutSeconds ?? value.verify_timeout_seconds,
+    ),
+    verificationMode: readThreadGoalVerificationMode(
+      value.verificationMode ?? value.verification_mode,
+    ),
     statusReason: readThreadGoalStatusReason(value.statusReason),
-    ...(executionWait !== undefined ? { executionWait } : {}),
+    executionWait: executionWait ?? null,
     ...(lastVerification !== undefined ? { lastVerification } : {}),
     hasKickoffAttachments: value.hasKickoffAttachments,
   };
+}
+
+function readNullableNumber(value: unknown): number | null {
+  return isFiniteNumber(value) ? value : null;
+}
+
+function readNullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function readThreadGoalVerificationMode(
+  value: unknown,
+): GlobalThreadGoal['verificationMode'] {
+  return value === 'none' || value === 'evaluator' || value === 'subagent' ? value : null;
 }
 
 const THREAD_GOAL_WAIT_REASONS: ReadonlySet<GlobalThreadGoalWaitReason> = new Set([
@@ -499,9 +522,12 @@ const THREAD_GOAL_STATUS_REASONS: ReadonlySet<GlobalThreadGoalStatusReason> = ne
   'complete(verifier_met)',
   'complete(user_requested)',
   'paused(user_requested)',
+  'paused(restarted)',
   'paused(retracted)',
+  'paused(message_undelivered)',
   'paused(infra_retryable)',
   'paused(accounting_unavailable)',
+  'paused(questionnaire_failed)',
   'paused(verifier_unavailable)',
   'paused(route_unavailable)',
   'paused(verifier_timeout)',
@@ -534,7 +560,7 @@ function readThreadGoalLastVerification(
 ): GlobalThreadGoal['lastVerification'] | undefined {
   if (
     !isRecord(value) ||
-    !(value.backend === 'evaluator' || value.backend === 'subagent') ||
+    !(value.backend === 'command' || value.backend === 'evaluator' || value.backend === 'subagent') ||
     !(
       value.verdict === 'met' ||
       value.verdict === 'not_met' ||
@@ -549,6 +575,7 @@ function readThreadGoalLastVerification(
   ) {
     return undefined;
   }
+  const commandCheck = readThreadGoalCommandCheck(value.commandCheck ?? value.command_check);
   return {
     backend: value.backend,
     verdict: value.verdict,
@@ -556,6 +583,33 @@ function readThreadGoalLastVerification(
     missing: value.missing,
     notMetStreak: value.notMetStreak,
     at: value.at,
+    ...(commandCheck !== undefined ? { commandCheck } : {}),
+  };
+}
+
+function readThreadGoalCommandCheck(
+  value: unknown,
+): NonNullable<GlobalThreadGoal['lastVerification']>['commandCheck'] | undefined {
+  if (
+    !isRecord(value) ||
+    typeof value.command !== 'string' ||
+    !(value.exitCode === null || isFiniteNumber(value.exitCode)) ||
+    typeof value.timedOut !== 'boolean' ||
+    !isFiniteNumber(value.durationMs) ||
+    typeof value.passed !== 'boolean'
+  ) {
+    return undefined;
+  }
+  const outputExcerpt = readString(value, ['outputExcerpt', 'output_excerpt']);
+  const fullOutputRef = readString(value, ['fullOutputRef', 'full_output_ref']);
+  return {
+    command: value.command,
+    exitCode: value.exitCode,
+    timedOut: value.timedOut,
+    durationMs: value.durationMs,
+    passed: value.passed,
+    ...(outputExcerpt !== undefined ? { outputExcerpt } : {}),
+    ...(fullOutputRef !== undefined ? { fullOutputRef } : {}),
   };
 }
 

@@ -17,6 +17,7 @@ import type {
   ThreadGoalState,
   ThreadGoalStatus,
   ThreadGoalStatusReason,
+  ThreadGoalVerification,
 } from './types.js';
 
 /**
@@ -29,6 +30,12 @@ export interface ThreadGoalCreateInput {
   readonly sessionId: string;
   readonly objective: string;
   readonly tokenBudget?: number | null;
+  readonly turnBudget?: number | null;
+  readonly timeBudgetSeconds?: number | null;
+  readonly verifyCommand?: string | null;
+  readonly verifyTimeoutSeconds?: number | null;
+  readonly verificationMode?: ThreadGoalVerification | null;
+  readonly deferKickoff?: boolean;
   /** Immutable attachment snapshot for the first Goal Turn. */
   readonly kickoffAttachments?: readonly ThreadGoalAttachment[];
   readonly objectiveResources?: readonly ThreadGoalAttachment[];
@@ -61,6 +68,11 @@ export interface ThreadGoalPatchInput {
   readonly objectiveResources?: readonly ThreadGoalAttachment[];
   readonly expectedGoalId?: string;
   readonly tokenBudget?: number | null;
+  readonly turnBudget?: number | null;
+  readonly timeBudgetSeconds?: number | null;
+  readonly verifyCommand?: string | null;
+  readonly verifyTimeoutSeconds?: number | null;
+  readonly verificationMode?: ThreadGoalVerification | null;
   /** Same tri-state as `tokenBudget`: omitted keeps, `null` clears, positive sets. */
   readonly requestLimit?: number | null;
   /** Same tri-state as `tokenBudget`, in seconds. */
@@ -356,6 +368,23 @@ export class ThreadGoalTokenBudgetExhaustedError extends Error {
       `Token budget must exceed accounted usage (goalId=${goalId}, tokensUsed=${tokensUsed}, tokenBudget=${tokenBudget}).`,
     );
     this.name = 'ThreadGoalTokenBudgetExhaustedError';
+  }
+}
+
+/** Raised when a turn or active-time cap would already be exhausted by accounted usage. */
+export class ThreadGoalBudgetLimitExhaustedError extends Error {
+  readonly code = 'GOAL_BUDGET_EXHAUSTED';
+
+  constructor(
+    readonly goalId: string,
+    readonly dimension: ThreadGoalBudgetDimension,
+    readonly used: number,
+    readonly limit: number,
+  ) {
+    super(
+      `Goal ${dimension} budget must exceed accounted usage (goalId=${goalId}, used=${used}, limit=${limit}).`,
+    );
+    this.name = 'ThreadGoalBudgetLimitExhaustedError';
   }
 }
 

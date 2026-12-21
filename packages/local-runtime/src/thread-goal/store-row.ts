@@ -1,7 +1,9 @@
 import {
   THREAD_GOAL_STATUSES,
   THREAD_GOAL_STATUS_REASONS,
+  THREAD_GOAL_VERIFICATIONS,
   THREAD_GOAL_WAIT_REASONS,
+  type GoalCommandCheck,
   type LastVerificationV1,
   type LastWorkerProposalV1,
   type ThreadGoalAttachment,
@@ -10,10 +12,12 @@ import {
   type ThreadGoalState,
   type ThreadGoalStatus,
   type ThreadGoalStatusReason,
+  type ThreadGoalVerification,
   type ThreadGoalWaitReason,
 } from '@mavis/goal';
 
 import { logger } from '../common/logger.js';
+import { ThreadGoalContractError } from './contract.js';
 import { THREAD_GOAL_WORKER_PROPOSAL_SUMMARY_MAX_CHARS } from './store-worker-proposal.js';
 
 export interface ThreadGoalDbRow {
@@ -26,6 +30,11 @@ export interface ThreadGoalDbRow {
   tokens_used?: number;
   time_used_seconds?: number;
   token_budget?: number | null;
+  turn_budget?: number | null;
+  time_budget_seconds?: number | null;
+  verify_command?: string | null;
+  verify_timeout_seconds?: number | null;
+  verification_mode?: string | null;
   kickoff_attachments_json?: string;
   objective_resources_json?: string;
   kickoff_state?: string;
@@ -44,6 +53,7 @@ export interface ThreadGoalDbRow {
 const STATUS_SET = new Set<string>(THREAD_GOAL_STATUSES);
 const STATUS_REASON_SET = new Set<string>(THREAD_GOAL_STATUS_REASONS);
 const WAIT_REASON_SET = new Set<string>(THREAD_GOAL_WAIT_REASONS);
+const VERIFICATION_MODE_SET = new Set<string>(THREAD_GOAL_VERIFICATIONS);
 
 export function rowToThreadGoalState(
   row: ThreadGoalDbRow | undefined,
@@ -68,6 +78,11 @@ export function rowToThreadGoalState(
     // any non-positive value collapses to `null` (= "no cap") so the
     // banner never displays an absurd `0 / 0` denominator.
     tokenBudget: positiveOrNull(row.token_budget),
+    turnBudget: positiveOrNull(row.turn_budget),
+    timeBudgetSeconds: positiveOrNull(row.time_budget_seconds),
+    verifyCommand: readVerifyCommand(row.verify_command),
+    verifyTimeoutSeconds: positiveOrNull(row.verify_timeout_seconds),
+    verificationMode: readVerificationMode(row.verification_mode, row.goal_id),
     replyFingerprint: typeof row.reply_fingerprint === 'string' ? row.reply_fingerprint : null,
     noProgressStreak: numericOrZero(row.no_progress_streak),
     noToolStreak: numericOrZero(row.no_tool_streak),
@@ -137,6 +152,25 @@ function readExecutionWait(
   return { reason: reason as ThreadGoalWaitReason, sinceMs };
 }
 
+function readVerifyCommand(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function readVerificationMode(
+  value: string | null | undefined,
+  goalId: string,
+): ThreadGoalVerification | null {
+  if (value == null) return null;
+  if (VERIFICATION_MODE_SET.has(value)) return value as ThreadGoalVerification;
+  logger.warn(
+    { goalId, persistedVerificationMode: value },
+    'Unknown thread Goal verification mode ignored',
+  );
+  return null;
+}
+
 function readLastVerification(
   value: string | null | undefined,
   goalId: string,
@@ -156,6 +190,7 @@ function readLastVerification(
       turnId: parsed.turnId,
       objectiveDigest: parsed.objectiveDigest,
       at: parsed.at,
+      ...(parsed.commandCheck ? { commandCheck: cloneCommandCheck(parsed.commandCheck) } : {}),
     };
   } catch (error) {
     logger.warn({ goalId, error }, 'Invalid thread Goal verification JSON ignored');
@@ -168,7 +203,7 @@ function isLastVerificationV1(value: unknown): value is LastVerificationV1 {
   const item = value as Record<string, unknown>;
   return (
     item.v === 1 &&
-    (item.backend === 'evaluator' || item.backend === 'subagent') &&
+    (item.backend === 'command' || item.backend === 'evaluator' || item.backend === 'subagent') &&
     (item.verdict === 'met' ||
       item.verdict === 'not_met' ||
       item.verdict === 'impossible' ||
@@ -182,8 +217,91 @@ function isLastVerificationV1(value: unknown): value is LastVerificationV1 {
     typeof item.turnId === 'string' &&
     typeof item.objectiveDigest === 'string' &&
     Number.isInteger(item.at) &&
-    (item.at as number) >= 0
+    (item.at as number) >= 0 &&
+    (item.commandCheck === undefined || isGoalCommandCheck(item.commandCheck))
   );
+}
+
+function isGoalCommandCheck(value: unknown): value is GoalCommandCheck {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return (
+    typeof item.command === 'string' &&
+    (item.exitCode === null || (typeof item.exitCode === 'number' && Number.isInteger(item.exitCode))) &&
+    typeof item.timedOut === 'boolean' &&
+    typeof item.durationMs === 'number' &&
+    Number.isFinite(item.durationMs) &&
+    item.durationMs >= 0 &&
+    typeof item.passed === 'boolean' &&
+    optionalString(item.outputExcerpt) &&
+    optionalString(item.fullOutputRef)
+  );
+}
+
+function cloneCommandCheck(check: GoalCommandCheck): GoalCommandCheck {
+  return {
+    command: check.command,
+    exitCode: check.exitCode,
+    timedOut: check.timedOut,
+    durationMs: check.durationMs,
+    passed: check.passed,
+    ...(check.outputExcerpt !== undefined ? { outputExcerpt: check.outputExcerpt } : {}),
+    ...(check.fullOutputRef !== undefined ? { fullOutputRef: check.fullOutputRef } : {}),
+  };
+}
+
+/** Validate an optional positive integer budget/timeout field. */
+export function validateOptionalPositiveInteger(
+  value: number | null | undefined,
+  field: string,
+): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new ThreadGoalContractError(
+      400,
+      `${field} must be a positive integer or null`,
+      'VALIDATION_ERROR',
+    );
+  }
+  return value;
+}
+
+/** Validate an optional non-empty trimmed shell verification command. */
+export function validateOptionalVerifyCommand(
+  value: string | null | undefined,
+): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new ThreadGoalContractError(
+      400,
+      'verifyCommand must be a non-empty string or null',
+      'VALIDATION_ERROR',
+    );
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw new ThreadGoalContractError(
+      400,
+      'verifyCommand must not be empty; pass null to clear it',
+      'VALIDATION_ERROR',
+    );
+  }
+  return trimmed;
+}
+
+/** Validate an optional operator verification mode. */
+export function validateOptionalVerificationMode(
+  value: ThreadGoalVerification | null | undefined,
+): ThreadGoalVerification | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || !VERIFICATION_MODE_SET.has(value)) {
+    throw new ThreadGoalContractError(
+      400,
+      `Invalid verificationMode: "${String(value)}"`,
+      'VALIDATION_ERROR',
+    );
+  }
+  return value;
 }
 
 function readLastWorkerProposal(
@@ -225,7 +343,14 @@ function isLastWorkerProposalV1(value: unknown): value is LastWorkerProposalV1 {
 }
 
 function readKickoffState(value: string | undefined): ThreadGoalKickoffState {
-  if (value === 'pending' || value === 'enqueued' || value === 'consumed') return value;
+  if (
+    value === 'pending' ||
+    value === 'enqueued' ||
+    value === 'deferred' ||
+    value === 'consumed'
+  ) {
+    return value;
+  }
   return 'consumed';
 }
 

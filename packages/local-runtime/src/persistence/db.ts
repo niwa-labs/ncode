@@ -495,6 +495,13 @@ const MIGRATIONS: Migration[] = [
     version: 33,
     sql: `SELECT 1;`,
   },
+  {
+    // Extended Goal per-goal limits and operator-owned verification columns
+    // are installed by the guarded compatibility pass below. Keep an
+    // append-only marker matching versions 27, 29, 30, 31, and 33.
+    version: 34,
+    sql: `SELECT 1;`,
+  },
 ];
 export function withLocalRuntimeDb<T>(dataDir: DataDirInput, fn: (db: DatabaseLike) => T): T {
   return fn(openLocalRuntimeDb(dataDir));
@@ -694,6 +701,11 @@ function ensureThreadGoalTableCompatibility(db: DatabaseLike): void {
   addColumn('execution_wait_reason', 'TEXT');
   addColumn('execution_wait_since_ms', 'INTEGER');
   addColumn('execution_wait_epoch', 'INTEGER');
+  addColumn('turn_budget', 'INTEGER');
+  addColumn('time_budget_seconds', 'INTEGER');
+  addColumn('verify_command', 'TEXT');
+  addColumn('verify_timeout_seconds', 'INTEGER');
+  addColumn('verification_mode', 'TEXT');
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_local_runtime_thread_goals_kickoff_state
       ON local_runtime_thread_goals(kickoff_state, session_id);
