@@ -44,6 +44,9 @@ export interface CacheBreakDiagnosticEvent {
   readonly changedTools: readonly CacheBreakToolChange[];
   readonly inputTokens: number;
   readonly cacheReadTokens: number;
+  readonly prevCacheReadTokens: number;
+  /** Cached-input-token drop versus the preceding comparable request. */
+  readonly cacheReadDropTokens: number;
   readonly cacheHitRatio: number;
   readonly prevMessageCount: number;
   readonly currMessageCount: number;
@@ -82,8 +85,7 @@ export interface CacheBreakUsageInput {
   readonly cacheReadTokens?: number;
 }
 
-export const CACHE_BREAK_MIN_INPUT_TOKENS = 2_000;
-export const CACHE_BREAK_HIT_RATIO_THRESHOLD = 0.8;
+export const CACHE_BREAK_MIN_CACHE_READ_DROP_TOKENS = 2_000;
 
 const MAX_TRACKED_SESSIONS = 256;
 
@@ -215,7 +217,9 @@ export function computeLlmRequestCacheFingerprint(
 /**
  * Pure two-phase diff between consecutive Worker LLM request fingerprints.
  * Identifies exact changed piece(s) (`system | tools | cache_control | effort | model | history_prefix | server_eviction`)
- * whenever `callNumber > 1`, `inputTokens >= 2000`, and `cacheReadTokens / (inputTokens + cacheReadTokens) < 0.80`.
+ * whenever `callNumber > 1` and cached input tokens dropped by at least 2000
+ * versus the preceding comparable request. Absolute input size and cache-hit
+ * ratio do not gate diagnostics.
  */
 export function evaluateCacheBreakDiagnostic(input: {
   readonly sessionId: string;
@@ -223,28 +227,22 @@ export function evaluateCacheBreakDiagnostic(input: {
   readonly previous: LlmRequestCacheFingerprint | undefined;
   readonly current: LlmRequestCacheFingerprint;
   readonly usage: CacheBreakUsageInput | undefined;
-  readonly minInputTokens?: number;
-  readonly hitRatioThreshold?: number;
+  readonly previousUsage?: CacheBreakUsageInput;
+  readonly minCacheReadDropTokens?: number;
 }): CacheBreakDiagnosticEvent | undefined {
   const { sessionId, turnId, previous, current, usage } = input;
   if (!previous || current.callNumber <= 1 || !usage) return undefined;
 
-  const inputTokens =
-    typeof usage.inputTokens === 'number' && Number.isFinite(usage.inputTokens)
-      ? Math.max(0, usage.inputTokens)
-      : 0;
-  const cacheReadTokens =
-    typeof usage.cacheReadTokens === 'number' && Number.isFinite(usage.cacheReadTokens)
-      ? Math.max(0, usage.cacheReadTokens)
-      : 0;
-  const minInput = input.minInputTokens ?? CACHE_BREAK_MIN_INPUT_TOKENS;
-  const threshold = input.hitRatioThreshold ?? CACHE_BREAK_HIT_RATIO_THRESHOLD;
+  const inputTokens = nonNegativeFinite(usage.inputTokens) ?? 0;
+  const cacheReadTokens = nonNegativeFinite(usage.cacheReadTokens);
+  const prevCacheReadTokens = nonNegativeFinite(input.previousUsage?.cacheReadTokens);
+  if (cacheReadTokens === undefined || prevCacheReadTokens === undefined) return undefined;
+  const cacheReadDropTokens = prevCacheReadTokens - cacheReadTokens;
+  const minDrop = input.minCacheReadDropTokens ?? CACHE_BREAK_MIN_CACHE_READ_DROP_TOKENS;
+  if (cacheReadDropTokens < minDrop) return undefined;
 
-  if (inputTokens < minInput) return undefined;
   const totalPrompt = inputTokens + cacheReadTokens;
-  if (totalPrompt <= 0) return undefined;
-  const cacheHitRatio = cacheReadTokens / totalPrompt;
-  if (cacheHitRatio >= threshold) return undefined;
+  const cacheHitRatio = totalPrompt > 0 ? cacheReadTokens / totalPrompt : 0;
 
   const previousToolHashes = previous.perToolHashes ?? {};
   const currentToolHashes = current.perToolHashes ?? {};
@@ -306,6 +304,8 @@ export function evaluateCacheBreakDiagnostic(input: {
     changedTools,
     inputTokens,
     cacheReadTokens,
+    prevCacheReadTokens,
+    cacheReadDropTokens,
     cacheHitRatio: Number(cacheHitRatio.toFixed(4)),
     prevMessageCount: previous.messageCount,
     currMessageCount: current.messageCount,
@@ -322,6 +322,10 @@ export function evaluateCacheBreakDiagnostic(input: {
     prefixHashPrev: previous.prefixHash.slice(0, 16),
     prefixHashCurr: current.prefixHash.slice(0, 16),
   };
+}
+
+function nonNegativeFinite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : undefined;
 }
 
 function diffToolHashes(
@@ -347,6 +351,7 @@ function diffToolHashes(
 interface SessionCacheState {
   callCount: number;
   previous?: LlmRequestCacheFingerprint;
+  previousCacheReadTokens?: number;
   inflight?: LlmRequestCacheFingerprint;
 }
 
@@ -383,6 +388,10 @@ export class SessionCacheBreakTracker {
     if (!state || !state.inflight) return undefined;
     const current = state.inflight;
     state.inflight = undefined;
+    const previousUsage =
+      state.previousCacheReadTokens !== undefined
+        ? { cacheReadTokens: state.previousCacheReadTokens }
+        : undefined;
     const diagnostic = input.isError
       ? undefined
       : evaluateCacheBreakDiagnostic({
@@ -391,9 +400,12 @@ export class SessionCacheBreakTracker {
           previous: state.previous,
           current,
           usage: input.usage,
+          ...(previousUsage !== undefined ? { previousUsage } : {}),
         });
     if (!input.isError) {
       state.previous = current;
+      const cacheReadTokens = nonNegativeFinite(input.usage?.cacheReadTokens);
+      if (cacheReadTokens !== undefined) state.previousCacheReadTokens = cacheReadTokens;
     }
     return diagnostic;
   }

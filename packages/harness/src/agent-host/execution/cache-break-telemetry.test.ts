@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  CACHE_BREAK_HIT_RATIO_THRESHOLD,
-  CACHE_BREAK_MIN_INPUT_TOKENS,
+  CACHE_BREAK_MIN_CACHE_READ_DROP_TOKENS,
   SessionCacheBreakTracker,
   computeLlmRequestCacheFingerprint,
   evaluateCacheBreakDiagnostic,
@@ -27,20 +26,20 @@ function makeReq(overrides: Partial<CacheBreakPrepareInput> = {}): CacheBreakPre
 }
 
 describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
-  it('stays silent on call 1, healthy cache hit (>= 80%), or small inputTokens (< 2000)', () => {
+  it('stays silent without a prior comparable usage sample and on large stable low-hit requests', () => {
     const tracker = new SessionCacheBreakTracker();
 
-    // Call 1: never fires
+    // Call 1: no prior comparable sample; never fires even with large usage.
     tracker.prepareRequest('s1', makeReq());
     expect(
       tracker.settleResponse({
         sessionId: 's1',
         turnId: 't1',
-        usage: { inputTokens: 10_000, cacheReadTokens: 0 },
+        usage: { inputTokens: 100_000, cacheReadTokens: 0 },
       }),
     ).toBeUndefined();
 
-    // Call 2 with append-only message and healthy 95% cache hit: stays silent
+    // Call 2: large input and low hit ratio, but cached input did not drop.
     const req2 = makeReq({
       messages: [
         ...makeReq().messages,
@@ -52,17 +51,17 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
       tracker.settleResponse({
         sessionId: 's1',
         turnId: 't1',
-        usage: { inputTokens: 500, cacheReadTokens: 10_000 },
+        usage: { inputTokens: 100_000, cacheReadTokens: 0 },
       }),
     ).toBeUndefined();
 
-    // Call 3 with low cache hit but inputTokens <= 2000: stays silent
+    // Call 3: cached input grew; no drop.
     tracker.prepareRequest('s1', req2);
     expect(
       tracker.settleResponse({
         sessionId: 's1',
         turnId: 't1',
-        usage: { inputTokens: 1_500, cacheReadTokens: 0 },
+        usage: { inputTokens: 10_000, cacheReadTokens: 5_000 },
       }),
     ).toBeUndefined();
   });
@@ -125,14 +124,14 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
       tracker.settleResponse({
         sessionId: sc.name,
         turnId: 't1',
-        usage: { inputTokens: 5_000, cacheReadTokens: 0 },
+        usage: { inputTokens: 5_000, cacheReadTokens: 8_000 },
       });
 
       tracker.prepareRequest(sc.name, sc.mutate(base));
       const diag = tracker.settleResponse({
         sessionId: sc.name,
         turnId: 't1',
-        usage: { inputTokens: 6_000, cacheReadTokens: 1_000 }, // 14.3% hit < 80%
+        usage: { inputTokens: 6_000, cacheReadTokens: 1_000 }, // drop 7000
       });
 
       expect(diag, sc.name).toBeDefined();
@@ -217,7 +216,7 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
       tracker.settleResponse({
         sessionId: scenario.name,
         turnId: 't1',
-        usage: { inputTokens: 5_000, cacheReadTokens: 0 },
+        usage: { inputTokens: 5_000, cacheReadTokens: 10_000 },
       });
       tracker.prepareRequest(scenario.name, { ...base, tools: scenario.tools });
       const diag = tracker.settleResponse({
@@ -278,7 +277,7 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
     tracker.settleResponse({
       sessionId: 'cache-control',
       turnId: 't1',
-      usage: { inputTokens: 5_000, cacheReadTokens: 0 },
+      usage: { inputTokens: 5_000, cacheReadTokens: 10_000 },
     });
     tracker.prepareRequest('cache-control', { ...base, cacheControl: 'long' });
     const diag = tracker.settleResponse({
@@ -295,9 +294,8 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
     expect(diag!.cacheControlHashPrev).not.toBe(diag!.cacheControlHashCurr);
   });
 
-  it('enforces the 2k input token minimum and the 80% cache-hit ratio threshold', () => {
-    expect(CACHE_BREAK_MIN_INPUT_TOKENS).toBe(2_000);
-    expect(CACHE_BREAK_HIT_RATIO_THRESHOLD).toBe(0.8);
+  it('triggers only on a >= 2k drop in cached input tokens versus the preceding comparable request', () => {
+    expect(CACHE_BREAK_MIN_CACHE_READ_DROP_TOKENS).toBe(2_000);
 
     const base = makeReq();
     const previous = computeLlmRequestCacheFingerprint(base, 1);
@@ -307,7 +305,8 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
     );
     const evaluate = (
       usage: { readonly inputTokens: number; readonly cacheReadTokens: number },
-      options: { readonly minInputTokens?: number; readonly hitRatioThreshold?: number } = {},
+      previousUsage: { readonly cacheReadTokens?: number } | undefined,
+      options: { readonly minCacheReadDropTokens?: number } = {},
     ) =>
       evaluateCacheBreakDiagnostic({
         sessionId: 'thresholds',
@@ -315,32 +314,57 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
         previous,
         current,
         usage,
+        ...(previousUsage !== undefined ? { previousUsage } : {}),
         ...options,
       });
 
-    // Below 2k input tokens stays silent; the 2k boundary emits.
-    expect(evaluate({ inputTokens: 1_999, cacheReadTokens: 0 })).toBeUndefined();
-    const atBoundary = evaluate({ inputTokens: 2_000, cacheReadTokens: 0 });
+    // No prior usage sample: silent regardless of absolute size.
+    expect(evaluate({ inputTokens: 50_000, cacheReadTokens: 0 }, undefined)).toBeUndefined();
+    expect(evaluate({ inputTokens: 50_000, cacheReadTokens: 0 }, {})).toBeUndefined();
+
+    // 1999 drop stays silent; 2000 drop emits at the boundary even with small inputTokens.
+    expect(
+      evaluate({ inputTokens: 500, cacheReadTokens: 3_001 }, { cacheReadTokens: 5_000 }),
+    ).toBeUndefined();
+    const atBoundary = evaluate(
+      { inputTokens: 500, cacheReadTokens: 3_000 },
+      { cacheReadTokens: 5_000 },
+    );
     expect(atBoundary).toBeDefined();
+    expect(atBoundary!.cacheReadDropTokens).toBe(2_000);
+    expect(atBoundary!.prevCacheReadTokens).toBe(5_000);
     expect(atBoundary!.primaryCause).toBe('system');
 
-    // A cache-hit ratio of exactly 80% stays silent; below 80% emits.
-    expect(evaluate({ inputTokens: 5_000, cacheReadTokens: 20_000 })).toBeUndefined();
-    const belowRatio = evaluate({ inputTokens: 5_000, cacheReadTokens: 19_900 });
-    expect(belowRatio).toBeDefined();
-    expect(belowRatio!.cacheHitRatio).toBeLessThan(0.8);
+    // Large absolute drop emits even while the cache-hit ratio stays high.
+    const highHit = evaluate(
+      { inputTokens: 5_000, cacheReadTokens: 94_000 },
+      { cacheReadTokens: 100_000 },
+    );
+    expect(highHit).toBeDefined();
+    expect(highHit!.cacheReadDropTokens).toBe(6_000);
+    expect(highHit!.cacheHitRatio).toBeGreaterThan(0.8);
 
-    // Callers can override both thresholds.
+    // Large stable low-hit requests and cached-token growth stay silent.
     expect(
-      evaluate({ inputTokens: 4_999, cacheReadTokens: 0 }, { minInputTokens: 5_000 }),
+      evaluate({ inputTokens: 100_000, cacheReadTokens: 0 }, { cacheReadTokens: 0 }),
     ).toBeUndefined();
     expect(
-      evaluate({ inputTokens: 5_000, cacheReadTokens: 0 }, { minInputTokens: 5_000 }),
-    ).toBeDefined();
+      evaluate({ inputTokens: 1_000, cacheReadTokens: 12_000 }, { cacheReadTokens: 10_000 }),
+    ).toBeUndefined();
+
+    // Callers can override the drop threshold.
     expect(
       evaluate(
-        { inputTokens: 5_000, cacheReadTokens: 20_000 },
-        { hitRatioThreshold: 0.85 },
+        { inputTokens: 500, cacheReadTokens: 8_000 },
+        { cacheReadTokens: 10_000 },
+        { minCacheReadDropTokens: 2_500 },
+      ),
+    ).toBeUndefined();
+    expect(
+      evaluate(
+        { inputTokens: 500, cacheReadTokens: 7_500 },
+        { cacheReadTokens: 10_000 },
+        { minCacheReadDropTokens: 2_500 },
       ),
     ).toBeDefined();
   });
