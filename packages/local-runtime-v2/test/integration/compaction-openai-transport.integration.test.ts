@@ -111,7 +111,7 @@ describe("OpenAI compaction HTTP transport", () => {
         response.end();
         return;
       }
-      if (body.system) {
+      if (body.system || request.headers['anthropic-version']) {
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         for (const event of [
           { type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', model: body.model, content: [], usage: { input_tokens: 10, output_tokens: 0 } } },
@@ -604,12 +604,15 @@ describe("OpenAI compaction HTTP transport", () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
 
         // Drive the REAL `seam.summarizer` -> `summaryTransport` -> `request_fork` HTTP call
-        // covering the full history including the durable `custom` reminder message.
+        // with a realistic cut that retains the final user message (3 covered mcode.message
+        // entries plus 1 custom reminder rendered as user = 4 non-system wire messages).
         const seam = unified.compactionFor(session.sessionId)!;
-        const coveredEntryIds = seam.entries()
+        const allMessageIds = seam.entries()
           .filter((entry) => entry.kind === 'mcode.message')
           .map((entry) => entry.id);
-        expect(coveredEntryIds).toHaveLength(4);
+        expect(allMessageIds).toHaveLength(4);
+        const coveredEntryIds = allMessageIds.slice(0, -1);
+        expect(coveredEntryIds).toHaveLength(3);
         const summaryResult = await seam.summarizer('cold fallback prompt should not be sent', {
           coveredEntryIds,
           instruction: 'Summarize the preceding transcript; do not call tools.',
@@ -623,7 +626,8 @@ describe("OpenAI compaction HTTP transport", () => {
         const forkBody = requests[1]!;
 
         // Verify exact serialized byte parity on system, tools, every message through the
-        // final line of main, and all other non-maxTokens keys.
+        // final line of main (including the retained final user message), and all other
+        // non-maxTokens keys.
         const omitMaxTokens = (body: Record<string, unknown>) =>
           Object.fromEntries(
             Object.entries(body).filter(
@@ -645,13 +649,122 @@ describe("OpenAI compaction HTTP transport", () => {
           JSON.stringify(mainMessages),
         );
         expect(JSON.stringify(forkMessages.slice(0, -1))).toContain('1 active reminder in prefix');
+        expect(JSON.stringify(forkMessages.slice(0, -1))).toContain('Finalize summary.');
         const lastFork = forkMessages.at(-1)!;
         expect(lastFork.role).toBe('user');
+        expect(JSON.stringify(lastFork)).toContain('Summarize only the first 4 conversation messages');
         expect(JSON.stringify(lastFork)).toContain('Summarize the preceding transcript');
         expect(JSON.stringify(lastFork)).not.toContain('cache_control');
       }
     },
   );
+
+  it('falls back to cold summary when RequestForkIneligibleError arrives via SDK stopReason:error', async () => {
+    const anthropicModel: Model<'anthropic-messages'> = {
+      ...model,
+      id: 'claude-sonnet-4-5',
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+    };
+    const rawHistory: CanonicalHistoryMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'Task 1' }], timestamp: 1 },
+      { role: 'user', content: [{ type: 'text', text: 'Task 2' }], timestamp: 2 },
+    ] as unknown as CanonicalHistoryMessage[];
+    let coldSessionLookups = 0;
+    const usageEvents: { path: string; model: string }[] = [];
+    const sessionRecord = {
+      sessionId: 'fork-fallback-session',
+      agentName: 'mavis',
+      workspaceDir: '/repo/app',
+      sessionType: 'root' as const,
+      sessionKind: 'conversation' as const,
+      archived: false,
+      status: 'idle' as const,
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    };
+    const unified = createProductUnifiedCompaction({
+      requestFork: true,
+      sessions: {
+        get: async () => {
+          coldSessionLookups += 1;
+          return sessionRecord as never;
+        },
+      },
+      agents: { getExecutionSnapshot: async () => ({ agentName: 'mavis' }) } as never,
+      preparation: {
+        buildAgentConfig: async () => ({}),
+        resolveModel: async () => ({
+          model: anthropicModel,
+          apiKey: 'synthetic-key',
+          streamFn: streamSimple,
+        }),
+      } as never,
+      canonicalHistory: {
+        readActive: async () => ({ messages: rawHistory, identityVector: ['m0', 'm1'] }),
+        compact: async () => undefined,
+      },
+      onCompactionUsage: (event) => usageEvents.push({ path: event.path, model: event.model }),
+    });
+    const wire = createTurnContextWire();
+    unified.observeSeed({
+      sessionId: sessionRecord.sessionId,
+      messages: rawHistory,
+      model: {
+        provider: anthropicModel.provider,
+        modelId: anthropicModel.id,
+        contextWindowTokens: anthropicModel.contextWindow,
+        maxOutputTokens: anthropicModel.maxTokens,
+      },
+    });
+    wire.seed({ sessionId: sessionRecord.sessionId, messages: rawHistory });
+    const bound = unified.bindRequestFork(
+      sessionRecord.sessionId,
+      wire.projection(sessionRecord.sessionId)!,
+    );
+    const projected = bound.project()!;
+    const transcript = normalizeContext({
+      systemPrompt: 'Stable system prompt.',
+      messages: rawHistory as unknown as Context['messages'],
+    });
+    const wireMessages = contextWireRequestMessages(transcript.messages, projected, anthropicModel);
+
+    let onPayloadCalls = 0;
+    const mainRes = await (
+      await bound.wrapStreamFn!(streamSimple)(anthropicModel, { messages: wireMessages }, {
+        apiKey: 'synthetic-key',
+        sessionId: sessionRecord.sessionId,
+        cacheRetention: 'short',
+        maxTokens: 4096,
+        onPayload: (payload) => {
+          onPayloadCalls += 1;
+          if (onPayloadCalls === 1) return payload;
+          const copy = structuredClone(payload) as { messages: Record<string, unknown>[] };
+          copy.messages.splice(copy.messages.length - 2, 1);
+          return copy;
+        },
+      })
+    ).result();
+    expect(mainRes.stopReason, mainRes.errorMessage).toBe('stop');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const seam = unified.compactionFor(sessionRecord.sessionId)!;
+    const coveredEntryIds = seam.entries()
+      .filter((entry) => entry.kind === 'mcode.message')
+      .map((entry) => entry.id);
+    const result = await seam.summarizer('Cold fallback summary prompt.', {
+      coveredEntryIds,
+      instruction: 'Summarize.',
+    });
+    expect(result.text).toBe(summary);
+    expect(coldSessionLookups).toBe(1);
+    expect(usageEvents).toEqual([
+      { path: 'cold', model: `${anthropicModel.provider}/${anthropicModel.id}` },
+    ]);
+    // Main request + cold fallback request; the rejected fork never reached the HTTP server.
+    expect(requests).toHaveLength(2);
+    expect(JSON.stringify(requests[1]!.messages)).toContain('Cold fallback summary prompt.');
+  });
 
   it('forks OpenAI Responses input payloads with exact prefix parity and fails closed on drift', async () => {
     const responsesModel: Model<'openai-responses'> = {

@@ -1035,7 +1035,18 @@ export async function createLocalAgentHost<
   const scope: HarnessCompactionScope<TAgent> = {
     agent: {
       source: options.product.agents,
-      preparation: options.preparation,
+      // Track the last Turn surface even when context-wire is disabled (legacy JSONL mode),
+      // so manual compaction always receives the matching interactiveSurface flag.
+      preparation: {
+        prepare: async (input) => {
+          sessionInteractiveSurfaces.set(
+            input.session.sessionId,
+            input.request.provenance.sourceContext?.surface === 'interactive',
+          );
+          return options.preparation.prepare(input);
+        },
+        prepareCompaction: (input) => options.preparation.prepareCompaction(input),
+      },
       promptSnapshots: options.product.promptSnapshots,
       internalTurnPromptReads: options.product.internalTurnPromptReads,
       turnRuntimeFacts: options.product.turnRuntimeFacts,
