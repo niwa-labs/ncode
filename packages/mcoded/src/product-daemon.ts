@@ -892,6 +892,7 @@ export async function startProductDaemon(
 			socketPath: daemon.socketPath,
 			adopted: daemon.isAdopted,
 			runtime: 'local-runtime-v2',
+			buildId,
 			controlRoot,
 			dataDir,
 		});

@@ -1,5 +1,6 @@
 import type { AgentShellCapture } from '../../../agent-shell/index.js';
 import { randomUUID } from 'node:crypto';
+import { logger } from '@mavis/shared/local-runtime-logging';
 import { MINI_SESSION_PURPOSE } from '@mavis/shared/mcode-context-mode';
 import {
   hasConversationTaskModelSelection,
@@ -179,6 +180,7 @@ export interface SessionRecordServiceDeps {
   readonly agentInternalWorkspaceDir?: (agentName: string) => string;
   readonly sessionDefaultWorkspaceDir?: (sessionId: string) => string;
   readonly makeSessionId?: () => string;
+  readonly appVersion?: string;
   readonly toolCallMode?: SessionToolCallModePolicy;
   /** Required by production creation paths so a Task is inserted already frozen. */
   readonly taskAgentBindingCapture?: {
@@ -234,10 +236,12 @@ export class SessionRecordService
   }
 
   private readonly makeSessionId: () => string;
+  private readonly appVersion: string | undefined;
   private taskAgentBindingCapture: SessionRecordServiceDeps['taskAgentBindingCapture'];
 
   constructor(private readonly deps: SessionRecordServiceDeps) {
     this.makeSessionId = deps.makeSessionId ?? createRuntimeSessionId;
+    this.appVersion = deps.appVersion?.trim() || undefined;
     this.taskAgentBindingCapture = deps.taskAgentBindingCapture;
   }
 
@@ -869,12 +873,25 @@ export class SessionRecordService
       ...(capture?.agentShellPreference
         ? { agentShellPreference: capture.agentShellPreference }
         : {}),
+      ...(this.appVersion
+        ? { createdAppVersion: this.appVersion, lastAppVersion: this.appVersion }
+        : {}),
       ...toolCallMode.fields,
     });
     try {
       await this.deps.artifacts?.initialize(created.sessionId);
     } catch (error) {
       await this.compensateCreate(created.sessionId, error);
+    }
+    if (this.appVersion) {
+      logger.info(
+        {
+          event: 'session_created',
+          session_id: created.sessionId,
+          app_version: this.appVersion,
+        },
+        'Session created',
+      );
     }
     this.deps.facts.handle({ kind: 'created', session: created });
     return toolCallMode.recorded(created);

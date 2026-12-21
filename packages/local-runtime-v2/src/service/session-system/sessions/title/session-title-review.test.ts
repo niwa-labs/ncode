@@ -1,13 +1,20 @@
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logger as runtimeLogger } from '@mavis/shared/local-runtime-logging';
 
 import { DatabaseClient } from '../../../../infra/db/client.js';
 import { initializeDatabase } from '../../../../infra/db/initialize.js';
 import { sessions as sessionsTable } from '../../../../infra/db/schema/sessions.js';
 import { eq } from 'drizzle-orm';
+import {
+  ensureResolvedSessionHistoryPaths,
+  resolveSessionHistoryPaths,
+} from '../../messages/history/session-history-paths.js';
 import { SessionRecordService } from '../lifecycle/record-service.js';
+import { createSessionStateWriter } from '../recovery/capabilities.js';
 import { createSessionRepository } from '../repo/drizzle.js';
 import { parseSessionExtraData } from '../repo/drizzle/codec.js';
 import {
@@ -508,5 +515,145 @@ describe('session title App-locale fallback and post-reply review pass', () => {
       titleReviewState: 'pending',
       titleReviewAttempts: 0,
     });
+  });
+});
+
+describe('selective session app version tracking', () => {
+  it('writes version on create, stays silent on same-version turns, and logs once on change', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'session-app-version-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const database = new DatabaseClient({ dataDir });
+    cleanups.push(() => database.close());
+    await initializeDatabase({ database, dataDir });
+    const infoSpy = vi.spyOn(runtimeLogger, 'info');
+
+    let now = 10_000;
+    const sessions = createSessionRepository({
+      db: database.db,
+      nowMs: () => ++now,
+    });
+    const recordsV1 = new SessionRecordService({
+      sessions,
+      metadata: {
+        create: (input) => sessions.create({ ...input, runtime: 'pi-agent' }),
+        update: (sessionId, fields, expectedModel, expectedTitle) =>
+          sessions.update(sessionId, fields, expectedModel, expectedTitle),
+        delete: (sessionId) => sessions.delete(sessionId),
+      },
+      agents: { getDefaults: async () => ({ defaultWorkspaceDir: dataDir }) },
+      runLocation: { resolve: async () => undefined },
+      titlePolicy: { blocks: async () => false },
+      facts: { handle: vi.fn() },
+      appVersion: '0.5.12',
+    });
+
+    // Legacy row without version decodes cleanly.
+    expect(parseSessionExtraData('{}')).toEqual({});
+    await sessions.create({
+      sessionId: 'sess-legacy',
+      agentName: 'main',
+      workspaceDir: dataDir,
+      runtime: 'pi-agent',
+    });
+    const legacy = await sessions.get('sess-legacy');
+    expect(legacy?.createdAppVersion).toBeUndefined();
+    expect(legacy?.lastAppVersion).toBeUndefined();
+
+    // Create with appVersion writes both fields and logs once.
+    const created = await recordsV1.createSession({
+      sessionId: 'sess-v1',
+      agentName: 'main',
+      workspaceDir: dataDir,
+    });
+    expect(created.createdAppVersion).toBe('0.5.12');
+    expect(created.lastAppVersion).toBe('0.5.12');
+    expect(infoSpy).toHaveBeenCalledWith(
+      {
+        event: 'session_created',
+        session_id: 'sess-v1',
+        app_version: '0.5.12',
+      },
+      expect.any(String),
+    );
+    infoSpy.mockClear();
+
+    // Read-only get/list must never mutate or log.
+    await sessions.get('sess-v1');
+    await sessions.list();
+    expect(infoSpy).not.toHaveBeenCalled();
+
+    // Same-version turn activation must stay silent.
+    const stateV1 = createSessionStateWriter(sessions, { appVersion: '0.5.12' });
+    await stateV1.markStarted({
+      sessionId: 'sess-v1',
+      turnId: 'turn-1',
+      turnSequence: 1,
+      eventId: 'ev-1',
+    });
+    expect(infoSpy).not.toHaveBeenCalled();
+
+    // Version change on turn activation updates lastAppVersion only and logs once.
+    const stateV2 = createSessionStateWriter(sessions, { appVersion: '0.5.13' });
+    await stateV2.markStarted({
+      sessionId: 'sess-v1',
+      turnId: 'turn-2',
+      turnSequence: 2,
+      eventId: 'ev-2',
+    });
+    const afterUpgrade = await sessions.get('sess-v1');
+    expect(afterUpgrade?.createdAppVersion).toBe('0.5.12');
+    expect(afterUpgrade?.lastAppVersion).toBe('0.5.13');
+    expect(infoSpy).toHaveBeenCalledTimes(1);
+    expect(infoSpy).toHaveBeenCalledWith(
+      {
+        event: 'session_app_version_changed',
+        session_id: 'sess-v1',
+        previous_app_version: '0.5.12',
+        app_version: '0.5.13',
+      },
+      expect.any(String),
+    );
+    infoSpy.mockClear();
+
+    // Subsequent turn on the same new version is silent again.
+    await stateV2.markStarted({
+      sessionId: 'sess-v1',
+      turnId: 'turn-3',
+      turnSequence: 3,
+      eventId: 'ev-3',
+    });
+    expect(infoSpy).not.toHaveBeenCalled();
+
+    // Legacy row transitioning to 0.5.13 records previous_app_version: null and keeps createdAppVersion absent.
+    await stateV2.markStarted({
+      sessionId: 'sess-legacy',
+      turnId: 'turn-legacy-1',
+      turnSequence: 1,
+      eventId: 'ev-legacy-1',
+    });
+    const legacyAfter = await sessions.get('sess-legacy');
+    expect(legacyAfter?.createdAppVersion).toBeUndefined();
+    expect(legacyAfter?.lastAppVersion).toBe('0.5.13');
+    expect(infoSpy).toHaveBeenCalledWith(
+      {
+        event: 'session_app_version_changed',
+        session_id: 'sess-legacy',
+        previous_app_version: null,
+        app_version: '0.5.13',
+      },
+      expect.any(String),
+    );
+
+    // Manifest records appVersion once on creation.
+    const paths = ensureResolvedSessionHistoryPaths(
+      resolveSessionHistoryPaths(dataDir, created),
+      created,
+    );
+    expect(JSON.parse(readFileSync(paths.manifest, 'utf8'))).toMatchObject({
+      sessionId: 'sess-v1',
+      appVersion: '0.5.12',
+    });
+
+    infoSpy.mockRestore();
   });
 });

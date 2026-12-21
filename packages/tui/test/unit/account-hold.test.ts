@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { withNcodeUserAgent } from '@mavis/shared/product-build-identity';
 import type { CliService } from '@mavis/local-runtime-v2/cli-service';
 
 import {
@@ -332,5 +333,61 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
     expect(stderr.join('')).toContain('Ncode');
     expect(stderr.join('')).toContain('2026-12-31T00:00:00Z');
     expect(stderr.join('')).toContain('https://agent.minimax.io/account/appeal');
+  });
+
+  it('sends withNcodeUserAgent("MiniMaxCode") when fetching Token Plan quota', async () => {
+    const seenHeaders = new Map<string, Headers>();
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      const target = String(url);
+      seenHeaders.set(target, new Headers(init?.headers));
+      if (target.includes('/coding_plan/remains')) {
+        return Response.json({
+          base_resp: { status_code: 0 },
+          model_remains: [
+            {
+              model_name: 'MiniMax-M2.7',
+              current_interval_total_count: 100,
+              current_interval_usage_count: 10,
+              current_weekly_total_count: 1000,
+              current_weekly_usage_count: 100,
+            },
+          ],
+        });
+      }
+      if (target.includes('/user/info')) {
+        return Response.json({ statusInfo: { code: 0 }, data: { userInfo: { realUserID: 'uid-1' } } });
+      }
+      if (target.includes('/get_user_extra_info')) {
+        return Response.json({
+          statusInfo: { code: 0 },
+          data: {
+            workspaces: [
+              {
+                workspace_type: 0,
+                workspace_id: 'ws-1',
+                has_token_plan: true,
+                op_group_id: 'grp-1',
+              },
+            ],
+          },
+        });
+      }
+      return Response.json({
+        statusInfo: { code: 0 },
+        data: { has_token_plan: true, op_group_id: 'grp-1' },
+      });
+    });
+
+    const client = new TuiMatrixAccountClient({
+      authContextGetter: () => ({ accessToken: 'managed-token-1', realUserID: 'uid-1' }),
+      region: 'en',
+      buildEnv: 'prod',
+      fetchImpl,
+    });
+
+    const status = await client.getTokenPlanAccountStatus(undefined, { forceRefresh: true });
+    const quotaEntry = [...seenHeaders.entries()].find(([url]) => url.includes('/coding_plan/remains'));
+    expect(status.quotaState).toBe('available');
+    expect(quotaEntry?.[1].get('user-agent')).toBe(withNcodeUserAgent('MiniMaxCode'));
   });
 });

@@ -15,7 +15,8 @@ export interface SessionHistoryPaths {
 
 export function ensureResolvedSessionHistoryPaths(
   paths: SessionHistoryPaths,
-  session: Pick<SessionRecord, 'sessionId' | 'createdAtMs' | 'updatedAtMs'>,
+  session: Pick<SessionRecord, 'sessionId' | 'createdAtMs' | 'updatedAtMs'> &
+    Partial<Pick<SessionRecord, 'createdAppVersion' | 'lastAppVersion'>>,
 ): SessionHistoryPaths {
   mkdirSync(paths.sessionDir, { recursive: true, mode: 0o700 });
   if (isRegularFile(paths.manifest)) {
@@ -135,8 +136,10 @@ function validateRelativeDir(value: string): readonly [string, string, string, s
 
 function writeManifest(
   paths: SessionHistoryPaths,
-  session: Pick<SessionRecord, 'sessionId' | 'createdAtMs' | 'updatedAtMs'>,
+  session: Pick<SessionRecord, 'sessionId' | 'createdAtMs' | 'updatedAtMs'> &
+    Partial<Pick<SessionRecord, 'createdAppVersion' | 'lastAppVersion'>>,
 ): void {
+  const appVersion = (session.createdAppVersion ?? session.lastAppVersion)?.trim() || undefined;
   const value = {
     schemaVersion: 1,
     sessionId: session.sessionId,
@@ -144,6 +147,7 @@ function writeManifest(
     updatedAtMs: session.updatedAtMs,
     source: 'local-runtime',
     layout: 'v2-final-dated-session',
+    ...(appVersion ? { appVersion } : {}),
     paths: {
       sessionDir: paths.sessionDir,
       ledger: join(paths.sessionDir, 'ledger.jsonl'),

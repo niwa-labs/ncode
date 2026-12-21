@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { withNcodeUserAgent } from '@mavis/shared/product-build-identity';
 import { record } from './projection.js';
 import type { SubscriptionQuotaContext } from './contracts.js';
 
@@ -62,6 +63,7 @@ export class SubscriptionQuotaTransport {
       method: payload === undefined ? 'GET' : 'POST',
       headers: {
         ...context.routingHeaders,
+        ...defaultMiniMaxCodeUserAgent(context.routingHeaders),
         Accept: 'application/json',
         'Content-Type': 'application/json',
         Authorization: `Bearer ${context.auth.accessToken}`,
@@ -85,6 +87,7 @@ export class SubscriptionQuotaTransport {
       method: 'GET',
       headers: {
         ...context.routingHeaders,
+        ...defaultMiniMaxCodeUserAgent(context.routingHeaders),
         Accept: 'application/json',
         Authorization: `Bearer ${context.auth.accessToken}`,
         'X-Group-Id': groupId,
@@ -108,4 +111,13 @@ export class SubscriptionQuotaTransport {
 
 function md5(value: string): string {
   return createHash('md5').update(value).digest('hex');
+}
+
+function defaultMiniMaxCodeUserAgent(
+  headers: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+  if (headers && Object.keys(headers).some((key) => key.toLowerCase() === 'user-agent')) {
+    return {};
+  }
+  return { 'User-Agent': withNcodeUserAgent('MiniMaxCode') };
 }

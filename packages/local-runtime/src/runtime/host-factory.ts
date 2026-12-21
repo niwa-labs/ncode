@@ -248,6 +248,7 @@ export function createLocalRuntimeHost(
     dataDir,
     runtimeOwnerKind: options.runtimeOwnerKind,
     runtimeMode: options.runtimeMode,
+    ...(options.appVersion ? { appVersion: options.appVersion } : {}),
     legacyOpencodeEnabled,
   });
   apiHost.bindThreadGoalCommandVerifier(

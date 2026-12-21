@@ -1,3 +1,4 @@
+import { logger } from '@mavis/shared/local-runtime-logging';
 import { listInternalDefaultRootIds } from '../../shared/internal-default-roots.js';
 import {
   and,
@@ -677,8 +678,12 @@ class DrizzleSessionRepository implements SessionRepository {
 
   async applyAgentState(input: AgentSessionStateMutation): Promise<AgentSessionStateWriteResult> {
     assertAgentStateMutation(input);
-    return this.options.db.transaction(
-      (tx) => {
+    const normalizedAppVersion = input.appVersion?.trim() || undefined;
+    let versionChange:
+      | { readonly previousAppVersion: string | null; readonly appVersion: string }
+      | undefined;
+    const result = this.options.db.transaction(
+      (tx): AgentSessionStateWriteResult => {
         const row = selectRow(tx, input.sessionId);
         if (!row) return { status: 'not-found' };
         const current = tx
@@ -688,7 +693,16 @@ class DrizzleSessionRepository implements SessionRepository {
           .get();
         const decision = decideAgentState(current, input);
         if (decision !== 'apply') return { status: decision };
-        writeRow(tx, row, applySessionUpdate(decodeSessionRow(row), input.update, this.nowMs()));
+        const existing = decodeSessionRow(row);
+        const update =
+          normalizedAppVersion && existing.lastAppVersion !== normalizedAppVersion
+            ? ((versionChange = {
+                previousAppVersion: existing.lastAppVersion ?? null,
+                appVersion: normalizedAppVersion,
+              }),
+              { ...input.update, lastAppVersion: normalizedAppVersion })
+            : input.update;
+        writeRow(tx, row, applySessionUpdate(existing, update, this.nowMs()));
         tx.insert(sessionAgentState)
           .values(agentStateRow(current, input, this.nowMs()))
           .onConflictDoUpdate({
@@ -715,6 +729,18 @@ class DrizzleSessionRepository implements SessionRepository {
       },
       { behavior: 'immediate' },
     );
+    if (result.status === 'applied' && versionChange) {
+      logger.info(
+        {
+          event: 'session_app_version_changed',
+          session_id: input.sessionId,
+          previous_app_version: versionChange.previousAppVersion,
+          app_version: versionChange.appVersion,
+        },
+        'Session app version changed',
+      );
+    }
+    return result;
   }
 
   async readAgentTurnTerminal(sessionId: string): Promise<AgentTurnTerminal | undefined> {
@@ -1215,6 +1241,8 @@ class DrizzleSessionRepository implements SessionRepository {
               originCronId: current.originCronId,
               miniAppOrigin: current.miniAppOrigin,
               createdBySessionId: current.createdBySessionId,
+              createdAppVersion: current.createdAppVersion,
+              lastAppVersion: current.lastAppVersion,
               createdAtMs: current.createdAtMs,
               historyRelativeDir: current.historyRelativeDir,
             };

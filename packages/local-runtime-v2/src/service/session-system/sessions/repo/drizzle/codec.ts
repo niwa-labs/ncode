@@ -67,6 +67,10 @@ export interface SessionExtraData {
   readonly miniAppOrigin?: SessionMiniAppOrigin;
   /** Caller Session recorded by session_create. Absent for every other creator. */
   readonly createdBySessionId?: string;
+  /** Ncode version that created this Session. Immutable after create. */
+  readonly createdAppVersion?: string;
+  /** Most recent Ncode version that ran a Turn on this Session. */
+  readonly lastAppVersion?: string;
 }
 
 export function encodeSessionRow(
@@ -226,6 +230,8 @@ export function sessionExtraDataFromRecord(record: SessionRecord): SessionExtraD
     bunnyModelPlan: record.bunnyModelPlan,
     bunnyGreeting: record.bunnyGreeting,
     createdBySessionId: record.createdBySessionId,
+    createdAppVersion: record.createdAppVersion,
+    lastAppVersion: record.lastAppVersion,
   });
 }
 
@@ -314,6 +320,8 @@ export function parseSessionExtraData(raw: string): SessionExtraData {
     toolCallMode: readToolCallMode(record.toolCallMode),
     advisor: readAdvisorSelection(record.advisor),
     createdBySessionId: readOptionalString(record, 'createdBySessionId', 'extra_data_json'),
+    createdAppVersion: readOptionalString(record, 'createdAppVersion', 'extra_data_json'),
+    lastAppVersion: readOptionalString(record, 'lastAppVersion', 'extra_data_json'),
   });
 }
 

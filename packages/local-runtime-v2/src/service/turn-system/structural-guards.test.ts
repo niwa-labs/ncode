@@ -35,6 +35,8 @@ import type { SessionHistoryPaths } from '../session-system/messages/history/ses
 import type { SessionRecord, SessionRepository } from '../session-system/sessions/repo/contract.js';
 import { adaptCanonicalHistory } from './lifecycle/canonical-history.adapter.js';
 
+import { logger as runtimeLogger } from '@mavis/shared/local-runtime-logging';
+import { logCacheBreakDetected } from './production-composition.js';
 import {
   DENIED_REPEAT_BLOCKED_CODE,
   LOOP_STREAK_CROP_CUSTOM_TYPE,
@@ -1558,5 +1560,64 @@ describe('Upgrade 2: Structural Guards & [budget] Footer', () => {
       expect(sawRunawayReminder).toBe(true);
       expect(tracker.getSessionSnapshot(sessionId).cropCount).toBe(1);
     });
+  });
+});
+
+describe('cache break runtime logging', () => {
+  it('persists compact cache_break_detected warnings to the local runtime logger', () => {
+    const warnSpy = vi.spyOn(runtimeLogger, 'warn');
+    logCacheBreakDetected({
+      event: 'cache_break_detected',
+      sessionId: 'sess-cb',
+      turnId: 'turn-cb',
+      callNumber: 4,
+      changedPieces: ['tools', 'system'],
+      primaryCause: 'tools',
+      firstDivergingIndex: 2,
+      changedTools: [{ name: 'bash', change: 'changed' }],
+      inputTokens: 1200,
+      cacheReadTokens: 200,
+      prevCacheReadTokens: 1000,
+      cacheReadDropTokens: 800,
+      cacheHitRatio: 0.14,
+      prevMessageCount: 5,
+      currMessageCount: 6,
+      systemHashPrev: 'aaa',
+      systemHashCurr: 'bbb',
+      toolsHashPrev: 'ccc',
+      toolsHashCurr: 'ddd',
+      cacheControlHashPrev: 'eee',
+      cacheControlHashCurr: 'eee',
+      effortPrev: 'medium',
+      effortCurr: 'medium',
+      modelPrev: 'minimax/MiniMax-M2.7',
+      modelCurr: 'minimax/MiniMax-M2.7',
+      prefixHashPrev: 'fff',
+      prefixHashCurr: 'fff',
+    });
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      {
+        event: 'cache_break_detected',
+        session_id: 'sess-cb',
+        turn_id: 'turn-cb',
+        call_number: 4,
+        model: 'minimax/MiniMax-M2.7',
+        prev_model: 'minimax/MiniMax-M2.7',
+        primary_cause: 'tools',
+        changed_pieces: ['tools', 'system'],
+        changed_tools: ['changed:bash'],
+        input_tokens: 1200,
+        cache_read_tokens: 200,
+        prev_cache_read_tokens: 1000,
+        cache_read_drop_tokens: 800,
+        cache_hit_ratio: 0.14,
+        prev_message_count: 5,
+        curr_message_count: 6,
+        first_diverging_index: 2,
+      },
+      'Prompt cache break detected',
+    );
+    warnSpy.mockRestore();
   });
 });

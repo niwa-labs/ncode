@@ -125,6 +125,10 @@ export interface SessionMetadataCreateInput {
   readonly origin: SessionOrigin;
   /** Caller Session recorded by session_create. Other creators leave it unset. */
   readonly createdBySessionId?: string;
+  /** Ncode version that created this Session. Immutable after create. */
+  readonly createdAppVersion?: string;
+  /** Most recent Ncode version that ran a Turn on this Session. */
+  readonly lastAppVersion?: string;
 }
 
 export interface SessionMetadataWriter {

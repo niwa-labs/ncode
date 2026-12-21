@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { readProviderDefaultFlashModel } from '@mavis/config';
+import { withNcodeUserAgent } from '@mavis/shared/product-build-identity';
 import type { LocalModelConfig, LocalProviderConfig } from '../../infra/config/types.js';
 
 type RefreshReason = 'network' | 'http' | 'invalid' | 'write';
@@ -41,10 +42,14 @@ export async function fetchOfficialModelConfig(
 ): Promise<unknown> {
   let response: Response;
   const token = accessToken?.trim();
+  const hasUserAgent = Object.keys(routingHeaders).some(
+    (key) => key.toLowerCase() === 'user-agent',
+  );
   try {
     response = await fetchImpl(url, {
       headers: {
         Accept: 'application/json',
+        ...(hasUserAgent ? {} : { 'User-Agent': withNcodeUserAgent('MiniMaxCode') }),
         ...routingHeaders,
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },

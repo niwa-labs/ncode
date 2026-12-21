@@ -54,6 +54,7 @@ export interface NativeSessionRecordFactoryOptions {
   readonly sessionDefaultWorkspaceDir?: (sessionId: string) => string;
   readonly workspace?: NonNullable<SessionRecordServiceDeps['workspace']>;
   readonly makeSessionId?: () => string;
+  readonly appVersion?: string;
   readonly nowMs?: () => number;
   readonly runLocation?: SessionRecordServiceDeps['runLocation'];
   /** Observes new-worktree creation for the default run-location resolver. */
@@ -171,6 +172,7 @@ export function createNativeSessionRecordService(
       ? { sessionDefaultWorkspaceDir: options.sessionDefaultWorkspaceDir }
       : {}),
     ...(options.makeSessionId ? { makeSessionId: options.makeSessionId } : {}),
+    ...(options.appVersion ? { appVersion: options.appVersion } : {}),
     ...(options.backfillDiagnostics ? { backfillDiagnostics: options.backfillDiagnostics } : {}),
     ...(options.toolCallMode ? { toolCallMode: options.toolCallMode } : {}),
     agentSurfaces: options.agentSurfaces,

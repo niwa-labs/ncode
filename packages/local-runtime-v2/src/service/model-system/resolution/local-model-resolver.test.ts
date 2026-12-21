@@ -302,7 +302,10 @@ describe('LocalModelResolver', () => {
     });
     expect(new Headers(resolved.headers).get('user-agent')).toBe('MiniMaxAgent ncode/dev');
     expect(resolved.fileApiGatewayAuth).toMatchObject({
-      gatewayHeaders: { Authorization: 'Bearer managed-token' },
+      gatewayHeaders: {
+        Authorization: 'Bearer managed-token',
+        'User-Agent': 'MiniMaxAgent ncode/dev',
+      },
       callerIdentityHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
     });
     expect(JSON.stringify(resolved.fileApiGatewayAuth)).not.toContain('user-managed');

@@ -222,6 +222,7 @@ export interface InitializeSessionSystemOptions {
    */
   readonly pinnedProjectIds?: () => Promise<readonly number[]>;
   readonly makeSessionId?: () => string;
+  readonly appVersion?: string;
   readonly nowMs?: () => number;
   /** Advisory progress of `new-worktree` creation while a create request runs. */
   readonly worktreeProgress?: WorktreeCreationProgressSink;
@@ -464,7 +465,7 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
       root: roots,
       activation,
       recovery: createRecoveryService({ sessions, messages, canonicalHistory, stream }, options),
-      state: createSessionStateWriter(sessions),
+      state: createSessionStateWriter(sessions, { appVersion: options.appVersion }),
       execution: createSessionExecutionSource(sessions, legacy),
       interactionMode,
       taskExecutionAdmission,
@@ -615,6 +616,7 @@ function createSessionRecordService(input: {
     sessionDefaultWorkspaceDir: (sessionId) =>
       path.join(options.dataDir, 'sessions', sessionId, 'workspace'),
     ...(options.makeSessionId ? { makeSessionId: options.makeSessionId } : {}),
+    ...(options.appVersion ? { appVersion: options.appVersion } : {}),
     ...(options.backfillDiagnostics ? { backfillDiagnostics: options.backfillDiagnostics } : {}),
     ...(options.toolCallMode ? { toolCallMode: options.toolCallMode } : {}),
     ...(options.agentSurfaces ? { agentSurfaces: options.agentSurfaces } : {}),
@@ -997,7 +999,7 @@ function createAgentCapabilities(input: {
       stream: input.stream,
       onCommitted: input.options.onSubagentExecutionCommitted,
     }),
-    state: createSessionStateWriter(input.sessions),
+    state: createSessionStateWriter(input.sessions, { appVersion: input.options.appVersion }),
     sessions: input.sessions,
     messages: input.messages,
     stream: input.stream,

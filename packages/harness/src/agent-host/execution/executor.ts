@@ -473,6 +473,9 @@ export class LocalRuntimeTurnExecutor<
       sessionId: input.lease.sessionId,
       turnId: input.lease.turnId,
       ...(cacheBreakTelemetry !== undefined ? { cacheBreakTelemetry } : {}),
+      ...(this.options.onCacheBreakDetected
+        ? { onCacheBreakDetected: this.options.onCacheBreakDetected }
+        : {}),
     });
     input.control.setComputerUseAvailable?.(
       readAuthorizedTurnTools(prepared.tools).some((tool) => tool.def.name.startsWith('computer_')),

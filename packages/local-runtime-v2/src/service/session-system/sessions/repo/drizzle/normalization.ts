@@ -187,6 +187,8 @@ const DEFINED_UPDATE_FIELDS = [
   'status',
   // Only the post-compaction refresh writes it, always with a value; never cleared.
   'toolCallMode',
+  // Only Turn activation writes it when the runtime version changes; never cleared.
+  'lastAppVersion',
 ] as const;
 
 const OWNED_UPDATE_FIELDS = [

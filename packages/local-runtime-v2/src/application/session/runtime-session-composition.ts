@@ -116,6 +116,7 @@ export interface RuntimeSessionCompositionInput {
   readonly logger: PluginServiceLogger;
   readonly metrics?: CronMetricsClient;
   readonly runtimeOwnerKind?: string;
+  readonly appVersion?: string;
   readonly capabilityProfile?: 'cli';
   readonly systemPromptOverrides?: SystemPromptOverrides;
   readonly runtimeOwnerIdentity: Parameters<
@@ -268,6 +269,7 @@ export function createProductionSessionComposition(
       }),
     ],
     dataDir: input.dataDir,
+    ...(input.appVersion ? { appVersion: input.appVersion } : {}),
     agents: input.agentSessionPorts.directory,
     rootAgents: input.agentSessionPorts.roots,
     defaultWorkspaceDir: input.compatibility.workspace.defaultDirectory,

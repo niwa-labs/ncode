@@ -187,6 +187,10 @@ export interface SessionRecord {
   readonly sessionOrigin?: SessionDataOrigin;
   /** Caller Session recorded by session_create. Absent for every other creator. */
   readonly createdBySessionId?: string;
+  /** Ncode version that created this Session. Immutable after create. */
+  readonly createdAppVersion?: string;
+  /** Most recent Ncode version that ran a Turn on this Session. */
+  readonly lastAppVersion?: string;
   /** Directory relative to <dataDir>/v2/sessions; assigned once by the history owner. */
   readonly historyRelativeDir?: string;
   readonly createdAtMs: number;
@@ -249,6 +253,10 @@ export interface SessionCreateInput {
   readonly sessionDataVersion?: number;
   /** Caller Session recorded by session_create. Other creators leave it unset. */
   readonly createdBySessionId?: string;
+  /** Ncode version that created this Session. Immutable after create. */
+  readonly createdAppVersion?: string;
+  /** Most recent Ncode version that ran a Turn on this Session. */
+  readonly lastAppVersion?: string;
   readonly scratchpadPath?: string;
   /** Immutable execution authority, written atomically with every new Task Session row. */
   readonly agentDefinition?: SessionAgentDefinitionCreate;
@@ -281,6 +289,7 @@ type CanonicalSessionUpdateFields = Partial<
     | 'sessionDataVersion'
     | 'historyRelativeDir'
     | 'agentShellPreference'
+    | 'createdAppVersion'
   >
 >;
 
@@ -448,6 +457,8 @@ export interface AgentSessionStateMutation {
   readonly eventId: string;
   readonly runtimeSeq?: number;
   readonly update: SessionUpdateFields & { readonly status: SessionStatus };
+  /** Current runtime app version; updates `lastAppVersion` only when non-empty and changed. */
+  readonly appVersion?: string;
   readonly terminalOutcome?: AgentSessionTerminalOutcome;
   readonly failureReason?: string;
 }

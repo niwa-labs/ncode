@@ -5,6 +5,7 @@ import {
   type ManagedBackendRoutingContext,
 } from '@mavis/agent-tools/desktop';
 import type { MavisBuildEnv } from '@mavis/config';
+import { withNcodeUserAgent } from '@mavis/shared/product-build-identity';
 
 import type { LocalRuntimeAuthContext } from '../../../infra/config/auth-context.js';
 
@@ -23,10 +24,15 @@ export function resolveLocalFileApiGatewayAuth(
   if (!accessToken || /[\u0000-\u001f\u007f]/u.test(accessToken)) return undefined;
   const callerIdentity = context?.realUserID?.trim() || context?.userEmail?.trim();
   if (!callerIdentity) return undefined;
+  const routingHeaders = managedBackendRoutingHeaders(routingContext, buildEnv);
+  const hasUserAgent = Object.keys(routingHeaders).some(
+    (key) => key.toLowerCase() === 'user-agent',
+  );
   return {
     gatewayHeaders: {
       Authorization: `Bearer ${accessToken}`,
-      ...managedBackendRoutingHeaders(routingContext, buildEnv),
+      ...(hasUserAgent ? {} : { 'User-Agent': withNcodeUserAgent('MiniMaxAgent') }),
+      ...routingHeaders,
     },
     callerIdentityHash: sha256(`local-runtime:${callerIdentity}`),
   };

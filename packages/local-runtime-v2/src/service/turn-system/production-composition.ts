@@ -13,6 +13,7 @@ import { createCasToolOutputSpill } from '@mavis/agent-tools/truncation/cas-spil
 import { openCas, parseCasSpillRef, type CasStore } from '@mavis/cas';
 import { resolveCompactionModeEnv } from '@mavis/context-compaction';
 import { createLogger } from '@mavis/logging';
+import { logger as runtimeLogger } from '@mavis/shared/local-runtime-logging';
 import type { GlobalEventInput } from '@mavis/shared/global-events';
 import type { StorageWorker } from '@mavis/storage-worker';
 
@@ -121,6 +122,7 @@ import {
   type HostBinding,
   type HostCompactionBinding,
   type HostEventPorts,
+  type CacheBreakDiagnosticEvent,
   type HostInputPreparation,
   type HostToolSourceRequest,
   type PluginHookSource,
@@ -1295,6 +1297,9 @@ function createHostBinding<TAgent extends AgentExecutionSnapshot>(
         }
         return undefined;
       },
+      onCacheBreakDetected: (event) => {
+        logCacheBreakDetected(event);
+      },
       isPromptSectionDeltaNoticeEnabled: () =>
         isPromptSectionDeltaNoticeEnvEnabled() ? true : undefined,
       ...(options.consumeGoalExitNotice
@@ -1975,6 +1980,33 @@ function safeErrorReason(error: unknown): string {
     if (typeof code === 'string' && code.trim()) return code.trim();
   }
   return error instanceof Error && error.name.trim() ? error.name.trim() : 'unknown_error';
+}
+
+export function logCacheBreakDetected(event: CacheBreakDiagnosticEvent): void {
+  runtimeLogger.warn(
+    {
+      event: 'cache_break_detected',
+      session_id: event.sessionId,
+      turn_id: event.turnId,
+      call_number: event.callNumber,
+      model: event.modelCurr,
+      prev_model: event.modelPrev,
+      primary_cause: event.primaryCause,
+      changed_pieces: [...event.changedPieces],
+      changed_tools: event.changedTools.map((tool) => `${tool.change}:${tool.name}`),
+      input_tokens: event.inputTokens,
+      cache_read_tokens: event.cacheReadTokens,
+      prev_cache_read_tokens: event.prevCacheReadTokens,
+      cache_read_drop_tokens: event.cacheReadDropTokens,
+      cache_hit_ratio: event.cacheHitRatio,
+      prev_message_count: event.prevMessageCount,
+      curr_message_count: event.currMessageCount,
+      ...(event.firstDivergingIndex !== undefined
+        ? { first_diverging_index: event.firstDivergingIndex }
+        : {}),
+    },
+    'Prompt cache break detected',
+  );
 }
 
 /**

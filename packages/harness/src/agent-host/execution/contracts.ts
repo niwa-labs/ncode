@@ -28,6 +28,7 @@ import type {
 } from '@mavis/agent-core/tools';
 
 import type { InputSafetyDecision } from '../runner/input-safety.js';
+import type { CacheBreakDiagnosticEvent } from './cache-break-telemetry.js';
 import type { LocalPluginHooks } from '../assembly/local-turn-plugin-hooks.js';
 import type { PtcPrefixBaselines } from '../runner/observability/ptc-prefix-fingerprint.js';
 import type { PluginHookCoordinator } from '@mavis/plugin-hooks';
@@ -784,6 +785,8 @@ export interface LocalRuntimeTurnExecutorOptions<
   readonly resolveTurnUsageRecorder?: TurnUsageRecorderResolver;
   /** Optional opt-in predicate enabling two-phase structural cache-break piece-diff telemetry per session. */
   readonly isCacheBreakTelemetryEnabled?: (sessionId: string) => boolean | undefined;
+  /** Best-effort observer invoked when a prompt cache break is detected on a comparable LLM call. */
+  readonly onCacheBreakDetected?: (event: CacheBreakDiagnosticEvent) => void;
   /** Optional diff-gated delta notice when system prompt sections change between prepared requests. */
   readonly isPromptSectionDeltaNoticeEnabled?: (sessionId: string) => boolean | undefined;
   /** Returns and clears a pending one-shot Goal exit notice for the session's next non-continuation turn. */

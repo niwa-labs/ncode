@@ -755,6 +755,7 @@ export class TuiMatrixAccountClient {
         method: 'GET',
         headers: {
           Accept: 'application/json',
+          'User-Agent': withNcodeUserAgent('MiniMaxCode'),
           Authorization: `Bearer ${accessToken}`,
           ...(opGroupId ? { 'X-Group-Id': opGroupId } : {}),
         },

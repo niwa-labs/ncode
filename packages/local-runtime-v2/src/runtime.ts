@@ -600,6 +600,19 @@ async function createLocalRuntimeHostV2Internal(
     ownerCompromiseGuard.publish();
     ownerRuntime?.background.startMaintenance();
 
+    const appVersion = options.appVersion?.trim() || undefined;
+    logger.info(
+      {
+        event: "local_runtime_v2_boot",
+        ...(appVersion ? { app_version: appVersion } : {}),
+        ...(options.runtimeOwnerKind
+          ? { runtimeOwnerKind: options.runtimeOwnerKind }
+          : {}),
+        ...(options.runtimeMode ? { runtimeMode: options.runtimeMode } : {}),
+      },
+      "local-runtime-v2 host ready",
+    );
+
     return createStartedHost(v1, ownerRuntime, cliService, v1.ready);
   } catch (error) {
     compatibility?.failConversation(error);
@@ -1146,6 +1159,9 @@ async function initializeOwnerRuntime(input: {
       recoverPersistedState: startupExecutionEnabled,
       greetingEnabled: electronOwner && startupExecutionEnabled,
       runtimeOwnerKind: options.runtimeOwnerKind,
+      ...(options.appVersion?.trim()
+        ? { appVersion: options.appVersion.trim() }
+        : {}),
       // Per-session durable history (owner decision 2026-11-18): the host
       // that owns the shared system log (the mcoded daemon) passes it down;
       // embedded hosts stay per-session only.

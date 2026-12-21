@@ -125,6 +125,8 @@ function recordProvenanceFields(
   | 'sessionOrigin'
   | 'sessionDataVersion'
   | 'createdBySessionId'
+  | 'createdAppVersion'
+  | 'lastAppVersion'
   | 'scratchpadPath'
   | 'createdAtMs'
   | 'updatedAtMs'
@@ -135,6 +137,8 @@ function recordProvenanceFields(
     sessionOrigin: input.sessionOrigin,
     sessionDataVersion: input.sessionDataVersion,
     ...(input.createdBySessionId ? { createdBySessionId: input.createdBySessionId } : {}),
+    ...(input.createdAppVersion ? { createdAppVersion: input.createdAppVersion } : {}),
+    ...(input.lastAppVersion ? { lastAppVersion: input.lastAppVersion } : {}),
     scratchpadPath: input.scratchpadPath,
     createdAtMs: input.createdAtMs ?? nowMs,
     updatedAtMs: input.updatedAtMs ?? nowMs,

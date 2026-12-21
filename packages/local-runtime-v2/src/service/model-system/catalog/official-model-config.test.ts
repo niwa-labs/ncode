@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { withNcodeUserAgent } from '@mavis/shared/product-build-identity';
 
+import { SubscriptionQuotaTransport } from '../../subscription-quota/transport.js';
 import {
   OfficialModelConfigFetchError,
   OfficialModelConfigSync,
@@ -63,9 +65,18 @@ describe('resolveOfficialModelConfigUrl and fetchOfficialModelConfig', () => {
     )) as { headers: Record<string, string> };
     expect(data.headers).toMatchObject({
       Accept: 'application/json',
+      'User-Agent': withNcodeUserAgent('MiniMaxCode'),
       'X-Route': 'canary',
       Authorization: 'Bearer tok-123',
     });
+
+    const explicitUa = (await fetchOfficialModelConfig(
+      'https://api.example/mavis/api/v1/models',
+      fetchMock as unknown as typeof fetch,
+      'tok-123',
+      { 'user-agent': 'CustomClient/1.0' },
+    )) as { headers: Record<string, string> };
+    expect(new Headers(explicitUa.headers).get('user-agent')).toBe('CustomClient/1.0');
 
     const httpFail = vi.fn(async () => new Response('unauthorized', { status: 401 }));
     await expect(
@@ -299,5 +310,30 @@ describe('OfficialModelConfigSync', () => {
     expect(metrics.counter).toHaveBeenLastCalledWith('official_model_config_refresh_total', 1, {
       status: 'success',
     });
+  });
+});
+
+describe('SubscriptionQuotaTransport User-Agent header', () => {
+  it('sends withNcodeUserAgent("MiniMaxCode") by default and preserves case-insensitive routing user-agent', async () => {
+    const seenHeaders: Array<Headers> = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      seenHeaders.push(new Headers(init?.headers));
+      return Response.json({ statusInfo: { code: 0 }, data: {} });
+    });
+    const transport = new SubscriptionQuotaTransport({ fetchImpl, nowMs: () => 1_700_000_000_000 });
+    const baseContext = {
+      region: 'en' as const,
+      buildEnv: 'prod' as const,
+      auth: { accessToken: 'tok-1', realUserID: 'u-1' },
+      routingHeaders: {},
+    };
+
+    await transport.matrix(baseContext, '/minimax-cloud/api/v1/user/info');
+    await transport.remains(baseContext, 'group-1');
+    await transport.remains({ ...baseContext, routingHeaders: { 'user-agent': 'Override/2.0' } }, 'group-1');
+
+    expect(seenHeaders[0]?.get('user-agent')).toBe(withNcodeUserAgent('MiniMaxCode'));
+    expect(seenHeaders[1]?.get('user-agent')).toBe(withNcodeUserAgent('MiniMaxCode'));
+    expect(seenHeaders[2]?.get('user-agent')).toBe('Override/2.0');
   });
 });

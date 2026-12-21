@@ -478,6 +478,8 @@ export interface CreateRuntimeServicesOptions
   readonly recoverPersistedState?: boolean;
   /** Composition owner mode; CLI omits Electron-only capabilities. */
   readonly runtimeOwnerKind?: string;
+  /** Product version threaded to Session metadata and selective lifecycle logs. */
+  readonly appVersion?: string;
   /**
    * Owner decision 2026-11-18 (per-session durable history): this runtime
    * owns the shared SYSTEM log (the mcoded daemon — the runtime that owns

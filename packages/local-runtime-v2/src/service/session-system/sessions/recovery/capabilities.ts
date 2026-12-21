@@ -129,12 +129,18 @@ const CLEARED_ERROR = {
 
 export function createSessionStateWriter(
   repository: Pick<SessionRepository, 'applyAgentState'>,
+  options?: { readonly appVersion?: string },
 ): SessionStateWriter {
+  const appVersion = options?.appVersion?.trim() || undefined;
   return {
     // A starting Turn supersedes the Session's current error. History keeps the
     // failed messages; only the Session-level status fields are cleared.
     markStarted: (input) =>
-      repository.applyAgentState({ ...input, update: { status: 'started', ...CLEARED_ERROR } }),
+      repository.applyAgentState({
+        ...input,
+        ...(appVersion ? { appVersion } : {}),
+        update: { status: 'started', ...CLEARED_ERROR },
+      }),
     markIdle: (input) => repository.applyAgentState({ ...input, update: { status: 'idle' } }),
     markTerminal: (input) =>
       repository.applyAgentState({

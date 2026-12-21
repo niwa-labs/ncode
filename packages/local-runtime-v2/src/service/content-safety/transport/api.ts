@@ -11,6 +11,7 @@ import {
 import { resolveSafetyApiBase } from './api-base.js';
 
 import { managedBackendRoutingHeaders } from '@mavis/agent-tools/desktop';
+import { withNcodeUserAgent } from '@mavis/shared/product-build-identity';
 
 import { type SafetyApiInput, type SafetyCheckResult } from '../contracts.js';
 
@@ -72,7 +73,7 @@ function requestHeaders(
   buildEnv: MavisBuildEnv,
 ) {
   return {
-    'User-Agent': 'MiniMaxAgent',
+    'User-Agent': withNcodeUserAgent('MiniMaxAgent'),
     'Content-Type': 'application/json',
     ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
     ...managedBackendRoutingHeaders(

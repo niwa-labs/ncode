@@ -581,6 +581,7 @@ export type HostTurnAccounting<TAgent extends AgentExecutionSnapshot = AgentExec
     | 'resolveTurnRequestControl'
     | 'resolveTurnUsageRecorder'
     | 'isCacheBreakTelemetryEnabled'
+    | 'onCacheBreakDetected'
     | 'isPromptSectionDeltaNoticeEnabled'
     | 'consumeGoalExitNotice'
     | 'claimGoalExitNotice'

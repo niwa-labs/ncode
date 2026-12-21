@@ -17,6 +17,7 @@ import {
   managedBackendRoutingHeaders,
   type ManagedBackendRoutingContext,
 } from '@mavis/agent-tools/desktop';
+import { withNcodeUserAgent } from '@mavis/shared/product-build-identity';
 import { resolveSafetyApiBase } from './api-base.js';
 
 type LocalRuntimeAuthContext = { accessToken?: string };
@@ -67,7 +68,7 @@ export async function callLocalSafetyCheckV2(input: {
     const result = await postSafetyCheckV2({
       url,
       headers: {
-        'User-Agent': 'MiniMaxAgent',
+        'User-Agent': withNcodeUserAgent('MiniMaxAgent'),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...managedBackendRoutingHeaders(
           input.routingContext,

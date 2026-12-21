@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withNcodeUserAgent } from '@mavis/shared/product-build-identity';
 import { RespDataType } from '@mavis/agent-core/protocol/agent-message';
 import {
   LocalAgentTurnRunner,
@@ -11,6 +12,8 @@ import {
   type IRuntimeEvent,
 } from '@mavis/protocol';
 import { ContentSafetyService, createContentSafetyChecker } from './index.js';
+import { callSafetyApi } from './transport/api.js';
+import { callLocalSafetyCheckV2 } from './transport/api-v2.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -299,5 +302,35 @@ describe('turn cancellation reaches the content-safety transport', () => {
     expect(signals.every((signal) => signal.aborted === false)).toBe(true);
     abort.abort();
     expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it('sends withNcodeUserAgent("MiniMaxAgent") on both v1 and v2 content-safety transports', async () => {
+    const seenUa: Array<string | null> = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      seenUa.push(new Headers(init?.headers).get('user-agent'));
+      return Response.json({ pass: true, action: 1 });
+    });
+
+    await callSafetyApi({
+      content: 'hello',
+      scene: 300,
+      fetchImpl,
+      region: () => 'cn',
+      buildEnv: () => 'test',
+      authContext: { accessToken: 'tok-1' },
+    });
+    await callLocalSafetyCheckV2({
+      request: { scene: 300, content_text: 'hello' },
+      fetchImpl,
+      region: () => 'cn',
+      buildEnv: () => 'test',
+      authContext: { accessToken: 'tok-1' },
+      retry: { maxRetries: 0 },
+    });
+
+    expect(seenUa).toEqual([
+      withNcodeUserAgent('MiniMaxAgent'),
+      withNcodeUserAgent('MiniMaxAgent'),
+    ]);
   });
 });
