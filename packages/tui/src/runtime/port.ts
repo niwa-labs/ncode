@@ -587,6 +587,9 @@ export interface TuiInspectionPort {
   ): Promise<TuiSetSkillEnabledResult | undefined>;
   listMcpServers(keyword?: string, sessionId?: string): Promise<TuiMcpServer[]>;
   inspectProjectMcp(sessionId: string): Promise<TuiProjectMcpPreview | undefined>;
+  inspectProjectMcpByWorkspace?(workspaceRoot: string): Promise<TuiProjectMcpPreview | undefined>;
+  approveProjectMcp?(input: TuiProjectMcpApproveInput): Promise<TuiProjectMcpPreview>;
+  revokeProjectMcp?(input: TuiProjectMcpRevokeInput): Promise<TuiProjectMcpPreview>;
   getContextSnapshot(sessionId: string): Promise<TuiContextSnapshotResponse>;
 }
 
@@ -1323,7 +1326,21 @@ export interface TuiRuntimeDiagnostics {
   warnings: string[];
 }
 
+export interface TuiProjectMcpApproveInput {
+  sessionId?: string;
+  workspaceRoot?: string;
+  serverName: string;
+  expectedEntryDigest?: string;
+}
+
+export interface TuiProjectMcpRevokeInput {
+  sessionId?: string;
+  workspaceRoot?: string;
+  serverName: string;
+}
+
 export interface TuiProjectMcpPreview {
+  root?: string;
   path: string;
   digest: string;
   error?: string;
@@ -1331,7 +1348,10 @@ export interface TuiProjectMcpPreview {
     name: string;
     transport: string;
     target: string;
-    status: 'configured' | 'available' | 'disabled' | 'error';
+    status: 'pending_approval' | 'configured' | 'available' | 'disabled' | 'error';
+    referencedEnvVars?: string[];
+    entryDigest?: string;
+    configChanged?: boolean;
     error?: string;
   }>;
 }

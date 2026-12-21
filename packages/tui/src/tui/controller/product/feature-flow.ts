@@ -17,7 +17,7 @@ import type {
   TuiSkillList,
   TuiWorkspaceGitPort,
 } from '../../../runtime/port.js';
-import type { TuiMcpAuthEvent } from '../../../types/runtime-events.js';
+import type { TuiMcpAuthEvent, TuiMcpProjectUpdatedEvent } from '../../../types/runtime-events.js';
 import type { TuiMessage } from '../../../runtime/stream-events.js';
 import type { TuiCommand } from '../../commands/catalog.js';
 import { TuiSkillsManagerPanel } from '../../features/inspection/skills-manager-panel.js';
@@ -26,6 +26,10 @@ import {
   type TuiMcpAuthBrowserMode,
   type TuiMcpManagerContent,
 } from '../../features/mcp/manager.js';
+import {
+  TuiProjectMcpTrustPrompt,
+  type ProjectMcpPendingServer,
+} from '../../features/mcp/project-trust-prompt.js';
 import {
   describeMcpAuthTarget,
   formatMcpAuthAttentionNotice,
@@ -200,6 +204,8 @@ export class TuiFeatureFlow {
   private transcriptScreen: TuiFeatureScreenHandle | undefined;
   private pluginScreen: TuiFeatureScreenHandle | undefined;
   private mcpManager: TuiMcpManager | undefined;
+  private projectTrustPrompt: TuiProjectMcpTrustPrompt | undefined;
+  private readonly promptedProjectMcpKeys = new Set<string>();
   private mcpAuthStartupChecked = false;
   /** Target → `${sessionId}\0${reason}` hints already shown; cleared when the target's state changes. */
   private readonly mcpAuthRequiredNotices = new Map<string, Set<string>>();
@@ -1608,7 +1614,7 @@ export class TuiFeatureFlow {
       if (preview?.error) this.options.append(`${preview.error} (${preview.path})`, 'warning');
       const scope = { sessionId: session.sessionId };
       const load = async (): Promise<TuiMcpManagerContent> => {
-        const [servers, auth] = await Promise.all([
+        const [servers, auth, latestPreview] = await Promise.all([
           this.options.runtime.listMcpServers(keyword || undefined, session.sessionId),
           this.options.runtime.listMcpAuthStates(scope).then(
             (authStates) => ({ authStates }),
@@ -1620,18 +1626,38 @@ export class TuiFeatureFlow {
               }),
             }),
           ),
+          this.options.runtime.inspectProjectMcp(session.sessionId).catch(() => undefined),
         ]);
-        return { servers, ...auth };
+        return {
+          servers,
+          ...auth,
+          ...(latestPreview ? { projectPreview: latestPreview } : {}),
+        };
       };
       const content = await load();
       if (this.currentSessionId() !== session.sessionId) return;
       if (this.isStopped()) return;
+      const approveProjectMcp = this.options.runtime.approveProjectMcp?.bind(this.options.runtime);
+      const revokeProjectMcp = this.options.runtime.revokeProjectMcp?.bind(this.options.runtime);
       const manager: TuiMcpManager = new TuiMcpManager({
         ...content,
         filter: keyword,
         browserMode:
           this.options.mcpAuthBrowserMode ?? (isSshSession(process.env) ? 'manual' : 'open'),
         auth: this.options.runtime,
+        ...(approveProjectMcp && revokeProjectMcp
+          ? {
+              projectMcp: {
+                sessionId: session.sessionId,
+                workspaceRoot: session.workspaceDir ?? this.options.workspaceDir,
+                ...(content.projectPreview ?? preview
+                  ? { preview: content.projectPreview ?? preview }
+                  : {}),
+                approve: approveProjectMcp,
+                revoke: revokeProjectMcp,
+              },
+            }
+          : {}),
         reload: load,
         loadAuthStates: () => this.options.runtime.listMcpAuthStates(scope),
         openExternalTarget:
@@ -1698,6 +1724,81 @@ export class TuiFeatureFlow {
           : `${label} needs authorization before its tools can be used. Run /mcp to authorize.`,
       'warning',
     );
+  }
+
+  /** Refreshes an open `/mcp` panel when project MCP approvals change. */
+  handleMcpProjectUpdatedEvent(_event: TuiMcpProjectUpdatedEvent): void {
+    if (this.isStopped()) return;
+    if (this.inspectionPanel === this.mcpManager && this.mcpManager) {
+      void this.mcpManager.refreshProjectState();
+    }
+  }
+
+  /**
+   * Proactive interactive startup/session prompt for unapproved `.mcp.json` servers.
+   * Shows NOTHING when no `.mcp.json` exists or when all entries are disabled or
+   * already approved with matching digests.
+   */
+  async promptProjectMcpTrustIfNeeded(sessionId?: string): Promise<boolean> {
+    if (this.isStopped()) return false;
+    const approve = this.options.runtime.approveProjectMcp?.bind(this.options.runtime);
+    if (!approve) return false;
+    const activeSessionId = sessionId ?? this.currentSessionId();
+    const workspaceDir = this.options.controller.snapshot().session?.workspaceDir ?? this.options.workspaceDir;
+    let preview;
+    try {
+      preview = activeSessionId
+        ? await this.options.runtime.inspectProjectMcp(activeSessionId)
+        : await this.options.runtime.inspectProjectMcpByWorkspace?.(workspaceDir);
+    } catch {
+      return false;
+    }
+    if (this.isStopped() || !preview || preview.error) return false;
+    const pendingServers = preview.servers.filter(
+      (server): server is ProjectMcpPendingServer =>
+        server.status === 'pending_approval' && Boolean(server.entryDigest),
+    );
+    if (pendingServers.length === 0) return false;
+    const projectPath = preview.root ?? workspaceDir;
+    const promptKey = `${projectPath}\0${pendingServers
+      .map((server) => `${server.name}:${server.entryDigest}`)
+      .sort()
+      .join('|')}`;
+    if (this.promptedProjectMcpKeys.has(promptKey)) return false;
+    if (this.inspectionPanel) return false;
+    this.promptedProjectMcpKeys.add(promptKey);
+    const prompt = new TuiProjectMcpTrustPrompt({
+      projectPath,
+      configPath: preview.path,
+      pendingServers,
+      onTrust: async (servers) => {
+        for (const server of servers) {
+          await approve({
+            ...(activeSessionId ? { sessionId: activeSessionId } : {}),
+            workspaceRoot: projectPath,
+            serverName: server.name,
+            expectedEntryDigest: server.entryDigest,
+          });
+        }
+        if (this.isStopped()) return;
+        this.closeInspectionPanel(prompt);
+        this.options.append(
+          `Trusted ${servers.length} project MCP server${servers.length === 1 ? '' : 's'} for ${projectPath}.`,
+          'final-summary',
+        );
+        this.options.onChanged();
+      },
+      onSkip: () => {
+        this.closeInspectionPanel(prompt);
+        this.options.onChanged();
+      },
+      requestRender: () => this.options.onChanged(),
+      maxRows: () => this.inspectionMaxRows(),
+    });
+    this.showInspectionPanel(prompt);
+    this.projectTrustPrompt = prompt;
+    this.options.onChanged();
+    return true;
   }
 
   /** Startup hint, once per process, for servers the Runtime already knows need sign-in. */
@@ -1857,6 +1958,10 @@ export class TuiFeatureFlow {
         this.mcpManager.dispose();
         this.mcpManager = undefined;
       }
+      if (this.projectTrustPrompt && panel === this.projectTrustPrompt) {
+        this.projectTrustPrompt.dispose();
+        this.projectTrustPrompt = undefined;
+      }
       if (this.skillsManager && panel === this.skillsManager) {
         this.skillsManager.dispose();
         this.skillsManager = undefined;
@@ -1885,6 +1990,10 @@ export class TuiFeatureFlow {
     if (current && current === this.mcpManager) {
       this.mcpManager.dispose();
       this.mcpManager = undefined;
+    }
+    if (current && current === this.projectTrustPrompt) {
+      this.projectTrustPrompt.dispose();
+      this.projectTrustPrompt = undefined;
     }
     if (current && current === this.skillsManager) {
       this.skillsManager.dispose();

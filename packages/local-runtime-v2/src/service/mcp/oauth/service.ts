@@ -247,6 +247,9 @@ class DefaultMcpOAuthService implements McpOAuthService {
     if (binding.staticAuthorization) {
       return { status: 'unsupported', errorCode: 'MCP_OAUTH_STATIC_AUTHORIZATION' };
     }
+    if (binding.canAuthorize && !(await binding.canAuthorize())) {
+      return { status: 'unsupported', errorCode: 'MCP_OAUTH_TARGET_NOT_FOUND' };
+    }
     if (!/^https?:$/.test(safeUrl(binding.serverUrl)?.protocol ?? '')) {
       return { status: 'unsupported', errorCode: 'MCP_OAUTH_TRANSPORT_UNSUPPORTED' };
     }
@@ -380,6 +383,29 @@ class DefaultMcpOAuthService implements McpOAuthService {
     }
     for (const [key, observation] of this.observations) {
       if (observation.namespace === namespace) this.observations.delete(key);
+    }
+    for (const attempt of ended) await this.emitCurrent(attempt.binding);
+  }
+
+  async deleteProjectServerCredentials(realRoot: string, serverName: string): Promise<void> {
+    const namespace = `project:${realRoot}`;
+    const matches = (target: McpOAuthBinding['target'] | StoredTarget) =>
+      target.kind === 'project' && target.serverName === serverName;
+    const ended = this.attempts
+      .all()
+      .filter((attempt) => attempt.binding.namespace === namespace && matches(attempt.binding.target));
+    for (const attempt of ended) this.finishAttempt(attempt, { outcome: 'cancelled' });
+    const deletedKeys = await this.store.deleteWhere(
+      (record) => record.namespace === namespace && matches(record.target),
+    );
+    for (const key of deletedKeys) this.forget(key);
+    for (const [key, watch] of this.watches) {
+      if (watch.binding.namespace === namespace && matches(watch.binding.target)) this.forget(key);
+    }
+    for (const [key, observation] of this.observations) {
+      if (observation.namespace === namespace && deletedKeys.includes(key)) {
+        this.observations.delete(key);
+      }
     }
     for (const attempt of ended) await this.emitCurrent(attempt.binding);
   }

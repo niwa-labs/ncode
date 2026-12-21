@@ -10,6 +10,8 @@ import type {
   LocalMcpPublicServerStatus,
   LocalMcpSessionServer,
   LocalMcpRuntimeContext,
+  ProjectMcpApproveInput,
+  ProjectMcpRevokeInput,
 } from '../contracts.js';
 
 type LocalMcpInspectionOwner = Pick<
@@ -19,6 +21,9 @@ type LocalMcpInspectionOwner = Pick<
   | 'configureSessionServers'
   | 'clearSessionServers'
   | 'inspectProjectMcp'
+  | 'inspectProjectMcpByWorkspace'
+  | 'approveProjectMcp'
+  | 'revokeProjectMcp'
   | 'getSessionMcpServers'
 >;
 
@@ -61,7 +66,10 @@ export class LocalMcpPublicFacade {
       managed: false,
       transport:
         server.transport === 'streamable-http' ? 'http' : publicTransport(server.transport),
-      enabled: server.status !== 'disabled' && server.status !== 'error',
+      enabled:
+        server.status !== 'disabled' &&
+        server.status !== 'error' &&
+        server.status !== 'pending_approval',
       status: server.status,
       available: server.status === 'available',
       tools: [],
@@ -97,6 +105,18 @@ export class LocalMcpPublicFacade {
 
   inspectProjectMcp(context: LocalMcpRuntimeContext) {
     return this.owner.inspectProjectMcp(context);
+  }
+
+  inspectProjectMcpByWorkspace(workspaceRoot: string) {
+    return this.owner.inspectProjectMcpByWorkspace(workspaceRoot);
+  }
+
+  approveProjectMcp(input: ProjectMcpApproveInput) {
+    return this.owner.approveProjectMcp(input);
+  }
+
+  revokeProjectMcp(input: ProjectMcpRevokeInput) {
+    return this.owner.revokeProjectMcp(input);
   }
   configureSessionServers(input: {
     sessionId: string;

@@ -712,6 +712,55 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     .action(() => options.launchTui(withLane({ initialPrompt: '/mcp' })));
 
   mcp
+    .command('list')
+    .description('List project MCP servers and their approval status')
+    .option('--project [dir]', "project directory containing .mcp.json (default: current directory)")
+    .allowExcessArguments(false)
+    .action((commandOptions: { project?: string | true }) =>
+      runMcp({
+        action: 'list',
+        ...(commandOptions.project !== undefined
+          ? { projectDir: resolve(commandOptions.project === true ? '.' : commandOptions.project) }
+          : {}),
+      }),
+    );
+
+  mcp
+    .command('approve')
+    .description('Approve a project .mcp.json server by its current configuration digest')
+    .argument('<name>', 'MCP server name', requiredText('an MCP server name'))
+    .option('--project [dir]', "project directory containing .mcp.json (default: current directory)")
+    .option('-y, --yes', 'approve without interactive confirmation')
+    .allowExcessArguments(false)
+    .action((name: string, commandOptions: { project?: string | true; yes?: boolean }) =>
+      runMcp({
+        action: 'approve',
+        serverName: name,
+        ...(commandOptions.project !== undefined
+          ? { projectDir: resolve(commandOptions.project === true ? '.' : commandOptions.project) }
+          : {}),
+        yes: Boolean(commandOptions.yes),
+      }),
+    );
+
+  mcp
+    .command('revoke')
+    .alias('deny')
+    .description('Revoke approval for a project .mcp.json server and invalidate stored OAuth tokens')
+    .argument('<name>', 'MCP server name', requiredText('an MCP server name'))
+    .option('--project [dir]', "project directory containing .mcp.json (default: current directory)")
+    .allowExcessArguments(false)
+    .action((name: string, commandOptions: { project?: string | true }) =>
+      runMcp({
+        action: 'revoke',
+        serverName: name,
+        ...(commandOptions.project !== undefined
+          ? { projectDir: resolve(commandOptions.project === true ? '.' : commandOptions.project) }
+          : {}),
+      }),
+    );
+
+  mcp
     .command('login')
     .description('Authorize a remote MCP server in the browser')
     .argument('<name>', 'MCP server name', requiredText('an MCP server name'))

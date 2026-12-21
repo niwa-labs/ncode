@@ -128,6 +128,8 @@ export interface McpOAuthBinding {
    * connections without waiting for a credential change.
    */
   connectionFingerprint?: string;
+  /** Project approval gate: returns false when a project server is no longer approved for its digest. */
+  canAuthorize?: () => Promise<boolean> | boolean;
 }
 
 export interface McpAuthStateView {
@@ -200,6 +202,8 @@ export interface McpOAuthService {
   onStateChanged(listener: McpAuthStateListener): () => void;
   /** Lifecycle cleanup of every stored record whose namespace equals `namespace` (plugin uninstall). */
   deleteNamespace(namespace: string): Promise<void>;
+  /** Lifecycle cleanup of credentials for one revoked/invalidated project `.mcp.json` server. */
+  deleteProjectServerCredentials?(realRoot: string, serverName: string): Promise<void>;
   close(): Promise<void>;
 }
 

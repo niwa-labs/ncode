@@ -6,6 +6,25 @@ describe("LocalMcpPublicFacade", () => {
   it("filters by name and serializes only the public status projection", async () => {
     const facade = new LocalMcpPublicFacade({
       inspectProjectMcp: async () => ({
+        root: "/repo",
+        path: "/repo/.mcp.json",
+        digest: "test",
+        servers: [],
+      }),
+      inspectProjectMcpByWorkspace: async () => ({
+        root: "/repo",
+        path: "/repo/.mcp.json",
+        digest: "test",
+        servers: [],
+      }),
+      approveProjectMcp: async () => ({
+        root: "/repo",
+        path: "/repo/.mcp.json",
+        digest: "test",
+        servers: [],
+      }),
+      revokeProjectMcp: async () => ({
+        root: "/repo",
         path: "/repo/.mcp.json",
         digest: "test",
         servers: [],
@@ -54,6 +73,25 @@ describe("LocalMcpPublicFacade", () => {
   it("returns a source-aware capability catalog and filters Builtin tools without exposing config", async () => {
     const facade = new LocalMcpPublicFacade({
       inspectProjectMcp: async () => ({
+        root: "/repo",
+        path: "/repo/.mcp.json",
+        digest: "test",
+        servers: [],
+      }),
+      inspectProjectMcpByWorkspace: async () => ({
+        root: "/repo",
+        path: "/repo/.mcp.json",
+        digest: "test",
+        servers: [],
+      }),
+      approveProjectMcp: async () => ({
+        root: "/repo",
+        path: "/repo/.mcp.json",
+        digest: "test",
+        servers: [],
+      }),
+      revokeProjectMcp: async () => ({
+        root: "/repo",
         path: "/repo/.mcp.json",
         digest: "test",
         servers: [],

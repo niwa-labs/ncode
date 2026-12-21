@@ -1366,12 +1366,23 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     await goalFlow?.refresh();
     void featureFlow.announceMcpAuthRequiredOnce(controller.snapshot().session?.sessionId);
   });
-  const { openSession, continueLatestSession } = createTuiApplicationSessionActions({
-    ready,
-    sessionFlow,
-    workspaceDir: options.workspaceDir,
-    append: appendLocalCell,
-  });
+  const { openSession: rawOpenSession, continueLatestSession: rawContinueLatestSession } =
+    createTuiApplicationSessionActions({
+      ready,
+      sessionFlow,
+      workspaceDir: options.workspaceDir,
+      append: appendLocalCell,
+    });
+  const openSession: typeof rawOpenSession = async (sessionId) => {
+    const result = await rawOpenSession(sessionId);
+    void featureFlow.promptProjectMcpTrustIfNeeded(controller.snapshot().session?.sessionId).catch(() => undefined);
+    return result;
+  };
+  const continueLatestSession: typeof rawContinueLatestSession = async () => {
+    const result = await rawContinueLatestSession();
+    void featureFlow.promptProjectMcpTrustIfNeeded(controller.snapshot().session?.sessionId).catch(() => undefined);
+    return result;
+  };
   openBunnyLibrarySession = openSession;
   async function stop(stopOptions: TuiStopOptions = {}): Promise<void> {
     if (stopped) return stoppedPromise;
@@ -1493,7 +1504,12 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       void activeRunFlow.refresh().catch(() => undefined);
       void goalFlow?.refresh().catch(() => undefined);
       checkTuiApplicationUpdate(options, updateNotice, () => stopped, tui);
-      void ready.then(() => featureFlow.noticeMcpAuthAttention()).catch(() => undefined);
+      void ready
+        .then(async () => {
+          await featureFlow.noticeMcpAuthAttention();
+          await featureFlow.promptProjectMcpTrustIfNeeded(controller.snapshot().session?.sessionId);
+        })
+        .catch(() => undefined);
     },
     suspend,
     resume,

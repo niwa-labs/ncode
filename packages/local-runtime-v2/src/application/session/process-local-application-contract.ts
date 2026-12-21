@@ -191,6 +191,9 @@ export interface LocalRuntimeApplication {
     | "configureSessionServers"
     | "clearSessionServers"
     | "inspectProjectMcp"
+    | "inspectProjectMcpByWorkspace"
+    | "approveProjectMcp"
+    | "revokeProjectMcp"
   >;
   readonly mcpAuth?: McpAuthFacade;
   readonly questionnaires?: {

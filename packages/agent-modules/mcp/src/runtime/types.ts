@@ -24,6 +24,13 @@ import type {
   Tool,
 } from '@earendil-works/pi-mcp';
 
+export interface McpPrivateNetworkPolicy {
+  /** Block private/reserved/link-local/multicast IPs and DNS rebinding. */
+  mode: 'deny';
+  /** Allow requests and redirects only to this exact loopback origin when the initial URL is loopback. */
+  allowedLoopbackOrigin?: string;
+}
+
 export interface StdioTransportConfig {
   type: 'stdio';
   command: string;
@@ -31,6 +38,8 @@ export interface StdioTransportConfig {
   env?: Record<string, string>;
   /** Optional process working directory. Existing MCP sources retain the home-directory default. */
   cwd?: string;
+  /** `'minimal'` inherits only baseline OS/runtime vars for untrusted project MCP servers. */
+  envPolicy?: 'inherit' | 'minimal';
 }
 
 export interface HttpTransportConfig {
@@ -39,6 +48,8 @@ export interface HttpTransportConfig {
   headers?: Record<string, string>;
   /** Prevent package-configured headers from following a cross-origin redirect. */
   protectHeadersOnRedirect?: boolean;
+  /** Block private-network / SSRF destinations on every request and redirect hop. */
+  privateNetworkPolicy?: McpPrivateNetworkPolicy;
 }
 
 export interface SseTransportConfig {
@@ -47,6 +58,8 @@ export interface SseTransportConfig {
   headers?: Record<string, string>;
   /** Prevent package-configured headers from following a cross-origin redirect. */
   protectHeadersOnRedirect?: boolean;
+  /** Block private-network / SSRF destinations on every request and redirect hop. */
+  privateNetworkPolicy?: McpPrivateNetworkPolicy;
 }
 
 export type TransportConfig = StdioTransportConfig | HttpTransportConfig | SseTransportConfig;

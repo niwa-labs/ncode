@@ -1825,6 +1825,21 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['inspectProjectMcp']>>> {
 		return this.invoke('inspectProjectMcp', ...params);
 	}
+	inspectProjectMcpByWorkspace(
+		...params: RemoteCallParams<'inspectProjectMcpByWorkspace'>
+	): Promise<Awaited<ReturnType<CliService['inspectProjectMcpByWorkspace']>>> {
+		return this.invoke('inspectProjectMcpByWorkspace', ...params);
+	}
+	approveProjectMcp(
+		...params: RemoteCallParams<'approveProjectMcp'>
+	): Promise<Awaited<ReturnType<CliService['approveProjectMcp']>>> {
+		return this.invoke('approveProjectMcp', ...params);
+	}
+	revokeProjectMcp(
+		...params: RemoteCallParams<'revokeProjectMcp'>
+	): Promise<Awaited<ReturnType<CliService['revokeProjectMcp']>>> {
+		return this.invoke('revokeProjectMcp', ...params);
+	}
 
 	listMcpAuthStates(
 		...params: RemoteCallParams<'listMcpAuthStates'>

@@ -3,7 +3,13 @@ import type { TuiMcpAuthStateView, TuiMcpServer } from '../../../runtime/port.js
 import { tuiErrorDiagnostic } from '../../../user-facing-failure.js';
 import { readTuiMcpPublicStatus } from '../inspection/product-inspection.js';
 
-export type McpCatalogStatus = 'available' | 'configured' | 'disabled' | 'unavailable' | 'error';
+export type McpCatalogStatus =
+  | 'pending_approval'
+  | 'available'
+  | 'configured'
+  | 'disabled'
+  | 'unavailable'
+  | 'error';
 
 export interface McpCatalogEntry {
   readonly status: McpCatalogStatus;
@@ -104,6 +110,7 @@ function compareRows(left: McpServerRow, right: McpServerRow): number {
 
 /** Servers that need the user's action first, then by catalog health. */
 function rowPriority(row: McpServerRow): number {
+  if (row.catalog?.status === 'pending_approval') return 0;
   if (row.auth && (mcpAuthNeedsAttention(row.auth.authState) || row.auth.authState === 'failed')) {
     return 0;
   }

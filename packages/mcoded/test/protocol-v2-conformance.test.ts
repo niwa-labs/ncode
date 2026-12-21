@@ -242,6 +242,7 @@ describe('event routing table completeness (arch §4.3.4)', () => {
 				'config.permission_mode.changed',
 				'mcp.auth_required',
 				'mcp.auth_updated',
+				'mcp.project_updated',
 				'notification.read',
 				'notification.refresh',
 				'rotation.completed',

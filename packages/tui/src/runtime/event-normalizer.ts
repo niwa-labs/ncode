@@ -320,6 +320,22 @@ export function normalizeTuiRuntimeEvent(event: RawTuiRuntimeEvent): TuiRuntimeE
   }
   const mcpAuth = normalizeMcpAuthEvent(event.type, payload, base);
   if (mcpAuth) return mcpAuth;
+  if (event.type === 'mcp.project_updated') {
+    const workspaceRoot = readString(payload, ['workspaceRoot', 'workspace_root']);
+    const action = readString(payload, ['action']);
+    if (
+      workspaceRoot &&
+      (action === 'approved' || action === 'revoked' || action === 'invalidated')
+    ) {
+      return compact({
+        ...base,
+        type: 'mcp.project_updated',
+        workspaceRoot,
+        serverName: readString(payload, ['serverName', 'server_name']),
+        action,
+      });
+    }
+  }
   return { ...base, type: 'unknown', originalType: event.type };
 }
 

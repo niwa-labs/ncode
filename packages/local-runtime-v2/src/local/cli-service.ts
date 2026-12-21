@@ -322,6 +322,56 @@ export class CliService {
     );
   }
 
+  async inspectProjectMcpByWorkspace(workspaceRoot: string) {
+    return this.requireCapability("mcp", "MCP").inspectProjectMcpByWorkspace(workspaceRoot);
+  }
+
+  async approveProjectMcp(input: {
+    sessionId?: string;
+    workspaceRoot?: string;
+    serverName: string;
+    expectedEntryDigest?: string;
+  }) {
+    const mcp = this.requireCapability("mcp", "MCP");
+    const workspaceRoot = input.workspaceRoot?.trim()
+      ? input.workspaceRoot
+      : input.sessionId
+        ? (await this.projectMcpContext(input.sessionId)).workspaceRoot
+        : undefined;
+    if (!workspaceRoot) {
+      throw new Error("Project MCP approval requires a workspace or session.");
+    }
+    return mcp.approveProjectMcp({
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      workspaceRoot,
+      serverName: input.serverName,
+      ...(input.expectedEntryDigest !== undefined
+        ? { expectedEntryDigest: input.expectedEntryDigest }
+        : {}),
+    });
+  }
+
+  async revokeProjectMcp(input: {
+    sessionId?: string;
+    workspaceRoot?: string;
+    serverName: string;
+  }) {
+    const mcp = this.requireCapability("mcp", "MCP");
+    const workspaceRoot = input.workspaceRoot?.trim()
+      ? input.workspaceRoot
+      : input.sessionId
+        ? (await this.projectMcpContext(input.sessionId)).workspaceRoot
+        : undefined;
+    if (!workspaceRoot) {
+      throw new Error("Project MCP revocation requires a workspace or session.");
+    }
+    return mcp.revokeProjectMcp({
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      workspaceRoot,
+      serverName: input.serverName,
+    });
+  }
+
   private async projectMcpContext(sessionId: string) {
     const result = await this.getSession({ id: sessionId });
     const workspaceRoot = result.session?.workspaceDir;

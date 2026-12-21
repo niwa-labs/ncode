@@ -99,6 +99,7 @@ export class StoredCredentialAuthorizer implements McpRequestAuthorizer {
   ) {}
 
   async authorize(): Promise<string | undefined> {
+    if (this.binding.canAuthorize && !(await this.binding.canAuthorize())) return undefined;
     const record = await this.deps.store.read(this.credentialKey);
     const tokens = record?.tokens;
     if (!record || !tokens) return undefined;
@@ -133,6 +134,9 @@ export class StoredCredentialAuthorizer implements McpRequestAuthorizer {
   }
 
   async onChallenge(input: McpChallengeInput): Promise<string> {
+    if (this.binding.canAuthorize && !(await this.binding.canAuthorize())) {
+      throw new McpAuthRequiredError('auth_required', input.challenge);
+    }
     const outcome = await this.locked(async (current) => this.challengeLocked(current, input));
     if (outcome.kind === 'token') return outcome.token;
     throw outcome.error;

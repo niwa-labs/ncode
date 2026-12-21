@@ -24,6 +24,9 @@ import type {
   TuiMcpAuthState,
   TuiMcpAuthStateView,
   TuiMcpServer,
+  TuiProjectMcpApproveInput,
+  TuiProjectMcpPreview,
+  TuiProjectMcpRevokeInput,
 } from '../../../runtime/port.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
 import { Input, Key, matchesKey } from '../../engine/public.js';
@@ -55,9 +58,18 @@ export interface TuiMcpAuthUpdate {
   readonly errorCode?: string;
 }
 
+export interface TuiMcpProjectActions {
+  readonly sessionId?: string;
+  readonly workspaceRoot?: string;
+  readonly preview?: TuiProjectMcpPreview;
+  readonly approve: (input: TuiProjectMcpApproveInput) => Promise<TuiProjectMcpPreview>;
+  readonly revoke: (input: TuiProjectMcpRevokeInput) => Promise<TuiProjectMcpPreview>;
+}
+
 export interface TuiMcpManagerContent {
   readonly servers: readonly TuiMcpServer[];
   readonly authStates: readonly TuiMcpAuthStateView[];
+  readonly projectPreview?: TuiProjectMcpPreview;
   /** Authorization states could not be loaded; catalog rows are still shown. */
   readonly authError?: string;
 }
@@ -69,6 +81,7 @@ export interface TuiMcpManagerOptions extends TuiMcpManagerContent {
     TuiMcpAuthPort,
     'startMcpAuth' | 'cancelMcpAuth' | 'completeMcpAuth' | 'clearMcpAuth'
   >;
+  readonly projectMcp?: TuiMcpProjectActions;
   readonly reload: () => Promise<TuiMcpManagerContent>;
   readonly loadAuthStates: () => Promise<TuiMcpAuthStateView[]>;
   readonly openExternalTarget: (url: string) => Promise<void>;
@@ -89,6 +102,10 @@ interface PendingAttempt {
 type ManagerPhase =
   | { readonly kind: 'list' }
   | { readonly kind: 'busy'; readonly message: string }
+  | {
+      readonly kind: 'confirm-project';
+      readonly server: TuiProjectMcpPreview['servers'][number];
+    }
   | {
       readonly kind: 'confirm';
       readonly auth: TuiMcpAuthStateView;
@@ -117,6 +134,7 @@ export class TuiMcpManager implements Component, Focusable {
   readonly capturesViewportInput = true;
   focused = false;
   private rows: McpServerRow[] = [];
+  private projectPreview: TuiProjectMcpPreview | undefined;
   private authError: string | undefined;
   private selectedIndex = 0;
   private scrollOffset = 0;
@@ -168,6 +186,15 @@ export class TuiMcpManager implements Component, Focusable {
       if (cancel) this.options.onClose();
       return;
     }
+    if (phase.kind === 'confirm-project') {
+      if (data === 'y' || data === 'Y') {
+        void this.approveProjectServer(phase.server);
+      } else if (cancel || data === 'n' || data === 'N') {
+        this.phase = { kind: 'list' };
+        this.setStatus('Project MCP approval cancelled.', 'warning');
+      }
+      return;
+    }
     if (phase.kind === 'confirm') {
       if (data === 'y' || data === 'Y') {
         void this.beginWaiting(phase.auth, phase.attempt);
@@ -192,7 +219,22 @@ export class TuiMcpManager implements Component, Focusable {
     } else if (matchesKey(data, Key.down)) {
       this.move(1);
     } else if (matchesKey(data, Key.enter)) {
-      void this.authorize(false);
+      const selected = this.selectedRow();
+      if (selected?.section === 'project' && selected.catalog?.status === 'pending_approval') {
+        this.openProjectConfirm(selected.name);
+      } else {
+        void this.authorize(false);
+      }
+    } else if (data === 'a' || data === 'A') {
+      const selected = this.selectedRow();
+      if (selected?.section === 'project' && selected.catalog?.status === 'pending_approval') {
+        this.openProjectConfirm(selected.name);
+      }
+    } else if (data === 'x' || data === 'X') {
+      const selected = this.selectedRow();
+      if (selected?.section === 'project' && selected.catalog?.status !== 'pending_approval') {
+        void this.revokeProjectServer(selected.name);
+      }
     } else if (data === 'r' || data === 'R') {
       void this.authorize(true);
     } else if (data === 'd' || data === 'D' || matchesKey(data, Key.delete)) {
@@ -223,17 +265,18 @@ export class TuiMcpManager implements Component, Focusable {
 
   renderViewport(width: number, height?: number): string[] {
     const phase = this.phase;
+    if (phase.kind === 'confirm-project') return this.renderConfirmProject(phase, width, height);
     if (phase.kind === 'confirm') return this.renderConfirm(phase, width, height);
     if (phase.kind === 'waiting') return this.renderWaiting(phase, width, height);
     return this.renderList(width, height);
   }
 
   private renderList(width: number, height?: number): string[] {
-    const layout = panelLayout(
-      width,
-      height,
-      'Enter authorize · R reauthorize · D disconnect · Ctrl+R refresh · ↑↓ select · Esc close',
-    );
+    const hasPendingApproval = this.rows.some((row) => row.catalog?.status === 'pending_approval');
+    const footer = this.options.projectMcp
+      ? 'Enter authorize/approve · A approve · X revoke · R reauthorize · D disconnect · Ctrl+R refresh · ↑↓ select · Esc close'
+      : 'Enter authorize · R reauthorize · D disconnect · Ctrl+R refresh · ↑↓ select · Esc close';
+    const layout = panelLayout(width, height, footer);
     const contentWidth = Math.max(1, layout.contentWidth);
     const header = [
       chalk.hex(colors.muted)(this.subtitle()),
@@ -247,19 +290,31 @@ export class TuiMcpManager implements Component, Focusable {
     const { lines, selectedLine } = this.renderRows(contentWidth);
     const rowsHeight = Math.max(1, layout.bodyHeight - header.length);
     this.scrollOffset = clampScroll(this.scrollOffset, selectedLine, rowsHeight, lines.length);
+    const pendingApproval = this.rows.filter(
+      (row) => row.catalog?.status === 'pending_approval',
+    ).length;
     const attention = this.rows.filter(
       (row) => row.auth && mcpAuthNeedsAttention(row.auth.authState),
     ).length;
     const available = this.rows.filter((row) => row.catalog?.status === 'available').length;
+    const metaParts: string[] = [];
+    if (pendingApproval > 0) {
+      metaParts.push(chalk.bold.hex(colors.warning)(`${pendingApproval} PENDING APPROVAL`));
+    }
+    if (attention > 0) {
+      metaParts.push(chalk.bold.hex(colors.error)(`${attention} NEED AUTH`));
+    }
+    const meta =
+      metaParts.length > 0
+        ? metaParts.join(chalk.hex(colors.dim)(' · '))
+        : chalk.bold.hex(colors.success)(`${available}/${this.rows.length} AVAILABLE`);
     return layout.render(
       {
         title: 'MCP servers',
-        meta: attention
-          ? chalk.bold.hex(colors.error)(`${attention} NEED AUTH`)
-          : chalk.bold.hex(colors.success)(`${available}/${this.rows.length} AVAILABLE`),
+        meta,
         body: [...header, ...lines.slice(this.scrollOffset, this.scrollOffset + rowsHeight)],
       },
-      attention ? 'warning' : 'signal',
+      hasPendingApproval || attention > 0 ? 'warning' : 'signal',
     );
   }
 
@@ -285,7 +340,7 @@ export class TuiMcpManager implements Component, Focusable {
       Math.max(8, Math.floor(width * 0.35)),
     );
     let index = 0;
-    for (const { section, title } of MCP_SERVER_SECTIONS) {
+    for (const { section, title } of this.sections()) {
       const rows = this.rows.filter((row) => row.section === section);
       if (rows.length === 0) continue;
       lines.push('', chalk.bold.hex(colors.text)(`${title} · ${rows.length}`));
@@ -297,6 +352,34 @@ export class TuiMcpManager implements Component, Focusable {
       }
     }
     return { lines, selectedLine };
+  }
+
+  private renderConfirmProject(
+    phase: Extract<ManagerPhase, { kind: 'confirm-project' }>,
+    width: number,
+    height?: number,
+  ): string[] {
+    const layout = panelLayout(width, height, 'Y approve · N cancel · Esc cancel');
+    const contentWidth = Math.max(1, layout.contentWidth);
+    const envVars =
+      phase.server.referencedEnvVars && phase.server.referencedEnvVars.length > 0
+        ? phase.server.referencedEnvVars.join(', ')
+        : 'none';
+    const body = [
+      `Approve project MCP server "${sanitizeTerminalText(phase.server.name)}" from ${sanitizeTerminalText(this.projectPreview?.path ?? '.mcp.json')}?`,
+      ...(phase.server.configChanged
+        ? [chalk.hex(colors.warning)('Configuration changed since your last approval.')]
+        : []),
+      '',
+      `Target: ${sanitizeTerminalText(phase.server.target || '(none)')}`,
+      `Transport: ${sanitizeTerminalText(phase.server.transport)}`,
+      `Referenced env vars: ${sanitizeTerminalText(envVars)}`,
+      '',
+      chalk.bold.hex(colors.text)(
+        'Approving pins trust to this exact configuration. Any future edit will require re-approval.',
+      ),
+    ].flatMap((line) => wrapTextWithAnsi(line, contentWidth));
+    return layout.render({ title: 'Approve project MCP server', body }, 'warning');
   }
 
   private renderConfirm(
@@ -376,9 +459,123 @@ export class TuiMcpManager implements Component, Focusable {
 
   /** Rows in rendered (section) order, which is the selection order. */
   private orderedRows(): McpServerRow[] {
-    return MCP_SERVER_SECTIONS.flatMap(({ section }) =>
+    return this.sections().flatMap(({ section }) =>
       this.rows.filter((row) => row.section === section),
     );
+  }
+
+  private sections(): ReadonlyArray<(typeof MCP_SERVER_SECTIONS)[number]> {
+    if (!this.rows.some((row) => row.catalog?.status === 'pending_approval')) {
+      return MCP_SERVER_SECTIONS;
+    }
+    const project = MCP_SERVER_SECTIONS.find((entry) => entry.section === 'project');
+    return project
+      ? [project, ...MCP_SERVER_SECTIONS.filter((entry) => entry.section !== 'project')]
+      : MCP_SERVER_SECTIONS;
+  }
+
+  private openProjectConfirm(serverName: string): void {
+    const projectMcp = this.options.projectMcp;
+    if (!projectMcp) {
+      this.setStatus('Project MCP approval is unavailable here. Use ncode mcp approve.', 'warning');
+      return;
+    }
+    const server = this.projectPreview?.servers.find((entry) => entry.name === serverName);
+    if (!server || !server.entryDigest) {
+      this.setStatus(`Cannot approve ${sanitizeTerminalText(serverName)}: reload with Ctrl+R.`, 'error');
+      return;
+    }
+    this.phase = { kind: 'confirm-project', server };
+    this.status = undefined;
+    this.requestRender();
+  }
+
+  private async approveProjectServer(
+    server: TuiProjectMcpPreview['servers'][number],
+  ): Promise<void> {
+    const projectMcp = this.options.projectMcp;
+    if (!projectMcp) return;
+    this.phase = { kind: 'busy', message: `Approving ${sanitizeTerminalText(server.name)}…` };
+    this.requestRender();
+    try {
+      const nextPreview = await projectMcp.approve({
+        ...(projectMcp.sessionId ? { sessionId: projectMcp.sessionId } : {}),
+        ...(projectMcp.workspaceRoot ? { workspaceRoot: projectMcp.workspaceRoot } : {}),
+        serverName: server.name,
+        ...(server.entryDigest ? { expectedEntryDigest: server.entryDigest } : {}),
+      });
+      if (this.disposed) return;
+      this.projectPreview = nextPreview;
+      const content = await this.options.reload();
+      if (this.disposed) return;
+      this.setContent({ ...content, projectPreview: content.projectPreview ?? nextPreview });
+      this.phase = { kind: 'list' };
+      this.setStatus(`Approved ${sanitizeTerminalText(server.name)}.`, 'success');
+    } catch (error) {
+      if (this.disposed) return;
+      this.phase = { kind: 'list' };
+      const code = mcpAuthErrorCode(error);
+      if (code === 'MCP_PROJECT_CONFIG_CHANGED') {
+        const content = await this.options.reload().catch(() => undefined);
+        if (content && !this.disposed) this.setContent(content);
+        this.setStatus(
+          'Project MCP configuration changed before approval. Review the updated entry and try again.',
+          'warning',
+        );
+        return;
+      }
+      this.setStatus(
+        formatTuiActionFailure(error, {
+          summary: `Couldn't approve ${sanitizeTerminalText(server.name)}.`,
+          nextStep: 'Press Ctrl+R to refresh and retry.',
+        }),
+        'error',
+      );
+    }
+  }
+
+  private async revokeProjectServer(serverName: string): Promise<void> {
+    const projectMcp = this.options.projectMcp;
+    if (!projectMcp) return;
+    this.phase = { kind: 'busy', message: `Revoking ${sanitizeTerminalText(serverName)}…` };
+    this.requestRender();
+    try {
+      const nextPreview = await projectMcp.revoke({
+        ...(projectMcp.sessionId ? { sessionId: projectMcp.sessionId } : {}),
+        ...(projectMcp.workspaceRoot ? { workspaceRoot: projectMcp.workspaceRoot } : {}),
+        serverName,
+      });
+      if (this.disposed) return;
+      this.projectPreview = nextPreview;
+      const content = await this.options.reload();
+      if (this.disposed) return;
+      this.setContent({ ...content, projectPreview: content.projectPreview ?? nextPreview });
+      this.phase = { kind: 'list' };
+      this.setStatus(`Revoked approval for ${sanitizeTerminalText(serverName)}.`, 'success');
+    } catch (error) {
+      if (this.disposed) return;
+      this.phase = { kind: 'list' };
+      this.setStatus(
+        formatTuiActionFailure(error, {
+          summary: `Couldn't revoke ${sanitizeTerminalText(serverName)}.`,
+          nextStep: 'Press Ctrl+R to refresh and retry.',
+        }),
+        'error',
+      );
+    }
+  }
+
+  /** External `mcp.project_updated` trigger: refreshes rows without interrupting confirm/wait phases. */
+  async refreshProjectState(): Promise<void> {
+    if (this.disposed || this.phase.kind !== 'list') return;
+    try {
+      const content = await this.options.reload();
+      if (this.disposed || this.phase.kind !== 'list') return;
+      this.setContent(content);
+      this.requestRender();
+    } catch {
+      // Best-effort refresh.
+    }
   }
 
   private move(delta: number): void {
@@ -664,6 +861,7 @@ export class TuiMcpManager implements Component, Focusable {
 
   private setContent(content: TuiMcpManagerContent): void {
     const selected = this.selectedRow();
+    this.projectPreview = content.projectPreview ?? this.options.projectMcp?.preview;
     this.rows = buildMcpServerRows(content.servers, content.authStates, this.options.filter);
     this.authError = content.authError;
     const ordered = this.orderedRows();
@@ -782,6 +980,7 @@ function rowDetail(
 }
 
 function statusMarker(status: McpCatalogStatus): string {
+  if (status === 'pending_approval') return '?';
   if (status === 'available') return '●';
   if (status === 'error' || status === 'unavailable') return '!';
   if (status === 'disabled') return '○';
@@ -789,6 +988,7 @@ function statusMarker(status: McpCatalogStatus): string {
 }
 
 function paintCatalog(value: string, status: McpCatalogStatus): string {
+  if (status === 'pending_approval') return chalk.hex(colors.warning)(value);
   if (status === 'available') return chalk.hex(colors.success)(value);
   if (status === 'error' || status === 'unavailable') return chalk.hex(colors.error)(value);
   if (status === 'configured') return chalk.hex(colors.signal)(value);

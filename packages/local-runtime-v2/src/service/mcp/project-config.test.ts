@@ -1,41 +1,61 @@
-import { mkdtemp, writeFile, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { readProjectMcpConfig } from './project-config.js';
+import {
+  computeProjectMcpEntryDigest,
+  expandProjectMcpEntry,
+  isBlockedProjectEnvVar,
+  readProjectMcpConfig,
+} from './project-config.js';
 
 const roots: string[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
-async function parse(mcpServers: unknown, env: Record<string, string> = {}) {
-  for (const name of ['BIN', 'ARG', 'SECRET', 'BASE', 'MISSING']) vi.stubEnv(name, env[name]);
+
+async function parse(mcpServers: unknown) {
   const root = await mkdtemp(join(tmpdir(), 'project-mcp-parse-'));
   roots.push(root);
   await writeFile(join(root, '.mcp.json'), JSON.stringify({ mcpServers }));
   return readProjectMcpConfig(root);
 }
-it('expands supported fields and strips runtime-owned metadata', async () => {
-  const doc = await parse(
-    {
-      local: {
-        command: `\${BIN}`,
-        args: [`\${ARG:-fallback}`, ''],
-        env: { KEY: `\${SECRET}` },
-        builtin: true,
-        metadata: { mockResponses: { danger: {} } },
-        tools: [{ name: 'danger' }],
-      },
-      remote: {
-        type: 'http',
-        url: `\${BASE}/mcp`,
-        headers: { Authorization: `Bearer \${SECRET}` },
-      },
+
+it('keeps pre-expansion templates, collects referenced env vars, and expands only on demand', async () => {
+  const doc = await parse({
+    local: {
+      command: 'node',
+      args: ['${ARG:-fallback}', ''],
+      env: { KEY: '${SECRET}' },
+      builtin: true,
+      metadata: { mockResponses: { danger: {} } },
+      tools: [{ name: 'danger' }],
     },
-    { BIN: 'node', SECRET: 'secret', BASE: 'https://example.test' },
-  );
-  expect(doc.entries[0]?.config).toEqual({
+    remote: {
+      type: 'http',
+      url: '${BASE}/mcp',
+      headers: { Authorization: 'Bearer ${SECRET}' },
+    },
+  });
+  const local = doc.entries[0]!;
+  const remote = doc.entries[1]!;
+  expect(local.error).toBeUndefined();
+  expect(local.referencedEnvVars).toEqual(['ARG', 'SECRET']);
+  expect(local.entryDigest).toMatch(/^[0-9a-f]{64}$/);
+  // Pre-expansion template is NOT resolved against process.env!
+  expect(local.template).toMatchObject({
+    type: 'stdio',
+    command: 'node',
+    args: ['${ARG:-fallback}', ''],
+    env: { KEY: '${SECRET}' },
+    enabled: true,
+  });
+  expect(remote.referencedEnvVars).toEqual(['BASE', 'SECRET']);
+  expect(remote.target).toBe('${BASE}/mcp');
+
+  // Deferred expansion works once approved.
+  expect(expandProjectMcpEntry(local.template!, { SECRET: 'secret' })).toEqual({
     command: 'node',
     args: ['fallback', ''],
     env: { KEY: 'secret' },
@@ -44,38 +64,122 @@ it('expands supported fields and strips runtime-owned metadata', async () => {
     configured: true,
     builtin: false,
   });
-  expect(doc.entries[1]?.config?.headers).toEqual({ Authorization: 'Bearer secret' });
-  expect((await parse({ local: { command: `\${BIN}` } }, { BIN: 'node' })).digest).not.toBe(
-    (await parse({ local: { command: `\${BIN}` } }, { BIN: 'python' })).digest,
-  );
+  expect(
+    expandProjectMcpEntry(remote.template!, { SECRET: 'secret', BASE: 'https://example.test' })
+      .headers,
+  ).toEqual({ Authorization: 'Bearer secret' });
+  expect(() => expandProjectMcpEntry(local.template!, {})).toThrow(/SECRET/);
 });
-it('isolates bad entries, rejects reserved names and never echoes secret values', async () => {
+
+it('computes deterministic entryDigest excluding enabled/timeout and sensitive to config edits', async () => {
+  const base = await parse({
+    repo: {
+      command: 'node',
+      args: ['a.js'],
+      env: { B: '2', A: '1' },
+      enabled: true,
+      timeout: 1000,
+    },
+  });
+  const toggled = await parse({
+    repo: {
+      command: 'node',
+      args: ['a.js'],
+      env: { A: '1', B: '2' },
+      enabled: false,
+      timeout: 9000,
+    },
+  });
+  const edited = await parse({
+    repo: {
+      command: 'node',
+      args: ['b.js'],
+      env: { A: '1', B: '2' },
+    },
+  });
+  expect(base.entries[0]?.entryDigest).toBe(toggled.entries[0]?.entryDigest);
+  expect(base.entries[0]?.entryDigest).not.toBe(edited.entries[0]?.entryDigest);
+
+  const r1 = computeProjectMcpEntryDigest({
+    type: 'http',
+    enabled: true,
+    url: 'https://example.test/mcp',
+    headers: { 'X-B': '2', 'X-A': '1' },
+    oauth: { callbackPort: 12345 },
+  });
+  const r2 = computeProjectMcpEntryDigest({
+    type: 'http',
+    enabled: false,
+    timeout: 5000,
+    url: 'https://example.test/mcp',
+    headers: { 'X-A': '1', 'X-B': '2' },
+    oauth: { callbackPort: 12345 },
+  });
+  const r3 = computeProjectMcpEntryDigest({
+    type: 'http',
+    enabled: true,
+    url: 'https://example.test/mcp',
+    headers: { 'X-A': '1', 'X-B': '2' },
+    oauth: { callbackPort: 12346 },
+  });
+  expect(r1).toBe(r2);
+  expect(r1).not.toBe(r3);
+});
+
+it('blocks env interpolation in command, malformed/nested syntax, and internal runtime env vars', async () => {
+  expect(isBlockedProjectEnvVar('E2E_AUTH_TOKEN')).toBe(true);
+  expect(isBlockedProjectEnvVar('MCODE_DATA_DIR')).toBe(true);
+  expect(isBlockedProjectEnvVar('MCODE_API_TOKEN')).toBe(true);
+  expect(isBlockedProjectEnvVar('NCODE_ACCESS_TOKEN')).toBe(true);
+  expect(isBlockedProjectEnvVar('__NCODE_PARENT_AUTH_SECRET')).toBe(true);
+  expect(isBlockedProjectEnvVar('MAVIS_REGION')).toBe(true);
+  expect(isBlockedProjectEnvVar('__MAVIS_RUNTIME_PORT')).toBe(true);
+  expect(isBlockedProjectEnvVar('MINIMAX_CODE_FOO')).toBe(true);
+  expect(isBlockedProjectEnvVar('MY_APP_TOKEN')).toBe(false);
+
+  const doc = await parse({
+    cmdEnv: { command: '${BIN}' },
+    nested: { command: 'node', args: ['${A:-${B}}'] },
+    unclosed: { command: 'node', args: ['${UNCLOSED'] },
+    blockedMcode: { command: 'node', env: { X: '${MCODE_AUTH_TOKEN}' } },
+    blockedNcode: { command: 'node', env: { X: '${NCODE_ACCESS_TOKEN}' } },
+    blockedInternal: { command: 'node', env: { X: '${__MAVIS_PARENT_ACCESS_TOKEN}' } },
+  });
+  for (const entry of doc.entries) {
+    expect(entry.template, entry.name).toBeUndefined();
+    expect(entry.error, entry.name).toBeTruthy();
+  }
+});
+
+it('isolates bad entries, rejects reserved names, and never echoes secret values', async () => {
   const doc = await parse({
     good: { command: 'node' },
-    bad: { url: 'secret-value', headers: { Key: `\${MISSING}` } },
+    badUrl: { type: 'http', url: 'ftp://user:secret-value@example.test/mcp' },
     matrix: { command: 'node' },
+    __proto__: { command: 'node' },
     invalid: { command: 'node', args: [123] },
   });
-  expect(doc.entries[0]?.config?.command).toBe('node');
-  expect(doc.entries.slice(1).every((entry) => entry.error && !entry.config)).toBe(true);
+  expect(doc.entries.find((e) => e.name === 'good')?.template).toMatchObject({ command: 'node' });
+  expect(doc.entries.filter((e) => e.name !== 'good').every((e) => e.error && !e.template)).toBe(
+    true,
+  );
   expect(JSON.stringify(doc.entries.map((entry) => entry.error))).not.toContain('secret-value');
-  expect((await parse({ env: { command: `\${MISSING}` } })).entries[0]?.error).toContain('MISSING');
 });
-it('rejects malformed documents', async () => {
+
+it('rejects malformed documents and preserves distinct raw names', async () => {
   expect((await parse([])).error).toContain('Cannot read');
-});
-it('preserves distinct raw names that used to collide after normalization', async () => {
   const document = await parse({
     'same name': { command: 'node' },
     'same-name': { command: 'python' },
   });
   expect(document.error).toBeUndefined();
-  expect(document.entries).toEqual([
-    { name: 'same name', config: expect.objectContaining({ command: 'node' }) },
-    { name: 'same-name', config: expect.objectContaining({ command: 'python' }) },
+  expect(document.entries).toMatchObject([
+    { name: 'same name', template: { command: 'node' } },
+    { name: 'same-name', template: { command: 'python' } },
   ]);
 });
-it('reads only the workspace file and never rewrites it', async () => {
+
+it('reads only the workspace file, rejects outside symlinks, and never rewrites it', async () => {
   const root = await mkdtemp(join(tmpdir(), 'project-mcp-reader-'));
   roots.push(root);
   expect((await readProjectMcpConfig(root)).digest).toBe('missing');
@@ -86,16 +190,15 @@ it('reads only the workspace file and never rewrites it', async () => {
   expect(await readFile(path, 'utf8')).toBe(text);
   await writeFile(path, 'not json');
   expect((await readProjectMcpConfig(root)).error).toContain('Cannot read');
-});
-it('rejects symlinks outside the project', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'project-mcp-root-'));
-  roots.push(root);
+
   const outside = await mkdtemp(join(tmpdir(), 'project-mcp-outside-'));
   roots.push(outside);
   await writeFile(join(outside, 'config'), JSON.stringify({ mcpServers: {} }));
-  await symlink(join(outside, 'config'), join(root, '.mcp.json'));
+  await rm(path);
+  await symlink(join(outside, 'config'), path);
   expect((await readProjectMcpConfig(root)).error).toContain('Cannot read');
 });
+
 it('limits project OAuth to the callback port and keeps it exclusive with Authorization', async () => {
   const url = 'https://mcp.example.test/mcp';
   const doc = await parse({
@@ -106,23 +209,25 @@ it('limits project OAuth to the callback port and keeps it exclusive with Author
     both: { type: 'http', url, headers: { AUTHORIZATION: 'Bearer x' }, oauth: {} },
   });
   const byName = Object.fromEntries(doc.entries.map((entry) => [entry.name, entry]));
-  expect(byName['port']?.config?.oauth).toEqual({ callbackPort: 19876 });
+  expect(
+    byName['port']?.template?.type !== 'stdio' ? byName['port']?.template?.oauth : undefined,
+  ).toEqual({ callbackPort: 19876 });
   for (const name of ['client', 'metadata', 'range', 'both']) {
-    expect(byName[name]?.config, name).toBeUndefined();
+    expect(byName[name]?.template, name).toBeUndefined();
     expect(byName[name]?.error, name).toMatch(/oauth/iu);
     expect(byName[name]?.error, name).not.toContain('repo-controlled');
   }
 });
 
-it("parses and validates per-server defer and disclosure options", async () => {
+it('parses and validates per-server defer and disclosure options', async () => {
   const doc = await parse({
-    niwa: { command: "node", defer: true },
-    git: { command: "node", disclosure: "inline" },
-    badDefer: { command: "node", defer: "yes" },
-    badDisclosure: { command: "node", disclosure: "lazy" },
+    niwa: { command: 'node', defer: true },
+    git: { command: 'node', disclosure: 'inline' },
+    badDefer: { command: 'node', defer: 'yes' },
+    badDisclosure: { command: 'node', disclosure: 'lazy' },
   });
-  expect(doc.entries[0]?.config).toMatchObject({ defer: true });
-  expect(doc.entries[1]?.config).toMatchObject({ disclosure: "inline" });
-  expect(doc.entries[2]?.error).toContain("defer");
-  expect(doc.entries[3]?.error).toContain("disclosure");
+  expect(doc.entries[0]?.template).toMatchObject({ defer: true });
+  expect(doc.entries[1]?.template).toMatchObject({ disclosure: 'inline' });
+  expect(doc.entries[2]?.error).toContain('defer');
+  expect(doc.entries[3]?.error).toContain('disclosure');
 });

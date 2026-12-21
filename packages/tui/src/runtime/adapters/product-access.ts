@@ -24,7 +24,9 @@ import type {
   TuiMcpAuthStateView,
   TuiMcpAuthTarget,
   TuiMcpServer,
+  TuiProjectMcpApproveInput,
   TuiProjectMcpPreview,
+  TuiProjectMcpRevokeInput,
   TuiModel,
   TuiModelSelection,
   TuiRuntimeDiagnostics,
@@ -665,6 +667,27 @@ export class TuiProductAccess {
     return this.context
       .service("mcp.project.inspect")
       .inspectProjectMcp(sessionId);
+  }
+  inspectProjectMcpByWorkspace(
+    workspaceRoot: string,
+  ): Promise<TuiProjectMcpPreview | undefined> {
+    return this.context
+      .service("mcp.project.inspect-workspace")
+      .inspectProjectMcpByWorkspace(workspaceRoot);
+  }
+  approveProjectMcp(
+    input: TuiProjectMcpApproveInput,
+  ): Promise<TuiProjectMcpPreview> {
+    return this.context
+      .service("mcp.project.approve")
+      .approveProjectMcp(input);
+  }
+  revokeProjectMcp(
+    input: TuiProjectMcpRevokeInput,
+  ): Promise<TuiProjectMcpPreview> {
+    return this.context
+      .service("mcp.project.revoke")
+      .revokeProjectMcp(input);
   }
   async listMcpServers(
     keyword?: string,

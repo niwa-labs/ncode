@@ -175,7 +175,13 @@ export interface ConfiguredMcpConnectionTestResult {
   errorMessage?: string;
 }
 
-type LocalMcpPublicStatus = 'available' | 'configured' | 'disabled' | 'error' | 'unavailable';
+type LocalMcpPublicStatus =
+  | 'pending_approval'
+  | 'available'
+  | 'configured'
+  | 'disabled'
+  | 'error'
+  | 'unavailable';
 
 export interface LocalMcpPublicServerStatus {
   name: string;
@@ -255,7 +261,9 @@ export interface LocalMcpServiceOptions {
   builtinMatrix?: LocalMcpBuiltinMatrixOptions;
   /** OAuth for user `mcp.json` and project `.mcp.json` remote servers. */
   oauth?: McpOAuthService;
-  publishGlobalEvent?: (event: GlobalEventInput<'mcp.auth_required'>) => void;
+  publishGlobalEvent?: (
+    event: GlobalEventInput<'mcp.auth_required' | 'mcp.project_updated'>,
+  ) => void;
   logger?: McpRuntimeLogger;
   resolveTokenOverrides?: (
     serverName: string,
@@ -290,6 +298,7 @@ export interface McpRuntimeCapability {
 
 /** Process-local project configuration inspection; never includes credentials. */
 export interface ProjectMcpPreview {
+  root: string;
   path: string;
   digest: string;
   error?: string;
@@ -297,7 +306,24 @@ export interface ProjectMcpPreview {
     name: string;
     transport: string;
     target: string;
-    status: 'configured' | 'available' | 'disabled' | 'error';
+    status: 'pending_approval' | 'configured' | 'available' | 'disabled' | 'error';
+    referencedEnvVars: string[];
+    entryDigest?: string;
+    /** True when a different digest was previously approved and `.mcp.json` changed. */
+    configChanged?: boolean;
     error?: string;
   }>;
+}
+
+export interface ProjectMcpApproveInput {
+  sessionId?: string;
+  workspaceRoot: string;
+  serverName: string;
+  expectedEntryDigest?: string;
+}
+
+export interface ProjectMcpRevokeInput {
+  sessionId?: string;
+  workspaceRoot: string;
+  serverName: string;
 }

@@ -69,6 +69,7 @@ export function projectAuthBinding(
     privateNetwork: 'deny',
     sourceLabel: source.configPath,
     connectionFingerprint: mcpConnectionFingerprint({ url: serverUrl, headers: config.headers }),
+    canAuthorize: source.canAuthorize,
   };
 }
 

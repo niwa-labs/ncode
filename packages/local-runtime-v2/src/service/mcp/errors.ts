@@ -7,7 +7,9 @@ export class LocalMcpSettingsError extends Error {
       | 'MCP_SERVER_NOT_FOUND'
       | 'MCP_SERVER_EXISTS'
       | 'MCP_STORAGE_READ_FAILED'
-      | 'MCP_STORAGE_WRITE_FAILED',
+      | 'MCP_STORAGE_WRITE_FAILED'
+      | 'MCP_PROJECT_CONFIG_CHANGED'
+      | 'MCP_PROJECT_SERVER_NOT_FOUND',
   ) {
     super(message);
     this.name = 'LocalMcpSettingsError';

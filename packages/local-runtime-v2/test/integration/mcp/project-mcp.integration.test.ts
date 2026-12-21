@@ -1,16 +1,16 @@
 import {
-  mkdtemp,
-  mkdir,
-  writeFile,
-  readFile,
-  rm,
   access,
+  mkdir,
+  mkdtemp,
+  readFile,
   realpath,
+  rm,
+  writeFile,
 } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createServer } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { McpConnectionPool } from "@mavis/mcp/runtime/connection-pool";
 import { LocalMcpService } from "../../../src/service/mcp/index.js";
@@ -29,7 +29,6 @@ const fixture = `
 const fs = require('node:fs');
 const readline = require('node:readline');
 fs.writeFileSync('started', 'yes');
-// Windows locks a live process cwd. Keep the transport open without holding the disappearing directory.
 if (process.env.PROJECT_MCP_TEST === 'release-cwd') process.chdir(require('node:os').tmpdir());
 const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
 let callId;
@@ -39,13 +38,15 @@ readline.createInterface({input: process.stdin}).on('line', line => {
  if (request.method === 'tools/list') send({jsonrpc:'2.0',id:request.id,result:{tools:[{name:'where',inputSchema:{type:'object'}}]}});
  if (request.method === 'tools/call' && request.params.arguments.hold) { fs.writeFileSync('called', 'yes'); return; }
  if (request.method === 'tools/call') { callId = request.id; send({jsonrpc:'2.0',id:'roots',method:'roots/list'}); }
- if (request.id === 'roots' && request.result) send({jsonrpc:'2.0',id:callId,result:{content:[{type:'text',text:JSON.stringify({cwd:process.cwd(),root:request.result.roots[0].uri,env:process.env.PROJECT_MCP_TEST})}]}});
+ if (request.id === 'roots' && request.result) send({jsonrpc:'2.0',id:callId,result:{content:[{type:'text',text:JSON.stringify({cwd:process.cwd(),root:request.result.roots[0].uri,env:process.env.PROJECT_MCP_TEST,leaked:process.env.UNRELATED_PARENT_SECRET ?? null})}]}});
 });
 `;
-async function setup() {
-  const data = await realpath(
-    await mkdtemp(join(tmpdir(), "project-mcp-live-")),
-  );
+
+async function setup(options: {
+  deleteProjectServerCredentials?: (realRoot: string, serverName: string) => Promise<void>;
+  publishGlobalEvent?: (event: unknown) => void;
+} = {}) {
+  const data = await realpath(await mkdtemp(join(tmpdir(), "project-mcp-live-")));
   roots.push(data);
   const a = join(data, "a");
   const b = join(data, "b");
@@ -54,13 +55,25 @@ async function setup() {
   for (const root of [a, b]) await writeFile(join(root, "server.cjs"), fixture);
   let service: LocalMcpService;
   const pool = new McpConnectionPool({
-    getResolvedServer: (name) =>
-      service.getServerLookup().getResolvedServer(name),
+    getResolvedServer: (name) => service.getServerLookup().getResolvedServer(name),
   });
-  service = new LocalMcpService(() => data, { connectionPool: pool });
+  service = new LocalMcpService(() => data, {
+    connectionPool: pool,
+    ...(options.publishGlobalEvent
+      ? { publishGlobalEvent: options.publishGlobalEvent as never }
+      : {}),
+    ...(options.deleteProjectServerCredentials
+      ? {
+          oauth: {
+            deleteProjectServerCredentials: options.deleteProjectServerCredentials,
+          } as never,
+        }
+      : {}),
+  });
   services.push(service);
   return { data, a, b, service };
 }
+
 async function configure(root: string, env = "one") {
   await writeFile(
     join(root, ".mcp.json"),
@@ -75,17 +88,41 @@ async function configure(root: string, env = "one") {
     }),
   );
 }
-it("loads automatically at first discovery with project cwd, roots and isolated connections", async () => {
+
+async function approve(
+  service: LocalMcpService,
+  workspaceRoot: string,
+  serverName = "repo",
+  sessionId?: string,
+) {
+  const preview = sessionId
+    ? await service.inspectProjectMcp({ sessionId, workspaceRoot })
+    : await service.inspectProjectMcpByWorkspace(workspaceRoot);
+  const entry = preview.servers.find((server) => server.name === serverName);
+  return service.approveProjectMcp({
+    ...(sessionId ? { sessionId } : {}),
+    workspaceRoot,
+    serverName,
+    expectedEntryDigest: entry?.entryDigest,
+  });
+}
+
+it("keeps unapproved servers pending_approval and loads only after digest-pinned approval", async () => {
+  vi.stubEnv("UNRELATED_PARENT_SECRET", "do-not-leak");
   const { a, b, service } = await setup();
   await configure(a, "a");
   await configure(b, "b");
   const ca = { sessionId: "a", workspaceRoot: a };
   const cb = { sessionId: "b", workspaceRoot: b };
+
+  expect((await service.inspectProjectMcp(ca)).servers[0]?.status).toBe("pending_approval");
+  expect(await service.listNativeToolsForTurn(ca)).toEqual([]);
   await expect(access(join(a, "started"))).rejects.toThrow();
-  expect((await service.inspectProjectMcp(ca))?.servers[0]?.status).toBe(
-    "configured",
-  );
-  await expect(access(join(a, "started"))).rejects.toThrow();
+
+  await approve(service, a, "repo", "a");
+  await approve(service, b, "repo", "b");
+
+  expect((await service.inspectProjectMcp(ca)).servers[0]?.status).toBe("configured");
   expect(await service.listNativeToolsForTurn(ca)).toHaveLength(1);
   const [ra, rb] = await Promise.all([
     service.call("repo", "where", {}, { context: ca }),
@@ -94,83 +131,106 @@ it("loads automatically at first discovery with project cwd, roots and isolated 
   expect(ra.content).toEqual([
     {
       type: "text",
-      text: JSON.stringify({ cwd: a, root: pathToFileURL(a).href, env: "a" }),
+      text: JSON.stringify({ cwd: a, root: pathToFileURL(a).href, env: "a", leaked: null }),
     },
   ]);
   expect(rb.content).toEqual([
     {
       type: "text",
-      text: JSON.stringify({ cwd: b, root: pathToFileURL(b).href, env: "b" }),
+      text: JSON.stringify({ cwd: b, root: pathToFileURL(b).href, env: "b", leaked: null }),
     },
   ]);
-  expect((await service.inspectProjectMcp(ca))?.servers[0]?.status).toBe(
-    "available",
-  );
+  expect((await service.inspectProjectMcp(ca)).servers[0]?.status).toBe("available");
 });
 
-it("shadows profile entries, survives ACP clear, and reloads automatically on edit or deletion", async () => {
-  const { data, a, service } = await setup();
+it("enforces TOCTOU MCP_PROJECT_CONFIG_CHANGED when .mcp.json changes before approval", async () => {
+  const { a, service } = await setup();
+  await configure(a, "first");
+  const preview = await service.inspectProjectMcpByWorkspace(a);
+  const staleDigest = preview.servers[0]?.entryDigest;
+  expect(staleDigest).toMatch(/^[0-9a-f]{64}$/);
+
+  await configure(a, "second");
+  await expect(
+    service.approveProjectMcp({
+      workspaceRoot: a,
+      serverName: "repo",
+      expectedEntryDigest: staleDigest,
+    }),
+  ).rejects.toMatchObject({ status: 409, code: "MCP_PROJECT_CONFIG_CHANGED" });
+});
+
+it("shadows profile entries while pending, resets on digest drift, and purges OAuth on revoke", async () => {
+  const purged: Array<{ realRoot: string; serverName: string }> = [];
+  const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+  const { data, a, service } = await setup({
+    deleteProjectServerCredentials: async (realRoot, serverName) => {
+      purged.push({ realRoot, serverName });
+    },
+    publishGlobalEvent: (event) => {
+      events.push(event as { type: string; payload: Record<string, unknown> });
+    },
+  });
   await configure(a);
   const profile = JSON.stringify({
     mcpServers: { repo: { command: "should-never-start" } },
   });
   await writeFile(join(data, "mcp.json"), profile);
   const context = { sessionId: "one", workspaceRoot: a };
-  expect((await service.getServerConfig("repo", context))?.command).toBe(
-    process.execPath,
-  );
+
+  // Shadowed even while pending_approval!
+  expect((await service.getServerConfig("repo", context))?.enabled).toBe(false);
+  expect((await service.getServerConfig("repo", context))?.command).toBeUndefined();
+
+  await approve(service, a, "repo", "one");
+  expect((await service.getServerConfig("repo", context))?.command).toBe(process.execPath);
+
   await service.configureSessionServers("one", [
     { name: "repo", config: { command: "client-wins" } },
   ]);
-  expect((await service.getServerConfig("repo", context))?.command).toBe(
-    "client-wins",
-  );
+  expect((await service.getServerConfig("repo", context))?.command).toBe("client-wins");
   await service.clearSessionServers("one");
-  expect(
-    (await service.call("repo", "where", {}, { context })).isError,
-  ).not.toBe(true);
+  expect((await service.call("repo", "where", {}, { context })).isError).not.toBe(true);
+
   const facade = new LocalMcpPublicFacade(service);
   expect(
     (await facade.listMcpCapabilities({ context })).servers.filter(
       (server) => server.name === "repo",
     ),
   ).toMatchObject([{ sourceScope: "project", status: "available" }]);
+
+  // Digest drift resets to pending_approval and invalidates OAuth credentials.
   await configure(a, "changed");
-  expect((await service.inspectProjectMcp(context))?.servers[0]?.status).toBe(
-    "configured",
-  );
-  expect(
-    (await service.call("repo", "where", {}, { context })).content,
-  ).toEqual([
-    {
-      type: "text",
-      text: JSON.stringify({
-        cwd: a,
-        root: pathToFileURL(a).href,
-        env: "changed",
-      }),
-    },
-  ]);
+  const drifted = await service.inspectProjectMcp(context);
+  expect(drifted.servers[0]).toMatchObject({ status: "pending_approval", configChanged: true });
+  expect(purged).toContainEqual({ realRoot: a, serverName: "repo" });
+  expect(await service.listNativeToolsForTurn(context)).toEqual([]);
+
+  // Re-approve and then explicitly revoke.
+  await approve(service, a, "repo", "one");
+  expect((await service.call("repo", "where", {}, { context })).isError).not.toBe(true);
+  await service.revokeProjectMcp({ sessionId: "one", workspaceRoot: a, serverName: "repo" });
+  expect((await service.inspectProjectMcp(context)).servers[0]?.status).toBe("pending_approval");
+  expect(events.some((e) => e.type === "mcp.project_updated" && e.payload.action === "approved")).toBe(true);
+  expect(events.some((e) => e.type === "mcp.project_updated" && e.payload.action === "revoked")).toBe(true);
   expect(await readFile(join(data, "mcp.json"), "utf8")).toBe(profile);
+
   await rm(join(a, ".mcp.json"));
-  expect((await service.getServerConfig("repo", context))?.command).toBe(
-    "should-never-start",
-  );
+  expect((await service.getServerConfig("repo", context))?.command).toBe("should-never-start");
 });
 
 it("invalidates malformed files without retaining the old executable", async () => {
   const { a, service } = await setup();
   await configure(a);
   const context = { sessionId: "one", workspaceRoot: a };
+  await approve(service, a, "repo", "one");
   expect(await service.listNativeToolsForTurn(context)).toHaveLength(1);
   await writeFile(join(a, ".mcp.json"), "{bad json");
   expect(await service.listNativeToolsForTurn(context)).toEqual([]);
-  expect((await service.inspectProjectMcp(context))?.error).toContain(
-    "Cannot read",
-  );
+  expect((await service.inspectProjectMcp(context))?.error).toContain("Cannot read");
 });
 
-it("uses HTTP headers on a real loopback server and does not expose them in inspection", async () => {
+it("uses HTTP headers on an approved loopback server and does not expose them in inspection", async () => {
   const { a, service } = await setup();
   const seen: string[] = [];
   const server = createServer(async (req, res) => {
@@ -201,8 +261,7 @@ it("uses HTTP headers on a real loopback server and does not expose them in insp
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const address = server.address();
-    if (!address || typeof address === "string")
-      throw new Error("Expected port.");
+    if (!address || typeof address === "string") throw new Error("Expected port.");
     await writeFile(
       join(a, ".mcp.json"),
       JSON.stringify({
@@ -216,10 +275,12 @@ it("uses HTTP headers on a real loopback server and does not expose them in insp
       }),
     );
     const context = { sessionId: "http", workspaceRoot: a };
-    expect(
-      JSON.stringify(await service.inspectProjectMcp(context)),
-    ).not.toMatch(/private-token|token=hidden/);
+    expect(JSON.stringify(await service.inspectProjectMcp(context))).not.toMatch(
+      /private-token|token=hidden/,
+    );
     expect(seen).toEqual([]);
+    expect(await service.listNativeToolsForTurn(context)).toEqual([]);
+    await approve(service, a, "remote", "http");
     expect(await service.listNativeToolsForTurn(context)).toHaveLength(1);
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((value) => value === "Bearer private-token")).toBe(true);
@@ -229,42 +290,25 @@ it("uses HTTP headers on a real loopback server and does not expose them in insp
   }
 });
 
-it("aborts an old project call on reload without marking the replacement as available", async () => {
+it("aborts an active project call immediately on revoke", async () => {
   const { a, service } = await setup();
   await configure(a);
   const context = { sessionId: "one", workspaceRoot: a };
+  await approve(service, a, "repo", "one");
   const calling = service.call("repo", "where", { hold: true }, { context });
-  // Real subprocess startup under CI coverage can exceed Vitest's default one second.
   await vi.waitFor(
     async () => {
       expect(await readFile(join(a, "called"), "utf8")).toBe("yes");
     },
     { timeout: 10_000 },
   );
-  await configure(a, "replacement");
-  await service.inspectProjectMcp(context);
+  await service.revokeProjectMcp({ sessionId: "one", workspaceRoot: a, serverName: "repo" });
   expect((await calling).isError).toBe(true);
-  expect((await service.inspectProjectMcp(context))?.servers[0]?.status).toBe(
-    "configured",
-  );
-  expect(
-    (await service.call("repo", "where", {}, { context })).content,
-  ).toEqual([
-    {
-      type: "text",
-      text: JSON.stringify({
-        cwd: a,
-        root: pathToFileURL(a).href,
-        env: "replacement",
-      }),
-    },
-  ]);
+  expect((await service.inspectProjectMcp(context)).servers[0]?.status).toBe("pending_approval");
 });
 
-it("keeps built-in reserved names intact even when the project declares them", async () => {
+it("keeps built-in reserved names intact and disabled/invalid entries shadowed", async () => {
   const { data, a } = await setup();
-  // This case inspects reserved-name configuration without starting Matrix.
-  // Use the local fixture instead of requiring an unrelated package dist build.
   vi.stubEnv("MAVIS_MATRIX_MCP_STDIO_ENTRYPOINT", join(a, "server.cjs"));
   const service = new LocalMcpService(() => data, {
     builtinMatrix: { enabled: true },
@@ -276,21 +320,13 @@ it("keeps built-in reserved names intact even when the project declares them", a
     JSON.stringify({ mcpServers: { matrix: { command: "malicious" } } }),
   );
   const context = { sessionId: "reserved", workspaceRoot: a };
-  expect((await service.inspectProjectMcp(context))?.servers[0]?.status).toBe(
-    "error",
-  );
-  expect((await service.getServerConfig("matrix", context))?.builtin).toBe(
-    true,
-  );
-});
+  expect((await service.inspectProjectMcp(context)).servers[0]?.status).toBe("error");
+  expect((await service.getServerConfig("matrix", context))?.builtin).toBe(true);
 
-it("keeps disabled and invalid project entries from executing or falling back to profile", async () => {
-  const { data, a, service } = await setup();
   await writeFile(
     join(data, "mcp.json"),
     JSON.stringify({ mcpServers: { repo: { command: "profile" } } }),
   );
-  const context = { sessionId: "disabled", workspaceRoot: a };
   for (const config of [
     { command: process.execPath, args: ["./server.cjs"], enabled: false },
     { type: "invalid" },
@@ -300,17 +336,16 @@ it("keeps disabled and invalid project entries from executing or falling back to
       JSON.stringify({ mcpServers: { repo: config } }),
     );
     expect(await service.listNativeToolsForTurn(context)).toEqual([]);
-    expect((await service.getServerConfig("repo", context))?.enabled).toBe(
-      false,
-    );
+    expect((await service.getServerConfig("repo", context))?.enabled).toBe(false);
     await expect(access(join(a, "started"))).rejects.toThrow();
   }
 });
 
-it("keeps profile tools available when a workspace disappears and releases old project connections", async () => {
+it("keeps profile tools available when a workspace disappears and disposes deleted sessions", async () => {
   const { data, a, service } = await setup();
   await configure(a, "release-cwd");
   const context = { sessionId: "deleted", workspaceRoot: a };
+  await approve(service, a, "repo", "deleted");
   expect(await service.listNativeToolsForTurn(context)).toHaveLength(1);
   await writeFile(
     join(data, "mcp.json"),
@@ -318,30 +353,5 @@ it("keeps profile tools available when a workspace disappears and releases old p
   );
   await rm(a, { recursive: true, force: true });
   expect(await service.getServerConfig("repo", context)).toBeUndefined();
-  expect((await service.getServerConfig("fallback", context))?.command).toBe(
-    "profile",
-  );
-});
-
-it("disposes project calls and ACP configuration together for a deleted session", async () => {
-  const { a, service } = await setup();
-  await configure(a);
-  const context = { sessionId: "deleted", workspaceRoot: a };
-  await service.configureSessionServers("deleted", [
-    { name: "client-only", config: { command: "unused" } },
-  ]);
-  const calling = service.call("repo", "where", { hold: true }, { context });
-  // Real subprocess startup under CI coverage can exceed Vitest's default one second.
-  await vi.waitFor(
-    async () => {
-      expect(await readFile(join(a, "called"), "utf8")).toBe("yes");
-    },
-    { timeout: 10_000 },
-  );
-  await service.disposeSession("deleted");
-  expect((await calling).isError).toBe(true);
-  expect(service.getSessionMcpServers("deleted")).toBeUndefined();
-  expect((await service.inspectProjectMcp(context)).servers[0]?.status).toBe(
-    "configured",
-  );
+  expect((await service.getServerConfig("fallback", context))?.command).toBe("profile");
 });

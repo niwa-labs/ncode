@@ -101,7 +101,8 @@ export interface TuiRuntimeEventFlowOptions {
   readonly onRetryAvailabilityChanged?: (sessionId: string, retryable: boolean) => void;
   readonly goalFlow?: Pick<TuiGoalFlow, 'project' | 'refresh'>;
   /** Global MCP auth events; they are not Session projections. */
-  readonly mcpAuth?: Pick<TuiFeatureFlow, 'handleMcpAuthEvent'>;
+  readonly mcpAuth?: Pick<TuiFeatureFlow, 'handleMcpAuthEvent'> &
+    Partial<Pick<TuiFeatureFlow, 'handleMcpProjectUpdatedEvent'>>;
   /** Next-message suggestions; re-render only when the visible Session's one changes. */
   readonly promptSuggestions?: Pick<
     import('../../features/composer/prompt-suggestion.js').TuiPromptSuggestionStore,
@@ -589,6 +590,10 @@ export class TuiRuntimeEventFlow {
     if (event.type === 'mcp.auth_updated' || event.type === 'mcp.auth_required') {
       this.options.mcpAuth?.handleMcpAuthEvent(event);
       this.options.onMcpAuthEvent?.(event);
+      return;
+    }
+    if (event.type === 'mcp.project_updated') {
+      this.options.mcpAuth?.handleMcpProjectUpdatedEvent?.(event);
       return;
     }
     if (event.type === 'turn.prompt_suggestion.generated') {

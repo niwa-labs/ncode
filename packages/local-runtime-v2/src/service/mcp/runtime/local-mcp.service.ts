@@ -1,3 +1,4 @@
+import { ProjectMcpApprovalStore } from '../project-approvals.js';
 import { ProjectMcpRuntime } from '../project-mcp.service.js';
 import { SessionMcpServers } from './session-servers.js';
 import { projectNativeTools, reserveConfiguredServerNames } from './native-tool-projection.js';
@@ -84,6 +85,8 @@ import type {
   LocalMcpServiceOptions,
   LocalMcpSessionServer,
   LocalMcpToolInfo,
+  ProjectMcpApproveInput,
+  ProjectMcpRevokeInput,
 } from '../contracts.js';
 import { LocalMcpSettingsError } from '../errors.js';
 
@@ -133,7 +136,18 @@ export class LocalMcpService {
     private options: LocalMcpServiceOptions = {},
   ) {
     this.sessionServers = new SessionMcpServers(options.connectionPool);
-    this.projectMcp = new ProjectMcpRuntime(options.connectionPool);
+    const approvals = new ProjectMcpApprovalStore(dataDir, {
+      ...(options.nowMs ? { nowMs: options.nowMs } : {}),
+      ...(options.logger ? { logger: options.logger } : {}),
+    });
+    this.projectMcp = new ProjectMcpRuntime({
+      ...(options.connectionPool ? { pool: options.connectionPool } : {}),
+      approvals,
+      onApprovalInvalidated: async ({ realRoot, serverName }) => {
+        await options.oauth?.deleteProjectServerCredentials?.(realRoot, serverName);
+      },
+      ...(options.publishGlobalEvent ? { publishUpdated: options.publishGlobalEvent } : {}),
+    });
     this.serverAuth = new McpServerAuth({
       runtime: options,
       dataDir,
@@ -176,6 +190,25 @@ export class LocalMcpService {
     this.assertOpen();
     const project = this.projectMcp;
     return this.enqueueMutation(() => project.inspect(context));
+  }
+
+  async inspectProjectMcpByWorkspace(workspaceRoot: string) {
+    this.assertOpen();
+    return this.projectMcp.inspectWorkspace(workspaceRoot);
+  }
+
+  async approveProjectMcp(input: ProjectMcpApproveInput) {
+    this.assertOpen();
+    const result = await this.enqueueMutation(() => this.projectMcp.approve(input));
+    this.notifyServerChangeListeners();
+    return result;
+  }
+
+  async revokeProjectMcp(input: ProjectMcpRevokeInput) {
+    this.assertOpen();
+    const result = await this.enqueueMutation(() => this.projectMcp.revoke(input));
+    this.notifyServerChangeListeners();
+    return result;
   }
 
   readConfiguredServerNames(): Promise<Set<string>> {

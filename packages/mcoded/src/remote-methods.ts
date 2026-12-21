@@ -158,6 +158,9 @@ export const REMOTE_CLI_METHODS = [
 	// MCP
 	'listMcpServers',
 	'inspectProjectMcp',
+	'inspectProjectMcpByWorkspace',
+	'approveProjectMcp',
+	'revokeProjectMcp',
 	'listMcpAuthStates',
 	'testMcpAuthTarget',
 	'startMcpAuth',
@@ -341,6 +344,9 @@ export const REMOTE_CALL_PLANS = {
 	// MCP
 	listMcpServers: { kind: 'raw' },
 	inspectProjectMcp: { kind: 'raw' },
+	inspectProjectMcpByWorkspace: { kind: 'raw' },
+	approveProjectMcp: { kind: 'raw' },
+	revokeProjectMcp: { kind: 'raw' },
 	listMcpAuthStates: { kind: 'raw' },
 	testMcpAuthTarget: { kind: 'raw' },
 	startMcpAuth: { kind: 'raw' },

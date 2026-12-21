@@ -19,11 +19,32 @@
 import type { AuthProvider, McpFetch, McpTransport, StreamableHttpTransportOptions } from '@earendil-works/pi-mcp';
 import { StreamableHttpTransport } from '@earendil-works/pi-mcp';
 import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
-import type { HttpTransportConfig, SseTransportConfig } from '../types.js';
+import type {
+  HttpTransportConfig,
+  McpPrivateNetworkPolicy,
+  SseTransportConfig,
+} from '../types.js';
+import {
+  assertMcpUrlAllowed,
+  isLoopbackHost,
+  isPrivateAddress,
+  McpPrivateNetworkError,
+  resolveProjectPrivateNetworkPolicy,
+  type HostResolver,
+} from './private-network.js';
 import {
   createStandaloneSseLimitedFetch,
   type StandaloneSseOriginLimiter,
 } from './standalone-sse-limiter.js';
+
+export {
+  assertMcpUrlAllowed,
+  isLoopbackHost,
+  isPrivateAddress,
+  McpPrivateNetworkError,
+  resolveProjectPrivateNetworkPolicy,
+  type HostResolver,
+};
 
 export interface McpHttpTransportOptions {
   headers?: Record<string, string>;
@@ -31,6 +52,8 @@ export interface McpHttpTransportOptions {
   authProvider?: AuthProvider;
   /** Streamable HTTP only; bounds concurrent idle standalone GET SSE streams per origin. */
   standaloneSseLimiter?: StandaloneSseOriginLimiter;
+  /** Optional DNS resolver override for tests of `privateNetworkPolicy`. */
+  resolveHost?: HostResolver;
 }
 
 export function createHttpTransport(
@@ -45,9 +68,17 @@ export function createHttpTransport(
       ? createStandaloneSseLimitedFetch(options.fetchImpl ?? fetch, options.standaloneSseLimiter)
       : options?.fetchImpl;
   const protectRedirects =
-    Boolean(config.protectHeadersOnRedirect) || options?.authProvider !== undefined;
+    Boolean(config.protectHeadersOnRedirect) ||
+    config.privateNetworkPolicy !== undefined ||
+    options?.authProvider !== undefined;
   const fetchImpl = protectRedirects
-    ? protectConfiguredHeadersOnRedirect(effectiveFetch ?? fetch, url, headers)
+    ? protectConfiguredHeadersOnRedirect(
+        effectiveFetch ?? fetch,
+        url,
+        headers,
+        config.privateNetworkPolicy,
+        options?.resolveHost,
+      )
     : effectiveFetch;
   const transportOptions: StreamableHttpTransportOptions = {
     url,
@@ -82,6 +113,8 @@ function protectConfiguredHeadersOnRedirect(
   fetchImpl: typeof fetch,
   serverUrl: URL,
   configuredHeaders: Record<string, string> | undefined,
+  privateNetworkPolicy?: McpPrivateNetworkPolicy,
+  resolveHost?: HostResolver,
 ): typeof fetch {
   const protectedNames = new Set<string>(SENSITIVE_REDIRECT_HEADERS);
   for (const name of Object.keys(configuredHeaders ?? {})) {
@@ -90,6 +123,14 @@ function protectConfiguredHeadersOnRedirect(
   return async (input, init) => {
     let request = new Request(input, { ...init, redirect: 'manual' });
     for (let redirects = 0; redirects <= 10; redirects += 1) {
+      if (privateNetworkPolicy) {
+        try {
+          await assertMcpUrlAllowed(request.url, privateNetworkPolicy, resolveHost);
+        } catch (error) {
+          releaseUnusedRequestBody(request);
+          throw error;
+        }
+      }
       const redirectSource = request.clone();
       let response: Response;
       try {
@@ -116,6 +157,9 @@ function protectConfiguredHeadersOnRedirect(
       let nextUrl: URL;
       try {
         nextUrl = new URL(location, currentUrl);
+        if (privateNetworkPolicy) {
+          await assertMcpUrlAllowed(nextUrl, privateNetworkPolicy, resolveHost);
+        }
       } catch (error) {
         await releaseUnusedRequestBodies(request, redirectSource);
         await cancelResponseBody(response);

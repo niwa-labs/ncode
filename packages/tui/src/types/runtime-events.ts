@@ -214,6 +214,13 @@ export type TuiMcpAuthEvent =
       turnId?: string;
     });
 
+export type TuiMcpProjectUpdatedEvent = TuiRuntimeEventBase & {
+  type: 'mcp.project_updated';
+  workspaceRoot: string;
+  serverName?: string;
+  action: 'approved' | 'revoked' | 'invalidated';
+};
+
 export type TuiUnknownRuntimeEvent = TuiRuntimeEventBase & {
   type: 'unknown';
   originalType: string;
@@ -242,4 +249,5 @@ export type TuiRuntimeEvent =
   | TuiPromptSuggestionEvent
   | TuiPromptSuggestionStatusEvent
   | TuiMcpAuthEvent
+  | TuiMcpProjectUpdatedEvent
   | TuiUnknownRuntimeEvent;

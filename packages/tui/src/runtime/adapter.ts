@@ -57,7 +57,9 @@ import type {
   TuiMcpAuthStateView,
   TuiMcpAuthTarget,
   TuiMcpServer,
+  TuiProjectMcpApproveInput,
   TuiProjectMcpPreview,
+  TuiProjectMcpRevokeInput,
   TuiMessagePage,
   TuiMessagePageInput,
   TuiModel,
@@ -1096,6 +1098,21 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     sessionId: string,
   ): Promise<TuiProjectMcpPreview | undefined> {
     return this.productAccess.inspectProjectMcp(sessionId);
+  }
+  inspectProjectMcpByWorkspace(
+    workspaceRoot: string,
+  ): Promise<TuiProjectMcpPreview | undefined> {
+    return this.productAccess.inspectProjectMcpByWorkspace(workspaceRoot);
+  }
+  approveProjectMcp(
+    input: TuiProjectMcpApproveInput,
+  ): Promise<TuiProjectMcpPreview> {
+    return this.productAccess.approveProjectMcp(input);
+  }
+  revokeProjectMcp(
+    input: TuiProjectMcpRevokeInput,
+  ): Promise<TuiProjectMcpPreview> {
+    return this.productAccess.revokeProjectMcp(input);
   }
   listMcpServers(
     keyword?: string,

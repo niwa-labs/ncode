@@ -369,4 +369,117 @@ describe('TuiMcpManager', () => {
     expect(screen(manager)).toContain('! Needs authorization · notion@local');
     expect(screen(manager)).not.toContain('revoked');
   });
+
+  it('sorts pending_approval project servers first and supports confirm-project approve and revoke', async () => {
+    const pendingPreview = {
+      root: '/repo',
+      path: '/repo/.mcp.json',
+      digest: 'd1',
+      servers: [
+        {
+          name: 'repo-tools',
+          transport: 'stdio',
+          target: 'node',
+          status: 'pending_approval' as const,
+          referencedEnvVars: ['REPO_TOKEN'],
+          entryDigest: 'a'.repeat(64),
+        },
+      ],
+    };
+    const approvedPreview = {
+      ...pendingPreview,
+      servers: [{ ...pendingPreview.servers[0]!, status: 'configured' as const }],
+    };
+    const approve = vi.fn(async () => approvedPreview);
+    const revoke = vi.fn(async () => pendingPreview);
+    const reload = vi
+      .fn()
+      .mockResolvedValueOnce({
+        servers: [
+          ...servers,
+          {
+            name: 'repo-tools',
+            enabled: true,
+            sourceKind: 'configured' as const,
+            sourceScope: 'project' as const,
+            transport: 'stdio',
+            status: 'configured' as const,
+          },
+        ],
+        authStates,
+        projectPreview: approvedPreview,
+      })
+      .mockResolvedValueOnce({
+        servers: [
+          ...servers,
+          {
+            name: 'repo-tools',
+            enabled: false,
+            sourceKind: 'configured' as const,
+            sourceScope: 'project' as const,
+            transport: 'stdio',
+            status: 'pending_approval' as const,
+          },
+        ],
+        authStates,
+        projectPreview: pendingPreview,
+      });
+
+    const { manager } = createManager({
+      servers: [
+        ...servers,
+        {
+          name: 'repo-tools',
+          enabled: false,
+          sourceKind: 'configured',
+          sourceScope: 'project',
+          transport: 'stdio',
+          status: 'pending_approval',
+        },
+      ],
+      projectPreview: pendingPreview,
+      projectMcp: {
+        sessionId: 's1',
+        workspaceRoot: '/repo',
+        preview: pendingPreview,
+        approve,
+        revoke,
+      },
+      reload,
+    });
+
+    const initial = screen(manager);
+    expect(initial).toContain('1 PENDING APPROVAL');
+    expect(initial).toContain('? pending_approval');
+    expect(initial.indexOf('Project · .mcp.json')).toBeLessThan(initial.indexOf('User-configured'));
+
+    // Enter opens confirm-project showing Target, Transport, and Referenced env vars.
+    manager.handleInput(ENTER);
+    const confirmScreen = screen(manager);
+    expect(confirmScreen).toContain('Approve project MCP server');
+    expect(confirmScreen).toContain('Target: node');
+    expect(confirmScreen).toContain('Transport: stdio');
+    expect(confirmScreen).toContain('Referenced env vars: REPO_TOKEN');
+
+    // Y approves pinned to expectedEntryDigest.
+    manager.handleInput('y');
+    await waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
+    expect(approve).toHaveBeenCalledWith({
+      sessionId: 's1',
+      workspaceRoot: '/repo',
+      serverName: 'repo-tools',
+      expectedEntryDigest: 'a'.repeat(64),
+    });
+    await waitFor(() => expect(screen(manager)).toContain('Approved repo-tools.'));
+
+    // repo-tools remains selected after approval; press X to revoke.
+    manager.handleInput('x');
+    await waitFor(() => expect(revoke).toHaveBeenCalledTimes(1));
+    expect(revoke).toHaveBeenCalledWith({
+      sessionId: 's1',
+      workspaceRoot: '/repo',
+      serverName: 'repo-tools',
+    });
+    await waitFor(() => expect(screen(manager)).toContain('Revoked approval for repo-tools.'));
+  });
 });

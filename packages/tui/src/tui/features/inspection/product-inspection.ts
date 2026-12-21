@@ -873,13 +873,14 @@ function isPublicMcpError(message: string): boolean {
 }
 
 export function readTuiMcpPublicStatus(configJson: string | undefined): {
-  status?: 'available' | 'configured' | 'disabled' | 'error' | 'unavailable';
+  status?: 'pending_approval' | 'available' | 'configured' | 'disabled' | 'error' | 'unavailable';
   error?: string;
 } {
   if (!configJson) return {};
   try {
     const value = JSON.parse(configJson) as Record<string, unknown>;
     const status =
+      value['status'] === 'pending_approval' ||
       value['status'] === 'available' ||
       value['status'] === 'configured' ||
       value['status'] === 'disabled' ||

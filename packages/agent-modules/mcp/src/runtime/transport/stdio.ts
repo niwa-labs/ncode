@@ -49,12 +49,77 @@ export function createStdioTransport(
     command: config.command,
     args: config.args,
     cwd: config.cwd ?? homedir(),
-    env: buildProcessEnv(config.env, options?.env),
+    env:
+      config.envPolicy === 'minimal'
+        ? buildMinimalProcessEnv(config.env, options?.env)
+        : buildProcessEnv(config.env, options?.env),
     inheritEnv: false,
     stderr: 'pipe',
     maxMessageBytes: MCP_STDIO_MAX_MESSAGE_BYTES,
     ...(options?.onStderrChunk ? { onStderr: options.onStderrChunk } : {}),
   });
+}
+
+const MINIMAL_ENV_KEYS: ReadonlySet<string> = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'TERM',
+  'COLORTERM',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'SYSTEMROOT',
+  'COMSPEC',
+  'PATHEXT',
+  'WINDIR',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'PROGRAMDATA',
+  'PROGRAMFILES',
+  'PROGRAMFILES(X86)',
+  'XDG_CONFIG_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_DATA_HOME',
+  'XDG_RUNTIME_DIR',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'ALL_PROXY',
+]);
+
+/**
+ * Minimal environment for untrusted project `.mcp.json` stdio children: keeps
+ * only baseline OS/runtime variables from `base`, then overlays explicit server
+ * config env and injected env.
+ */
+export function buildMinimalProcessEnv(
+  configEnv?: Readonly<Record<string, string>>,
+  injectedEnv?: Readonly<Record<string, string>>,
+  base: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  let env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (typeof value === 'string' && MINIMAL_ENV_KEYS.has(key.toUpperCase())) {
+      env[key] = value;
+    }
+  }
+  stripRuntimeBoundaryKeysFrom(env, 'agent-runtime');
+  stripSubprocessSecretKeysFrom(env, { includeSensitivePattern: true });
+  for (const layer of [configEnv, injectedEnv]) {
+    if (layer) env = overlayEnv(env, layer, platform);
+  }
+  return env;
 }
 
 /**

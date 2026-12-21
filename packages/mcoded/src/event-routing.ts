@@ -77,6 +77,7 @@ export const GLOBAL_EVENT_ROUTES = {
 	'turn.prompt_suggestion.generated': 'session',
 	'mcp.auth_required': 'catalog',
 	'mcp.auth_updated': 'catalog',
+	'mcp.project_updated': 'catalog',
 	'content.review.slow': 'session',
 } as const satisfies Record<GlobalEventType, GlobalEventRoute>;
 

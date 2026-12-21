@@ -288,7 +288,7 @@ export interface TuiMcpServer {
   sourceKind?: 'builtin' | 'configured';
   sourceScope?: 'project' | 'session';
   managed?: boolean;
-  status?: 'available' | 'configured' | 'disabled' | 'error' | 'unavailable';
+  status?: 'pending_approval' | 'available' | 'configured' | 'disabled' | 'error' | 'unavailable';
   available?: boolean;
   error?: string;
   tools?: Array<{ name: string; description?: string }>;

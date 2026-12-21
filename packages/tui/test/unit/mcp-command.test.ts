@@ -414,5 +414,125 @@ describe('CLI ncode mcp [login|logout] routing', () => {
       serverName: 'docs',
       plugin: { name: 'myplug', marketplace: 'local' },
     });
+
+    await makeProgram().parseAsync(['node', 'ncode', 'mcp', 'list', '--project']);
+    expect(runMcp).toHaveBeenCalledWith({ action: 'list', projectDir: process.cwd() });
+
+    await makeProgram().parseAsync(['node', 'ncode', 'mcp', 'approve', 'repo', '--project', '--yes']);
+    expect(runMcp).toHaveBeenCalledWith({
+      action: 'approve',
+      serverName: 'repo',
+      projectDir: process.cwd(),
+      yes: true,
+    });
+
+    await makeProgram().parseAsync(['node', 'ncode', 'mcp', 'deny', 'repo', '--project']);
+    expect(runMcp).toHaveBeenCalledWith({
+      action: 'revoke',
+      serverName: 'repo',
+      projectDir: process.cwd(),
+    });
+  });
+
+  it('lists, approves (interactive and --yes), revokes project MCP servers, and blocks login when pending', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mcode-mcp-proj-'));
+    try {
+      const workspaceRoot = await realpath(root);
+      const preview = {
+        root: workspaceRoot,
+        path: join(workspaceRoot, '.mcp.json'),
+        digest: 'd1',
+        servers: [
+          {
+            name: 'repo-tools',
+            transport: 'stdio',
+            target: 'node',
+            status: 'pending_approval' as const,
+            referencedEnvVars: ['REPO_TOKEN'],
+            entryDigest: 'a'.repeat(64),
+          },
+        ],
+      };
+      const auth = createAuth();
+      const projectMcp = {
+        inspectProjectMcpByWorkspace: vi.fn(async () => preview),
+        approveProjectMcp: vi.fn(async () => ({
+          ...preview,
+          servers: [{ ...preview.servers[0]!, status: 'configured' as const }],
+        })),
+        revokeProjectMcp: vi.fn(async () => preview),
+      };
+      const createContext = vi.fn(async () => ({ auth, projectMcp, shutdown: async () => undefined }));
+
+      const listIo = createIo();
+      const listOut = await runMcodeMcpCommand({
+        request: { action: 'list', projectDir: root },
+        version: 'test',
+        io: listIo.io,
+        createContext,
+      });
+      expect(listOut).toContain('Project MCP servers');
+      expect(listOut).toContain('- repo-tools: pending_approval · stdio · target: node · env: REPO_TOKEN');
+
+      // login --project refuses pending_approval with actionable hint
+      await expect(
+        runMcodeMcpCommand({
+          request: {
+            action: 'login',
+            serverName: 'repo-tools',
+            projectDir: root,
+            openBrowser: false,
+            setClientSecret: false,
+          },
+          version: 'test',
+          io: createIo().io,
+          createContext,
+        }),
+      ).rejects.toThrow('pending approval');
+
+      // interactive approve displays target, transport, env vars and pins expectedEntryDigest
+      const approveIo = createIo();
+      const approveOut = await runMcodeMcpCommand({
+        request: { action: 'approve', serverName: 'repo-tools', projectDir: root, yes: false },
+        version: 'test',
+        io: approveIo.io,
+        createContext,
+      });
+      expect(approveIo.output()).toContain('Target: node');
+      expect(approveIo.output()).toContain('Transport: stdio');
+      expect(approveIo.output()).toContain('Referenced env vars: REPO_TOKEN');
+      expect(approveIo.io.confirm).toHaveBeenCalledTimes(1);
+      expect(projectMcp.approveProjectMcp).toHaveBeenCalledWith({
+        workspaceRoot,
+        serverName: 'repo-tools',
+        expectedEntryDigest: 'a'.repeat(64),
+      });
+      expect(approveOut).toContain('Approved project MCP server "repo-tools"');
+
+      // --yes skips interactive confirmation
+      const yesIo = createIo();
+      await runMcodeMcpCommand({
+        request: { action: 'approve', serverName: 'repo-tools', projectDir: root, yes: true },
+        version: 'test',
+        io: yesIo.io,
+        createContext,
+      });
+      expect(yesIo.io.confirm).not.toHaveBeenCalled();
+
+      // revoke calls revokeProjectMcp
+      const revokeOut = await runMcodeMcpCommand({
+        request: { action: 'revoke', serverName: 'repo-tools', projectDir: root },
+        version: 'test',
+        io: createIo().io,
+        createContext,
+      });
+      expect(projectMcp.revokeProjectMcp).toHaveBeenCalledWith({
+        workspaceRoot,
+        serverName: 'repo-tools',
+      });
+      expect(revokeOut).toContain('Revoked approval');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

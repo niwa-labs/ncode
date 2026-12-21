@@ -51,6 +51,7 @@ export const GLOBAL_EVENT_TYPES = [
   "subagent.execution",
   "mcp.auth_updated",
   "mcp.auth_required",
+  "mcp.project_updated",
   "content.review.slow",
 ] as const satisfies readonly (keyof GlobalEventPayloadMap)[];
 
@@ -550,6 +551,11 @@ export type GlobalEventPayloadMap = {
     reason: "auth_required" | "insufficient_scope" | "reauth_required";
     sessionId?: string;
     turnId?: string;
+  };
+  "mcp.project_updated": {
+    workspaceRoot: string;
+    serverName?: string;
+    action: "approved" | "revoked" | "invalidated";
   };
   "content.review.slow": { sessionId: string; turnId: string; cleared?: boolean };
 };
