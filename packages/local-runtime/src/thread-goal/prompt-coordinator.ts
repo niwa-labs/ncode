@@ -3,10 +3,16 @@ import type { ThreadGoalState } from '@mavis/goal';
 import type { ThreadGoalRuntimeEventSink } from './events.js';
 import type { GoalPromptKind } from './prompt.js';
 import {
+  goalObjectiveKey,
   goalReminderReasons,
+  selectGoalReminderPhase,
   selectGoalReminderPromptKind,
+  type GoalReminderPhase,
+  type GoalReminderPhaseState,
   type GoalReminderPromptKind,
 } from './reminder-policy.js';
+
+const MAX_TRACKED_GOAL_PHASES = 512;
 
 interface GoalPromptCoordinatorDeps {
   readonly nowMs: () => number;
@@ -18,6 +24,7 @@ export class GoalPromptCoordinator {
   private readonly pendingObjectiveUpdates = new Set<string>();
   private readonly pendingRecoveryGoals = new Set<string>();
   private readonly deliveredAuditTurns = new Map<string, number>();
+  private readonly phaseStates = new Map<string, GoalReminderPhaseState>();
 
   constructor(private readonly deps: GoalPromptCoordinatorDeps) {}
 
@@ -41,6 +48,53 @@ export class GoalPromptCoordinator {
     this.pendingObjectiveUpdates.delete(goalId);
     this.pendingRecoveryGoals.delete(goalId);
     this.deliveredAuditTurns.delete(goalId);
+    this.phaseStates.delete(goalId);
+  }
+
+  getPhaseState(goalId: string): GoalReminderPhaseState | undefined {
+    return this.phaseStates.get(goalId);
+  }
+
+  selectPhase(
+    goal: Pick<ThreadGoalState, 'goalId' | 'status' | 'turnsUsed' | 'objective'>,
+    options?: { readonly turnKey?: string },
+  ): GoalReminderPhase | undefined {
+    const forceFull =
+      this.pendingObjectiveUpdates.has(goal.goalId) ||
+      selectGoalReminderPromptKind({
+        goal,
+        recoveryPending: this.pendingRecoveryGoals.has(goal.goalId),
+        auditAlreadyDelivered: this.deliveredAuditTurns.get(goal.goalId) === goal.turnsUsed,
+      }) !== undefined;
+    return selectGoalReminderPhase({
+      goal,
+      previous: this.phaseStates.get(goal.goalId),
+      forceFull,
+      ...(options?.turnKey !== undefined ? { turnKey: options.turnKey } : {}),
+    }).phase;
+  }
+
+  /** Transitions an active goal to `exited` and returns `'exit'` once (or idempotently for the same `turnKey`). */
+  consumeExitPhase(goalId: string, turnKey?: string): GoalReminderPhase | undefined {
+    const previous = this.phaseStates.get(goalId);
+    if (!previous) return undefined;
+    if (previous.phase === 'active') {
+      const next: GoalReminderPhaseState = {
+        goalId: previous.goalId,
+        objectiveKey: previous.objectiveKey,
+        phase: 'exited',
+        ...(turnKey !== undefined ? { lastTurnKey: turnKey } : {}),
+        lastEmittedPhase: 'exit',
+      };
+      this.rememberPhaseState(goalId, next);
+      return 'exit';
+    }
+    if (turnKey !== undefined && previous.lastTurnKey === turnKey) {
+      this.rememberPhaseState(goalId, previous);
+      return 'exit';
+    }
+    this.phaseStates.delete(goalId);
+    return undefined;
   }
 
   selectOverride(goal: ThreadGoalState): GoalPromptKind | undefined {
@@ -52,10 +106,37 @@ export class GoalPromptCoordinator {
     });
   }
 
-  recordSubmitted(goal: ThreadGoalState, kind: GoalPromptKind): void {
+  recordSubmitted(
+    goal: ThreadGoalState,
+    kind: GoalPromptKind,
+    options?: { readonly turnKey?: string },
+  ): void {
+    const turnKey = options?.turnKey ?? `turn:${goal.turnsUsed}`;
     if (kind === 'objective-updated') this.clearObjectiveUpdate(goal.goalId);
     if (kind === 'recovery' || kind === 'recovery-terminal-audit') {
       this.clearRecovery(goal.goalId);
+    }
+    if (kind === 'budget-limit') {
+      const previous = this.phaseStates.get(goal.goalId);
+      if (previous?.phase === 'active') {
+        this.rememberPhaseState(goal.goalId, {
+          goalId: previous.goalId,
+          objectiveKey: previous.objectiveKey,
+          phase: 'exited',
+          lastTurnKey: turnKey,
+          lastEmittedPhase: 'exit',
+        });
+      }
+    } else {
+      const emittedPhase: GoalReminderPhase =
+        kind === 'continuation' || kind === 'nudge' ? 'sparse' : 'full';
+      this.rememberPhaseState(goal.goalId, {
+        goalId: goal.goalId,
+        objectiveKey: goalObjectiveKey(goal.objective),
+        phase: 'active',
+        lastTurnKey: turnKey,
+        lastEmittedPhase: emittedPhase,
+      });
     }
     if (!isGoalReminderPromptKind(kind)) return;
 
@@ -73,6 +154,16 @@ export class GoalPromptCoordinator {
         reasons: [...reasons],
       },
     });
+  }
+
+  private rememberPhaseState(goalId: string, state: GoalReminderPhaseState): void {
+    this.phaseStates.delete(goalId);
+    this.phaseStates.set(goalId, state);
+    while (this.phaseStates.size > MAX_TRACKED_GOAL_PHASES) {
+      const oldest = this.phaseStates.keys().next();
+      if (oldest.done) return;
+      this.phaseStates.delete(oldest.value);
+    }
   }
 }
 

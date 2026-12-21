@@ -93,6 +93,134 @@ export interface PlanModeActionInput {
   readonly signal?: AbortSignal;
 }
 
+export type PlanModeReminderPhase = 'full' | 'sparse' | 'exit';
+
+export interface PlanModeReminderState {
+  readonly phase: 'active' | 'exited';
+  readonly canonicalPath: string;
+  readonly lastTurnId: string;
+  readonly lastEmittedPhase: PlanModeReminderPhase;
+  readonly historyLength: number;
+}
+
+export interface PlanModeReminderEmission {
+  readonly phase: PlanModeReminderPhase;
+  readonly content: string;
+}
+
+const MAX_TRACKED_PLAN_SESSIONS = 512;
+
+/**
+ * Per-session Plan Mode reminder phase tracker:
+ * - `full` on entry, canonical path change, or history shrink (compaction/reset)
+ * - `sparse` on subsequent active turns with the same path
+ * - `exit` once on the first inactive turn after Plan Mode was active
+ * - `null` while inactive with no pending exit notice (no churn)
+ * Same-turn re-entry (`turnId` unchanged) replays the prior phase idempotently.
+ */
+export class PlanModeReminderTracker {
+  private readonly states = new Map<string, PlanModeReminderState>();
+
+  compute(input: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly canonicalPath?: string;
+    readonly historyLength?: number;
+    readonly sendsUserMessage?: boolean;
+  }): PlanModeReminderEmission | null {
+    if (input.sendsUserMessage === false) return null;
+    const historyLength = input.historyLength ?? 0;
+    const previous = this.states.get(input.sessionId);
+
+    if (input.canonicalPath) {
+      if (
+        previous &&
+        previous.phase === 'active' &&
+        previous.canonicalPath === input.canonicalPath &&
+        historyLength >= previous.historyLength
+      ) {
+        if (previous.lastTurnId === input.turnId) {
+          this.remember(input.sessionId, previous);
+          return emissionForPhase(previous.lastEmittedPhase, input.canonicalPath);
+        }
+        const next: PlanModeReminderState = {
+          phase: 'active',
+          canonicalPath: input.canonicalPath,
+          lastTurnId: input.turnId,
+          lastEmittedPhase: 'sparse',
+          historyLength,
+        };
+        this.remember(input.sessionId, next);
+        return {
+          phase: 'sparse',
+          content: renderPlanModeSparseReminder(input.canonicalPath),
+        };
+      }
+      const next: PlanModeReminderState = {
+        phase: 'active',
+        canonicalPath: input.canonicalPath,
+        lastTurnId: input.turnId,
+        lastEmittedPhase: 'full',
+        historyLength,
+      };
+      this.remember(input.sessionId, next);
+      return {
+        phase: 'full',
+        content: renderPlanModeReminder(input.canonicalPath),
+      };
+    }
+
+    if (!previous) return null;
+    if (previous.phase === 'active') {
+      const next: PlanModeReminderState = {
+        phase: 'exited',
+        canonicalPath: previous.canonicalPath,
+        lastTurnId: input.turnId,
+        lastEmittedPhase: 'exit',
+        historyLength,
+      };
+      this.remember(input.sessionId, next);
+      return {
+        phase: 'exit',
+        content: renderPlanModeExitReminder(previous.canonicalPath),
+      };
+    }
+    if (previous.lastTurnId === input.turnId) {
+      this.remember(input.sessionId, previous);
+      return {
+        phase: 'exit',
+        content: renderPlanModeExitReminder(previous.canonicalPath),
+      };
+    }
+    this.states.delete(input.sessionId);
+    return null;
+  }
+
+  state(sessionId: string): PlanModeReminderState | undefined {
+    return this.states.get(sessionId);
+  }
+
+  reset(sessionId: string): void {
+    this.states.delete(sessionId);
+  }
+
+  private remember(sessionId: string, state: PlanModeReminderState): void {
+    this.states.delete(sessionId);
+    this.states.set(sessionId, state);
+    while (this.states.size > MAX_TRACKED_PLAN_SESSIONS) {
+      const oldest = this.states.keys().next();
+      if (oldest.done) return;
+      this.states.delete(oldest.value);
+    }
+  }
+}
+
+function emissionForPhase(phase: PlanModeReminderPhase, canonicalPath: string): PlanModeReminderEmission {
+  if (phase === 'full') return { phase, content: renderPlanModeReminder(canonicalPath) };
+  if (phase === 'sparse') return { phase, content: renderPlanModeSparseReminder(canonicalPath) };
+  return { phase, content: renderPlanModeExitReminder(canonicalPath) };
+}
+
 export interface PlanModeExtensionOptions {
   readonly actions: {
     enter(input: PlanModeActionInput): Promise<{ readonly requestId: string }>;
@@ -107,6 +235,8 @@ export interface PlanModeExtensionOptions {
    * queued work or another pending Questionnaire). The turn still completes.
    */
   readonly onReviewFallbackFailed?: (error: unknown) => void;
+  /** Optional per-session reminder phase tracker; defaults to an extension-owned instance. */
+  readonly reminderTracker?: PlanModeReminderTracker;
 }
 
 const EmptyInput = Type.Object({}, { additionalProperties: false });
@@ -138,15 +268,25 @@ export function planModeExtension(options: PlanModeExtensionOptions): AgentExten
         !ctx.plan && !isLeanContextMode(ctx) && options.agentEntryEnabled() ? enterTool : null,
       );
       pi.registerTool((ctx) => (ctx.plan && !isLeanContextMode(ctx) ? exitTool : null));
+      const reminderTracker = options.reminderTracker ?? new PlanModeReminderTracker();
       pi.registerReminderProvider({
         name: 'plan-mode',
-        compute: (ctx) =>
-          ctx.plan && !isLeanContextMode(ctx)
+        compute: (ctx) => {
+          if (isLeanContextMode(ctx)) return null;
+          const emission = reminderTracker.compute({
+            sessionId: ctx.sessionId,
+            turnId: ctx.turnId,
+            ...(ctx.plan?.canonicalPath ? { canonicalPath: ctx.plan.canonicalPath } : {}),
+            historyLength: ctx.history?.length ?? 0,
+            sendsUserMessage: ctx.sendsUserMessage,
+          });
+          return emission
             ? {
-                content: renderPlanModeReminder(ctx.plan.canonicalPath),
+                content: emission.content,
                 priority: 1_000,
               }
-            : null,
+            : null;
+        },
       });
       const reviewFallback = planReviewSubmissionFallback(options);
       pi.on('after_tool_call', reviewFallback.afterToolCall);
@@ -324,6 +464,21 @@ to confirm the Plan before you implement it. If a decision that shapes the
 Plan still needs the user, ask it through an available question tool, then
 update the Plan and call ExitPlanMode after the answer is incorporated. Do
 not begin implementation after calling ExitPlanMode.
+</system-reminder>`;
+}
+
+export function renderPlanModeSparseReminder(canonicalPath: string): string {
+  return `<system-reminder>
+Plan Mode remains active (read-only investigation; only edit the canonical Plan file).
+Canonical Plan file: ${canonicalPath}
+Call ExitPlanMode({}) when the Plan is complete and ready for user review.
+</system-reminder>`;
+}
+
+export function renderPlanModeExitReminder(previousCanonicalPath?: string): string {
+  const ref = previousCanonicalPath ? ` (${previousCanonicalPath})` : '';
+  return `<system-reminder>
+Plan Mode has ended${ref}. Planning-only write restrictions no longer apply; follow the user's current instructions.
 </system-reminder>`;
 }
 

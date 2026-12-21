@@ -133,6 +133,7 @@ import {
   hasComputerUseHistory,
   isCacheBreakTelemetryEnvEnabled,
   isComputerUseInvocation,
+  isPromptSectionDeltaNoticeEnvEnabled,
   projectTurnRequestContext,
   readSessionAgentExecutionSnapshot,
   resolveExecutorCheckpointBarrier,
@@ -1259,6 +1260,8 @@ function createHostBinding<TAgent extends AgentExecutionSnapshot>(
         }
         return undefined;
       },
+      isPromptSectionDeltaNoticeEnabled: () =>
+        isPromptSectionDeltaNoticeEnvEnabled() ? true : undefined,
     },
     fileApi,
     hooks: createHostPluginHooks(options),

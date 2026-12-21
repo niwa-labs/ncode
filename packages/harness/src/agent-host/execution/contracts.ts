@@ -784,6 +784,8 @@ export interface LocalRuntimeTurnExecutorOptions<
   readonly resolveTurnUsageRecorder?: TurnUsageRecorderResolver;
   /** Optional opt-in predicate enabling two-phase structural cache-break piece-diff telemetry per session. */
   readonly isCacheBreakTelemetryEnabled?: (sessionId: string) => boolean | undefined;
+  /** Optional diff-gated delta notice when system prompt sections change between prepared requests. */
+  readonly isPromptSectionDeltaNoticeEnabled?: (sessionId: string) => boolean | undefined;
   /**
    * The coordinator's main-conversation state (spec 8, 9): the delta block written before
    * the Turn's input and the frozen system prompt and tools. Read once per Turn, since the

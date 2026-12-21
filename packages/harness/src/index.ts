@@ -275,6 +275,16 @@ export {
   type CodemodeBetaFlags,
 } from './agent-host/codemode-gate.js';
 export {
+  PROMPT_SECTION_DELTA_NOTICE_TAG,
+  isPromptSectionDeltaNoticeEnvEnabled,
+  observePromptSectionChange,
+  renderPromptSectionDeltaNotice,
+  resetPromptSectionBaseline,
+  type PromptSection,
+  type PromptSectionChangeObservation,
+  type PromptSectionChangeScope,
+} from './agent-host/runner/observability/prompt-section-change.js';
+export {
   CACHE_BREAK_HIT_RATIO_THRESHOLD,
   CACHE_BREAK_MIN_INPUT_TOKENS,
   SessionCacheBreakTracker,

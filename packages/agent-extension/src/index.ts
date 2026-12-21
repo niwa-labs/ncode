@@ -82,10 +82,16 @@ export {
 } from './source-reference.js';
 export {
   PLAN_MODE_GUIDANCE,
+  PlanModeReminderTracker,
   planModeExtension,
+  renderPlanModeExitReminder,
   renderPlanModeReminder,
+  renderPlanModeSparseReminder,
   type PlanModeActionInput,
   type PlanModeExtensionOptions,
+  type PlanModeReminderEmission,
+  type PlanModeReminderPhase,
+  type PlanModeReminderState,
 } from './plan-mode.js';
 export {
   MiniAppLifecycleError,

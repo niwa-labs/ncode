@@ -5008,4 +5008,138 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
     );
     await services.close();
   });
+
+  it("emits plan-mode full, sparse, and exit reminder phases without churn", async () => {
+    const compatibility = defaultCompatibility();
+    const services = await createRuntimeServices({
+      db: {} as AppDb,
+      dataDir: "/data/plan-mode-reminder-phases",
+      logger: noopLogger,
+      scheduler: {} as SchedulerClient,
+      eventBus: new EventBus<GlobalEvent>(),
+      compatibility,
+      agentService: localAgentService,
+    });
+    const normalExtensions = mocked.agentHostOptions?.["normalExtensions"] as
+      | readonly {
+          readonly id: string;
+          init(api: {
+            params: Record<string, unknown>;
+            contributeSystemPrompt(): void;
+            registerTool(): void;
+            registerReminderProvider(provider: {
+              name: string;
+              compute(ctx: Record<string, unknown>): { content: string; priority?: number } | null;
+            }): void;
+            on(): void;
+          }): void;
+        }[]
+      | undefined;
+    const planExtension = normalExtensions?.find(
+      (ext) => ext.id === "plan-mode",
+    );
+    expect(planExtension).toBeDefined();
+    let provider:
+      | {
+          name: string;
+          compute(ctx: Record<string, unknown>): { content: string; priority?: number } | null;
+        }
+      | undefined;
+    planExtension?.init({
+      params: {},
+      contributeSystemPrompt: vi.fn(),
+      registerTool: vi.fn(),
+      registerReminderProvider: (registered) => {
+        provider = registered;
+      },
+      on: vi.fn(),
+    });
+    expect(provider).toBeDefined();
+
+    const makeCtx = (
+      sessionId: string,
+      turnId: string,
+      opts?: {
+        canonicalPath?: string;
+        historyLength?: number;
+        sendsUserMessage?: boolean;
+        rootContextMode?: string;
+      },
+    ) => ({
+      sessionId,
+      turnId,
+      agentName: "main",
+      workspaceDir: "/tmp/ws",
+      agentConfig: opts?.rootContextMode ? { rootContextMode: opts.rootContextMode } : {},
+      model: {},
+      history: Array.from({ length: opts?.historyLength ?? 0 }, (_, idx) => ({
+        role: "user",
+        content: `m${idx}`,
+        timestamp: idx,
+      })),
+      userInput: { text: "hi" },
+      sendsUserMessage: opts?.sendsUserMessage ?? true,
+      ...(opts?.canonicalPath
+        ? { plan: { active: true as const, canonicalPath: opts.canonicalPath } }
+        : {}),
+    });
+
+    // Inactive baseline: no churn.
+    expect(provider!.compute(makeCtx("s-plan", "t0"))).toBeNull();
+    // Enter plan mode -> full reminder.
+    const full = provider!.compute(makeCtx("s-plan", "t1", { canonicalPath: "/p1.md", historyLength: 0 }));
+    expect(full?.content).toContain("Plan Mode is active.");
+    expect(full?.content).toContain("/p1.md");
+    // Same turn re-assembly -> idempotent full.
+    expect(
+      provider!.compute(makeCtx("s-plan", "t1", { canonicalPath: "/p1.md", historyLength: 0 }))?.content,
+    ).toBe(full?.content);
+    // Subsequent active turn -> sparse reminder (much shorter, still has path + ExitPlanMode).
+    const sparse = provider!.compute(makeCtx("s-plan", "t2", { canonicalPath: "/p1.md", historyLength: 2 }));
+    expect(sparse?.content).toContain("Plan Mode remains active");
+    expect(sparse?.content).toContain("/p1.md");
+    expect(sparse?.content).toContain("ExitPlanMode");
+    expect((sparse?.content.length ?? Infinity)).toBeLessThan(full!.content.length / 4);
+    // Another active turn -> identical sparse (no churn).
+    expect(
+      provider!.compute(makeCtx("s-plan", "t3", { canonicalPath: "/p1.md", historyLength: 4 }))?.content,
+    ).toBe(sparse?.content);
+    // Compaction / history shrink -> re-anchors with full.
+    const afterShrink = provider!.compute(
+      makeCtx("s-plan", "t4", { canonicalPath: "/p1.md", historyLength: 1 }),
+    );
+    expect(afterShrink?.content).toBe(full?.content);
+    // Path change -> full for new path.
+    const pathChanged = provider!.compute(
+      makeCtx("s-plan", "t5", { canonicalPath: "/p2.md", historyLength: 2 }),
+    );
+    expect(pathChanged?.content).toContain("Plan Mode is active.");
+    expect(pathChanged?.content).toContain("/p2.md");
+    // Continuation turn without user message -> null without consuming state.
+    expect(
+      provider!.compute(makeCtx("s-plan", "t6", { historyLength: 3, sendsUserMessage: false })),
+    ).toBeNull();
+    // Lean context mode -> null.
+    expect(
+      provider!.compute(makeCtx("s-plan", "t6-lean", { canonicalPath: "/p2.md", rootContextMode: "core" })),
+    ).toBeNull();
+    // Exit plan mode -> one-shot exit reminder (idempotent within same turnId).
+    const exit = provider!.compute(makeCtx("s-plan", "t7", { historyLength: 4 }));
+    expect(exit?.content).toContain("Plan Mode has ended");
+    expect(exit?.content).toContain("/p2.md");
+    expect(provider!.compute(makeCtx("s-plan", "t7", { historyLength: 4 }))?.content).toBe(exit?.content);
+    // Subsequent inactive turns -> null (no churn).
+    expect(provider!.compute(makeCtx("s-plan", "t8", { historyLength: 6 }))).toBeNull();
+    expect(provider!.compute(makeCtx("s-plan", "t9", { historyLength: 8 }))).toBeNull();
+    // Separate session is isolated and starts with full.
+    expect(
+      provider!.compute(makeCtx("s-other", "t1", { canonicalPath: "/other.md" }))?.content,
+    ).toContain("Plan Mode is active.");
+    // Re-entering plan mode emits full again.
+    expect(
+      provider!.compute(makeCtx("s-plan", "t10", { canonicalPath: "/p3.md", historyLength: 10 }))?.content,
+    ).toContain("Plan Mode is active.");
+
+    await services.close();
+  });
 });
