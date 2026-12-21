@@ -32,6 +32,7 @@ import {
   type ToolRejectionReason,
 } from '../tools/result-error.js';
 import { steerInterruptibleSignal } from '../tools/steer-interruption.js';
+import { attachHostToolReminders, readHostToolReminders } from '../tools/host-reminders.js';
 import type { RuntimeTool, ToolExecutionContext, ToolResult } from '../tools/index.js';
 import type { NestedToolEventSink, RuntimeToolSource } from '../tools/types.js';
 import type { turnState } from './turn.js';
@@ -329,7 +330,7 @@ export function newRuntimeTool<TCtx extends ToolExecutionContext>(
       const rejection = readToolRejectionReason(result);
       if (rejection) onToolRejected?.(toolCallId, rejection);
       observer?.onResult(result);
-      return {
+      const agentResult: AgentToolResult<Record<string, unknown>> = {
         content: result.content as AgentToolResult<Record<string, unknown>>['content'],
         details: toolResultDetails(result.details, result.isError),
         ...(result.isError !== undefined ? { isError: result.isError } : {}),
@@ -339,6 +340,13 @@ export function newRuntimeTool<TCtx extends ToolExecutionContext>(
           : {}),
         ...(result.usage !== undefined ? { usage: result.usage } : {}),
       };
+      // A Host tool may attach Host-only reminders under the host symbol;
+      // Pi and hook object spreads preserve enumerable symbol properties, so
+      // the ingress layer can consume and remove them before history.
+      const hostReminders = readHostToolReminders(result);
+      return hostReminders.length > 0
+        ? attachHostToolReminders(agentResult, hostReminders)
+        : agentResult;
     },
   };
   return tool;
