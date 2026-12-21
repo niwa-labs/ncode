@@ -20,7 +20,20 @@ const UNTRUSTED_TOOL_RESULT_NAMES = new Set([
   'tool_search',
   'run_code',
   'mcp_invoke',
+  'task_output',
+  'task_query',
+  'browser',
+  'mavis',
 ]);
+
+/** External tool families whose names do not start with an `mcp_` prefix. */
+const UNTRUSTED_TOOL_RESULT_PREFIXES = [
+  'mcp_',
+  'browser_',
+  'computer_',
+  'connector_',
+  'mavis_',
+] as const;
 
 /**
  * Whether a tool result carries external or workspace content the model must
@@ -32,45 +45,19 @@ export function isUntrustedToolResultName(toolName: string): boolean {
   const name = toolName.trim().toLowerCase();
   return (
     UNTRUSTED_TOOL_RESULT_NAMES.has(name) ||
-    name.startsWith('mcp__') ||
-    name.startsWith('mcp_')
+    UNTRUSTED_TOOL_RESULT_PREFIXES.some((prefix) => name.startsWith(prefix))
   );
 }
 
 /**
- * Escapes system-reminder tags in untrusted tool text while leaving complete
- * host-authored reminder blocks intact. Callers list only the exact reminder
- * texts their own tool implementations append after rendering untrusted body
- * content.
+ * Escapes every system-reminder tag in untrusted tool text. Host-authored
+ * reminders never travel as literal text: their producers attach them under
+ * the host-private `HOST_TOOL_REMINDERS` symbol, so no string in external
+ * content can be mistaken for a host block.
  */
-export function escapeUntrustedToolResultText(
-  text: string,
-  trustedBlocks: readonly string[] = [],
-): string {
+export function escapeUntrustedToolResultText(text: string): string {
   if (!text) return text;
-  const blocks = trustedBlocks.filter((block) => block.length > 0);
-  if (blocks.length === 0) return escapeQuotedTags(text, ['system-reminder']);
-  let output = '';
-  let cursor = 0;
-  while (cursor < text.length) {
-    let nextIndex = -1;
-    let nextBlock = '';
-    for (const block of blocks) {
-      const index = text.indexOf(block, cursor);
-      if (index >= 0 && (nextIndex < 0 || index < nextIndex)) {
-        nextIndex = index;
-        nextBlock = block;
-      }
-    }
-    if (nextIndex < 0) {
-      output += escapeQuotedTags(text.slice(cursor), ['system-reminder']);
-      break;
-    }
-    output += escapeQuotedTags(text.slice(cursor, nextIndex), ['system-reminder']);
-    output += nextBlock;
-    cursor = nextIndex + nextBlock.length;
-  }
-  return output;
+  return escapeQuotedTags(text, ['system-reminder']);
 }
 
 /** One `<system-reminder>` block with text and no other system-reminder tag inside. */

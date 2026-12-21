@@ -30,6 +30,8 @@
  * '\n' only; a trailing '\r' stays inside the numbered line content.
  */
 
+import type { HostToolReminder } from '@mavis/agent-core/tools';
+
 import { READ_MAX_LINE_CHARS } from './read-contract.js';
 
 // Re-export the contract for existing read post-processing consumers.
@@ -40,6 +42,13 @@ export const READ_LINE_TRUNCATED_SUFFIX = '... (line truncated)';
 /** Copied from reference CLI FileReadTool mapToolResultToToolResultBlockParam. */
 export const READ_EMPTY_FILE_REMINDER =
   '<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>';
+
+/** Host reminder attached (under `HOST_TOOL_REMINDERS`) for an empty file read. */
+export const READ_EMPTY_FILE_HOST_REMINDER: HostToolReminder = {
+  kind: 'read-empty-file',
+  header: 'Warning: the file exists but the contents are empty.',
+  sections: [],
+};
 
 /**
  * Prefix `content` lines with 1-indexed line numbers, cat -n style.
@@ -171,6 +180,8 @@ export interface PostprocessPiReadTextResult {
   text: string;
   /** Absolute (1-indexed) line numbers truncated by the long-line guard. */
   truncatedLines: number[];
+  /** True when the source file was empty; the Host reminder is attached separately. */
+  emptyFile?: boolean;
 }
 
 /**
@@ -179,8 +190,9 @@ export interface PostprocessPiReadTextResult {
  * applies to file content, not to the number prefix), then re-attach the
  * notice verbatim (never numbered).
  *
- * Empty body (empty file) returns the reference CLI system-reminder instead
- * of an empty string.
+ * Empty body (empty file) reports `emptyFile` and returns empty text; the
+ * caller attaches the Host reminder under the host-private symbol so external
+ * content cannot impersonate it.
  */
 export function postprocessPiReadText(
   outputText: string,
@@ -188,7 +200,7 @@ export function postprocessPiReadText(
   opts: { offset?: number; maxLineChars?: number } = {},
 ): PostprocessPiReadTextResult {
   if (outputText === '') {
-    return { text: READ_EMPTY_FILE_REMINDER, truncatedLines: [] };
+    return { text: '', truncatedLines: [], emptyFile: true };
   }
 
   const noticeMatch = outputText.match(PI_READ_TAIL_NOTICE);

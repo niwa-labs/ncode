@@ -11,14 +11,18 @@
  */
 
 import { findDegenerateImageReason } from '@mavis/agent-core/pi-turn-runner';
-import type { ToolResult, ToolResultContent } from '@mavis/agent-core/tools';
+import {
+  attachHostToolReminders,
+  type ToolResult,
+  type ToolResultContent,
+} from '@mavis/agent-core/tools';
 import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 
 import {
   compatibleReadToolResponseFromPiDetails,
   withPluginHookCompatibleToolResponse,
 } from '../plugin-hooks/vendor-tool-response.js';
-import { postprocessPiReadText } from './read-postprocess.js';
+import { READ_EMPTY_FILE_HOST_REMINDER, postprocessPiReadText } from './read-postprocess.js';
 
 /**
  * Uniform recoverable error for wrapper-level read guards (device / binary /
@@ -69,6 +73,7 @@ export function piReadResultToToolResult(
     hasNonTextContent || details.media !== undefined || truncation?.firstLineExceedsLimit === true;
 
   let outContent: ToolResultContent[];
+  let emptyFile = false;
   if (skipPostprocess) {
     outContent =
       hasNonTextContent && opts.path ? labelImageReadContent(content, opts.path) : content;
@@ -77,6 +82,7 @@ export function piReadResultToToolResult(
     outContent = content.map((c) => {
       if (c.type !== 'text') return c;
       const processed = postprocessPiReadText(c.text, opts);
+      if (processed.emptyFile) emptyFile = true;
       truncatedLines.push(...processed.truncatedLines);
       return { ...c, text: processed.text };
     });
@@ -108,9 +114,12 @@ export function piReadResultToToolResult(
     ...(res.usage !== undefined ? { usage: res.usage } : {}),
   };
   const compatibleResponse = compatibleReadToolResponseFromPiDetails(res.details);
-  return compatibleResponse
+  const resultWithResponse = compatibleResponse
     ? withPluginHookCompatibleToolResponse(result, compatibleResponse)
     : result;
+  return emptyFile
+    ? attachHostToolReminders(resultWithResponse, [READ_EMPTY_FILE_HOST_REMINDER])
+    : resultWithResponse;
 }
 
 /**
