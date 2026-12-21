@@ -364,6 +364,7 @@ export interface LocalTurnHookMergeOptions<
   /** Structured LLM request/stream/completion observer; logging-only. */
   readonly llmObservation?: TurnLlmCallObservation;
   readonly readTaskOutputTaskIds: Set<string>;
+  readonly contextTaskReads?: import('./task-output-read.js').ContextTaskReadsTracker;
   readonly savedPtcScripts: SavedPtcScriptSink;
   /** Present only on PTC Turns; save metrics are reported through it. */
   readonly ptcObserver?: PtcTurnObserver;
@@ -678,6 +679,10 @@ export interface LocalRuntimeTurnExecutorOptions<
     readonly sessionId: string;
     readonly turnId: string;
   }) => (() => boolean | Promise<boolean>) | undefined;
+  /** Latest effective model lookup for mid-turn model-switch steer yielding. */
+  readonly resolveSessionEffectiveModel?: (
+    sessionId: string,
+  ) => Promise<string | null | undefined>;
   /** Explicit recovery decision allowing re-run after TOOL_OUTCOME_UNKNOWN. */
   readonly checkpointAllowAfterUnknownOutcome?: boolean;
   readonly onTurnCommitted?: (input: {

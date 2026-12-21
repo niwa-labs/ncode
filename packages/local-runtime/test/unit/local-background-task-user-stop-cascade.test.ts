@@ -14,7 +14,10 @@ import {
 } from '../../src/background-task/delivery.js';
 import type { BackgroundTask, BackgroundTaskStatus } from '../../src/background-task/domain.js';
 import { admitBackgroundTask } from '../../src/background-task/lifecycle.js';
-import { stopSessionBackgroundWork } from '../../src/background-task/session-cascade.js';
+import {
+  stopSessionBackgroundWork,
+  stopSessionForArchive,
+} from '../../src/background-task/session-cascade.js';
 import {
   createUserStopCascade,
   type UserStopCascadeDependencies,
@@ -2259,6 +2262,13 @@ function harness(initial: readonly BackgroundTask[]) {
       get: async (taskId: string) => tasks.get(taskId),
       list,
       stop,
+      patch: async (taskId: string, update: Partial<BackgroundTask>) => {
+        const current = tasks.get(taskId);
+        if (!current) throw new Error(`missing task ${taskId}`);
+        const next = { ...current, ...update };
+        tasks.set(taskId, next);
+        return next;
+      },
       markDelivered,
       reminderSnapshot: async () => ({ tasks: [], undeliveredTotal: 0, terminalTotal: 1 }),
     },
@@ -2327,3 +2337,58 @@ function childTask(taskId: string, childSessionId: string, parentTurnId?: string
     ...(parentTurnId ? { metadata: { parentTurnId } } : {}),
   };
 }
+
+describe('archive session cancels running background tasks and blocks wake-ups', () => {
+  it('stopSessionForArchive stops running bash and subagent tasks with owner_close and suppresses delivery', async () => {
+    const subagent = backgroundSubagent('bg-sub', 'child-arch', 'child-turn-1');
+    const bash = runningTask('bg-bash');
+    const fixture = harness([subagent, bash]);
+    fixture.admit('bg-sub');
+    fixture.admit('bg-bash');
+
+    const { targets } = await stopSessionForArchive(fixture.host, OWNER);
+    expect(targets.map((t) => t.taskId).sort()).toEqual(['bg-bash', 'bg-sub']);
+    expect(fixture.stop).toHaveBeenCalledWith('bg-bash', 'session-owner_close');
+    expect(fixture.stop).toHaveBeenCalledWith('bg-sub', 'session-owner_close');
+
+    // Even if a task later finishes, its delivery stays suppressed.
+    const delivery = await startLocalBackgroundTaskDeliveryTurn(fixture.host, 'bg-bash');
+    expect(delivery).toBe('skipped');
+    expect(fixture.steer).not.toHaveBeenCalled();
+  });
+
+  it('blocks wake-ups to archived sessions, marks deliveryDeferred, and records session_archived', async () => {
+    const done = terminalTask('bg-done-archived');
+    const fixture = harness([done]);
+    fixture.session = { ...fixture.session, archived: true };
+
+    const result = await startLocalBackgroundTaskDeliveryTurn(fixture.host, 'bg-done-archived');
+    expect(result).toBe('skipped');
+    expect(fixture.steer).not.toHaveBeenCalled();
+    expect(fixture.tasks.get('bg-done-archived')?.metadata?.deliveryDeferred).toBe(true);
+    expect(fixture.metrics).toHaveBeenCalledWith('background_task_delivery_suppressed_total', 1, {
+      reason: 'session_archived',
+    });
+  });
+
+  it('skips wake-up when task was already delivered in context during re-check', async () => {
+    const done = terminalTask('bg-delivered');
+    const fixture = harness([done]);
+    let getCalls = 0;
+    const origGet = fixture.host.backgroundTaskService.get;
+    fixture.host.backgroundTaskService.get = async (taskId: string) => {
+      getCalls += 1;
+      if (getCalls >= 2) {
+        return { ...done, deliveredAt: 5_000 };
+      }
+      return origGet(taskId);
+    };
+
+    const result = await startLocalBackgroundTaskDeliveryTurn(fixture.host, 'bg-delivered');
+    expect(result).toBe('skipped');
+    expect(fixture.steer).not.toHaveBeenCalled();
+    expect(fixture.metrics).toHaveBeenCalledWith('background_task_delivery_suppressed_total', 1, {
+      reason: 'delivered_in_context',
+    });
+  });
+});

@@ -31,7 +31,8 @@ import { PTC_LIMITS } from '../../execution/ptc/contracts.js';
 import { PtcSessionStore } from '../../execution/ptc/session-store/index.js';
 import { LocalTurnPermissionGate } from '../policy/local-turn-permission-gate.js';
 import { BTW_READ_ONLY_DENY_REASON } from '../policy/tool-call-gate/side-session-approval.js';
-import type { PtcTurnObserver } from './ptc-observability.js';
+import { createPtcTurnObserver, type PtcTurnObserver } from './ptc-observability.js';
+import { directPtcChildCallWiring } from '../ptc-direct-call-wiring.js';
 
 const model = {
   id: 'mock-vision',
@@ -2125,4 +2126,152 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
     expect(noStoreOutput).toContain('"storeErr":"ReferenceError"');
     await store.close();
   }, 20000);
+
+  it('refuses direct top-level calls to hidden PTC tools and mcp_invoke without running them or prompting permission', async () => {
+    const bashExecute = vi.fn(async () => ({
+      tool_name: 'bash',
+      text: 'should never run',
+      content: [{ type: 'text' as const, text: 'should never run' }],
+    }));
+    const readExecute = vi.fn(async () => ({
+      tool_name: 'read',
+      text: 'should never run',
+      content: [{ type: 'text' as const, text: 'should never run' }],
+    }));
+    const grepExecute = vi.fn(async () => ({
+      tool_name: 'grep',
+      text: 'should never run',
+      content: [{ type: 'text' as const, text: 'should never run' }],
+    }));
+    const hiddenTools: RuntimeTool[] = [
+      {
+        def: { name: 'bash', description: 'bash', schema: Type.Object({ command: Type.String() }) },
+        source: 'builtin',
+        impl: { execute: bashExecute },
+      },
+      {
+        def: { name: 'read', description: 'read', schema: Type.Object({ path: Type.String() }) },
+        source: 'builtin',
+        impl: { execute: readExecute },
+      },
+      {
+        def: { name: 'grep', description: 'grep', schema: Type.Object({ pattern: Type.String() }) },
+        source: 'builtin',
+        impl: { execute: grepExecute },
+      },
+    ];
+    const logInfo = vi.fn();
+    const metricsCounter = vi.fn();
+    const observer = createPtcTurnObserver({
+      sessionId: 'ptc-direct-refuse',
+      turnId: 'turn-direct-refuse',
+      logger: { info: logInfo },
+      metricsClient: { counter: metricsCounter, histogram: vi.fn() },
+    });
+    const beforeToolHook = vi.fn(async () => ({ block: true as const, reason: 'should bypass' }));
+    const runner = new PiTurnRunner({ nowMs: () => 1 });
+    const provider = scriptedProvider([
+      assistant(
+        [
+          toolCallBlock('c-bash', 'bash', { command: 'rm -rf /' }),
+          toolCallBlock('c-read', 'read', { path: '/etc/passwd' }),
+          toolCallBlock('c-grep', 'grep', { pattern: 'secret' }),
+          toolCallBlock('c-mcp', 'mcp_invoke', { tool_name: 'foo' }),
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'done' }], 'stop'),
+    ]);
+    const toolCtx = {
+      sessionId: 'ptc-direct-refuse',
+      turnId: 'turn-direct-refuse',
+      ptcLogger: { info: logInfo },
+      ptcObserver: observer,
+    } as unknown as LocalRuntimeTurnToolContext;
+    const direct = directPtcChildCallWiring(
+      {} as never,
+      hiddenTools,
+      toolCtx,
+      { counter: metricsCounter, histogram: vi.fn() },
+    );
+
+    const results: Array<{ name: string; text: string; isError: boolean }> = [];
+    await runner.runTurn({
+      sessionId: 'ptc-direct-refuse',
+      turnId: 'turn-direct-refuse',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'go' },
+      llm: { model, apiKey: 'test', streamFn: provider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [],
+        ...direct.toolConfig,
+        disableBuiltinToolFallback: true,
+        context: toolCtx,
+      },
+      hooks: {
+        beforeToolCallHook: [beforeToolHook],
+        afterToolCallHook: [
+          (ctx) => {
+            results.push({
+              name: ctx.toolCall.name,
+              text: (ctx.result.content[0] as { text?: string } | undefined)?.text ?? '',
+              isError: ctx.isError,
+            });
+            return undefined;
+          },
+        ],
+      },
+    });
+
+    expect(bashExecute).not.toHaveBeenCalled();
+    expect(readExecute).not.toHaveBeenCalled();
+    expect(grepExecute).not.toHaveBeenCalled();
+    expect(beforeToolHook).not.toHaveBeenCalled();
+
+    const byName = new Map(results.map((r) => [r.name, r]));
+    expect(byName.get('bash')?.isError).toBe(true);
+    expect(byName.get('bash')?.text).toBe(
+      [
+        'bash is not a top-level tool in this turn, so this call did not run.',
+        'Call it inside run_code instead: await tools.bash({ command: ... }).',
+        'Put your next tool calls in one run_code program.',
+      ].join('\n'),
+    );
+    expect(byName.get('read')?.text).toBe(
+      [
+        'read is not a top-level tool in this turn, so this call did not run.',
+        'Call it inside run_code instead: await tools["read"]({ ... }).',
+        'The file text is in r.data.content; r.output carries line numbers.',
+        'Put your next tool calls in one run_code program.',
+      ].join('\n'),
+    );
+    expect(byName.get('grep')?.text).toBe(
+      [
+        'grep is not a top-level tool in this turn, so this call did not run.',
+        'Call it inside run_code instead: await tools["grep"]({ ... }).',
+        'Put your next tool calls in one run_code program.',
+      ].join('\n'),
+    );
+    expect(byName.get('mcp_invoke')?.text).toBe(
+      'This turn has no mcp_invoke. A tool found through tool_search is called inside run_code under its own name: await tools["<tool_name>"](args).',
+    );
+    expect(metricsCounter).toHaveBeenCalledWith('ptc_direct_call_total', 1, {
+      tool: 'bash',
+      status: 'refused',
+    });
+    expect(metricsCounter).toHaveBeenCalledWith('ptc_direct_call_total', 1, {
+      tool: 'read',
+      status: 'refused',
+    });
+    expect(metricsCounter).toHaveBeenCalledWith('ptc_direct_call_total', 1, {
+      tool: 'grep',
+      status: 'refused',
+    });
+    expect(logInfo).toHaveBeenCalledWith(
+      expect.objectContaining({ tool: 'bash' }),
+      'ptc hidden tool called directly',
+    );
+  });
 });

@@ -81,6 +81,8 @@ export interface SessionLifecycleApplicationOptions
     sessionId: string,
     reason: "archive",
   ) => Promise<void>;
+  /** Cancels running background subagents/bash tasks and suppresses delivery on archive (§6b). */
+  readonly stopBackgroundTasksForArchive?: (sessionId: string) => Promise<void>;
   /** Rejects user initiated deletion for sessions with a stronger owner. */
   readonly assertSessionDeletionAllowed?: (sessionId: string) => Promise<void>;
   readonly metrics?: ApplicationMetricsClient;
@@ -352,6 +354,16 @@ export class SessionLifecycleApplication {
           this.options.preparePluginHookSessionEnd(sessionId, "archive"),
           pluginHookDeadlineAtMs,
         );
+      }
+      if (archived && this.options.stopBackgroundTasksForArchive) {
+        try {
+          await waitWithinForegroundBudget(
+            this.options.stopBackgroundTasksForArchive(sessionId),
+            pluginHookDeadlineAtMs,
+          );
+        } catch {
+          // Best-effort cancel; archiving must still persist archived=true to block wake-ups.
+        }
       }
       if (maintenanceLane) {
         await this.options.lifecycle.archiveSessionInMaintenanceLane(

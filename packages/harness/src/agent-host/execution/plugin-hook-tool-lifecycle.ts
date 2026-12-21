@@ -60,8 +60,10 @@ import {
 } from '../safety/tool-stage-review.js';
 import { buildCompatiblePostToolResponse, buildCodexPostToolResponse } from '../tools/index.js';
 import {
+  extractContentText,
   successfulTaskOutputReadTaskId,
   successfulTerminalTaskOutputReadTaskId,
+  type ContextTaskReadsTracker,
 } from './task-output-read.js';
 import { mcpInvokeMavisRefusal } from '../runner/policy/mavis-moved-refusal.js';
 import {
@@ -88,6 +90,7 @@ interface ControlledToolHookOptions<TAgent extends AgentExecutionSnapshot> {
   readonly coordination?: AgentCoordinationConfig;
   readonly pendingToolResultTailClaims: Set<string>;
   readonly readTaskOutputTaskIds: Set<string>;
+  readonly contextTaskReads?: ContextTaskReadsTracker;
   readonly savedPtcScripts: SavedPtcScriptSink;
   /** Present only on PTC Turns; save metrics are reported through it. */
   readonly ptcObserver?: PtcTurnObserver;
@@ -396,6 +399,33 @@ function createAfterToolHook<TAgent extends AgentExecutionSnapshot>(
         finalized.decision,
         options.terminalTaskOutputReadIds,
       );
+      if (options.contextTaskReads) {
+        const finalIsError = finalized.decision?.isError ?? finalized.context.isError;
+        const finalDetails = finalized.decision?.details ?? finalized.context.result.details;
+        const finalContent = finalized.decision?.content ?? finalized.context.result.content;
+        const contentReplaced =
+          effectiveDecision?.content !== undefined || finalized.historyContentReplaced === true;
+        if (finalized.context.toolCall.name === 'run_code' && !finalized.context.parentToolCallId) {
+          const ptcDetails = recordValue(recordValue(finalDetails).ptc);
+          options.contextTaskReads.finalizeOuterCall({
+            toolCallId: authoritativeToolCallId,
+            succeededUnreplaced: finalIsError !== true && !contentReplaced,
+            returnTruncated: ptcDetails.return_truncated === true,
+            visibleOuterText: extractContentText(finalContent),
+          });
+        } else {
+          options.contextTaskReads.recordCall({
+            toolCallId: authoritativeToolCallId,
+            parentToolCallId: finalized.context.parentToolCallId,
+            toolName: finalized.context.toolCall.name,
+            isError: finalIsError,
+            contentReplaced,
+            args: finalized.context.args,
+            details: finalDetails,
+            contentText: extractContentText(finalContent),
+          });
+        }
+      }
       // What the save tool itself produced, read before the Plugin PostToolUse
       // Hook rewrote it. A hook that answers with feedback sets `isError: true`
       // (buildPluginPostToolDecision), which used to hide a save that really
@@ -678,7 +708,11 @@ async function finalizeAfterToolCallForHistory<TAgent extends AgentExecutionSnap
   readonly finalizer: LocalToolResultHistoryFinalizer | undefined;
   readonly signal: AbortSignal;
   readonly untrustedToolResult?: boolean;
-}): Promise<{ readonly context: AfterToolCallContext; readonly decision: AfterToolCallDecision }> {
+}): Promise<{
+  readonly context: AfterToolCallContext;
+  readonly decision: AfterToolCallDecision;
+  readonly historyContentReplaced: boolean;
+}> {
   const { input, context, decision, finalizer, signal } = options;
   const effectiveContext = decision ? applyAfterToolDecision(context, decision) : context;
   const hostReminders = effectiveContext.isError
@@ -713,6 +747,7 @@ async function finalizeAfterToolCallForHistory<TAgent extends AgentExecutionSnap
     decision: finalizedHistoryDecision
       ? mergeAfterToolDecision(decision, finalizedHistoryDecision)
       : decision,
+    historyContentReplaced: historyDecision?.content !== undefined,
   };
 }
 

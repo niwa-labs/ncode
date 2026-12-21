@@ -43,6 +43,37 @@ export function waitsForChildBash(
   );
 }
 
+export interface SteeringModelSelection {
+  readonly providerId?: string;
+  readonly modelId?: string;
+}
+
+/**
+ * Extracts the latest user-steering model selection (ignoring non-user
+ * producers and `miniapp-steer`) so a running turn can yield when the user
+ * switched models mid-turn.
+ */
+export function extractUserSteeringModelSelection(
+  messages: readonly AgentHostSteeringMessage[],
+): { readonly selection?: SteeringModelSelection } | undefined {
+  let found = false;
+  let selection: SteeringModelSelection | undefined;
+  for (const item of messages) {
+    if (!isUserSteeringProducer(item.producerId) || item.producerId === 'miniapp-steer') {
+      continue;
+    }
+    found = true;
+    const model = item.requeueModel ?? item.message.model;
+    if (model) {
+      selection = {
+        ...(model.providerId !== undefined ? { providerId: model.providerId } : {}),
+        ...(model.modelId !== undefined ? { modelId: model.modelId } : {}),
+      };
+    }
+  }
+  return found ? { selection } : undefined;
+}
+
 export function createContinuationControl(
   input: Pick<
     LocalTurnExecutionInput,
@@ -67,6 +98,12 @@ export function createContinuationControl(
      */
     readonly recallPointers?: RecallPointers;
     readonly onAcceptedInput?: (item: AgentHostSteeringMessage | undefined) => void;
+    /** Optional dedup filter for background-task delivery steering messages. */
+    readonly reconcileSteering?: (
+      message: AgentHostSteeringMessage,
+    ) => AgentHostSteeringMessage | undefined;
+    /** Mid-turn model-change detector for conversation turns (§6e). */
+    readonly steeringModelChanged?: (selection?: SteeringModelSelection) => Promise<boolean>;
   },
 ): Pick<
   LocalRuntimeTurnRunnerInput,
@@ -90,7 +127,16 @@ export function createContinuationControl(
       // steering never extends a finished answer. It stays unconsumed so the
       // close that follows an empty poll requeues it as a fresh query, while
       // non-user producers keep injecting into the current turn.
-      const deferUserProducers = context?.boundary === 'exit';
+      let deferUserProducers = context?.boundary === 'exit';
+      if (!deferUserProducers && options.steeringModelChanged) {
+        const userSteer = extractUserSteeringModelSelection(messages);
+        if (userSteer && (await options.steeringModelChanged(userSteer.selection))) {
+          deferUserProducers = true;
+          if (messages.every((message) => isUserSteeringProducer(message.producerId))) {
+            stopAfterSteering = true;
+          }
+        }
+      }
       const prepared: PiAgentMessage[] = [];
       const replyTargets: ReturnType<typeof toPiUserMessage>[] = [];
       let batched = context?.resendBatch === true;
@@ -131,9 +177,17 @@ export function createContinuationControl(
         ) {
           return false;
         }
+        const reconciled = options.reconcileSteering
+          ? options.reconcileSteering(message)
+          : message;
+        if (!reconciled) {
+          // Fully covered by already-seen in-context task reads: ack and drop.
+          consumed.add(index);
+          return false;
+        }
         const result = await preparePluginSteeringMessage(
           input,
-          message,
+          reconciled,
           prepareAccepted,
           coordinator,
         );

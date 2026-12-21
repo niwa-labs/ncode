@@ -73,6 +73,7 @@ export function prepareDirectCallArguments(
 export function withDirectCallArguments(tool: RuntimeTool): RuntimeTool {
   return {
     ...tool,
+    ...(tool.answersWithoutRunning === true ? { answersWithoutRunning: true } : {}),
     def: {
       ...tool.def,
       prepareArguments: (args: unknown) => {

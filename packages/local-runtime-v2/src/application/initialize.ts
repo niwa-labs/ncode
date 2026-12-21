@@ -65,6 +65,7 @@ export interface InitializeApplicationsOptions {
     sessionId: string,
     reason: "archive",
   ) => Promise<void>;
+  readonly stopBackgroundTasksForArchive?: (sessionId: string) => Promise<void>;
   readonly conversationMutationPort: ConversationMutationPort;
   readonly conversationMutationWorkflow?: ConversationMutationWorkflow;
   readonly auxiliaryUsage?: Pick<SessionAuxiliaryUsageRegistry, "list">;
@@ -141,6 +142,9 @@ export const initializeApplications: InitializeApplications = (options) => {
       : {}),
     ...(options.endPluginHookSession
       ? { endPluginHookSession: options.endPluginHookSession }
+      : {}),
+    ...(options.stopBackgroundTasksForArchive
+      ? { stopBackgroundTasksForArchive: options.stopBackgroundTasksForArchive }
       : {}),
     deletion: {
       deleteSession: async (sessionId) => {

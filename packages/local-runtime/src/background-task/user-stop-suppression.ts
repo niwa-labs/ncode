@@ -173,6 +173,18 @@ export function isTaskDeliverySuppressed(
   return getState(host).suppressedTaskIds.has(taskId);
 }
 
+/** Permanently suppresses completion delivery for tasks stopped on session archive/close. */
+export function suppressTaskDeliveries(
+  host: LocalTaskRunnerHostWithSessionLookup,
+  sessionId: string,
+  taskIds: Iterable<string>,
+): void {
+  const state = getState(host);
+  for (const taskId of taskIds) {
+    rememberSuppressedTask(state, taskId, sessionId);
+  }
+}
+
 export type UserStopAdmissionHold =
   | { readonly result: 'busy'; readonly reason: 'user_stop_window_admission' }
   | {

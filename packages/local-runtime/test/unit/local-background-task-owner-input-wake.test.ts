@@ -190,4 +190,101 @@ describe('bounded task_output wait releases on accepted owner input', () => {
     expect(service.activeCountForSession('session-other')).toBe(0);
     expect(events).toHaveLength(5);
   });
+
+  it('waitTasks waits until all owned tasks are terminal and reports not_found for missing/unowned tasks', async () => {
+    const { service } = await makeService(false);
+    await seedRunningTask(service, 'bg_batch_1');
+    await service.create({
+      taskId: 'bg_batch_2',
+      ownerSessionId: OWNER,
+      kind: 'bash',
+      status: 'running',
+      description: 'shell job',
+      createdAt: NOW_MS,
+      updatedAt: NOW_MS,
+    });
+    await service.create({
+      taskId: 'bg_batch_other',
+      ownerSessionId: 'session-other',
+      kind: 'bash',
+      status: 'running',
+      createdAt: NOW_MS,
+      updatedAt: NOW_MS,
+    });
+    await service.appendOutput({
+      taskId: 'bg_batch_2',
+      stream: 'stdout',
+      content: 'hello world',
+      timestamp: NOW_MS + 1,
+    });
+
+    const waitPromise = service.waitTasks(
+      toolContext(OWNER),
+      ['bg_batch_1', 'bg_batch_2', 'bg_batch_other', 'bg_missing'],
+      { waitMs: 5_000 },
+    );
+
+    setTimeout(() => {
+      void service.patch('bg_batch_1', {
+        status: 'succeeded',
+        updatedAt: NOW_MS + 10,
+        endedAt: NOW_MS + 10,
+      });
+      void service.patch('bg_batch_2', {
+        status: 'failed',
+        updatedAt: NOW_MS + 20,
+        endedAt: NOW_MS + 20,
+      });
+    }, 30);
+
+    const result = await waitPromise;
+    expect(result.allTerminal).toBe(true);
+    expect(result.timedOut).toBe(false);
+    expect(result.tasks).toEqual([
+      {
+        task_id: 'bg_batch_1',
+        kind: 'subagent',
+        status: 'succeeded',
+        description: 'Long child',
+        output_bytes: 0,
+        ended_at_ms: NOW_MS + 10,
+      },
+      {
+        task_id: 'bg_batch_2',
+        kind: 'bash',
+        status: 'failed',
+        description: 'shell job',
+        output_bytes: 11,
+        ended_at_ms: NOW_MS + 20,
+      },
+      {
+        task_id: 'bg_batch_other',
+        status: 'not_found',
+        output_bytes: 0,
+      },
+      {
+        task_id: 'bg_missing',
+        status: 'not_found',
+        output_bytes: 0,
+      },
+    ]);
+  });
+
+  it('waitTasks times out cleanly when a task remains active', async () => {
+    const { service } = await makeService(false);
+    await seedRunningTask(service, 'bg_batch_timeout');
+
+    const result = await service.waitTasks(toolContext(OWNER), ['bg_batch_timeout'], {
+      waitMs: 80,
+    });
+    expect(result.allTerminal).toBe(false);
+    expect(result.timedOut).toBe(true);
+    expect(result.tasks).toEqual([
+      expect.objectContaining({
+        task_id: 'bg_batch_timeout',
+        status: 'running',
+        output_bytes: 0,
+      }),
+    ]);
+  });
 });

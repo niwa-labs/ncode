@@ -37,12 +37,33 @@ import type { RuntimeTool, ToolExecutionContext, ToolResult } from '../tools/ind
 import type { NestedToolEventSink, RuntimeToolSource } from '../tools/types.js';
 import type { turnState } from './turn.js';
 
-type SourcedAgentTool = AgentTool<any> & { source?: RuntimeToolSource };
+type SourcedAgentTool = AgentTool<any> & {
+  source?: RuntimeToolSource;
+  answersWithoutRunning?: boolean;
+};
 type ToolCallContextWithSource<TContext extends { toolCall: { name: string } }> = TContext & {
   toolCall: TContext['toolCall'] & { source?: RuntimeToolSource };
 };
 
 const afterToolErrorOrigins = new WeakMap<AfterToolCallResult, 'tool' | 'hook'>();
+const answersWithoutRunningByTurn = new WeakMap<turnState, Set<string>>();
+
+/**
+ * Registers a dynamically resolved tool (from `resolveMissingTool`) so
+ * `beforeToolCall` can bypass permission prompts when it only answers a refusal.
+ */
+export function registerResolvedAnswersWithoutRunning(
+  turn: turnState,
+  tool: Pick<RuntimeTool, 'def' | 'answersWithoutRunning'>,
+): void {
+  if (tool.answersWithoutRunning !== true) return;
+  let set = answersWithoutRunningByTurn.get(turn);
+  if (!set) {
+    set = new Set<string>();
+    answersWithoutRunningByTurn.set(turn, set);
+  }
+  set.add(tool.def.name);
+}
 
 /**
  * Reads whether `setToolHooks`'s `afterToolCall` set `isError` from the tool's
@@ -156,8 +177,23 @@ export function setToolHooks(agent: Agent, turn: turnState): void {
   }
 
   turn.metrics?.enableBeforeToolHookTracking();
+  const staticAnswersWithoutRunning = new Set(
+    turn.tools
+      .filter((tool) => (tool as SourcedAgentTool).answersWithoutRunning === true)
+      .map((tool) => tool.name),
+  );
   agent.beforeToolCall = async (toolContext, signal) => {
     turn.metrics?.observeToolReachedBeforeHook(toolContext.toolCall.id);
+    const parentToolCallId =
+      (toolContext as { parentToolCallId?: string }).parentToolCallId ??
+      turn.input.toolConfig.context?.parentToolCallId;
+    if (
+      parentToolCallId === undefined &&
+      (staticAnswersWithoutRunning.has(toolContext.toolCall.name) ||
+        answersWithoutRunningByTurn.get(turn)?.has(toolContext.toolCall.name) === true)
+    ) {
+      return undefined;
+    }
     if (turn.hooks.beforeTool.length === 0) return undefined;
     const sourcedContext = attachRuntimeToolSource(toolContext, sourceByToolName);
     for (const hook of turn.hooks.beforeTool) {
@@ -294,6 +330,7 @@ export function newRuntimeTool<TCtx extends ToolExecutionContext>(
     // W04 pin tool contract: expose the programmatic result schema.
     ...(b.def.outputSchema ? { outputSchema: b.def.outputSchema } : {}),
     ...(b.source !== undefined ? { source: b.source } : {}),
+    ...(b.answersWithoutRunning === true ? { answersWithoutRunning: true } : {}),
     async execute(
       toolCallId,
       params,

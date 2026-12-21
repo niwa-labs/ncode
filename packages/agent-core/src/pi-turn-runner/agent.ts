@@ -34,7 +34,7 @@ import {
   PROVIDER_MAX_VIDEOS_PER_REQUEST,
   PROVIDER_VIDEO_SAMPLE_FPS,
 } from './video-sampling-guard.js';
-import { newRuntimeTool } from './tools.js';
+import { newRuntimeTool, registerResolvedAnswersWithoutRunning } from './tools.js';
 import type { turnState } from './turn.js';
 import type { RunTurnStartMode, UserMessageInput } from './types.js';
 
@@ -312,6 +312,7 @@ function resolveMissingTool(turn: turnState, toolCall: AgentToolCall): AgentTool
     arguments: toolCall.arguments,
   });
   if (runtimeTool?.def.name !== toolCall.name) return undefined;
+  registerResolvedAnswersWithoutRunning(turn, runtimeTool);
   turn.metrics?.registerResolvedTool(runtimeTool);
   return newRuntimeTool(
     runtimeTool,

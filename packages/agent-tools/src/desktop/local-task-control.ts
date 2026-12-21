@@ -4,7 +4,12 @@ import {
   type ToolImpl,
   type ToolResult,
 } from '@mavis/agent-core/tools';
-import { isActiveTaskStatus, type BackgroundTask, type TaskQuery } from '@mavis/background-task';
+import {
+  isActiveTaskStatus,
+  isTerminalTaskStatus,
+  type BackgroundTask,
+  type TaskQuery,
+} from '@mavis/background-task';
 
 import {
   LocalTaskOutputToolDef,
@@ -16,6 +21,8 @@ import {
 } from './builtin-defs.js';
 import type {
   LocalRuntimeToolContext,
+  LocalTaskBatchWaitItem,
+  LocalTaskBatchWaitResult,
   LocalTaskControlAdapter,
   LocalTaskOutputReadResult,
 } from './types.js';
@@ -26,9 +33,13 @@ import { withDesktopCompletenessReport } from './ptc-result-projection.js';
 export const TASK_POLLING_NO_PROGRESS_CODE = 'TASK_POLLING_NO_PROGRESS';
 
 const MAX_TASK_OUTPUT_WAIT_MS = 30_000;
+const MAX_TASK_OUTPUT_BATCH_IDS = 32;
+const BATCH_FALLBACK_MIN_POLL_INTERVAL_MS = 50;
+const BATCH_FALLBACK_MAX_OFFSET_ADVANCES = 8;
 const PTC_NO_PROGRESS_READ_LIMIT = 3;
 const MAX_TRACKED_TASK_READS = 64;
 const MAX_TRACKED_PTC_PROGRAMS = 32;
+const MAX_TRACKED_PTC_BATCH_KEYS = 32;
 
 interface LastTaskReadState {
   readonly status: BackgroundTask['status'];
@@ -40,6 +51,16 @@ interface PtcTaskReadStreak {
   readonly nextOffset: number;
   readonly noProgressCount: number;
 }
+
+interface PtcBatchReadStreak {
+  readonly fingerprint: string;
+  readonly noProgressCount: number;
+}
+
+type NormalizedTaskOutputRequest =
+  | { readonly mode: 'batch'; readonly taskIds: readonly string[] }
+  | { readonly mode: 'single'; readonly taskId: string }
+  | { readonly mode: 'error'; readonly message: string };
 
 @bindTool(LocalTaskQueryToolDef)
 export class LocalTaskQueryTool implements ToolImpl<
@@ -81,6 +102,8 @@ export class LocalTaskOutputTool implements ToolImpl<
   private readonly lastReads = new Map<string, LastTaskReadState>();
   // Bounded per-(sessionId, turnId, parentToolCallId) streaks to break no-progress while loops inside run_code.
   private readonly ptcProgramReads = new Map<string, Map<string, PtcTaskReadStreak>>();
+  // Bounded per-(sessionId, turnId, parentToolCallId) batch streaks (32 programs × 32 batch keys LRU).
+  private readonly ptcProgramBatchReads = new Map<string, Map<string, PtcBatchReadStreak>>();
 
   constructor(private readonly adapter: LocalTaskControlAdapter) {}
 
@@ -89,22 +112,152 @@ export class LocalTaskOutputTool implements ToolImpl<
     input: LocalTaskOutputToolInput,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
+    const normalized = normalizeTaskOutputRequest(input);
+    if (normalized.mode === 'error') {
+      return invalidArgumentError(LocalTaskOutputToolDef.name, normalized.message);
+    }
+    if (normalized.mode === 'batch') {
+      return this.executeBatchWait(ctx, normalized.taskIds, input.wait_ms, signal);
+    }
+    return this.executeSingleRead(ctx, normalized.taskId, input, signal);
+  }
+
+  private async executeBatchWait(
+    ctx: LocalRuntimeToolContext,
+    taskIds: readonly string[],
+    requestedWaitMs: number | undefined,
+    signal?: AbortSignal,
+  ): Promise<ToolResult> {
+    const effectiveWaitMs = Math.min(requestedWaitMs ?? MAX_TASK_OUTPUT_WAIT_MS, MAX_TASK_OUTPUT_WAIT_MS);
+    const waitMsClamped =
+      requestedWaitMs !== undefined && requestedWaitMs > MAX_TASK_OUTPUT_WAIT_MS;
+    const ptcChild = isPtcChildCall(ctx);
+    const batchKey = JSON.stringify([...taskIds].sort());
+    const priorStreak = ptcChild ? this.getPtcBatchStreak(ctx, batchKey) : undefined;
+
+    let probeResult: (LocalTaskBatchWaitResult & { readonly progressIndeterminate?: boolean }) | undefined;
+    if (
+      priorStreak &&
+      priorStreak.noProgressCount >= PTC_NO_PROGRESS_READ_LIMIT - 1 &&
+      !signal?.aborted
+    ) {
+      const probe = await this.waitTasksWithFallback(ctx, taskIds, { waitMs: 0, signal });
+      const probeFingerprint = batchProgressFingerprint(probe.tasks);
+      if (
+        !probe.allTerminal &&
+        probe.progressIndeterminate !== true &&
+        probeFingerprint === priorStreak.fingerprint
+      ) {
+        const nextCount = priorStreak.noProgressCount + 1;
+        this.setPtcBatchStreak(ctx, batchKey, {
+          fingerprint: probeFingerprint,
+          noProgressCount: nextCount,
+        });
+        return batchPollingNoProgressError(
+          LocalTaskOutputToolDef.name,
+          taskIds,
+          probe.tasks,
+          nextCount,
+          {
+            effective_wait_ms: 0,
+            wait_ms_clamped: waitMsClamped,
+          },
+        );
+      }
+      probeResult = probe;
+    }
+
+    const waitResult =
+      probeResult && (probeResult.allTerminal || effectiveWaitMs === 0)
+        ? probeResult
+        : await this.waitTasksWithFallback(ctx, taskIds, { waitMs: effectiveWaitMs, signal });
+
+    let noProgressHint = '';
+    if (!signal?.aborted && ptcChild) {
+      const fingerprint = batchProgressFingerprint(waitResult.tasks);
+      if (waitResult.allTerminal) {
+        this.clearPtcBatchStreak(ctx, batchKey);
+      } else if (waitResult.progressIndeterminate === true) {
+        this.setPtcBatchStreak(ctx, batchKey, { fingerprint, noProgressCount: 1 });
+      } else if (priorStreak && priorStreak.fingerprint === fingerprint) {
+        const nextCount = priorStreak.noProgressCount + 1;
+        this.setPtcBatchStreak(ctx, batchKey, { fingerprint, noProgressCount: nextCount });
+        if (nextCount === PTC_NO_PROGRESS_READ_LIMIT - 1) {
+          noProgressHint =
+            '<task_output_hint>None of the requested tasks changed status or output since the previous batch wait. ' +
+            'Background tasks automatically notify and resume this conversation when they finish — avoid repeated polling loops.</task_output_hint>\n';
+        }
+      } else {
+        this.setPtcBatchStreak(ctx, batchKey, { fingerprint, noProgressCount: 1 });
+      }
+    }
+
+    const waitLimitHint =
+      signal?.aborted || !waitMsClamped || !waitResult.timedOut
+        ? ''
+        : '<task_output_hint>Your requested wait_ms exceeded 30000 ms and was capped at 30000 ms (30 seconds). This batch wait reached its wait limit; no background task was stopped. Use wait_ms=30000 or less for future waits.</task_output_hint>\n';
+
+    const lines = waitResult.tasks.map((item) => JSON.stringify(item));
+    const text = [
+      `<task_output_batch all_terminal="${waitResult.allTerminal}" timed_out="${waitResult.timedOut}">`,
+      ...(waitLimitHint ? [waitLimitHint.trimEnd()] : []),
+      ...(noProgressHint ? [noProgressHint.trimEnd()] : []),
+      ...lines,
+      'Call task_output({ task_id }) to read the output body of a finished task when needed.',
+      '</task_output_batch>',
+    ].join('\n');
+
+    const data: Record<string, unknown> = {
+      task_ids: [...taskIds],
+      tasks: [...waitResult.tasks],
+      all_terminal: waitResult.allTerminal,
+      timed_out: waitResult.timedOut,
+      effective_wait_ms: effectiveWaitMs,
+      wait_ms_clamped: waitMsClamped,
+    };
+
+    return withProgrammaticResult(
+      ok(LocalTaskOutputToolDef.name, text, data),
+      { data },
+    );
+  }
+
+  private async waitTasksWithFallback(
+    ctx: LocalRuntimeToolContext,
+    taskIds: readonly string[],
+    options: { readonly waitMs: number; readonly signal?: AbortSignal },
+  ): Promise<LocalTaskBatchWaitResult & { readonly progressIndeterminate?: boolean }> {
+    if (typeof this.adapter.waitTasks === 'function') {
+      return this.adapter.waitTasks(ctx, taskIds, {
+        waitMs: options.waitMs,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    }
+    return fallbackWaitTasks(this.adapter, ctx, taskIds, options);
+  }
+
+  private async executeSingleRead(
+    ctx: LocalRuntimeToolContext,
+    taskId: string,
+    input: LocalTaskOutputToolInput,
+    signal?: AbortSignal,
+  ): Promise<ToolResult> {
     const requestedWaitMs = input.wait_ms;
     const effectiveWaitMs = Math.min(requestedWaitMs ?? 0, MAX_TASK_OUTPUT_WAIT_MS);
     const waitMsClamped =
       requestedWaitMs !== undefined && requestedWaitMs > MAX_TASK_OUTPUT_WAIT_MS;
-    const task = await this.adapter.get(ctx, input.task_id);
+    const task = await this.adapter.get(ctx, taskId);
     if (!task) {
-      this.lastReads.delete(taskReadKey(ctx, input.task_id));
-      this.clearPtcTaskStreak(ctx, input.task_id);
-      return notFound(LocalTaskOutputToolDef.name, input.task_id, {
+      this.lastReads.delete(taskReadKey(ctx, taskId));
+      this.clearPtcTaskStreak(ctx, taskId);
+      return notFound(LocalTaskOutputToolDef.name, taskId, {
         effective_wait_ms: effectiveWaitMs,
         wait_ms_clamped: waitMsClamped,
       });
     }
 
     const ptcChild = isPtcChildCall(ctx);
-    const priorPtcStreak = ptcChild ? this.getPtcTaskStreak(ctx, input.task_id) : undefined;
+    const priorPtcStreak = ptcChild ? this.getPtcTaskStreak(ctx, taskId) : undefined;
     let preRead: LocalTaskOutputReadResult | undefined;
     if (
       priorPtcStreak &&
@@ -112,7 +265,7 @@ export class LocalTaskOutputTool implements ToolImpl<
       !signal?.aborted &&
       isActiveTaskStatus(task.status)
     ) {
-      const probe = await this.adapter.readOutput(ctx, input.task_id, {
+      const probe = await this.adapter.readOutput(ctx, taskId, {
         offset: priorPtcStreak.nextOffset,
         waitMs: 0,
         ...(signal ? { signal } : {}),
@@ -127,14 +280,14 @@ export class LocalTaskOutputTool implements ToolImpl<
         !hasNewOutput
       ) {
         const nextCount = priorPtcStreak.noProgressCount + 1;
-        this.setPtcTaskStreak(ctx, input.task_id, {
+        this.setPtcTaskStreak(ctx, taskId, {
           status: probeStatus,
           nextOffset: priorPtcStreak.nextOffset,
           noProgressCount: nextCount,
         });
         return pollingNoProgressError(
           LocalTaskOutputToolDef.name,
-          input.task_id,
+          taskId,
           probeStatus,
           priorPtcStreak.nextOffset,
           nextCount,
@@ -151,14 +304,14 @@ export class LocalTaskOutputTool implements ToolImpl<
 
     const read =
       preRead ??
-      (await this.adapter.readOutput(ctx, input.task_id, {
+      (await this.adapter.readOutput(ctx, taskId, {
         ...(input.offset === undefined ? {} : { offset: input.offset }),
         waitMs: effectiveWaitMs,
         ...(signal ? { signal } : {}),
       }));
     const status = read.status ?? task.status;
     if (!signal?.aborted && ptcChild) {
-      this.recordPtcTaskRead(ctx, input.task_id, status, read.nextOffset);
+      this.recordPtcTaskRead(ctx, taskId, status, read.nextOffset);
     }
     const snapshot = read.task ?? task;
     const execution = readBashExecutionOutcome(snapshot.metadata?.bashDetails);
@@ -182,13 +335,13 @@ export class LocalTaskOutputTool implements ToolImpl<
       read.releasedFromOwnerInput !== true
         ? ''
         : '<task_output_hint>The user sent a new message while this read was waiting, so the wait returned early with the output so far. The task keeps running in the background; do not re-issue a waiting read — its completion notice will arrive automatically with the full output. Respond to the user\'s latest message now.</task_output_hint>\n';
-    const hint = signal?.aborted ? '' : this.pollingHint(ctx, input.task_id, { ...read, status });
+    const hint = signal?.aborted ? '' : this.pollingHint(ctx, taskId, { ...read, status });
     const outcome = execution
       ? `<bash_status>${formatBashExecutionOutcome(execution)}</bash_status>\n`
       : '';
     const text = `<task_output status="${status}">\n${receipt}${waitLimitHint}${releasedHint}${persistenceHint}${hint}${outcome}${body}\n</task_output>`;
     const result = ok(LocalTaskOutputToolDef.name, text, {
-      task_id: input.task_id,
+      task_id: taskId,
       status,
       ...(execution ? { execution } : {}),
       ...(output ? { output } : {}),
@@ -272,6 +425,42 @@ export class LocalTaskOutputTool implements ToolImpl<
     const key = ptcProgramKey(ctx);
     if (!key) return;
     this.ptcProgramReads.get(key)?.delete(taskId);
+  }
+
+  private getPtcBatchStreak(
+    ctx: LocalRuntimeToolContext,
+    batchKey: string,
+  ): PtcBatchReadStreak | undefined {
+    const programKey = ptcProgramKey(ctx);
+    if (!programKey) return undefined;
+    const batchMap = this.ptcProgramBatchReads.get(programKey);
+    if (!batchMap) return undefined;
+    const streak = batchMap.get(batchKey);
+    if (!streak) return undefined;
+    setBoundedMap(batchMap, batchKey, streak, MAX_TRACKED_PTC_BATCH_KEYS);
+    setBoundedMap(this.ptcProgramBatchReads, programKey, batchMap, MAX_TRACKED_PTC_PROGRAMS);
+    return streak;
+  }
+
+  private setPtcBatchStreak(
+    ctx: LocalRuntimeToolContext,
+    batchKey: string,
+    streak: PtcBatchReadStreak,
+  ): void {
+    const programKey = ptcProgramKey(ctx);
+    if (!programKey) return;
+    let batchMap = this.ptcProgramBatchReads.get(programKey);
+    if (!batchMap) {
+      batchMap = new Map<string, PtcBatchReadStreak>();
+    }
+    setBoundedMap(batchMap, batchKey, streak, MAX_TRACKED_PTC_BATCH_KEYS);
+    setBoundedMap(this.ptcProgramBatchReads, programKey, batchMap, MAX_TRACKED_PTC_PROGRAMS);
+  }
+
+  private clearPtcBatchStreak(ctx: LocalRuntimeToolContext, batchKey: string): void {
+    const programKey = ptcProgramKey(ctx);
+    if (!programKey) return;
+    this.ptcProgramBatchReads.get(programKey)?.delete(batchKey);
   }
 
   private recordPtcTaskRead(
@@ -466,4 +655,197 @@ function notFound(
     details: { task_id: taskId, status: 'not_found', ...extraDetails },
     isError: true,
   };
+}
+
+function invalidArgumentError(toolName: string, message: string): ToolResult {
+  const text = `<task_error>${message}</task_error>`;
+  return withProgrammaticResult(
+    {
+      tool_name: toolName,
+      text,
+      content: [{ type: 'text', text }],
+      details: { ok: false, errorCode: 'INVALID_ARGUMENT' },
+      isError: true,
+    },
+    { errorCode: 'INVALID_ARGUMENT' },
+  );
+}
+
+function normalizeTaskOutputRequest(input: LocalTaskOutputToolInput): NormalizedTaskOutputRequest {
+  const rawTaskId = typeof input.task_id === 'string' ? input.task_id.trim() : '';
+  const hasTaskIds = Array.isArray(input.task_ids) && input.task_ids.length > 0;
+  if (hasTaskIds) {
+    const merged = rawTaskId ? [rawTaskId, ...input.task_ids!] : [...input.task_ids!];
+    const seen = new Set<string>();
+    const deduped: string[] = [];
+    for (const candidate of merged) {
+      if (typeof candidate !== 'string') continue;
+      const trimmed = candidate.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      deduped.push(trimmed);
+    }
+    if (deduped.length === 0) {
+      return {
+        mode: 'error',
+        message: 'Provide task_id to read one task output, or task_ids to wait on multiple tasks.',
+      };
+    }
+    if (deduped.length > MAX_TASK_OUTPUT_BATCH_IDS) {
+      return {
+        mode: 'error',
+        message: `task_ids supports at most ${MAX_TASK_OUTPUT_BATCH_IDS} unique task ids (received ${deduped.length}).`,
+      };
+    }
+    return { mode: 'batch', taskIds: deduped };
+  }
+  if (rawTaskId) {
+    return { mode: 'single', taskId: rawTaskId };
+  }
+  return {
+    mode: 'error',
+    message: 'Provide task_id to read one task output, or task_ids to wait on multiple tasks.',
+  };
+}
+
+function batchProgressFingerprint(tasks: readonly LocalTaskBatchWaitItem[]): string {
+  const sorted = [...tasks].sort((a, b) => a.task_id.localeCompare(b.task_id));
+  return JSON.stringify(
+    sorted.map((item) => [
+      item.task_id,
+      item.status,
+      item.output_bytes ?? 0,
+      item.output_truncated === true,
+      item.ended_at_ms ?? null,
+    ]),
+  );
+}
+
+function batchPollingNoProgressError(
+  toolName: string,
+  taskIds: readonly string[],
+  tasks: readonly LocalTaskBatchWaitItem[],
+  readCount: number,
+  extraDetails: Record<string, unknown> = {},
+): ToolResult {
+  const text =
+    `None of the requested tasks (${taskIds.join(', ')}) changed status or output after ${readCount} consecutive batch waits in this run_code call. ` +
+    'Background tasks automatically notify and resume this conversation when they finish — do not poll in a loop. ' +
+    'Return from run_code now and end your turn to wait for the completion notification.';
+  const data = {
+    task_ids: [...taskIds],
+    tasks: [...tasks],
+    all_terminal: false,
+    timed_out: false,
+    ...extraDetails,
+  };
+  return withProgrammaticResult(
+    {
+      tool_name: toolName,
+      text,
+      content: [{ type: 'text', text }],
+      isError: true,
+      details: {
+        ok: false,
+        error_code: TASK_POLLING_NO_PROGRESS_CODE,
+        errorCode: TASK_POLLING_NO_PROGRESS_CODE,
+        ...data,
+      },
+    },
+    {
+      errorCode: TASK_POLLING_NO_PROGRESS_CODE,
+      data,
+    },
+  );
+}
+
+async function fallbackWaitTasks(
+  adapter: LocalTaskControlAdapter,
+  ctx: LocalRuntimeToolContext,
+  taskIds: readonly string[],
+  options: { readonly waitMs: number; readonly signal?: AbortSignal },
+): Promise<LocalTaskBatchWaitResult & { readonly progressIndeterminate?: boolean }> {
+  const deadline = Date.now() + options.waitMs;
+  const offsets = new Map<string, number>();
+  let progressIndeterminate = false;
+  let lastItems: LocalTaskBatchWaitItem[] = [];
+
+  const measureTask = async (taskId: string): Promise<{ item: LocalTaskBatchWaitItem; terminal: boolean }> => {
+    const task = await adapter.get(ctx, taskId);
+    if (!task) {
+      return { item: { task_id: taskId, status: 'not_found', output_bytes: 0 }, terminal: true };
+    }
+    let offset = Math.max(offsets.get(taskId) ?? 0, task.outputRef?.offset ?? 0);
+    let truncated = false;
+    for (let step = 0; step < BATCH_FALLBACK_MAX_OFFSET_ADVANCES; step += 1) {
+      const read = await adapter.readOutput(ctx, taskId, {
+        offset,
+        waitMs: 0,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (read.nextOffset === undefined) {
+        progressIndeterminate = true;
+        break;
+      }
+      const advanced = read.nextOffset > offset;
+      offset = Math.max(offset, read.nextOffset);
+      truncated = read.truncated === true;
+      if (!read.truncated || !advanced) break;
+      if (step === BATCH_FALLBACK_MAX_OFFSET_ADVANCES - 1 && read.truncated) {
+        progressIndeterminate = true;
+      }
+    }
+    offsets.set(taskId, offset);
+    const snapshot = task;
+    return {
+      terminal: isTerminalTaskStatus(snapshot.status),
+      item: {
+        task_id: snapshot.taskId,
+        kind: snapshot.kind,
+        status: snapshot.status,
+        ...(snapshot.description ? { description: snapshot.description } : {}),
+        ...(truncated ? { output_truncated: true } : { output_bytes: offset }),
+        ...(snapshot.endedAt !== undefined ? { ended_at_ms: snapshot.endedAt } : {}),
+      },
+    };
+  };
+
+  for (;;) {
+    if (options.signal?.aborted) {
+      throw options.signal.reason instanceof Error
+        ? options.signal.reason
+        : new Error('Operation aborted');
+    }
+    progressIndeterminate = false;
+    const measured = await Promise.all(taskIds.map((taskId) => measureTask(taskId)));
+    lastItems = measured.map((m) => m.item);
+    const allTerminal = measured.every((m) => m.terminal);
+    if (allTerminal || options.waitMs === 0) {
+      return { tasks: lastItems, allTerminal, timedOut: false, progressIndeterminate };
+    }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      return { tasks: lastItems, allTerminal: false, timedOut: true, progressIndeterminate };
+    }
+    await sleepAbortable(Math.min(BATCH_FALLBACK_MIN_POLL_INTERVAL_MS, remainingMs), options.signal);
+  }
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('Operation aborted'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason instanceof Error ? signal.reason : new Error('Operation aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }

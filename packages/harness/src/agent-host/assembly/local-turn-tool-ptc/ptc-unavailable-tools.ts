@@ -52,6 +52,36 @@ export function ptcMcpInvokeRefusalTool(): RuntimeTool {
   });
 }
 
+/** Exact guidance text when a hidden PTC tool is called directly at the top level. */
+export function ptcHiddenToolDirectCallMessage(name: string): string {
+  const lines = [
+    `${name} is not a top-level tool in this turn, so this call did not run.`,
+    name === 'bash'
+      ? 'Call it inside run_code instead: await tools.bash({ command: ... }).'
+      : `Call it inside run_code instead: await tools[${JSON.stringify(name)}]({ ... }).`,
+  ];
+  if (name === 'read') {
+    lines.push('The file text is in r.data.content; r.output carries line numbers.');
+  }
+  lines.push('Put your next tool calls in one run_code program.');
+  return lines.join('\n');
+}
+
+/** Synthetic refusal tool returned for a top-level call to a tool hidden inside run_code. */
+export function ptcHiddenToolRefusalTool(name: string): RuntimeTool {
+  const text = ptcHiddenToolDirectCallMessage(name);
+  return refusalTool({
+    name,
+    result: () => ({
+      tool_name: name,
+      text,
+      content: [{ type: 'text', text }],
+      isError: true,
+      details: { ok: false, errorCode: 'INVALID_ARGUMENT' },
+    }),
+  });
+}
+
 /**
  * One refusal per namespaced tool a trusted coordinator must not call. The
  * result is the executor guard's own answer for that name
@@ -73,7 +103,7 @@ export function coordinatorHiddenToolRefusalTools(): readonly RuntimeTool[] {
 
 function refusalTool(input: {
   readonly name: string;
-  readonly event: string;
+  readonly event?: string;
   readonly result: () => ToolResult;
 }): RuntimeTool {
   return {
@@ -83,9 +113,10 @@ function refusalTool(input: {
       schema: REFUSAL_ARGUMENTS,
     },
     source: 'builtin',
+    answersWithoutRunning: true,
     impl: {
       execute: async (context: LocalRuntimeTurnToolContext) => {
-        logRefusal(context, input.event, input.name);
+        if (input.event) logRefusal(context, input.event, input.name);
         return input.result();
       },
     },

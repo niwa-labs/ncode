@@ -13,7 +13,13 @@ import {
   preparePlainSteering,
   userSteeringToolContext,
   withGenuineQueryProvenance,
+  type SteeringModelSelection,
 } from './user-input-control.js';
+import { reconcileBackgroundTaskSteering } from './background-task-steering-dedup.js';
+import {
+  createContextTaskReadsTracker,
+  type ContextTaskReadsTracker,
+} from './task-output-read.js';
 import { createTurnSideEventRouter } from '../events/turn-side-event-router.js';
 import { writeTurnFaultLateOutput } from '../events/turn-fault-late-output.js';
 import {
@@ -482,8 +488,16 @@ export class LocalRuntimeTurnExecutor<
     );
     const pendingToolResultTailClaims = new Set<string>();
     const readTaskOutputTaskIds = prepared.readTaskOutputTaskIds;
+    const contextTaskReads = prepared.contextTaskReads;
     const savedPtcScripts = prepared.savedPtcScripts;
     const terminalTaskOutputReadIds = prepared.terminalTaskOutputReadIds;
+    const steeringModelChanged =
+      input.session.sessionKind === 'conversation'
+        ? createSteeringModelChangedDetector(
+            input,
+            this.options.resolveSessionEffectiveModel,
+          )
+        : undefined;
     const repliesThroughSendToUser = hasSendToUserTool(prepared.tools);
     const replies = createBunnyReplyOriginTracker(input.request, repliesThroughSendToUser);
     const replyGuard = createSendToUserReplyGuard(
@@ -504,6 +518,14 @@ export class LocalRuntimeTurnExecutor<
         replyToSteeringThroughSendToUser: replyGuard !== undefined,
         ...coordinatorSteeringOptions(input, prepared, this.options.turnStateLayer?.()),
         onAcceptedInput: replies?.accept,
+        reconcileSteering: (message) =>
+          reconcileBackgroundTaskSteering({
+            sessionId: input.lease.sessionId,
+            turnId: input.lease.turnId,
+            message,
+            seenTaskIds: contextTaskReads.seenTaskIds(),
+          }),
+        ...(steeringModelChanged ? { steeringModelChanged } : {}),
       },
     );
     const toolSafetyGuard = this.options.createTurnToolSafetyGuard?.();
@@ -589,6 +611,7 @@ export class LocalRuntimeTurnExecutor<
               ...(this.options.contextWire ? { contextWire: this.options.contextWire } : {}),
               llmObservation,
               readTaskOutputTaskIds,
+              contextTaskReads,
               savedPtcScripts,
               ptcObserver: prepared.ptcObserver,
               terminalTaskOutputReadIds,
@@ -597,8 +620,10 @@ export class LocalRuntimeTurnExecutor<
               toolPolicyGuard: this.options.toolPolicyGuard,
               finalizeToolResultForHistory: this.options.finalizeToolResultForHistory,
               ptcFactCollector: prepared.ptcFactCollector,
-              reportCommittedHistory: (messages) =>
-                this.reportUserMessageSubmitted(input, prepared.userMessage, messages),
+              reportCommittedHistory: (messages) => {
+                contextTaskReads.onHistoryCommitted(messages);
+                this.reportUserMessageSubmitted(input, prepared.userMessage, messages);
+              },
               toolContentReview: this.options.toolContentReview,
               deferredExecutionReason: this.pluginHooks.deferredExecutionReason,
             }),
@@ -683,6 +708,7 @@ export class LocalRuntimeTurnExecutor<
       ),
       prepared,
       readTaskOutputTaskIds,
+      contextTaskReads,
       savedPtcScripts,
       runnerResult,
       promptSuggestion: readPromptSuggestionScope(
@@ -732,7 +758,7 @@ export class LocalRuntimeTurnExecutor<
           : {}),
       });
       const committed = attachCommittedFacts(settled.outcome, observation, {
-        backgroundTaskReadCandidates: settled.readTaskOutputTaskIds,
+        backgroundTaskReadCandidates: settled.contextTaskReads.deliveredTaskIds(),
         savedPtcScripts: settled.savedPtcScripts,
         resumedTaskReminderIds: settled.prepared.resumedTaskReminderIds,
       });
@@ -802,6 +828,7 @@ export class LocalRuntimeTurnExecutor<
       pluginHookCoordinator: this.pluginHooks.coordinator,
     });
     const readTaskOutputTaskIds = new Set<string>();
+    const contextTaskReads = createContextTaskReadsTracker();
     const terminalTaskOutputReadIds = new Set<string>();
     const savedPtcScripts: SavedPtcScriptSink = new Map();
     const toolResolution = preparedExecution.toolResolution;
@@ -1237,6 +1264,7 @@ export class LocalRuntimeTurnExecutor<
           }
         : {}),
       readTaskOutputTaskIds,
+      contextTaskReads,
       terminalTaskOutputReadIds,
       savedPtcScripts,
       resumedTaskReminderIds,
@@ -1420,6 +1448,7 @@ interface PreparedRunnerInput<TContext extends ToolExecutionContext> {
   readonly contextUsagePromptRanges?: readonly LocalContextUsagePromptRange[];
   readonly contextUsageRequiresProviderAnchor?: boolean;
   readonly readTaskOutputTaskIds: Set<string>;
+  readonly contextTaskReads: ContextTaskReadsTracker;
   readonly terminalTaskOutputReadIds: Set<string>;
   readonly savedPtcScripts: SavedPtcScriptSink;
   /** Rounds whose resumed-task reminder block reached this Turn's user message. */
@@ -1438,6 +1467,7 @@ interface SettledRuntimeTurn<TContext extends ToolExecutionContext> {
   readonly outcome: AgentHostTurnOutcome;
   readonly prepared: PreparedRunnerInput<TContext>;
   readonly readTaskOutputTaskIds: ReadonlySet<string>;
+  readonly contextTaskReads: ContextTaskReadsTracker;
   readonly savedPtcScripts: ReadonlyMap<string, AgentHostSavedPtcScript>;
   readonly runnerResult: LocalRuntimeTurnRunnerResult | void;
   readonly promptSuggestion?: PromptSuggestionScope;
@@ -1502,6 +1532,7 @@ function mergeHooks<TAgent extends AgentExecutionSnapshot, TContext extends Tool
     contextWire,
     llmObservation,
     readTaskOutputTaskIds,
+    contextTaskReads,
     savedPtcScripts,
     ptcObserver,
     terminalTaskOutputReadIds,
@@ -1522,6 +1553,7 @@ function mergeHooks<TAgent extends AgentExecutionSnapshot, TContext extends Tool
     ...(coordination ? { coordination } : {}),
     pendingToolResultTailClaims,
     readTaskOutputTaskIds,
+    contextTaskReads,
     savedPtcScripts,
     ptcObserver,
     terminalTaskOutputReadIds,
@@ -1717,4 +1749,35 @@ function isAuthoritativeGoalBudgetSummaryTurn<TAgent extends AgentExecutionSnaps
   if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return false;
   const record = origin as Readonly<Record<string, unknown>>;
   return record.type === 'thread-goal-continuation' && record.kind === 'budget-limit';
+}
+
+function createSteeringModelChangedDetector<TAgent extends AgentExecutionSnapshot>(
+  input: LocalTurnExecutionInput<TAgent>,
+  resolveEffectiveModel:
+    | ((sessionId: string) => Promise<string | null | undefined>)
+    | undefined,
+): (selection?: SteeringModelSelection) => Promise<boolean> {
+  const agentModel = input.preparation.agentConfig.model as
+    | { readonly providerId?: string; readonly provider?: string; readonly modelId?: string; readonly id?: string }
+    | undefined;
+  const llmModel = input.preparation.llm.model;
+  const turnProvider = String(
+    agentModel?.providerId ?? agentModel?.provider ?? llmModel.provider ?? '',
+  ).trim();
+  const turnModelId = String(agentModel?.modelId ?? agentModel?.id ?? llmModel.id ?? '').trim();
+  const turnModelRef = `${turnProvider}/${turnModelId}`;
+  return async (selection?: SteeringModelSelection): Promise<boolean> => {
+    const providerId = selection?.providerId?.trim() ?? '';
+    const modelId = selection?.modelId?.trim() ?? '';
+    if (providerId || modelId) {
+      return providerId !== turnProvider || modelId !== turnModelId;
+    }
+    if (!resolveEffectiveModel) return false;
+    const latestEffectiveModel = await resolveEffectiveModel(input.session.sessionId);
+    return Boolean(
+      latestEffectiveModel &&
+        latestEffectiveModel !== input.session.effectiveModel &&
+        latestEffectiveModel !== turnModelRef,
+    );
+  };
 }

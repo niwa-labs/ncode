@@ -1,6 +1,7 @@
 export {
   backgroundTaskNotificationReceiptId,
   createUserStopCascade,
+  stopSessionForArchive,
   FsLocalTaskOutputStore,
   isTaskDeliverySuppressed,
   scheduleLocalBackgroundTaskDelivery,

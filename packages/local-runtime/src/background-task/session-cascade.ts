@@ -7,6 +7,7 @@ import {
   type BackgroundTaskStatus,
 } from './domain.js';
 import { isBackgroundTaskAdmittedHere } from './lifecycle.js';
+import { suppressTaskDeliveries } from './user-stop-suppression.js';
 import {
   collectCascadeTargets,
   collectReadSubagents,
@@ -464,4 +465,34 @@ function recordCascadeMetric(
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Stops all active background subagents and async bash tasks owned by an
+ * archived session with reason `owner_close`, permanently suppressing their
+ * completion deliveries.
+ */
+export async function stopSessionForArchive(
+  host: LocalTaskRunnerHostWithSessionLookup,
+  sessionId: string,
+): Promise<{ targets: StoppedTaskRecord[] }> {
+  try {
+    return await stopSessionBackgroundWork({
+      host,
+      sessionId,
+      reason: 'owner_close',
+      boundaryMs: Number.POSITIVE_INFINITY,
+      ctx: {
+        depth: 0,
+        visited: new Set<string>(),
+        onTargets: (taskIds) => suppressTaskDeliveries(host, sessionId, taskIds),
+      },
+    });
+  } catch (error) {
+    logCascade('archive_stop_failed', {
+      sessionId,
+      error: errorMessage(error),
+    });
+    return { targets: [] };
+  }
 }

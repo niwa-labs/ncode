@@ -81,6 +81,12 @@ async function deliverBatch(
   const session = await host.getSessionById(ownerSessionId);
   if (closedHosts.has(host) || !session || isLocalChildWorkerSession(session)) return 'skipped';
   const batchTaskIds = previews.map((task) => task.taskId);
+  if (session.archived === true) {
+    await deferArchivedSessionTasks(host, batchTaskIds);
+    recordDeliverySuppressed(host, 'session_archived', batchTaskIds.length);
+    logDeliverySuppressed(host, ownerSessionId, batchTaskIds, 'session_archived');
+    return 'skipped';
+  }
   // Gate 1 (Session): a user stop for this Session is still collecting its target
   // tasks, so we cannot yet tell targets from unrelated new work. Hold the whole
   // batch as `busy` — which the scheduler retries (1s/2s/5s, then cooldown) — and
@@ -107,6 +113,15 @@ async function deliverBatch(
     recordDeliverySuppressed(host, 'user_stop_target', suppressedIds.length);
     logDeliverySuppressed(host, ownerSessionId, suppressedIds, 'user_stop_target');
   }
+  const alreadyDeliveredIds = candidates
+    .filter(
+      (task): task is BackgroundTask =>
+        !!task &&
+        isTerminalTaskStatus(task.status) &&
+        task.ownerSessionId === ownerSessionId &&
+        task.deliveredAt !== undefined,
+    )
+    .map((task) => task.taskId);
   const unreadIds = new Set(
     candidates
       .filter(
@@ -118,6 +133,13 @@ async function deliverBatch(
       .map((task) => task.taskId),
   );
   const tasks = previews.filter((task) => unreadIds.has(task.taskId));
+  if (alreadyDeliveredIds.length > 0) {
+    recordDeliverySuppressed(host, 'delivered_in_context', alreadyDeliveredIds.length);
+    logDeliverySuppressed(host, ownerSessionId, alreadyDeliveredIds, 'delivered_in_context');
+    if (tasks.length > 0) {
+      return 'busy';
+    }
+  }
   // Every candidate was suppressed or already consumed: nothing to say, and a
   // retry would say the same thing, so `skipped` (no reschedule) is correct.
   if (closedHosts.has(host) || tasks.length === 0) return 'skipped';
@@ -169,7 +191,28 @@ type DeliverySuppressionReason =
   | 'user_stop_target'
   | 'user_stop_window_admission'
   | 'user_stop_target_admission'
-  | 'session_burst_limit';
+  | 'session_burst_limit'
+  | 'session_archived'
+  | 'delivered_in_context';
+
+async function deferArchivedSessionTasks(
+  host: LocalTaskRunnerHostWithSessionLookup,
+  taskIds: readonly string[],
+): Promise<void> {
+  await Promise.all(
+    taskIds.map(async (taskId) => {
+      try {
+        const current = await host.backgroundTaskService.get(taskId);
+        if (!current) return;
+        await host.backgroundTaskService.patch(taskId, {
+          metadata: { ...current.metadata, deliveryDeferred: true },
+        });
+      } catch {
+        // Best-effort deferral; returning skipped still blocks the wake-up.
+      }
+    }),
+  );
+}
 
 function recordDeliverySuppressed(
   host: LocalTaskRunnerHostWithSessionLookup,

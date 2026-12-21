@@ -150,7 +150,13 @@ export function attachCommittedFacts(
 ): AgentHostTurnOutcome {
   // Only a completed Turn durably carried its reads and its reminder block, so
   // only it may confirm them; the next Turn announces or reads them again.
+  // Recalled or safety-reconciled turns may have removed the tool output that
+  // carried the body, so they must not durably mark background task reads.
   const completed = outcome.status === 'completed';
+  const confirmBackgroundReads =
+    completed &&
+    outcome.historyReconcile?.kind !== 'output-recall' &&
+    outcome.historyReconcile?.kind !== 'safety-reconcile';
   const fragments: Partial<AgentHostCommittedFacts> = {
     ...(fileChangeObservation ? { fileChangeObservation } : {}),
     // Saved scripts are already on disk, so a failed or aborted Turn reports them too.
@@ -159,7 +165,7 @@ export function attachCommittedFacts(
     ]),
     ...listFact(
       'backgroundTaskReadCandidates',
-      completed ? [...candidates.backgroundTaskReadCandidates] : [],
+      confirmBackgroundReads ? [...candidates.backgroundTaskReadCandidates] : [],
     ),
     ...listFact(
       'resumedTaskReminderIds',

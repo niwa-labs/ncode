@@ -1249,6 +1249,7 @@
     "packages/harness/src/agent-host/events/turn-commit-pipeline.ts",
     "packages/harness/src/agent-host/events/turn-fault-late-output.ts",
     "packages/harness/src/agent-host/events/turn-side-event-router.ts",
+    "packages/harness/src/agent-host/execution/background-task-steering-dedup.ts",
     "packages/harness/src/agent-host/execution/cache-break-telemetry.test.ts",
     "packages/harness/src/agent-host/execution/cache-break-telemetry.ts",
     "packages/harness/src/agent-host/execution/context-mode-policy.ts",

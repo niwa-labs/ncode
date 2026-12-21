@@ -11,6 +11,7 @@ export { backgroundTaskNotificationReceiptId } from './conversation-delivery.js'
 export { isTaskDeliverySuppressed } from './user-stop-suppression.js';
 export { scheduleLocalBackgroundTaskDelivery } from './delivery.js';
 export { createUserStopCascade } from './user-stop-cascade.js';
+export { stopSessionForArchive } from './session-cascade.js';
 export type {
   UserStopCascade,
   UserStopCascadeDependencies,

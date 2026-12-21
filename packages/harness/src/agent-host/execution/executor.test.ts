@@ -34,6 +34,11 @@ import {
 import type { AgentExtension, AssemblyResult, LlmCallPreparedHandler } from '@mavis/agent-runtime';
 import { createAgentRuntime } from '@mavis/agent-runtime';
 import {
+  createContextTaskReadsTracker,
+  stripTaskOutputXmlWrapper,
+} from './task-output-read.js';
+import { reconcileBackgroundTaskSteering } from './background-task-steering-dedup.js';
+import {
   attachToolSearchTurnFacts,
   createMcpInvokeTool,
   disposeToolSearchSession,
@@ -6748,11 +6753,27 @@ describe('LocalRuntimeTurnExecutor lifecycle failure handling', () => {
           {
             toolCall: { id: 'task-output-1', name: 'task_output', type: 'toolCall' },
             args: { task_id: 'task-1' },
-            result: { content: [{ type: 'text', text: 'done' }], details: {} },
+            result: {
+              content: [{ type: 'text', text: '<task_output status="succeeded">\ndone\n</task_output>' }],
+              details: { task_id: 'task-1', status: 'succeeded' },
+            },
             isError: false,
           } as never,
           runInput.signal,
         );
+        await runInput.hooks?.onHistoryChangedHook?.[0]?.({
+          reason: 'toolResult',
+          messages: [
+            {
+              role: 'toolResult',
+              toolCallId: 'task-output-1',
+              toolName: 'task_output',
+              content: [{ type: 'text', text: 'done' }],
+              isError: false,
+              timestamp: 1,
+            },
+          ],
+        } as never);
         await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
         return { outcome: { status: 'completed', messageId: 'assistant-1' } };
       }),
@@ -6793,7 +6814,7 @@ describe('LocalRuntimeTurnExecutor lifecycle failure handling', () => {
     });
 
     expect(order).toEqual(['file:begin', 'runner', 'file:finalize:assistant-1']);
-    expect(input.onHistoryChanged).not.toHaveBeenCalled();
+    expect(input.onHistoryChanged).toHaveBeenCalledOnce();
     expect(executorOptions.fileChanges.markFailed).not.toHaveBeenCalled();
   });
 
@@ -6808,11 +6829,27 @@ describe('LocalRuntimeTurnExecutor lifecycle failure handling', () => {
         {
           toolCall: { id: 'task-output-1', name: 'task_output', type: 'toolCall' },
           args: { task_id: 'task-1' },
-          result: { content: [{ type: 'text', text: 'done' }], details: {} },
+          result: {
+            content: [{ type: 'text', text: '<task_output status="succeeded">\ndone\n</task_output>' }],
+            details: { task_id: 'task-1', status: 'succeeded' },
+          },
           isError: false,
         } as never,
         runInput.signal,
       );
+      await runInput.hooks?.onHistoryChangedHook?.[0]?.({
+        reason: 'toolResult',
+        messages: [
+          {
+            role: 'toolResult',
+            toolCallId: 'task-output-1',
+            toolName: 'task_output',
+            content: [{ type: 'text', text: 'done' }],
+            isError: false,
+            timestamp: 1,
+          },
+        ],
+      } as never);
       const messages = Array.from({ length: 15 }, (_, index) => ({
         role: 'assistant' as const,
         content: [],
@@ -8771,4 +8808,302 @@ describe('prompt section change diff-gated delta notices', () => {
       expect(captured[1]).not.toContain('FULL CONTRACT');
       expect(captured[2]).toContain('FULL CONTRACT');
     });
+});
+
+describe('background-task completion deduplication & PTC visibility', () => {
+  it('distinguishes delivered vs notified reads across single, truncated, batch, and PTC child calls', () => {
+    const tracker = createContextTaskReadsTracker();
+    expect(
+      stripTaskOutputXmlWrapper(
+        '<task_output status="succeeded">\n<task_output_cursor next_offset="5" />\n<bash_status>exit 0</bash_status>\nhello\n</task_output>',
+      ),
+    ).toBe('hello');
+    expect(
+      stripTaskOutputXmlWrapper('<task_output status="succeeded">\n(no output yet)\n</task_output>'),
+    ).toBe('');
+
+    // Single full terminal read -> delivered after history commit.
+    tracker.recordCall({
+      toolCallId: 'c1',
+      toolName: 'task_output',
+      args: { task_id: 't-full' },
+      details: { task_id: 't-full', status: 'succeeded' },
+      contentText: '<task_output status="succeeded">\nresult-body\n</task_output>',
+    });
+    // Truncated read -> notified only.
+    tracker.recordCall({
+      toolCallId: 'c2',
+      toolName: 'task_output',
+      args: { task_id: 't-trunc' },
+      details: { task_id: 't-trunc', status: 'succeeded', truncated: true },
+      contentText: '<task_output status="succeeded">\npartial\n</task_output>',
+    });
+    // Batch read -> terminal items notified only.
+    tracker.recordCall({
+      toolCallId: 'c3',
+      toolName: 'task_output',
+      args: { task_ids: ['t-batch-done', 't-batch-run'] },
+      details: {
+        tasks: [
+          { task_id: 't-batch-done', status: 'failed' },
+          { task_id: 't-batch-run', status: 'running' },
+        ],
+      },
+    });
+    // PTC child read whose body IS echoed in non-truncated outer run_code output -> delivered.
+    tracker.recordCall({
+      toolCallId: 'rc1/1',
+      parentToolCallId: 'rc1',
+      toolName: 'task_output',
+      args: { task_id: 't-ptc-echo' },
+      details: { task_id: 't-ptc-echo', status: 'succeeded' },
+      contentText: '<task_output status="succeeded">\nechoed-value\n</task_output>',
+    });
+    tracker.finalizeOuterCall({
+      toolCallId: 'rc1',
+      succeededUnreplaced: true,
+      returnTruncated: false,
+      visibleOuterText: '{"out":"echoed-value"}',
+    });
+    // PTC child read NOT echoed in outer run_code output -> downgraded to notified.
+    tracker.recordCall({
+      toolCallId: 'rc2/1',
+      parentToolCallId: 'rc2',
+      toolName: 'task_output',
+      args: { task_id: 't-ptc-hidden' },
+      details: { task_id: 't-ptc-hidden', status: 'succeeded' },
+      contentText: '<task_output status="succeeded">\nsecret-body\n</task_output>',
+    });
+    tracker.finalizeOuterCall({
+      toolCallId: 'rc2',
+      succeededUnreplaced: true,
+      returnTruncated: false,
+      visibleOuterText: '{"ok":true}',
+    });
+    // Errored toolResult in history must NOT latch.
+    tracker.recordCall({
+      toolCallId: 'c-err',
+      toolName: 'task_output',
+      args: { task_id: 't-err-commit' },
+      details: { task_id: 't-err-commit', status: 'succeeded' },
+      contentText: '<task_output status="succeeded">\nboom\n</task_output>',
+    });
+
+    // Nothing committed yet.
+    expect([...tracker.seenTaskIds()]).toEqual([]);
+
+    tracker.onHistoryCommitted([
+      { role: 'toolResult', toolCallId: 'c1', isError: false },
+      { role: 'toolResult', toolCallId: 'c2', isError: false },
+      { role: 'toolResult', toolCallId: 'c3', isError: false },
+      { role: 'toolResult', toolCallId: 'rc1', isError: false },
+      { role: 'toolResult', toolCallId: 'rc2', isError: false },
+      { role: 'toolResult', toolCallId: 'c-err', isError: true },
+    ]);
+
+    expect([...tracker.deliveredTaskIds()].sort()).toEqual(['t-full', 't-ptc-echo']);
+    expect([...tracker.seenTaskIds()].sort()).toEqual([
+      't-batch-done',
+      't-full',
+      't-ptc-echo',
+      't-ptc-hidden',
+      't-trunc',
+    ]);
+  });
+
+  it('reconcileBackgroundTaskSteering strips seen items and drops fully covered delivery messages', () => {
+    const baseMsg = {
+      producerId: 'background-task-delivery',
+      idempotencyKey: 'k1',
+      genuineUserQueryText: '',
+      message: {
+        text: [
+          '<background-task-finished>',
+          '  <task task_id="t1" status="succeeded"/>',
+          '  <task task_id="t2" status="failed"/>',
+          '</background-task-finished>',
+        ].join('\n'),
+        attachments: [],
+        origin: {
+          kind: 'background-task-terminal' as const,
+          taskIds: ['t1', 't2'],
+          observedTerminalCount: 2,
+        },
+      },
+      provenance: {
+        source: 'background-task' as const,
+        sourceContext: {
+          origin: {
+            kind: 'background-task-terminal',
+            taskIds: ['t1', 't2'],
+            tasks: [{ taskId: 't1' }, { taskId: 't2' }],
+          },
+        },
+      },
+    };
+
+    const partial = reconcileBackgroundTaskSteering({
+      sessionId: 's1',
+      turnId: 'turn-1',
+      message: baseMsg as never,
+      seenTaskIds: new Set(['t1']),
+    });
+    expect(partial).toBeDefined();
+    expect(partial?.message.text).not.toContain('task_id="t1"');
+    expect(partial?.message.text).toContain('task_id="t2"');
+    expect(partial?.message.origin).toMatchObject({ taskIds: ['t2'] });
+
+    const dropped = reconcileBackgroundTaskSteering({
+      sessionId: 's1',
+      turnId: 'turn-1',
+      message: baseMsg as never,
+      seenTaskIds: new Set(['t1', 't2']),
+    });
+    expect(dropped).toBeUndefined();
+
+    const reportMsg = {
+      ...baseMsg,
+      message: {
+        ...baseMsg.message,
+        text: '<task-report task_id="r1">one</task-report>\n<task-report task_id="r2">two</task-report>',
+        origin: {
+          kind: 'background-task-terminal' as const,
+          taskIds: ['r1', 'r2'],
+          observedTerminalCount: 2,
+        },
+      },
+    };
+    const reportPartial = reconcileBackgroundTaskSteering({
+      sessionId: 's1',
+      turnId: 'turn-1',
+      message: reportMsg as never,
+      seenTaskIds: new Set(['r1']),
+    });
+    expect(reportPartial?.message.text).not.toContain('r1');
+    expect(reportPartial?.message.text).toContain('r2');
+  });
+
+  it.each(['output-recall', 'safety-reconcile'] as const)(
+    'skips backgroundTaskReadCandidates when outcome is %s',
+    async (reconcileKind) => {
+      const executorOptions = options(async (runInput) => {
+        await runInput.hooks?.afterToolCallHook?.[0]?.(
+          {
+            toolCall: { id: 'task-output-1', name: 'task_output', type: 'toolCall' },
+            args: { task_id: 'task-1' },
+            result: {
+              content: [{ type: 'text', text: '<task_output status="succeeded">\ndone\n</task_output>' }],
+              details: { task_id: 'task-1', status: 'succeeded' },
+            },
+            isError: false,
+          } as never,
+          runInput.signal,
+        );
+        await runInput.hooks?.onHistoryChangedHook?.[0]?.({
+          reason: 'toolResult',
+          messages: [
+            {
+              role: 'toolResult',
+              toolCallId: 'task-output-1',
+              toolName: 'task_output',
+              content: [{ type: 'text', text: 'done' }],
+              isError: false,
+              timestamp: 1,
+            },
+          ],
+        } as never);
+        await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+        return {
+          reconcile:
+            reconcileKind === 'output-recall'
+              ? { kind: 'output-recall', variant: 'content' }
+              : { kind: 'safety-reconcile', approvedContent: 'safe' },
+        };
+      });
+      const outcome = await new LocalRuntimeTurnExecutor(executorOptions).execute(executionInput());
+      expect(outcome.committedFacts?.backgroundTaskReadCandidates).toBeUndefined();
+    },
+  );
+});
+
+describe('post-switch in-flight steer uses new model', () => {
+  it('restores mid-turn user steering and sets stopAfterSteering when session effectiveModel changed', async () => {
+    const restoreSteering = vi.fn(async () => undefined);
+    const ackSteering = vi.fn(async () => undefined);
+    const userSteer = {
+      producerId: 'composer-steer',
+      idempotencyKey: 'steer-1',
+      genuineUserQueryText: 'follow up on new model',
+      message: { text: 'follow up on new model', attachments: [] },
+      provenance: { source: 'desktop' as const },
+    };
+    let polledMessages: unknown[] = [];
+    let stopFlag = false;
+    const executorOptions = {
+      ...options(async (runInput) => {
+        polledMessages =
+          (await runInput.getSteeringMessages?.({ boundary: 'mid-turn' })) ?? [];
+        stopFlag = runInput.shouldStopAfterSteering?.() ?? false;
+        await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+      }),
+      resolveSessionEffectiveModel: vi.fn(async () => 'anthropic/claude-sonnet-4'),
+    };
+    const baseInput = executionInput();
+    const input = executionInput({
+      session: {
+        ...baseInput.session,
+        sessionKind: 'conversation',
+        effectiveModel: 'openai/gpt-4o',
+      },
+      control: {
+        ...baseInput.control,
+        drainSteering: vi.fn(async () => [userSteer as never]),
+        restoreSteering,
+        ackSteering,
+      },
+    });
+
+    await new LocalRuntimeTurnExecutor(executorOptions).execute(input);
+
+    expect(polledMessages).toEqual([]);
+    expect(restoreSteering).toHaveBeenCalledWith([userSteer]);
+    expect(ackSteering).not.toHaveBeenCalled();
+    expect(stopFlag).toBe(true);
+  });
+
+  it('restores mid-turn user steering when explicit steer model differs from turn model and ignores miniapp-steer', async () => {
+    const restoreSteering = vi.fn(async () => undefined);
+    const miniappSteer = {
+      producerId: 'miniapp-steer',
+      idempotencyKey: 'mini-1',
+      genuineUserQueryText: 'app msg',
+      message: {
+        text: 'app msg',
+        attachments: [],
+        model: { providerId: 'other', modelId: 'other-model' },
+      },
+      provenance: { source: 'desktop' as const },
+    };
+    let miniPolled: unknown[] = [];
+    let miniStop = true;
+    const executorOptions = options(async (runInput) => {
+      miniPolled = (await runInput.getSteeringMessages?.({ boundary: 'mid-turn' })) ?? [];
+      miniStop = runInput.shouldStopAfterSteering?.() ?? false;
+      await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+    });
+    const baseInput = executionInput();
+    await new LocalRuntimeTurnExecutor(executorOptions).execute(
+      executionInput({
+        session: { ...baseInput.session, sessionKind: 'conversation' },
+        control: {
+          ...baseInput.control,
+          drainSteering: vi.fn(async () => [miniappSteer as never]),
+          restoreSteering,
+        },
+      }),
+    );
+    expect(miniPolled).toHaveLength(1);
+    expect(restoreSteering).not.toHaveBeenCalled();
+    expect(miniStop).toBe(false);
+  });
 });

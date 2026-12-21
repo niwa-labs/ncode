@@ -2,6 +2,7 @@ import type { RuntimeTool, ToolExecutionContext, ToolResult } from '@mavis/agent
 import type { PiEventWriter, TurnEventReporter } from '@mavis/agent-core/pi-turn-runner';
 import type {
   BackgroundTask,
+  BackgroundTaskKind,
   BackgroundTaskStatus,
   TaskOutputReadOptions,
   TaskOutputReadResult,
@@ -808,6 +809,29 @@ export interface LocalTaskOutputReadResult extends TaskOutputReadResult {
   releasedFromOwnerInput?: true;
 }
 
+export interface LocalTaskBatchWaitOptions {
+  /** Maximum milliseconds to wait for all requested tasks to reach a terminal state. */
+  waitMs?: number;
+  /** Cancels only the pending wait; it never stops any task. */
+  signal?: AbortSignal;
+}
+
+export interface LocalTaskBatchWaitItem {
+  readonly task_id: string;
+  readonly kind?: BackgroundTaskKind;
+  readonly status: BackgroundTaskStatus | 'not_found';
+  readonly description?: string;
+  readonly output_bytes?: number;
+  readonly output_truncated?: boolean;
+  readonly ended_at_ms?: number;
+}
+
+export interface LocalTaskBatchWaitResult {
+  readonly tasks: readonly LocalTaskBatchWaitItem[];
+  readonly allTerminal: boolean;
+  readonly timedOut: boolean;
+}
+
 export interface LocalTaskControlAdapter {
   get(ctx: LocalRuntimeToolContext, taskId: string): Promise<BackgroundTask | undefined>;
   list(ctx: LocalRuntimeToolContext, query: TaskQuery): Promise<LocalTaskListResult>;
@@ -816,6 +840,11 @@ export interface LocalTaskControlAdapter {
     taskId: string,
     options?: LocalTaskOutputReadOptions,
   ): Promise<LocalTaskOutputReadResult>;
+  waitTasks?(
+    ctx: LocalRuntimeToolContext,
+    taskIds: readonly string[],
+    options?: LocalTaskBatchWaitOptions,
+  ): Promise<LocalTaskBatchWaitResult>;
   stop(
     ctx: LocalRuntimeToolContext,
     taskId: string,

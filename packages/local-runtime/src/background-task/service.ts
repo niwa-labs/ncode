@@ -20,6 +20,9 @@ import { StartupTaskRecovery, type BackgroundTaskRuntimeOwner } from './startup-
 import { captureBackgroundTaskCheckpointSnapshot } from './checkpoint-snapshot.js';
 import type {
   LocalRuntimeToolContext,
+  LocalTaskBatchWaitItem,
+  LocalTaskBatchWaitOptions,
+  LocalTaskBatchWaitResult,
   LocalTaskControlAdapter,
   LocalTaskOutputReadOptions,
   LocalTaskOutputReadResult,
@@ -224,6 +227,113 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
       this.taskWaiters,
       { ownerSessionId, taskIds, signal },
       (taskId) => this.get(taskId),
+    );
+  }
+
+  async waitTasks(
+    ctx: LocalRuntimeToolContext,
+    taskIds: readonly string[],
+    options?: LocalTaskBatchWaitOptions,
+  ): Promise<LocalTaskBatchWaitResult> {
+    if (options?.signal?.aborted) throw taskWaitAbortError(options.signal);
+    const waitMs = clampTaskOutputWaitMs(options?.waitMs);
+    const deadline = Date.now() + waitMs;
+    const uniqueTaskIds = [...new Set(taskIds.map((id) => id.trim()).filter(Boolean))];
+    if (uniqueTaskIds.length === 0) {
+      return { tasks: [], allTerminal: true, timedOut: false };
+    }
+    const readSnapshot = async (): Promise<Map<string, BackgroundTask>> => {
+      const map = new Map<string, BackgroundTask>();
+      const entries = await Promise.all(
+        uniqueTaskIds.map(async (taskId) => {
+          const task = await this.store.get(taskId);
+          return isVisibleToContext(task, ctx) ? ([taskId, task] as const) : undefined;
+        }),
+      );
+      for (const entry of entries) {
+        if (entry) map.set(entry[0], entry[1]);
+      }
+      return map;
+    };
+    const isAllTerminal = (snapshot: ReadonlyMap<string, BackgroundTask>): boolean =>
+      uniqueTaskIds.every((taskId) => {
+        const task = snapshot.get(taskId);
+        return !task || isTerminalTaskStatus(task.status);
+      });
+
+    let snapshot = await readSnapshot();
+    let allTerminal = isAllTerminal(snapshot);
+    let timedOut = false;
+
+    while (!allTerminal && waitMs > 0) {
+      if (options?.signal?.aborted) throw taskWaitAbortError(options.signal);
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        timedOut = true;
+        break;
+      }
+      // Register on session channel BEFORE re-reading so transitions between read and await cannot be missed.
+      const waiter = this.taskWaiters.create(`session:${ctx.sessionId}`, options?.signal);
+      try {
+        snapshot = await readSnapshot();
+        allTerminal = isAllTerminal(snapshot);
+        if (allTerminal) break;
+        const leftMs = deadline - Date.now();
+        if (leftMs <= 0) {
+          timedOut = true;
+          break;
+        }
+        const outcome = await waiter.wait(leftMs);
+        snapshot = await readSnapshot();
+        allTerminal = isAllTerminal(snapshot);
+        if (outcome === 'timeout' && !allTerminal) {
+          timedOut = true;
+          break;
+        }
+      } finally {
+        waiter.cancel();
+      }
+    }
+
+    const tasks = await this.buildBatchWaitItems(uniqueTaskIds, snapshot);
+    return { tasks, allTerminal, timedOut };
+  }
+
+  private async buildBatchWaitItems(
+    taskIds: readonly string[],
+    snapshot: ReadonlyMap<string, BackgroundTask>,
+  ): Promise<LocalTaskBatchWaitItem[]> {
+    return Promise.all(
+      taskIds.map(async (taskId): Promise<LocalTaskBatchWaitItem> => {
+        const task = snapshot.get(taskId);
+        if (!task) {
+          return { task_id: taskId, status: 'not_found', output_bytes: 0 };
+        }
+        let nextOffset = 0;
+        let truncated = false;
+        try {
+          if (typeof this.outputStore.tail === 'function') {
+            const tail = await this.outputStore.tail(taskId, 0);
+            nextOffset = tail.nextOffset ?? 0;
+            truncated = tail.truncated === true;
+          } else {
+            const read = await this.outputStore.read(taskId, { offset: 0 });
+            nextOffset = read.nextOffset ?? 0;
+            truncated = read.truncated === true;
+          }
+        } catch {
+          // Best-effort byte count; fall back to outputRef offset.
+        }
+        const outputBytes = Math.max(nextOffset, task.outputRef?.offset ?? 0);
+        return {
+          task_id: task.taskId,
+          kind: task.kind,
+          status: task.status,
+          ...(task.description ? { description: task.description } : {}),
+          ...(truncated ? { output_truncated: true } : { output_bytes: outputBytes }),
+          ...(task.endedAt !== undefined ? { ended_at_ms: task.endedAt } : {}),
+        };
+      }),
     );
   }
 

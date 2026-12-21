@@ -2210,6 +2210,12 @@ async function initializeSessionApplications(
     resolveAgentWriteTarget: input.agentSessionPorts.resolveWriteTarget,
     requireExactAgentKey: input.agentSessionPorts.requireExactAgentKey,
     ...createRuntimePluginSessionLifecycle(turnSystem, plugin),
+    ...(input.options.compatibility.backgroundTasks.stopForArchive
+      ? {
+          stopBackgroundTasksForArchive: (sessionId: string) =>
+            input.options.compatibility.backgroundTasks.stopForArchive!(sessionId),
+        }
+      : {}),
     turn: turnSystem.turns,
     assertSessionDeletionAllowed: async (sessionId) => {
       if (isSessionOwnedByScheduledTask(sessionId)) {

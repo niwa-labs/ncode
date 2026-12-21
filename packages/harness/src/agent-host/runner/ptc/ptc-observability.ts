@@ -388,6 +388,8 @@ export interface PtcTurnObserver {
   scriptSaved(scope: PtcScriptScopeLabel, status: PtcScriptSaveStatus): void;
   directCallResolved(toolCallId: string, valid: boolean): void;
   directCallSettled(toolName: string, toolCallId: string, appended: boolean): void;
+  /** Immediate refusal of a direct top-level call to a tool hidden inside run_code. */
+  directCallRefused?(toolName: string): void;
   /** Idempotent; the runner calls it once the Turn's model loop ended. */
   finishTurn(): void;
 }
@@ -509,6 +511,16 @@ export function createPtcTurnObserver(options: {
           tool: labelTool(toolName),
           sr: appended ? 'appended' : 'not_appended',
           validation: valid ? 'ok' : 'failed',
+          ...modelLabels,
+        }),
+      );
+    },
+    directCallRefused(toolName) {
+      summary.direct_calls += 1;
+      report(() =>
+        metrics?.counter('ptc_direct_call_total', 1, {
+          tool: labelTool(toolName),
+          status: 'refused',
           ...modelLabels,
         }),
       );
