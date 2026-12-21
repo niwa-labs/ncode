@@ -77,7 +77,12 @@ export interface CacheBreakPrepareTool {
 export interface CacheBreakPrepareInput {
   readonly systemPrompt: string;
   readonly tools: readonly CacheBreakPrepareTool[];
-  /** Explicit cache-control setting (for example the call's cacheRetention). */
+  /**
+   * Explicit cache-control setting (for example the call's cacheRetention).
+   * Provider wire transforms that inject cache_control run later (`onPayload`);
+   * those markers are observed from the provider payload where the transport
+   * exposes it (see `SessionCacheBreakTracker.observeWirePayload`).
+   */
   readonly cacheControl?: unknown;
   readonly effort?: string;
   readonly model: string;
@@ -326,6 +331,14 @@ function collectCacheControlMarkers(input: {
   return markers;
 }
 
+/**
+ * Cache-control identity: explicit cacheControl intent (production passes
+ * cacheRetention) plus markers present in the observed request view. At
+ * prepare time only prepared tools/messages are visible; once the provider
+ * payload is observed (`observeWirePayload`), the wire markers replace them.
+ * Provider-invisible metadata (`details`, `timestamp`, `usage`) is never
+ * scanned, so large payloads stay off the hot path and cannot pollute the hash.
+ */
 function computeCacheControlHash(input: {
   readonly control: unknown;
   readonly system?: unknown;
