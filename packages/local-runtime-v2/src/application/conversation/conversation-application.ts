@@ -27,6 +27,7 @@ import type {
   ConversationSteerResult,
 } from "@mavis/conversation-contract";
 import { normalizeAbortSource } from "@mavis/agent-core/pi-turn-runner";
+import { isBtwSideSession } from "@mavis/harness";
 import { isServerOwnedTurnId } from "@mavis/shared/turn-identity";
 
 import {
@@ -107,6 +108,9 @@ export interface ConversationApplicationOptions {
           readonly status: SessionStatus;
           /** Read only to gate Slash Review, which is coding-mode only. */
           readonly appMode?: "coding" | "work";
+          /** Read only to reject mutating maintenance actions on read-only `/btw` side sessions. */
+          readonly sessionKind?: string | null;
+          readonly purpose?: string | null;
         }
       | undefined
     >;
@@ -1097,6 +1101,13 @@ async function validateCompactionSession(
       403,
       "FORBIDDEN",
       "sessionId does not belong to this agent",
+    );
+  }
+  if (isBtwSideSession(session)) {
+    throw new ApplicationError(
+      400,
+      "BTW_SIDE_SESSION_READ_ONLY",
+      "Manual compaction is not allowed inside a read-only /btw side conversation.",
     );
   }
 }

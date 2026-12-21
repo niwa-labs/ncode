@@ -24,7 +24,10 @@ import {
   recordHistoryRepairBestEffort,
 } from './context-compaction.js';
 import { readCompactionCommitMetadata } from './compaction-commit-metadata.js';
-import { isManualNothingToCompactError } from './agent-host-compaction-executor.js';
+import {
+  AgentHostCompactionExecutor,
+  isManualNothingToCompactError,
+} from './agent-host-compaction-executor.js';
 import { createManualCompactionChange } from './compaction-history.js';
 import { ContextCompactionError } from '../../compaction/contracts.js';
 import { createSessionHistoryCompactionBarrier } from '../../../test/helpers/session-history-coordination.js';
@@ -3373,5 +3376,84 @@ describe('pre-send output headroom guard (wire compaction barrier)', () => {
         fallbackToDeterministicOnOverflow: true,
       },
     ]);
+  });
+
+  it('rejects manual compaction on peek_btw_session in wire-off compatibility mode before loading or dispatching hooks', async () => {
+    const loadConfigHooks = vi.fn(async () => [
+      {
+        kind: 'command' as const,
+        sourceFormat: 'CLAUDE' as const,
+        pluginName: 'compact-plugin',
+        pluginRoot: '/tmp/compact-plugin',
+        sourcePath: 'hooks/hooks.json',
+        event: 'PreCompact' as const,
+        command: 'echo should-not-run',
+        timeoutMs: 100,
+        declarationOrder: 0,
+      },
+    ]);
+    const createTranscript = vi.fn();
+    const runEvent = vi.fn();
+    const manualCompact = vi.fn();
+    const executor = new AgentHostCompactionExecutor(
+      {
+        sessions: {
+          get: async () => ({
+            sessionId: 'btw-compact-1',
+            agentName: 'mavis',
+            workspaceDir: '/tmp',
+            sessionType: 'branch' as const,
+            sessionKind: 'peek' as const,
+            visibility: 'hidden' as const,
+            parentSessionId: 'parent-1',
+            purpose: 'peek_btw_session',
+          }),
+        } as never,
+        agents: {} as never,
+        history: {
+          read: async () => ({
+            sessionId: 'btw-compact-1',
+            revision: 'rev-1',
+            messages: [
+              { role: 'user', content: 'q', timestamp: 1 },
+              { role: 'assistant', content: [{ type: 'text', text: 'a' }], timestamp: 2 },
+            ],
+          }),
+        } as never,
+        assembleModelContext: vi.fn() as never,
+        pluginHooks: {
+          loadConfigHooks,
+          createTranscript,
+          coordinator: { runEvent },
+        } as never,
+        compaction: {
+          manual: { compact: manualCompact },
+        } as never,
+        assertReady: () => undefined,
+      },
+      new AgentHostCommittedHistoryWriter({} as never),
+    );
+
+    const outcome = await executor.compact({
+      lease: {
+        sessionId: 'btw-compact-1',
+        turnId: 'turn-compact-1',
+        leaseId: 'lease-compact-1',
+        busyReason: 'compaction',
+        acceptedSequence: 1,
+        acceptedAtMs: 1,
+        signal: new AbortController().signal,
+      },
+      request: {
+        sessionId: 'btw-compact-1',
+        turnId: 'turn-compact-1',
+      },
+    } as never);
+
+    expect(outcome).toMatchObject({ status: 'failed' });
+    expect(loadConfigHooks).not.toHaveBeenCalled();
+    expect(createTranscript).not.toHaveBeenCalled();
+    expect(runEvent).not.toHaveBeenCalled();
+    expect(manualCompact).not.toHaveBeenCalled();
   });
 });

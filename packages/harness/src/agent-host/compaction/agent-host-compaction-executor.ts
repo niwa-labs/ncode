@@ -83,6 +83,7 @@ import {
   sentSystemPrompt,
 } from '../execution/prompt.js';
 import { type LocalPluginHooks } from '../assembly/local-turn-plugin-hooks.js';
+import { isBtwSideSession } from '../runner/policy/tool-call-gate/side-session-approval.js';
 import {
   type AgentHostPluginHookTranscript,
   type AgentHostPluginHookTranscriptFactory,
@@ -218,9 +219,13 @@ interface RunManualCompactionPlan<
 
 async function manualCompactionHooks(
   pluginHooks: LocalPluginHooks,
-  session: Parameters<LocalPluginHooks['loadConfigHooks']>[0],
+  session: Parameters<LocalPluginHooks['loadConfigHooks']>[0] & {
+    readonly purpose?: string | null;
+    readonly sessionKind?: string | null;
+  },
   capabilities: AgentHostTurnCapabilityView | undefined,
 ): Promise<readonly PluginHookCommandHandler[]> {
+  if (isBtwSideSession(session)) return [];
   return [...(await pluginHooks.loadConfigHooks(session)), ...(capabilities?.hooks ?? [])];
 }
 
@@ -569,6 +574,14 @@ export class AgentHostCompactionExecutor<
       state,
       compactionDependencies,
     } = plan;
+    if (isBtwSideSession(session)) {
+      return {
+        status: 'failed',
+        error: new TypeError(
+          'Manual compaction is not allowed inside a read-only /btw side conversation.',
+        ),
+      };
+    }
     const hostPluginHookRuntimeContext = {
       ...(this.dependencies.resolvePluginHookRuntimeContext?.(session) ?? {}),
       ...(session.effectiveModel ? { model: session.effectiveModel } : {}),
