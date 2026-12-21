@@ -82,6 +82,7 @@ import {
   resolveProviderContextMode,
   sentSystemPrompt,
 } from '../execution/prompt.js';
+import { readAdvisorToolBinding } from '../assembly/local-turn-tool-catalog-source.js';
 import { type LocalPluginHooks } from '../assembly/local-turn-plugin-hooks.js';
 import {
   type AgentHostPluginHookTranscript,
@@ -727,7 +728,12 @@ export class AgentHostCompactionExecutor<
           signal: input.lease.signal,
         });
       const baseSystemPrompt = readPreparedSystemPrompt(preparation.agentConfig);
-      const providerContext = resolveProviderContextMode(
+      const advisorActive = Boolean(
+        readAdvisorToolBinding(preparation.advisor ?? preparation.agentConfig.advisor),
+      );
+      const ptcActive =
+        preparation.agentConfig.ptc_enabled === true || session.toolCallMode === 'ptc';
+      const resolvedContext = resolveProviderContextMode(
         session,
         {
           ...sentSystemPrompt(
@@ -735,14 +741,26 @@ export class AgentHostCompactionExecutor<
             assembly.systemPromptPrefix,
             baseSystemPrompt,
           ),
-          tools: assembly.tools.map(({ def }) => ({
-            name: def.name,
-            description: def.description,
-            parameters: def.schema,
-          })),
+          // Filter before stripping RuntimeTool.source so configured/builtin-matrix
+          // namesake tools match live turn filtering in core, deep, and mini modes.
+          tools: assembly.tools,
         },
         'compaction',
+        {
+          agentConfig: preparation.agentConfig,
+          systemPromptPrefix: assembly.systemPromptPrefix,
+          advisorActive,
+          ptcActive,
+        },
       );
+      const providerContext = {
+        ...resolvedContext,
+        tools: resolvedContext.tools.map(({ def }) => ({
+          name: def.name,
+          description: def.description,
+          parameters: def.schema,
+        })),
+      };
       const observeStarted = manualStartedObserver(compactionDependencies, context, attemptId);
       const segmentCommit = await compactionDependencies.segments?.compactManual({
         sessionId: input.lease.sessionId,

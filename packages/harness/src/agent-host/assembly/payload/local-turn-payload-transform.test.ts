@@ -1389,6 +1389,17 @@ describe('MiniMax cross-session prompt prefix', () => {
     expect(
       (cached.messages[0]!.content as unknown as { cache_control: unknown }[])[0]!.cache_control,
     ).toEqual(policy);
+    const wrapped = {
+      system: [{ type: 'text', text: f.original, cache_control: policy }],
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'question', cache_control: policy }] }],
+    };
+    await f.transform(wrapped, model);
+    expect(wrapped.messages[0]!.content).toHaveLength(1);
+    expect(wrapped.messages[0]!.content[0]).toEqual({
+      type: 'text',
+      text: (cached.messages[0]!.content as unknown as { text: string }[])[0]!.text,
+      cache_control: policy,
+    });
     const disabled = {
       system: [{ type: 'text', text: f.original }],
       messages: [{ role: 'user', content: 'question' }],

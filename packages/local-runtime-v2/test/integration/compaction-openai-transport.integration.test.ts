@@ -1,14 +1,33 @@
-import { createRequestFork } from '@mavis/agent-core/pi-turn-runner';
+import {
+  contextWireRequestMessages,
+  createRequestFork,
+} from '@mavis/agent-core/pi-turn-runner';
+import {
+  CORE_SESSION_PURPOSE,
+  DEEP_SESSION_PURPOSE,
+  MINI_SESSION_PURPOSE,
+} from '@mavis/shared/mcode-context-mode';
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
 // pi 48c8f322: `streamSimple` lives in the pi-ai `./compat` entry, not the root index.
-import { streamSimple, normalizeContext, type Context, type Model } from "@earendil-works/pi-ai/compat";
+import {
+  streamSimple,
+  normalizeContext,
+  type Context,
+  type Model,
+  type Tool,
+} from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { buildLocalTurnPayloadTransform } from "../../../harness/src/agent-host/assembly/payload/local-turn-payload-transform.js";
+import { resolveProviderContextMode } from "../../../harness/src/agent-host/execution/prompt.js";
 import { compactContext } from "../../../harness/src/compaction/algorithm/compact-context.js";
 import { createCheckpointSession } from "../../../harness/src/compaction/execution/checkpoint-provider.js";
+import type { CanonicalHistoryMessage } from "@mavis/harness/compaction";
+import { createTurnContextWire } from "../../src/service/turn-system/compaction/context-wire.js";
+import { createProductUnifiedCompaction } from "../../src/service/turn-system/compaction/product-unified-compaction.js";
 
 const summary =
   "The synthetic file was read. Continue with the pending user request.";
@@ -363,5 +382,260 @@ describe("OpenAI compaction HTTP transport", () => {
     expect(requests[2]!.messages.slice(0, -1)).toEqual(requests[0]!.messages);
     expect(mainCalls).toBe(1);
   });
+
+  it('keeps MiniMax cacheablePrompt single-message Anthropic main and fork payloads byte-identical', async () => {
+    const minimaxModel: Model<'anthropic-messages'> = {
+      ...model,
+      id: 'MiniMax-M3.1-Flash',
+      api: 'anthropic-messages',
+      provider: 'minimax',
+    };
+    const original = 'Full original system prompt.';
+    const payloadTransform = buildLocalTurnPayloadTransform({
+      system_prompt: original,
+      cacheablePrompt: {
+        system: 'Stable identity',
+        runtimePrefix: 'Shared prefix',
+        projectContext: 'Project instructions',
+        runtime: 'Session workspace: /repo/app',
+      },
+    });
+    const context = normalizeContext({
+      systemPrompt: `Extension header\n\n${original}`,
+      tools: [{ name: 'read', description: 'Read a file', parameters: Type.Object({ path: Type.String() }) }],
+      messages: [{ role: 'user', content: 'Single user message ' + 'x'.repeat(2_000), timestamp: 1 }],
+    });
+    const options = {
+      apiKey: 'synthetic-key',
+      sessionId: 'minimax-single-msg-parity',
+      cacheRetention: 'short' as const,
+      maxTokens: 4096,
+      onPayload: (payload: unknown, calledModel: Model<any>) => payloadTransform(payload, calledModel),
+    };
+    const fork = createRequestFork(streamSimple, minimaxModel, context, options);
+    expect((await (await fork.main()).result()).stopReason).toBe('stop');
+    const result = await (await fork.stream(fork.prefixLength, 'Summarize the preceding transcript.', undefined, 1024)).result();
+    expect(result.stopReason, result.errorMessage).toBe('stop');
+    expect(requests).toHaveLength(2);
+    const mainBody = requests[0]!;
+    const forkBody = requests[1]!;
+    expect(JSON.stringify(forkBody.system)).toBe(JSON.stringify(mainBody.system));
+    expect(JSON.stringify(forkBody.tools)).toBe(JSON.stringify(mainBody.tools));
+    expect(JSON.stringify((forkBody.messages as unknown[]).slice(0, -1))).toBe(
+      JSON.stringify(mainBody.messages),
+    );
+    const appended = (forkBody.messages as { role: string; content: { cache_control?: unknown }[] }[]).at(-1)!;
+    expect(appended.role).toBe('user');
+    expect(appended.content.at(-1)?.cache_control).toBeUndefined();
+  });
+
+  it.each([
+    { mode: 'full', purpose: undefined },
+    { mode: 'core', purpose: CORE_SESSION_PURPOSE },
+    { mode: 'deep', purpose: DEEP_SESSION_PURPOSE },
+    { mode: 'mini', purpose: MINI_SESSION_PURPOSE },
+  ] as const)(
+    'guarantees byte-identical live wire prefix through final line for $mode mode across real serialization',
+    async ({ mode, purpose }) => {
+      const anthropicModel: Model<'anthropic-messages'> = {
+        ...model,
+        id: 'claude-sonnet-4-5',
+        api: 'anthropic-messages',
+        provider: 'anthropic',
+      };
+      const fullTools = [
+        { source: 'builtin', def: { name: 'read', description: 'Read a file', schema: Type.Object({ path: Type.String() }) } },
+        { source: 'builtin', def: { name: 'write', description: 'Write a file', schema: Type.Object({ path: Type.String(), content: Type.String() }) } },
+        { source: 'builtin', def: { name: 'edit', description: 'Edit a file', schema: Type.Object({ path: Type.String() }) } },
+        { source: 'builtin', def: { name: 'bash', description: 'Run bash', schema: Type.Object({ command: Type.String() }) } },
+        { source: 'builtin', def: { name: 'grep', description: 'Search text', schema: Type.Object({ pattern: Type.String() }) } },
+        { source: 'builtin', def: { name: 'glob', description: 'Find files', schema: Type.Object({ pattern: Type.String() }) } },
+        { source: 'builtin', def: { name: 'apply_patch', description: 'Apply patch', schema: Type.Object({ patch: Type.String() }) } },
+        { source: 'builtin', def: { name: 'web_fetch', description: 'Fetch URL', schema: Type.Object({ url: Type.String() }) } },
+        { source: 'builtin-matrix', def: { name: 'web_search', description: 'Web search', schema: Type.Object({ query: Type.String() }) } },
+        { source: 'configured', def: { name: 'read', description: 'MCP read namesake', schema: Type.Object({ uri: Type.String() }) } },
+      ];
+      const session = {
+        sessionId: `parity-${mode}`,
+        agentName: 'mavis',
+        workspaceDir: `/repo/${mode}`,
+        sessionType: 'root' as const,
+        sessionKind: 'conversation' as const,
+        archived: false,
+        status: 'idle' as const,
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        ...(purpose ? { purpose } : {}),
+      };
+      const modeOptions = {
+        agentConfig: { projectInstructions: `Project rules for ${mode}.` },
+        interactiveSurface: true,
+      };
+      const turnCtx = resolveProviderContextMode(
+        session,
+        { systemPrompt: 'Full runtime system prompt.', tools: fullTools },
+        'turn',
+        modeOptions,
+      );
+      const compactCtx = resolveProviderContextMode(
+        session,
+        { systemPrompt: 'Full runtime system prompt.', tools: fullTools },
+        'compaction',
+        modeOptions,
+      );
+      expect(compactCtx.systemPrompt).toBe(turnCtx.systemPrompt);
+      expect(compactCtx.tools).toEqual(turnCtx.tools);
+      const piTools: Tool[] = turnCtx.tools.map(({ def }) => ({
+        name: def.name,
+        description: def.description,
+        parameters: def.schema,
+      }));
+      if (mode === 'full') {
+        expect(piTools.some((t) => t.name === 'web_fetch')).toBe(true);
+      } else {
+        expect(piTools.some((t) => t.name === 'web_fetch')).toBe(false);
+        expect(piTools.some((t) => t.name === 'web_search')).toBe(false);
+        expect(piTools.filter((t) => t.name === 'read')).toHaveLength(1);
+      }
+
+      const rawHistory: CanonicalHistoryMessage[] = [
+        { role: 'user', content: [{ type: 'text', text: `Start task in ${mode}.` }], timestamp: 1 },
+        {
+          role: 'custom',
+          customType: 'background_task_cadence_reminder',
+          content: '<system-reminder>1 active reminder in prefix</system-reminder>',
+          display: false,
+          timestamp: 2,
+        },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Checking file.' },
+            { type: 'toolCall', id: 'call_1', name: 'read', arguments: { path: 'src/index.ts' } },
+          ],
+          api: anthropicModel.api,
+          provider: anthropicModel.provider,
+          model: anthropicModel.id,
+          stopReason: 'toolUse',
+          timestamp: 3,
+          usage: {
+            input: 120,
+            output: 20,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 140,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'call_1',
+          toolName: 'read',
+          content: [{ type: 'text', text: 'export const ok = true;' }],
+          isError: false,
+          timestamp: 4,
+        },
+        { role: 'user', content: [{ type: 'text', text: 'Finalize summary.' }], timestamp: 5 },
+      ] as unknown as CanonicalHistoryMessage[];
+
+      for (const targetModel of [
+        anthropicModel,
+        { ...model, compat: { cacheControlFormat: 'anthropic' as const } },
+      ] as const) {
+        requests.length = 0;
+        const wire = createTurnContextWire();
+        const usageEvents: { path: string; model: string }[] = [];
+        const unified = createProductUnifiedCompaction({
+          requestFork: true,
+          sessions: { get: async () => undefined },
+          agents: { get: async () => undefined } as never,
+          preparation: {} as never,
+          canonicalHistory: {
+            readActive: async () => ({ messages: rawHistory, identityVector: rawHistory.map((_, i) => `m${i}`) }),
+            compact: async () => undefined,
+          },
+          onCompactionUsage: (event) => usageEvents.push({ path: event.path, model: event.model }),
+        });
+        unified.observeSeed({
+          sessionId: session.sessionId,
+          messages: rawHistory,
+          model: {
+            provider: targetModel.provider,
+            modelId: targetModel.id,
+            contextWindowTokens: targetModel.contextWindow,
+            maxOutputTokens: targetModel.maxTokens,
+          },
+        });
+        wire.seed({ sessionId: session.sessionId, messages: rawHistory });
+        const bound = unified.bindRequestFork(session.sessionId, wire.projection(session.sessionId)!);
+        const projected = bound.project()!;
+        const transcript = normalizeContext({
+          systemPrompt: turnCtx.systemPrompt,
+          tools: piTools,
+          messages: rawHistory as unknown as Context['messages'],
+        });
+        const wireMessages = contextWireRequestMessages(transcript.messages, projected, targetModel);
+
+        const mainResult = await (
+          await bound.wrapStreamFn!(streamSimple)(targetModel, { messages: wireMessages }, {
+            apiKey: 'synthetic-key',
+            sessionId: `sess-${mode}`,
+            cacheRetention: 'short',
+            maxTokens: 4096,
+          })
+        ).result();
+        expect(mainResult.stopReason, mainResult.errorMessage).toBe('stop');
+        // Wait for wrapStreamFn's .then() to publish the successful main requestFork.
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        // Drive the REAL `seam.summarizer` -> `summaryTransport` -> `request_fork` HTTP call
+        // covering the full history including the durable `custom` reminder message.
+        const seam = unified.compactionFor(session.sessionId)!;
+        const coveredEntryIds = seam.entries()
+          .filter((entry) => entry.kind === 'mcode.message')
+          .map((entry) => entry.id);
+        expect(coveredEntryIds).toHaveLength(4);
+        const summaryResult = await seam.summarizer('cold fallback prompt should not be sent', {
+          coveredEntryIds,
+          instruction: 'Summarize the preceding transcript; do not call tools.',
+        });
+        expect(summaryResult.text).toBe(summary);
+        expect(usageEvents).toEqual([
+          { path: 'request_fork', model: `${targetModel.provider}/${targetModel.id}` },
+        ]);
+        expect(requests).toHaveLength(2);
+        const mainBody = requests[0]!;
+        const forkBody = requests[1]!;
+
+        // Verify exact serialized byte parity on system, tools, every message through the
+        // final line of main, and all other non-maxTokens keys.
+        const omitMaxTokens = (body: Record<string, unknown>) =>
+          Object.fromEntries(
+            Object.entries(body).filter(
+              ([key]) =>
+                key !== 'messages' &&
+                key !== 'max_tokens' &&
+                key !== 'max_completion_tokens' &&
+                key !== 'max_output_tokens',
+            ),
+          );
+        expect(JSON.stringify(omitMaxTokens(forkBody))).toBe(JSON.stringify(omitMaxTokens(mainBody)));
+        expect(JSON.stringify(forkBody.system)).toBe(JSON.stringify(mainBody.system));
+        expect(JSON.stringify(forkBody.tools)).toBe(JSON.stringify(mainBody.tools));
+
+        const mainMessages = mainBody.messages as Record<string, unknown>[];
+        const forkMessages = forkBody.messages as Record<string, unknown>[];
+        expect(forkMessages).toHaveLength(mainMessages.length + 1);
+        expect(JSON.stringify(forkMessages.slice(0, mainMessages.length))).toBe(
+          JSON.stringify(mainMessages),
+        );
+        expect(JSON.stringify(forkMessages.slice(0, -1))).toContain('1 active reminder in prefix');
+        const lastFork = forkMessages.at(-1)!;
+        expect(lastFork.role).toBe('user');
+        expect(JSON.stringify(lastFork)).toContain('Summarize the preceding transcript');
+        expect(JSON.stringify(lastFork)).not.toContain('cache_control');
+      }
+    },
+  );
 
 });

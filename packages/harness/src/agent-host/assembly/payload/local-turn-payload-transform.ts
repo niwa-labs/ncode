@@ -361,8 +361,25 @@ function patchCacheablePrompt(
     (typeof first.content === 'string' || Array.isArray(first.content))
   ) {
     // Idempotent across transport retries and auxiliary serialization.
-    if (typeof first.content === 'string') first.content = context + '\n\n' + first.content;
-    else first.content = [{ type: 'text', text: context }, ...first.content];
+    // Merge into a leading text block when present so single-message turns
+    // with Anthropic cache_control keep the same block shape as fork requests.
+    if (typeof first.content === 'string') {
+      if (!first.content.startsWith(context)) first.content = context + '\n\n' + first.content;
+    } else if (
+      first.content.length > 0 &&
+      isRecord(first.content[0]) &&
+      first.content[0].type === 'text' &&
+      typeof first.content[0].text === 'string'
+    ) {
+      if (!first.content[0].text.startsWith(context)) {
+        first.content[0] = {
+          ...first.content[0],
+          text: context + '\n\n' + first.content[0].text,
+        };
+      }
+    } else {
+      first.content = [{ type: 'text', text: context }, ...first.content];
+    }
   } else {
     messages.splice(conversationIndex, 0, { role: 'user', content: context });
   }

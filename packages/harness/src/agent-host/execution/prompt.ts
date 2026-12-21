@@ -99,10 +99,9 @@ export interface ResolveProviderContextModeOptions {
 export function resolveProviderContextMode<TTool>(
   session: SessionContext,
   context: ProviderContext<TTool>,
-  operation: 'turn' | 'compaction' = 'turn',
+  _operation: 'turn' | 'compaction' = 'turn',
   options?: ResolveProviderContextModeOptions,
 ): ProviderContext<TTool> {
-  if (operation === 'compaction') return context;
   const mode = rootSessionContextMode(session);
   if (mode === 'full') return context;
   const tools = filterToolsForContextMode(mode, context.tools, {

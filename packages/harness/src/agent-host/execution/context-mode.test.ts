@@ -333,12 +333,38 @@ describe('mcode context modes contract', () => {
     }
   });
 
-  it('keeps compaction on the full provider context for mini and core Sessions', () => {
-    const context = { systemPrompt: 'compaction system prompt', tools: [makeTool('read')] };
-    for (const purpose of [MINI_SESSION_PURPOSE, CORE_SESSION_PURPOSE]) {
-      expect(resolveProviderContextMode(makeSession({ purpose }), context, 'compaction')).toBe(
-        context,
+  it('resolves compaction identically to turn across full, core, deep, and mini Sessions', () => {
+    const tools = makeFullToolSuite();
+    const context = { systemPrompt: 'full system prompt', tools };
+    const options = {
+      agentConfig: { projectInstructions: 'Follow repo rules.' },
+      systemPromptPrefix: ADVISOR_GUIDANCE,
+      advisorActive: true,
+      ptcActive: false,
+      interactiveSurface: false,
+    };
+    for (const purpose of [
+      undefined,
+      CORE_SESSION_PURPOSE,
+      DEEP_SESSION_PURPOSE,
+      MINI_SESSION_PURPOSE,
+    ]) {
+      const session = makeSession(purpose ? { purpose } : {});
+      expect(resolveProviderContextMode(session, context, 'compaction', options)).toEqual(
+        resolveProviderContextMode(session, context, 'turn', options),
       );
+    }
+    for (const purpose of [CORE_SESSION_PURPOSE, DEEP_SESSION_PURPOSE, MINI_SESSION_PURPOSE]) {
+      const resolved = resolveProviderContextMode(
+        makeSession({ purpose }),
+        context,
+        'compaction',
+        options,
+      );
+      expect(resolved.tools.every((tool) => tool.source !== 'configured')).toBe(true);
+      expect(resolved.tools.every((tool) => tool.source !== 'builtin-matrix')).toBe(true);
+      expect(resolved.tools.some((tool) => tool.def.name === 'advisor')).toBe(true);
+      expect(resolved.systemPrompt).toContain(ADVISOR_GUIDANCE);
     }
   });
 });

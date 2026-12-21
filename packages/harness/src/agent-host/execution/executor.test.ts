@@ -1695,19 +1695,21 @@ describe('LocalRuntimeTurnExecutor deep context mode', () => {
     expect(captured?.toolCallContent).toBe(toolCallContent);
   });
 
-  it('keeps compaction on the standard provider context for a deep Session', () => {
+  it('resolves compaction identically to turn for a deep Session', () => {
     const base = executionInput();
+    const deepSession = { ...base.session, purpose: DEEP_SESSION_PURPOSE };
     const context = {
-      systemPrompt: 'full compaction system prompt',
-      tools: [{ name: 'read' }],
+      systemPrompt: 'full system prompt',
+      tools: [
+        { source: 'builtin', def: { name: 'read', description: 'read', schema: {} } },
+        { source: 'builtin', def: { name: 'apply_patch', description: 'patch', schema: {} } },
+        { source: 'configured', def: { name: 'read', description: 'mcp read', schema: {} } },
+        { source: 'builtin-matrix', def: { name: 'web_search', description: 'web', schema: {} } },
+      ],
     };
-    expect(
-      resolveProviderContextMode(
-        { ...base.session, purpose: DEEP_SESSION_PURPOSE },
-        context,
-        'compaction',
-      ),
-    ).toBe(context);
+    expect(resolveProviderContextMode(deepSession, context, 'compaction')).toEqual(
+      resolveProviderContextMode(deepSession, context, 'turn'),
+    );
   });
 });
 

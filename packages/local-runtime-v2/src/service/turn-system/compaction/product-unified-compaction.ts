@@ -277,6 +277,7 @@ export interface ProductUnifiedCompaction extends UnifiedCompactionComposition {
 interface SessionCompactionLog {
   readonly requestWaiters: Set<() => void>;
   readonly canonicalEntryIds: (string | undefined)[];
+  readonly canonicalIsCustom: boolean[];
   requestFork?: {
     readonly request: ReturnType<typeof createRequestFork>;
     readonly sources: readonly (readonly string[] | undefined)[];
@@ -468,13 +469,16 @@ export function createProductUnifiedCompaction<
     bindRequestFork: (sessionId, projection) => {
       let records: readonly ContextWireRecord[] | undefined;
       let ids: readonly (string | undefined)[] = [];
+      let isCustom: readonly boolean[] = [];
       return {
         wrapProviderStreamFn: (inner, call) => withRequestReceipts(inner, options.operations, sessionId, call.turnId, call.kind),
         commitResponses: (messages) => options.operations?.commitResponses(sessionId, messages) ?? Promise.resolve(),
         project: () => {
           const result = projection.project();
           records = result?.records;
-          ids = [...requireSessionLog(sessionLogs, sessionId).canonicalEntryIds];
+          const currentLog = requireSessionLog(sessionLogs, sessionId);
+          ids = [...currentLog.canonicalEntryIds];
+          isCustom = [...currentLog.canonicalIsCustom];
           return result;
         },
         wrapStreamFn: (inner, main = inner) => (model, context, streamOptions) => {
@@ -487,8 +491,17 @@ export function createProductUnifiedCompaction<
             sources: context.messages.map((message) => {
               if (message.role === 'system') return [];
               const indexes = records?.[recordIndex++]?.sourceIndexes;
-              const sources = indexes?.map((sourceIndex) => ids[sourceIndex]);
-              return sources?.length && sources.every((id) => id !== undefined) ? sources as string[] : undefined;
+              if (!indexes?.length) return undefined;
+              const resolved: string[] = [];
+              for (const sourceIndex of indexes) {
+                const id = ids[sourceIndex];
+                if (id !== undefined) {
+                  resolved.push(id);
+                } else if (!isCustom[sourceIndex]) {
+                  return undefined;
+                }
+              }
+              return resolved;
             }),
             generation: sessionLog.generation,
             modelKey: summarizerIdentityOf(sessionLog.model),
@@ -592,6 +605,7 @@ function requireSessionLog(
       entries: [],
       requestWaiters: new Set(),
       canonicalEntryIds: [],
+      canonicalIsCustom: [],
       counts: new Map(),
       generation: 0,
       checkpointDelivered: true,
@@ -660,6 +674,7 @@ function rebuildSessionLog(
   sessionLog.entries.length = 0;
   sessionLog.counts.clear();
   sessionLog.canonicalEntryIds.length = 0;
+  sessionLog.canonicalIsCustom.length = 0;
   let cutAtMs: number | undefined;
   for (const message of messages) {
     const entry = compactionEntryOf(sessionLog, message, timestamp, cutAtMs);
@@ -704,6 +719,9 @@ function compactionEntryOf(
   const projection = projectionOf(message, timestamp, cutAtMs);
   const entry = projection === undefined ? undefined : logEntry(sessionLog, projection.kind, projection.payload);
   sessionLog.canonicalEntryIds.push(entry?.id);
+  sessionLog.canonicalIsCustom.push(
+    typeof message === 'object' && message !== null && Reflect.get(message, 'role') === 'custom',
+  );
   return entry;
 }
 
