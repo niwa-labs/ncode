@@ -382,6 +382,7 @@ function createAfterToolHook<TAgent extends AgentExecutionSnapshot>(
         finalizer: finalizeToolResultForHistory,
         signal: signal ?? input.lease.signal,
         untrustedToolResult:
+          delegated !== undefined ||
           isUntrustedToolResultName(applied.context.toolCall.name) ||
           authorizedTools.some(
             (tool) =>
