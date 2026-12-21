@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  CACHE_BREAK_HIT_RATIO_THRESHOLD,
+  CACHE_BREAK_MIN_INPUT_TOKENS,
   SessionCacheBreakTracker,
+  computeLlmRequestCacheFingerprint,
+  evaluateCacheBreakDiagnostic,
   type CacheBreakPrepareInput,
 } from './cache-break-telemetry.js';
 
@@ -23,7 +27,7 @@ function makeReq(overrides: Partial<CacheBreakPrepareInput> = {}): CacheBreakPre
 }
 
 describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
-  it('stays silent on call 1, healthy cache hit (>= 80%), or small inputTokens (<= 2000)', () => {
+  it('stays silent on call 1, healthy cache hit (>= 80%), or small inputTokens (< 2000)', () => {
     const tracker = new SessionCacheBreakTracker();
 
     // Call 1: never fires
@@ -142,5 +146,202 @@ describe('Upgrade 4: Two-Phase Structural Cache-Break Diff Telemetry', () => {
       expect(JSON.stringify(diag)).not.toContain('Fix bug');
       expect(JSON.stringify(diag)).not.toContain('You are a coding agent');
     }
+  });
+
+  it('fingerprints per-tool hashes and diffs added, removed, and changed tools', () => {
+    const base = makeReq();
+    const baseFingerprint = computeLlmRequestCacheFingerprint(base, 1);
+    expect(Object.keys(baseFingerprint.perToolHashes).sort()).toEqual(['edit', 'read']);
+    expect(baseFingerprint.perToolHashes['read']).toMatch(/^[0-9a-f]{64}$/);
+    expect(baseFingerprint.perToolHashes['edit']).toMatch(/^[0-9a-f]{64}$/);
+    expect(baseFingerprint.perToolHashes['read']).not.toBe(
+      baseFingerprint.perToolHashes['edit'],
+    );
+
+    // Tool order changes toolsHash but keeps each tool's definition hash stable.
+    const reordered = computeLlmRequestCacheFingerprint(
+      { ...base, tools: [...base.tools].reverse() },
+      2,
+    );
+    expect(reordered.perToolHashes).toEqual(baseFingerprint.perToolHashes);
+    expect(reordered.toolsHash).not.toBe(baseFingerprint.toolsHash);
+
+    // Editing one tool changes only that tool's hash.
+    const edited = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        tools: base.tools.map((tool) =>
+          tool.name === 'edit' ? { ...tool, description: 'Edit file (v2)' } : tool,
+        ),
+      },
+      2,
+    );
+    expect(edited.perToolHashes['read']).toBe(baseFingerprint.perToolHashes['read']);
+    expect(edited.perToolHashes['edit']).not.toBe(baseFingerprint.perToolHashes['edit']);
+
+    const scenarios: readonly {
+      readonly name: string;
+      readonly tools: CacheBreakPrepareInput['tools'];
+      readonly expected: readonly { readonly name: string; readonly change: string }[];
+    }[] = [
+      {
+        name: 'tool added',
+        tools: [
+          ...base.tools,
+          { name: 'bash', description: 'Run shell', parameters: { type: 'object' } },
+        ],
+        expected: [{ name: 'bash', change: 'added' }],
+      },
+      {
+        name: 'tool removed',
+        tools: base.tools.filter((tool) => tool.name !== 'edit'),
+        expected: [{ name: 'edit', change: 'removed' }],
+      },
+      {
+        name: 'tool description changed',
+        tools: base.tools.map((tool) =>
+          tool.name === 'edit' ? { ...tool, description: 'Edit file (v2)' } : tool,
+        ),
+        expected: [{ name: 'edit', change: 'changed' }],
+      },
+      {
+        name: 'tools reordered only',
+        tools: [...base.tools].reverse(),
+        expected: [],
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const tracker = new SessionCacheBreakTracker();
+      tracker.prepareRequest(scenario.name, base);
+      tracker.settleResponse({
+        sessionId: scenario.name,
+        turnId: 't1',
+        usage: { inputTokens: 5_000, cacheReadTokens: 0 },
+      });
+      tracker.prepareRequest(scenario.name, { ...base, tools: scenario.tools });
+      const diag = tracker.settleResponse({
+        sessionId: scenario.name,
+        turnId: 't1',
+        usage: { inputTokens: 6_000, cacheReadTokens: 1_000 },
+      });
+      expect(diag, scenario.name).toBeDefined();
+      expect(diag!.primaryCause, scenario.name).toBe('tools');
+      expect(diag!.changedPieces, scenario.name).toEqual(['tools']);
+      expect(diag!.changedTools, scenario.name).toEqual(scenario.expected);
+    }
+  });
+
+  it('computes cacheControlHash from explicit control and embedded cache_control markers', () => {
+    const base = makeReq();
+    const baseFingerprint = computeLlmRequestCacheFingerprint(base, 1);
+    const explicitNull = computeLlmRequestCacheFingerprint({ ...base, cacheControl: null }, 1);
+    expect(explicitNull.cacheControlHash).toBe(baseFingerprint.cacheControlHash);
+
+    const short = computeLlmRequestCacheFingerprint({ ...base, cacheControl: 'short' }, 1);
+    const long = computeLlmRequestCacheFingerprint({ ...base, cacheControl: 'long' }, 1);
+    expect(short.cacheControlHash).not.toBe(baseFingerprint.cacheControlHash);
+    expect(long.cacheControlHash).not.toBe(short.cacheControlHash);
+
+    // Object key order does not affect the hash.
+    const orderedA = computeLlmRequestCacheFingerprint(
+      { ...base, cacheControl: { type: 'ephemeral', ttl: '1h' } },
+      1,
+    );
+    const orderedB = computeLlmRequestCacheFingerprint(
+      { ...base, cacheControl: { ttl: '1h', type: 'ephemeral' } },
+      1,
+    );
+    expect(orderedB.cacheControlHash).toBe(orderedA.cacheControlHash);
+
+    // A marker embedded in a message changes the hash even without explicit control.
+    const marked = computeLlmRequestCacheFingerprint(
+      {
+        ...base,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Fix bug', cache_control: { type: 'ephemeral' } },
+            ],
+          },
+          base.messages[1],
+        ],
+      },
+      1,
+    );
+    expect(marked.cacheControlHash).not.toBe(baseFingerprint.cacheControlHash);
+
+    // Only the cache control changed: the diagnostic names cache_control as the cause.
+    const tracker = new SessionCacheBreakTracker();
+    tracker.prepareRequest('cache-control', { ...base, cacheControl: 'short' });
+    tracker.settleResponse({
+      sessionId: 'cache-control',
+      turnId: 't1',
+      usage: { inputTokens: 5_000, cacheReadTokens: 0 },
+    });
+    tracker.prepareRequest('cache-control', { ...base, cacheControl: 'long' });
+    const diag = tracker.settleResponse({
+      sessionId: 'cache-control',
+      turnId: 't1',
+      usage: { inputTokens: 6_000, cacheReadTokens: 1_000 },
+    });
+    expect(diag).toBeDefined();
+    expect(diag!.primaryCause).toBe('cache_control');
+    expect(diag!.changedPieces).toEqual(['cache_control']);
+    expect(diag!.changedTools).toEqual([]);
+    expect(diag!.cacheControlHashPrev).toHaveLength(16);
+    expect(diag!.cacheControlHashCurr).toHaveLength(16);
+    expect(diag!.cacheControlHashPrev).not.toBe(diag!.cacheControlHashCurr);
+  });
+
+  it('enforces the 2k input token minimum and the 80% cache-hit ratio threshold', () => {
+    expect(CACHE_BREAK_MIN_INPUT_TOKENS).toBe(2_000);
+    expect(CACHE_BREAK_HIT_RATIO_THRESHOLD).toBe(0.8);
+
+    const base = makeReq();
+    const previous = computeLlmRequestCacheFingerprint(base, 1);
+    const current = computeLlmRequestCacheFingerprint(
+      { ...base, systemPrompt: `${base.systemPrompt}\nChanged.` },
+      2,
+    );
+    const evaluate = (
+      usage: { readonly inputTokens: number; readonly cacheReadTokens: number },
+      options: { readonly minInputTokens?: number; readonly hitRatioThreshold?: number } = {},
+    ) =>
+      evaluateCacheBreakDiagnostic({
+        sessionId: 'thresholds',
+        turnId: 't1',
+        previous,
+        current,
+        usage,
+        ...options,
+      });
+
+    // Below 2k input tokens stays silent; the 2k boundary emits.
+    expect(evaluate({ inputTokens: 1_999, cacheReadTokens: 0 })).toBeUndefined();
+    const atBoundary = evaluate({ inputTokens: 2_000, cacheReadTokens: 0 });
+    expect(atBoundary).toBeDefined();
+    expect(atBoundary!.primaryCause).toBe('system');
+
+    // A cache-hit ratio of exactly 80% stays silent; below 80% emits.
+    expect(evaluate({ inputTokens: 5_000, cacheReadTokens: 20_000 })).toBeUndefined();
+    const belowRatio = evaluate({ inputTokens: 5_000, cacheReadTokens: 19_900 });
+    expect(belowRatio).toBeDefined();
+    expect(belowRatio!.cacheHitRatio).toBeLessThan(0.8);
+
+    // Callers can override both thresholds.
+    expect(
+      evaluate({ inputTokens: 4_999, cacheReadTokens: 0 }, { minInputTokens: 5_000 }),
+    ).toBeUndefined();
+    expect(
+      evaluate({ inputTokens: 5_000, cacheReadTokens: 0 }, { minInputTokens: 5_000 }),
+    ).toBeDefined();
+    expect(
+      evaluate(
+        { inputTokens: 5_000, cacheReadTokens: 20_000 },
+        { hitRatioThreshold: 0.85 },
+      ),
+    ).toBeDefined();
   });
 });

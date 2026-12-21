@@ -32,6 +32,10 @@ vi.mock('@mavis/logging', async (importOriginal) => {
 });
 
 import { _initFlightRecorderForTests } from '@mavis/logging';
+import {
+  SessionCacheBreakTracker,
+  type CacheBreakDiagnosticEvent,
+} from './cache-break-telemetry.js';
 import { createTurnLlmCallObservation } from './llm-logging.js';
 
 /** A message record as the provider sees it: every string except the internal
@@ -245,5 +249,56 @@ describe('createTurnLlmCallObservation bytes metric', () => {
       _initFlightRecorderForTests({});
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('createTurnLlmCallObservation cache-break tracking', () => {
+  it('tracks by default, forwards cacheRetention as cache control, and emits only at >= 2k input tokens', () => {
+    const tracker = new SessionCacheBreakTracker();
+    const events: CacheBreakDiagnosticEvent[] = [];
+    const observation = createTurnLlmCallObservation({
+      sessionId: 'session-cache',
+      turnId: 'turn-cache',
+      cacheBreakTracker: tracker,
+      onCacheBreakDetected: (event) => events.push(event),
+    });
+    const messages = [{ role: 'user', content: 'hello', timestamp: 1 }];
+    const settle = (input: number, cacheRead: number): void => {
+      observation.afterLlmCall({
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'ok' }],
+          api: 'anthropic-messages',
+          provider: 'minimax',
+          model: 'minimax-m2.7',
+          stopReason: 'stop',
+          usage: {
+            input,
+            output: 5,
+            cacheRead,
+            cacheWrite: 0,
+            totalTokens: input + cacheRead + 5,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          timestamp: 2,
+        },
+      } as Parameters<typeof observation.afterLlmCall>[0]);
+    };
+
+    observation.onLlmCallPrepared({ ...preparedInput(messages), cacheRetention: 'short' });
+    settle(5_000, 0);
+    expect(events).toHaveLength(0);
+
+    observation.onLlmCallPrepared({ ...preparedInput(messages), cacheRetention: 'long' });
+    settle(1_999, 0);
+    expect(events).toHaveLength(0);
+
+    observation.onLlmCallPrepared({ ...preparedInput(messages), cacheRetention: 'none' });
+    settle(2_000, 0);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.event).toBe('cache_break_detected');
+    expect(events[0]?.primaryCause).toBe('cache_control');
+    expect(events[0]?.changedPieces).toEqual(['cache_control']);
+    expect(events[0]?.changedTools).toEqual([]);
   });
 });

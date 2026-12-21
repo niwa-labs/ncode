@@ -1,13 +1,12 @@
-import {
-  type PiAfterLlmCallHook,
-  type PiEventWriter,
-  type PiLLMRequestFailureInfo,
-  type PiOnLlmCallPreparedHook,
+import type {
+  PiAfterLlmCallHook,
+  PiEventWriter,
+  PiLLMRequestFailureInfo,
+  PiOnLlmCallPreparedHook,
 } from '@mavis/agent-core/pi-turn-runner';
 import { createLogger, isFlightRecorderEnabled, recordFlightEvent, traffic } from '@mavis/logging';
 import {
   SessionCacheBreakTracker,
-  isCacheBreakTelemetryEnvEnabled,
   type CacheBreakDiagnosticEvent,
 } from './cache-break-telemetry.js';
 
@@ -51,9 +50,9 @@ export function createTurnLlmCallObservation(input: {
   readonly onCacheBreakDetected?: (event: CacheBreakDiagnosticEvent) => void;
 }): TurnLlmCallObservation {
   const state: CallTimingState = { awaitingFirstToken: false };
-  const trackCacheBreaks =
-    input.cacheBreakTelemetry === true ||
-    (input.cacheBreakTelemetry !== false && isCacheBreakTelemetryEnvEnabled());
+  // Fingerprinting only retains cryptographic hashes, so tracking is cheap
+  // enough to run by default; diagnostics still fire only on a qualified drop.
+  const trackCacheBreaks = input.cacheBreakTelemetry !== false;
   const cacheBreakTracker = input.cacheBreakTracker ?? sharedCacheBreakTracker;
 
   const onLlmCallPrepared: PiOnLlmCallPreparedHook = (prepared) => {
@@ -65,6 +64,7 @@ export function createTurnLlmCallObservation(input: {
       cacheBreakTracker.prepareRequest(input.sessionId, {
         systemPrompt: prepared.systemPrompt,
         tools: prepared.tools,
+        cacheControl: prepared.cacheRetention ?? null,
         effort: prepared.thinkingLevel,
         model: `${prepared.model.provider}/${prepared.model.id}`,
         messages: prepared.messages,
@@ -188,6 +188,7 @@ export function createTurnLlmCallObservation(input: {
               callNumber: cacheBreak.callNumber,
               primaryCause: cacheBreak.primaryCause,
               changedPieces: [...cacheBreak.changedPieces],
+              changedTools: [...cacheBreak.changedTools],
               inputTokens: cacheBreak.inputTokens,
               cacheReadTokens: cacheBreak.cacheReadTokens,
               cacheHitRatio: cacheBreak.cacheHitRatio,
