@@ -794,6 +794,42 @@ describe('В1 ШАГ 0: the mid-turn blocking compaction barrier through the pro
     expect(path.compactCommits.length).toBe(0);
   });
 
+  it('Esc on a regular turn joining an already-dispatched background request_fork aborts the in-flight provider signal', { timeout: 60_000 }, async () => {
+    const path = await composeWindowFittingPath({ holdSummaries: true, abortableSummaries: true });
+    try {
+      path.seed([userMessage('ping', 1), measuredAnswer('pong', 7, 1)]);
+      path.feed([userMessage('x'.repeat(LONG_MESSAGE_CHARS), 2)]);
+      const second = await path.request({ turn: 'C2', phase: 'initial' });
+      path.feed([second]);
+      await path.gate.requested;
+      const inFlight = path.sent.filter((call) => call.kind === 'summary');
+      expect(inFlight).toHaveLength(1);
+      const forkSignal = inFlight[0]!.signal;
+      expect(forkSignal).toBeDefined();
+      expect(forkSignal!.aborted).toBe(false);
+
+      const controller = new AbortController();
+      const waiting = path.contextWire
+        .compactionBarrier(FIT_SESSION)!
+        .runBlocking(controller.signal);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      controller.abort(new DOMException('Esc pressed', 'AbortError'));
+      await expect(waiting).resolves.toBeNull();
+      expect(forkSignal!.aborted, 'regular turn Esc must abort the joined in-flight summary').toBe(true);
+      expect(forkSignal!.reason?.name).toBe('AbortError');
+
+      path.gate.release();
+      await path.contextWire.whenCompactionIdle(FIT_SESSION).catch(() => undefined);
+      expect(path.compactCommits).toHaveLength(0);
+    } finally {
+      path.gate.release();
+      await path.contextWire.whenCompactionIdle(FIT_SESSION).catch(() => undefined);
+      await path.dispose?.();
+      rmSync(path.root, { recursive: true, force: true });
+    }
+  });
+
   it('a summarizer refusal keeps the request going on the current window (the turn does not fail)', { timeout: 60_000 }, async () => {
     // The provider answers with an error stop — `getSummarizationFailure`
     // rejects it, no checkpoint is published, and the barrier fails OPEN.

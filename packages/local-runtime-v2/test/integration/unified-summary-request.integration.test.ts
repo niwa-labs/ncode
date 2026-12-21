@@ -844,13 +844,17 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
       }),
     ).toBeUndefined();
 
-    // Populated monolith with target session's real history entry -> resolved.
+    // Populated monolith with target session's real non-empty history entry -> resolved.
     const monolithTarget = SqliteZstdBackend.open(durableDir);
     await monolithTarget.appendBatch([
       {
         id: `${SESSION}|full|seed|r1`,
         kind: "history.v1.full",
-        payload: { sessionId: SESSION, reason: "seed", envelopes: [] },
+        payload: {
+          sessionId: SESSION,
+          reason: "seed",
+          envelopes: [{ message_id: "m1", message: { role: "user", content: "monolith" } }],
+        },
       },
     ]);
     monolithTarget.close();
@@ -862,7 +866,8 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
       }),
     ).toEqual({ path: join(durableDir, "sessions.g1.db"), format: "sqlite-zstd" });
 
-    // Per-session DB containing only a non-history row must not shadow the real monolith DB.
+    // Per-session DB containing only an empty legacy full seed (envelopes: []) or summary metadata
+    // must not shadow the populated monolith DB.
     const sessionLogDir = join(durableDir, "sessions", safeHistoryPathSegment(SESSION));
     const nonHistorySessionDb = SqliteZstdBackend.open(sessionLogDir);
     await nonHistorySessionDb.appendBatch([
@@ -870,6 +875,16 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
         id: `${SESSION}|driver|state|1`,
         kind: "mcode.usage",
         payload: { sessionId: SESSION, kind: "summary" },
+      },
+      {
+        id: `${SESSION}|full|empty|r0`,
+        kind: "history.v1.full",
+        payload: { sessionId: SESSION, reason: "seed", envelopes: [] },
+      },
+      {
+        id: `${SESSION}|cmp|c1|summary`,
+        kind: "history.v2.compaction.summary",
+        payload: { sessionId: SESSION, compactionId: "c1", text: "summary only", tokensBefore: 10 },
       },
     ]);
     nonHistorySessionDb.close();
@@ -881,13 +896,16 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
       }),
     ).toEqual({ path: join(durableDir, "sessions.g1.db"), format: "sqlite-zstd" });
 
-    // Populated per-session sqlite-zstd DB with real history record takes precedence over monolith.
+    // Populated per-session sqlite-zstd DB with non-empty history record takes precedence over monolith.
     const perSession = SqliteZstdBackend.open(sessionLogDir);
     await perSession.appendBatch([
       {
         id: `${SESSION}|append|t1|1`,
         kind: "history.v1.append",
-        payload: { sessionId: SESSION, envelopes: [] },
+        payload: {
+          sessionId: SESSION,
+          envelopes: [{ message_id: "s1", message: { role: "user", content: "session" } }],
+        },
       },
     ]);
     perSession.close();
