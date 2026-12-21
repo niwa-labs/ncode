@@ -884,9 +884,17 @@ export class LocalMcpService {
     this.assertOpen();
     const config = await this.getServerConfig(server, context);
     if (!config || config.enabled === false) {
+      const pendingApproval = config ? this.projectMcp.isPendingApproval(config) : false;
       return {
         isError: true,
-        content: [{ type: 'text', text: `MCP server "${server}" is not enabled.` }],
+        content: [
+          {
+            type: 'text',
+            text: pendingApproval
+              ? `Project MCP server "${server}" requires approval before connecting.`
+              : `MCP server "${server}" is not enabled.`,
+          },
+        ],
       };
     }
     const configuredTool = readConfiguredTools(config).find((item) => item.name === toolName);

@@ -161,22 +161,61 @@ async function deliverBatch(
     batchTasks: previews,
     observedTerminalCount: snapshot.terminalTotal,
     holdAtAdmission: (admission) => {
-      const hold = userStopAdmissionHold(
-        host,
-        ownerSessionId,
-        tasks.map((task) => task.taskId),
-      );
-      if (!hold) return undefined;
-      const count = 'suppressedIds' in hold ? hold.suppressedIds.length : 1;
-      recordDeliverySuppressed(host, hold.reason, count);
-      logDeliverySuppressed(
-        host,
-        ownerSessionId,
-        'suppressedIds' in hold ? hold.suppressedIds : batchTaskIds,
-        hold.reason,
-        { ...admission, result: hold.result },
-      );
-      return hold.result;
+      const checkUserStop = (): 'busy' | 'skipped' | undefined => {
+        const hold = userStopAdmissionHold(
+          host,
+          ownerSessionId,
+          tasks.map((task) => task.taskId),
+        );
+        if (!hold) return undefined;
+        const count = 'suppressedIds' in hold ? hold.suppressedIds.length : 1;
+        recordDeliverySuppressed(host, hold.reason, count);
+        logDeliverySuppressed(
+          host,
+          ownerSessionId,
+          'suppressedIds' in hold ? hold.suppressedIds : batchTaskIds,
+          hold.reason,
+          { ...admission, result: hold.result },
+        );
+        return hold.result;
+      };
+      const immediateHold = checkUserStop();
+      if (immediateHold) return immediateHold;
+      return (async () => {
+        const fresh = await Promise.all(
+          tasks.map(async (task) => {
+            try {
+              return {
+                taskId: task.taskId,
+                current: await host.backgroundTaskService.get(task.taskId),
+                readOk: true,
+              };
+            } catch {
+              return { taskId: task.taskId, current: undefined, readOk: false };
+            }
+          }),
+        );
+        const postReadHold = checkUserStop();
+        if (postReadHold) return postReadHold;
+        const allIneligible = fresh.every(
+          (entry) => entry.readOk && !shouldDeliverTask(entry.current),
+        );
+        if (!allIneligible) return undefined;
+        const deliveredAtAdmission = fresh
+          .filter((entry) => entry.current?.deliveredAt !== undefined)
+          .map((entry) => entry.taskId);
+        if (deliveredAtAdmission.length > 0) {
+          recordDeliverySuppressed(host, 'delivered_in_context', deliveredAtAdmission.length);
+          logDeliverySuppressed(
+            host,
+            ownerSessionId,
+            deliveredAtAdmission,
+            'delivered_in_context',
+            { ...admission, result: 'skipped' },
+          );
+        }
+        return 'skipped';
+      })();
     },
   });
 }
@@ -200,7 +239,13 @@ async function deferArchivedSessionTasks(
     taskIds.map(async (taskId) => {
       try {
         const current = await host.backgroundTaskService.get(taskId);
-        if (!current) return;
+        if (
+          !current ||
+          current.deliveredAt !== undefined ||
+          current.metadata?.deliveryDeferred === true
+        ) {
+          return;
+        }
         await host.backgroundTaskService.patch(taskId, {
           metadata: { ...current.metadata, deliveryDeferred: true },
         });
@@ -521,5 +566,10 @@ function nextRecoveryDelayMs(previousMs: number | undefined): number {
 }
 
 function shouldDeliverTask(task: BackgroundTask | undefined): task is BackgroundTask {
-  return !!task && isTerminalTaskStatus(task.status) && task.deliveredAt === undefined;
+  return (
+    !!task &&
+    isTerminalTaskStatus(task.status) &&
+    task.deliveredAt === undefined &&
+    task.metadata?.deliveryDeferred !== true
+  );
 }

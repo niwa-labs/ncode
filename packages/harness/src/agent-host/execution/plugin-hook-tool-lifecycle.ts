@@ -422,7 +422,8 @@ function createAfterToolHook<TAgent extends AgentExecutionSnapshot>(
             contentReplaced,
             args: finalized.context.args,
             details: finalDetails,
-            contentText: extractContentText(finalContent),
+            // Read pre-hook body before escaping or appended host reminders mutate it.
+            contentText: extractContentText(applied.context.result.content),
           });
         }
       }

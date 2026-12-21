@@ -388,9 +388,11 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
       kinds: ['subagent'],
       statuses: ['succeeded', 'failed', 'canceled', 'lost'],
       undeliveredOnly: true,
+      excludeDeliveryDeferred: true,
       limit: 500,
     });
     return list.items.filter((task) => {
+      if (task.metadata?.deliveryDeferred === true) return false;
       const ownerId = task.metadata?.runtimeOwnerId;
       return (
         typeof ownerId === 'string' &&

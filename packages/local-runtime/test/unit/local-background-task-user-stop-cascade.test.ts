@@ -148,7 +148,7 @@ describe('user stop cascade: delivery recheck', () => {
     }) => {
       window = openUserStopWindow(fixture.host, OWNER, 1_000);
       try {
-        input.preDelivery?.accept({ mode: 'activated', turnId: 'turn-admission' });
+        await input.preDelivery?.accept({ mode: 'activated', turnId: 'turn-admission' });
       } catch (error) {
         caughtError = error;
         throw error;
@@ -182,7 +182,7 @@ describe('user stop cascade: delivery recheck', () => {
       window.registerTargets(['target']);
       window.close();
       try {
-        input.preDelivery?.accept({ mode: 'activated', turnId: 'turn-fail-closed' });
+        await input.preDelivery?.accept({ mode: 'activated', turnId: 'turn-fail-closed' });
       } catch {
         // Simulate a fail-closed activated ingress that still resolves after preDelivery withdrew.
         return { delivered: true, mode: 'activated', turnId: 'turn-fail-closed', completion };
@@ -229,7 +229,7 @@ describe('user stop cascade: delivery recheck', () => {
         window = openUserStopWindow(fixture.host, OWNER, 1_000);
       }
       try {
-        input.preDelivery?.accept({ mode: 'activated', turnId: 'turn-burst' });
+        await input.preDelivery?.accept({ mode: 'activated', turnId: 'turn-burst' });
       } finally {
         window?.close();
       }
@@ -275,7 +275,7 @@ describe('user stop cascade: delivery recheck', () => {
         const window = openUserStopWindow(fixture.host, OWNER, 1_000);
         window.registerTargets(['target']);
         window.close();
-        input.preDelivery?.accept({ mode: 'steered', turnId: 'turn-1' });
+        await input.preDelivery?.accept({ mode: 'steered', turnId: 'turn-1' });
       }
       return { delivered: true, mode: 'steered', turnId: `turn-${attempts}` };
     });
@@ -2369,6 +2369,103 @@ describe('archive session cancels running background tasks and blocks wake-ups',
     expect(fixture.metrics).toHaveBeenCalledWith('background_task_delivery_suppressed_total', 1, {
       reason: 'session_archived',
     });
+  });
+
+  it('keeps deferred archived tasks suppressed after unarchiving, skips redundant defer patches, and excludes them from dead-owner recovery', async () => {
+    const done = terminalTask('bg-done-deferred');
+    const alreadyDelivered = { ...terminalTask('bg-already-delivered'), deliveredAt: 1_000 };
+    const fixture = harness([done, alreadyDelivered]);
+    fixture.session = { ...fixture.session, archived: true };
+    const patchSpy = vi.spyOn(fixture.host.backgroundTaskService, 'patch');
+
+    await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'bg-done-deferred')).resolves.toBe(
+      'skipped',
+    );
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect(fixture.tasks.get('bg-done-deferred')?.metadata?.deliveryDeferred).toBe(true);
+
+    // Repeating deferral on an already-deferred or already-delivered task must not patch again.
+    await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'bg-done-deferred')).resolves.toBe(
+      'skipped',
+    );
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+
+    // Unarchiving (even without any process-local stop suppression) still must not wake the session.
+    fixture.session = { ...fixture.session, archived: false };
+    await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'bg-done-deferred')).resolves.toBe(
+      'skipped',
+    );
+    expect(fixture.steer).not.toHaveBeenCalled();
+
+    // Dead-owner startup recovery must also exclude deliveryDeferred rows.
+    const { LocalBackgroundTaskService } = await import('../../src/background-task/service.js');
+    const rows: BackgroundTask[] = [
+      {
+        ...terminalTask('sub-deferred'),
+        kind: 'subagent',
+        metadata: { runtimeOwnerId: 'dead-owner', deliveryDeferred: true },
+      },
+      {
+        ...terminalTask('sub-ready'),
+        kind: 'subagent',
+        metadata: { runtimeOwnerId: 'dead-owner' },
+      },
+    ];
+    const recoveryService = new LocalBackgroundTaskService({
+      store: {
+        create: async (t) => t,
+        get: async (id) => rows.find((r) => r.taskId === id),
+        list: async (query) => ({
+          items: rows.filter(
+            (r) =>
+              (!query.undeliveredOnly || r.deliveredAt === undefined) &&
+              (!query.excludeDeliveryDeferred || r.metadata?.deliveryDeferred !== true),
+          ),
+        }),
+        snapshotPending: async () => [],
+        reminderSnapshot: async () => ({ tasks: [], undeliveredTotal: 0, terminalTotal: 0 }),
+        patch: async (id) => rows.find((r) => r.taskId === id)!,
+        updateStatus: async (id) => rows.find((r) => r.taskId === id)!,
+        appendEvent: async () => undefined,
+      },
+      outputStore: {
+        append: async (c) => ({ taskId: c.taskId, kind: 'memory', uri: 'mem://x' }),
+        read: async () => ({ content: '' }),
+        tail: async () => ({ content: '' }),
+        finalize: async () => undefined,
+      },
+    });
+    recoveryService.bindRuntimeOwner({
+      ownerId: 'live-owner',
+      isOwnerAlive: (id) => id !== 'dead-owner',
+    });
+    const recovered = await recoveryService.listUndeliveredTerminalTasksOfDeadOwners();
+    expect(recovered.map((t) => t.taskId)).toEqual(['sub-ready']);
+  });
+
+  it('skips cleanly at post-admission re-check if markDelivered landed before ingress admission', async () => {
+    const done = terminalTask('bg-race');
+    const fixture = harness([done]);
+    fixture.steer.mockImplementation(async (input: {
+      preDelivery?: { accept: (admission: { mode: 'activated' | 'steered'; turnId: string }) => void | Promise<void> };
+    }) => {
+      // Simulate task_output committing deliveredAt between pre-check and final admission.
+      fixture.tasks.set('bg-race', { ...done, deliveredAt: 9_999 });
+      await input.preDelivery?.accept({ mode: 'activated', turnId: 'turn-race' });
+      return { delivered: true, mode: 'activated', turnId: 'turn-race' };
+    });
+
+    await expect(startLocalBackgroundTaskDeliveryTurn(fixture.host, 'bg-race')).resolves.toBe(
+      'skipped',
+    );
+    expect(fixture.metrics).toHaveBeenCalledWith('background_task_delivery_suppressed_total', 1, {
+      reason: 'delivered_in_context',
+    });
+    expect(fixture.metrics).not.toHaveBeenCalledWith(
+      'background_task_delivery_admitted_total',
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it('skips wake-up when task was already delivered in context during re-check', async () => {

@@ -680,6 +680,9 @@ export class LocalRuntimeTurnExecutor<
             throw new AgentHostDependencyUnavailableError('history-retract-turn');
           }
           await input.recallOutputAttemptHistory(attempt);
+          contextTaskReads.reset();
+          readTaskOutputTaskIds.clear();
+          terminalTaskOutputReadIds.clear();
           this.options.contextWire?.markStale(input.lease.sessionId);
           input.rearmPrimaryUserMessageIdAfterOutputRecall();
         },

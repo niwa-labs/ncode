@@ -33,6 +33,17 @@ import { withDesktopCompletenessReport } from './ptc-result-projection.js';
 export const TASK_POLLING_NO_PROGRESS_CODE = 'TASK_POLLING_NO_PROGRESS';
 
 const MAX_TASK_OUTPUT_WAIT_MS = 30_000;
+
+function normalizeTaskOutputWaitMs(
+  requestedWaitMs: number | undefined,
+  defaultWaitMs: number,
+): { readonly effectiveWaitMs: number; readonly waitMsClamped: boolean } {
+  const raw = requestedWaitMs ?? defaultWaitMs;
+  const finite = Number.isFinite(raw) ? raw : defaultWaitMs;
+  const effectiveWaitMs = Math.min(Math.max(0, Math.floor(finite)), MAX_TASK_OUTPUT_WAIT_MS);
+  const waitMsClamped = Number.isFinite(raw) && raw > MAX_TASK_OUTPUT_WAIT_MS;
+  return { effectiveWaitMs, waitMsClamped };
+}
 const MAX_TASK_OUTPUT_BATCH_IDS = 32;
 const BATCH_FALLBACK_MIN_POLL_INTERVAL_MS = 50;
 const BATCH_FALLBACK_MAX_OFFSET_ADVANCES = 8;
@@ -128,9 +139,10 @@ export class LocalTaskOutputTool implements ToolImpl<
     requestedWaitMs: number | undefined,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
-    const effectiveWaitMs = Math.min(requestedWaitMs ?? MAX_TASK_OUTPUT_WAIT_MS, MAX_TASK_OUTPUT_WAIT_MS);
-    const waitMsClamped =
-      requestedWaitMs !== undefined && requestedWaitMs > MAX_TASK_OUTPUT_WAIT_MS;
+    const { effectiveWaitMs, waitMsClamped } = normalizeTaskOutputWaitMs(
+      requestedWaitMs,
+      MAX_TASK_OUTPUT_WAIT_MS,
+    );
     const ptcChild = isPtcChildCall(ctx);
     const batchKey = JSON.stringify([...taskIds].sort());
     const priorStreak = ptcChild ? this.getPtcBatchStreak(ctx, batchKey) : undefined;
@@ -248,10 +260,7 @@ export class LocalTaskOutputTool implements ToolImpl<
     input: LocalTaskOutputToolInput,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
-    const requestedWaitMs = input.wait_ms;
-    const effectiveWaitMs = Math.min(requestedWaitMs ?? 0, MAX_TASK_OUTPUT_WAIT_MS);
-    const waitMsClamped =
-      requestedWaitMs !== undefined && requestedWaitMs > MAX_TASK_OUTPUT_WAIT_MS;
+    const { effectiveWaitMs, waitMsClamped } = normalizeTaskOutputWaitMs(input.wait_ms, 0);
     const task = await this.adapter.get(ctx, taskId);
     if (!task) {
       this.lastReads.delete(taskReadKey(ctx, taskId));

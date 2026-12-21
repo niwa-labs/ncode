@@ -263,8 +263,26 @@ export class ProjectMcpRuntime {
       : this.inspectWorkspace(realRoot);
   }
 
-  isEntryApproved(realRoot: string, serverName: string, entryDigest: string): Promise<boolean> {
-    return this.approvals.isApproved(realRoot, serverName, entryDigest);
+  async isEntryApproved(
+    realRoot: string,
+    serverName: string,
+    entryDigest: string,
+  ): Promise<boolean> {
+    const [document, approved] = await Promise.all([
+      readProjectMcpConfig(realRoot),
+      this.approvals.getApprovedDigests(realRoot),
+    ]);
+    if (document.error || document.root !== realRoot) return false;
+    const entry = document.entries.find((candidate) => candidate.name === serverName);
+    if (!entry || entry.error || !entry.template?.enabled || !entry.entryDigest) return false;
+    if (entry.entryDigest !== entryDigest) return false;
+    return approved.get(serverName) === entryDigest;
+  }
+
+  isPendingApproval(config: LocalMcpServerConfig): boolean {
+    const binding = this.bindings.get(config);
+    if (!binding) return false;
+    return binding.snapshot.pendingEntries.has(binding.name);
   }
 
   overrides(config: LocalMcpServerConfig): McpConnectionTokenOverrides | undefined {
@@ -330,7 +348,7 @@ export class ProjectMcpRuntime {
       realRoot: snapshot.document.root,
       configPath: snapshot.document.path,
       entryDigest,
-      canAuthorize: () => this.approvals.isApproved(snapshot.document.root, name, entryDigest),
+      canAuthorize: () => this.isEntryApproved(snapshot.document.root, name, entryDigest),
     };
   }
 

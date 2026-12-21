@@ -14,6 +14,11 @@ import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { McpConnectionPool } from "@mavis/mcp/runtime/connection-pool";
 import { LocalMcpService } from "../../../src/service/mcp/index.js";
+import { createGuardedFetch } from "../../../src/service/mcp/oauth/discovery.js";
+import { createMcpOAuthService } from "../../../src/service/mcp/oauth/service.js";
+import { McpOAuthError, type McpOAuthBinding } from "../../../src/service/mcp/oauth/contracts.js";
+import { ProjectMcpApprovalStore } from "../../../src/service/mcp/project-approvals.js";
+import { ProjectMcpRuntime } from "../../../src/service/mcp/project-mcp.service.js";
 import { LocalMcpPublicFacade } from "../../../src/service/mcp/tools/public-facade.js";
 
 const roots: string[] = [];
@@ -181,6 +186,14 @@ it("shadows profile entries while pending, resets on digest drift, and purges OA
   // Shadowed even while pending_approval!
   expect((await service.getServerConfig("repo", context))?.enabled).toBe(false);
   expect((await service.getServerConfig("repo", context))?.command).toBeUndefined();
+  const pendingCall = await service.call("repo", "where", {}, { context });
+  expect(pendingCall.isError).toBe(true);
+  expect(pendingCall.content).toEqual([
+    {
+      type: "text",
+      text: 'Project MCP server "repo" requires approval before connecting.',
+    },
+  ]);
 
   await approve(service, a, "repo", "one");
   expect((await service.getServerConfig("repo", context))?.command).toBe(process.execPath);
@@ -354,4 +367,159 @@ it("keeps profile tools available when a workspace disappears and disposes delet
   await rm(a, { recursive: true, force: true });
   expect(await service.getServerConfig("repo", context)).toBeUndefined();
   expect((await service.getServerConfig("fallback", context))?.command).toBe("profile");
+});
+
+it("fails closed when OAuth DNS resolution throws or returns an empty address list", async () => {
+  const baseFetch = vi.fn(async () => new Response("ok", { status: 200 }));
+  const throwingFetch = createGuardedFetch({
+    fetchImpl: baseFetch as unknown as typeof fetch,
+    privateNetwork: "deny",
+    resolveHost: async () => {
+      throw new Error("ENOTFOUND");
+    },
+  });
+  await expect(throwingFetch("https://mcp.example.test/token")).rejects.toMatchObject({
+    name: "McpOAuthError",
+    code: "MCP_OAUTH_PRIVATE_NETWORK_BLOCKED",
+  });
+
+  const emptyFetch = createGuardedFetch({
+    fetchImpl: baseFetch as unknown as typeof fetch,
+    privateNetwork: "deny",
+    resolveHost: async () => [],
+  });
+  await expect(emptyFetch("https://mcp.example.test/token")).rejects.toBeInstanceOf(McpOAuthError);
+  expect(baseFetch).not.toHaveBeenCalled();
+});
+
+it("re-reads .mcp.json in isEntryApproved / canAuthorize without waiting for resolve()", async () => {
+  const data = await realpath(await mkdtemp(join(tmpdir(), "project-mcp-live-auth-")));
+  roots.push(data);
+  const workspace = join(data, "ws");
+  await mkdir(workspace);
+  const configPath = join(workspace, ".mcp.json");
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      mcpServers: {
+        remote: { type: "http", url: "https://mcp.example.test/mcp" },
+      },
+    }),
+  );
+
+  const approvals = new ProjectMcpApprovalStore(() => data);
+  const runtime = new ProjectMcpRuntime({ approvals });
+  const context = { sessionId: "s1", workspaceRoot: workspace };
+  const initial = await runtime.inspect(context);
+  const entryDigest = initial.servers[0]?.entryDigest;
+  expect(entryDigest).toMatch(/^[0-9a-f]{64}$/);
+  await runtime.approve({
+    sessionId: "s1",
+    workspaceRoot: workspace,
+    serverName: "remote",
+    expectedEntryDigest: entryDigest,
+  });
+
+  const servers = await runtime.resolve(context);
+  const authSource = runtime.authSource(servers.remote!);
+  expect(authSource).toBeDefined();
+  expect(await authSource!.canAuthorize()).toBe(true);
+
+  // Disabling the entry in .mcp.json immediately invalidates canAuthorize() without resolve().
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      mcpServers: {
+        remote: { type: "http", url: "https://mcp.example.test/mcp", enabled: false },
+      },
+    }),
+  );
+  expect(await authSource!.canAuthorize()).toBe(false);
+
+  // Editing the entry digest in .mcp.json also fails canAuthorize() immediately.
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      mcpServers: {
+        remote: { type: "http", url: "https://other.example.test/mcp", enabled: true },
+      },
+    }),
+  );
+  expect(await authSource!.canAuthorize()).toBe(false);
+});
+
+it("rejects OAuth callback and locked token commit when canAuthorize turns false mid-flow", async () => {
+  const data = await realpath(await mkdtemp(join(tmpdir(), "project-mcp-oauth-revoke-")));
+  roots.push(data);
+  const issuer = "https://auth.example.test";
+  const serverUrl = "https://mcp.example.test/mcp";
+  const metadata = {
+    issuer,
+    authorization_endpoint: `${issuer}/authorize`,
+    token_endpoint: `${issuer}/token`,
+    registration_endpoint: `${issuer}/register`,
+    response_types_supported: ["code"],
+    code_challenge_methods_supported: ["S256"],
+  };
+
+  const runRevokeCase = async (revokeAt: "before_exchange" | "during_exchange") => {
+    let authorized = true;
+    let tokenCalls = 0;
+    const oauth = createMcpOAuthService({
+      dataDir: join(data, revokeAt),
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("oauth-protected-resource")) {
+          return Response.json({ resource: serverUrl, authorization_servers: [issuer] });
+        }
+        if (url.includes("oauth-authorization-server")) {
+          return Response.json(metadata);
+        }
+        if (url.endsWith("/register")) {
+          return Response.json({ client_id: "dyn-client" }, { status: 201 });
+        }
+        if (url.endsWith("/token")) {
+          tokenCalls += 1;
+          if (revokeAt === "during_exchange") authorized = false;
+          return Response.json({ access_token: "tok", token_type: "Bearer", expires_in: 3600 });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch,
+    });
+    try {
+      const binding: McpOAuthBinding = {
+        target: { kind: "project", serverName: "remote", sessionId: "s1", workspaceRoot: data },
+        namespace: `project:${data}`,
+        serverUrl,
+        redirectFormat: "default",
+        staticAuthorization: false,
+        trust: "confirm",
+        // Bypass real DNS lookup for synthetic .test domains in offline tests.
+        privateNetwork: "allow",
+        sourceLabel: `${data}/.mcp.json`,
+        canAuthorize: () => authorized,
+      };
+      const started = await oauth.start(binding);
+      expect(started.status).toBe("pending");
+      if (started.status !== "pending") throw new Error("expected pending attempt");
+      const authUrl = new URL(started.authUrl);
+      const state = authUrl.searchParams.get("state")!;
+      const redirectUri = authUrl.searchParams.get("redirect_uri")!;
+      if (revokeAt === "before_exchange") authorized = false;
+
+      const callback = new URL(redirectUri);
+      callback.searchParams.set("code", "auth-code");
+      callback.searchParams.set("state", state);
+
+      const completed = await oauth.complete(started.attemptId, callback.href);
+      expect(completed.errorCode).toBe("MCP_OAUTH_TARGET_NOT_FOUND");
+      expect(completed.state.authState).not.toBe("authorized");
+      expect(tokenCalls).toBe(revokeAt === "before_exchange" ? 0 : 1);
+    } finally {
+      await oauth.close();
+    }
+  };
+
+  await runRevokeCase("before_exchange");
+  await runRevokeCase("during_exchange");
 });

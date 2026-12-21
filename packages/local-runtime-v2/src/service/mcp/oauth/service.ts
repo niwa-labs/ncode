@@ -247,7 +247,7 @@ class DefaultMcpOAuthService implements McpOAuthService {
     if (binding.staticAuthorization) {
       return { status: 'unsupported', errorCode: 'MCP_OAUTH_STATIC_AUTHORIZATION' };
     }
-    if (binding.canAuthorize && !(await binding.canAuthorize())) {
+    if (!(await this.canAuthorizeBinding(binding))) {
       return { status: 'unsupported', errorCode: 'MCP_OAUTH_TARGET_NOT_FOUND' };
     }
     if (!/^https?:$/.test(safeUrl(binding.serverUrl)?.protocol ?? '')) {
@@ -568,6 +568,15 @@ class DefaultMcpOAuthService implements McpOAuthService {
     return errorCode ? 'failure' : 'success';
   }
 
+  private async canAuthorizeBinding(binding: McpOAuthBinding): Promise<boolean> {
+    if (!binding.canAuthorize) return true;
+    try {
+      return Boolean(await binding.canAuthorize());
+    } catch {
+      return false;
+    }
+  }
+
   /** Single-use: validates, exchanges the code and commits. Never throws. */
   private async resolveCallback(
     attempt: AuthorizationAttempt,
@@ -579,6 +588,14 @@ class DefaultMcpOAuthService implements McpOAuthService {
       if (!verdict.ok)
         return await this.failAttempt(attempt, verdict.errorCode, verdict.oauthError);
       const { discovery, binding } = attempt;
+      if (!(await this.canAuthorizeBinding(binding))) {
+        this.finishAttempt(attempt, {
+          outcome: 'cancelled',
+          errorCode: 'MCP_OAUTH_TARGET_NOT_FOUND',
+        });
+        await this.emitCurrent(binding);
+        return { errorCode: 'MCP_OAUTH_TARGET_NOT_FOUND' };
+      }
       let tokens;
       try {
         tokens = await exchangeAuthorizationCode(discovery.issuer, {
@@ -593,8 +610,17 @@ class DefaultMcpOAuthService implements McpOAuthService {
       } catch (error) {
         return await this.failAttempt(attempt, exchangeErrorCode(attempt, error));
       }
-      const committed = await this.commitTokens(attempt, tokens);
-      return committed ? {} : { errorCode: 'MCP_OAUTH_ATTEMPT_NOT_FOUND' };
+      const outcome = await this.commitTokens(attempt, tokens);
+      if (outcome === 'committed') return {};
+      if (outcome === 'forbidden') {
+        this.finishAttempt(attempt, {
+          outcome: 'cancelled',
+          errorCode: 'MCP_OAUTH_TARGET_NOT_FOUND',
+        });
+        await this.emitCurrent(binding);
+        return { errorCode: 'MCP_OAUTH_TARGET_NOT_FOUND' };
+      }
+      return { errorCode: 'MCP_OAUTH_ATTEMPT_NOT_FOUND' };
     } catch (error) {
       this.logger?.warn('MCP OAuth callback failed', { error: errorName(error) });
       try {
@@ -611,53 +637,63 @@ class DefaultMcpOAuthService implements McpOAuthService {
   }
 
   /**
-   * Locked commit of tokens + registration + requestedScope + discovery snapshot. The attempt is
-   * re-checked inside the lock: a cancel / clear / supersede that won the race drops the tokens.
+   * Locked commit of tokens + registration + requestedScope + discovery snapshot. The attempt and
+   * authorization gate are re-checked inside the lock: a cancel / clear / supersede or out-of-process
+   * revocation that won the race drops the tokens.
    */
-  private async commitTokens(attempt: AuthorizationAttempt, tokens: OAuthTokens): Promise<boolean> {
+  private async commitTokens(
+    attempt: AuthorizationAttempt,
+    tokens: OAuthTokens,
+  ): Promise<'committed' | 'superseded' | 'forbidden'> {
     const { discovery, binding } = attempt;
     const now = this.now();
     const scope = tokens.scope ?? attempt.requestedScope;
-    const { result: committed } = await this.store.update(attempt.credentialKey, async () => {
-      if (this.attempts.get(attempt.id) !== attempt) {
-        return { mutation: { kind: 'keep' }, result: false };
-      }
-      return {
-        mutation: {
-          kind: 'write',
-          record: {
-            ...this.identity(binding, attempt.credentialKey),
-            issuer: discovery.issuer,
-            authorizationServerMetadata: discovery.metadata,
-            ...(discovery.resourceMetadataUrl
-              ? { resourceMetadataUrl: discovery.resourceMetadataUrl }
-              : {}),
-            registration: attempt.registration,
-            tokens: {
-              access_token: tokens.access_token,
-              ...(tokens.refresh_token ? { refresh_token: tokens.refresh_token } : {}),
-              ...(tokens.expires_in !== undefined
-                ? { expires_at: now + tokens.expires_in * 1000 }
+    const { result: outcome } = await this.store.update<'committed' | 'superseded' | 'forbidden'>(
+      attempt.credentialKey,
+      async () => {
+        if (this.attempts.get(attempt.id) !== attempt) {
+          return { mutation: { kind: 'keep' }, result: 'superseded' };
+        }
+        if (!(await this.canAuthorizeBinding(binding))) {
+          return { mutation: { kind: 'keep' }, result: 'forbidden' };
+        }
+        return {
+          mutation: {
+            kind: 'write',
+            record: {
+              ...this.identity(binding, attempt.credentialKey),
+              issuer: discovery.issuer,
+              authorizationServerMetadata: discovery.metadata,
+              ...(discovery.resourceMetadataUrl
+                ? { resourceMetadataUrl: discovery.resourceMetadataUrl }
                 : {}),
-              ...(scope ? { scope } : {}),
-              tokenSource: 'exchange',
-              tokenIssuedAt: now,
+              registration: attempt.registration,
+              tokens: {
+                access_token: tokens.access_token,
+                ...(tokens.refresh_token ? { refresh_token: tokens.refresh_token } : {}),
+                ...(tokens.expires_in !== undefined
+                  ? { expires_at: now + tokens.expires_in * 1000 }
+                  : {}),
+                ...(scope ? { scope } : {}),
+                tokenSource: 'exchange',
+                tokenIssuedAt: now,
+              },
+              ...(attempt.requestedScope ? { requestedScope: attempt.requestedScope } : {}),
+              lastUsedAt: now,
             },
-            ...(attempt.requestedScope ? { requestedScope: attempt.requestedScope } : {}),
-            lastUsedAt: now,
           },
-        },
-        result: true,
-      };
-    });
-    if (!committed) return false;
+          result: 'committed',
+        };
+      },
+    );
+    if (outcome !== 'committed') return outcome;
     this.finishAttempt(attempt, { outcome: 'authorized' });
     this.forget(attempt.credentialKey);
     if (binding.target.kind !== 'project') {
       await this.deleteSupersededFingerprints(binding, attempt.credentialKey);
     }
     await this.emitCurrent(binding);
-    return true;
+    return 'committed';
   }
 
   /** Persists `failed` (unless working tokens remain), ends the attempt and notifies. */

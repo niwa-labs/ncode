@@ -28,7 +28,7 @@ export async function startConversationBackgroundTaskDeliveryTurn(input: {
   holdAtAdmission?: (admission: {
     readonly mode: 'activated' | 'steered';
     readonly turnId: string;
-  }) => 'busy' | 'skipped' | undefined;
+  }) => 'busy' | 'skipped' | undefined | Promise<'busy' | 'skipped' | undefined>;
 }): Promise<'delivered' | 'busy' | 'skipped' | 'failed' | 'deferred'> {
   const {
     host,
@@ -67,15 +67,30 @@ export async function startConversationBackgroundTaskDeliveryTurn(input: {
       // admission before delivery — the same rejection path `task_append` uses.
       preDelivery: {
         accept: (admission) => {
+          const checkBurst = (): void => {
+            if (admission.mode !== 'activated') return;
+            if (reserveActivationTurn(host, ownerSessionId) === undefined) {
+              burstDeferred = true;
+              throw new LocalBackgroundDeliveryBurstDeferredError();
+            }
+          };
           if (holdAtAdmission) {
-            held = holdAtAdmission(admission);
-            if (held) throw new BackgroundDeliveryWithheldError(held);
+            const decision = holdAtAdmission(admission);
+            if (typeof decision === 'object' && typeof decision.then === 'function') {
+              return decision.then((resolved) => {
+                if (resolved) {
+                  held = resolved;
+                  throw new BackgroundDeliveryWithheldError(resolved);
+                }
+                checkBurst();
+              });
+            }
+            if (typeof decision === 'string') {
+              held = decision;
+              throw new BackgroundDeliveryWithheldError(decision);
+            }
           }
-          if (admission.mode !== 'activated') return;
-          if (reserveActivationTurn(host, ownerSessionId) === undefined) {
-            burstDeferred = true;
-            throw new LocalBackgroundDeliveryBurstDeferredError();
-          }
+          checkBurst();
         },
       },
     });

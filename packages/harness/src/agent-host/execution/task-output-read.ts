@@ -166,6 +166,7 @@ export interface ContextTaskReadsTracker {
   ): void;
   seenTaskIds(): ReadonlySet<string>;
   deliveredTaskIds(): ReadonlySet<string>;
+  reset(): void;
 }
 
 export function createContextTaskReadsTracker(): ContextTaskReadsTracker {
@@ -248,6 +249,13 @@ export function createContextTaskReadsTracker(): ContextTaskReadsTracker {
 
     deliveredTaskIds() {
       return new Set(committedDelivered);
+    },
+
+    reset() {
+      pendingOuter.clear();
+      childBuffers.clear();
+      committedDelivered.clear();
+      committedNotified.clear();
     },
   };
 }

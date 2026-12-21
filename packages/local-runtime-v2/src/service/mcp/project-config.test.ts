@@ -242,4 +242,46 @@ it('parses and validates per-server defer and disclosure options', async () => {
   expect(doc.entries[1]?.template).toMatchObject({ disclosure: 'inline' });
   expect(doc.entries[2]?.error).toContain('defer');
   expect(doc.entries[3]?.error).toContain('disclosure');
+
+  const withoutLayout = computeProjectMcpEntryDigest({
+    type: 'stdio',
+    enabled: true,
+    command: 'node',
+    args: ['a.js'],
+    env: {},
+  });
+  const withDefer = computeProjectMcpEntryDigest({
+    type: 'stdio',
+    enabled: true,
+    command: 'node',
+    args: ['a.js'],
+    env: {},
+    defer: true,
+  });
+  const withDisclosure = computeProjectMcpEntryDigest({
+    type: 'stdio',
+    enabled: true,
+    command: 'node',
+    args: ['a.js'],
+    env: {},
+    disclosure: 'inline',
+  });
+  expect(withDefer).not.toBe(withoutLayout);
+  expect(withDisclosure).not.toBe(withoutLayout);
+  expect(withDefer).not.toBe(withDisclosure);
+
+  const remoteWithout = computeProjectMcpEntryDigest({
+    type: 'http',
+    enabled: true,
+    url: 'https://example.test/mcp',
+    headers: {},
+  });
+  const remoteWithDefer = computeProjectMcpEntryDigest({
+    type: 'http',
+    enabled: true,
+    url: 'https://example.test/mcp',
+    headers: {},
+    defer: false,
+  });
+  expect(remoteWithDefer).not.toBe(remoteWithout);
 });

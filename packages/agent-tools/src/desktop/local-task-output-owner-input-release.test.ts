@@ -274,4 +274,66 @@ describe('LocalTaskOutputTool batch wait & PTC no-progress batch guard', () => {
     expect(third.programmatic?.errorCode).toBe(TASK_POLLING_NO_PROGRESS_CODE);
     expect(waitMsSeen).toEqual([10_000, 10_000, 0]);
   });
+
+  it('normalizes negative, fractional, non-finite, and oversized wait_ms values to non-negative integers', async () => {
+    const singleWaitMs: number[] = [];
+    const batchWaitMs: number[] = [];
+    const adapter: LocalTaskControlAdapter = {
+      ...adapterWith({}),
+      readOutput: async (_ctx, _taskId, opts) => {
+        singleWaitMs.push(opts?.waitMs ?? -1);
+        return { content: 'ok', status: 'succeeded', nextOffset: 2 };
+      },
+      waitTasks: async (_ctx, ids, opts) => {
+        batchWaitMs.push(opts?.waitMs ?? -1);
+        return {
+          tasks: ids.map((id) => ({
+            task_id: id,
+            kind: 'bash' as const,
+            status: 'succeeded' as const,
+            output_bytes: 2,
+          })),
+          allTerminal: true,
+          timedOut: false,
+        };
+      },
+    };
+    const tool = new LocalTaskOutputTool(adapter);
+
+    const neg = await tool.execute(context, { task_id: 'task-1', wait_ms: -50 });
+    expect(neg.details).toMatchObject({ effective_wait_ms: 0, wait_ms_clamped: false });
+
+    const frac = await tool.execute(context, { task_id: 'task-1', wait_ms: 125.9 });
+    expect(frac.details).toMatchObject({ effective_wait_ms: 125, wait_ms_clamped: false });
+
+    const over = await tool.execute(context, { task_id: 'task-1', wait_ms: 45_000.5 });
+    expect(over.details).toMatchObject({ effective_wait_ms: 30_000, wait_ms_clamped: true });
+
+    const nanSingle = await tool.execute(context, { task_id: 'task-1', wait_ms: Number.NaN });
+    expect(nanSingle.details).toMatchObject({ effective_wait_ms: 0, wait_ms_clamped: false });
+
+    const infSingle = await tool.execute(context, {
+      task_id: 'task-1',
+      wait_ms: Number.POSITIVE_INFINITY,
+    });
+    expect(infSingle.details).toMatchObject({ effective_wait_ms: 0, wait_ms_clamped: false });
+
+    const negBatch = await tool.execute(context, { task_ids: ['task-1'], wait_ms: -10 });
+    expect(negBatch.details).toMatchObject({ effective_wait_ms: 0, wait_ms_clamped: false });
+
+    const fracBatch = await tool.execute(context, { task_ids: ['task-1'], wait_ms: 99.8 });
+    expect(fracBatch.details).toMatchObject({ effective_wait_ms: 99, wait_ms_clamped: false });
+
+    const overBatch = await tool.execute(context, { task_ids: ['task-1'], wait_ms: 60_000 });
+    expect(overBatch.details).toMatchObject({ effective_wait_ms: 30_000, wait_ms_clamped: true });
+
+    const infBatch = await tool.execute(context, {
+      task_ids: ['task-1'],
+      wait_ms: Number.POSITIVE_INFINITY,
+    });
+    expect(infBatch.details).toMatchObject({ effective_wait_ms: 30_000, wait_ms_clamped: false });
+
+    expect(singleWaitMs).toEqual([0, 125, 30_000, 0, 0]);
+    expect(batchWaitMs).toEqual([0, 99, 30_000, 30_000]);
+  });
 });

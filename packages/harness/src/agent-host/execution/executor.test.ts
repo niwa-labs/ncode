@@ -8909,6 +8909,133 @@ describe('background-task completion deduplication & PTC visibility', () => {
       't-ptc-hidden',
       't-trunc',
     ]);
+
+    tracker.reset();
+    expect([...tracker.deliveredTaskIds()]).toEqual([]);
+    expect([...tracker.seenTaskIds()]).toEqual([]);
+  });
+
+  it('clears in-memory task read trackers on recallOutputAttemptHistory', async () => {
+    const recallOutputAttemptHistory = vi.fn(async () => undefined);
+    const rearmPrimaryUserMessageIdAfterOutputRecall = vi.fn();
+    let seenBeforeRecall: readonly string[] = [];
+    let seenAfterRecall: readonly string[] = [];
+    let deliveredAfterRecall: readonly string[] = [];
+    const executorOptions = options(async (runInput) => {
+      await runInput.hooks?.afterToolCallHook?.[0]?.(
+        {
+          toolCall: { id: 'task-output-recalled', name: 'task_output', type: 'toolCall' },
+          args: { task_id: 'bg-recalled' },
+          result: {
+            content: [{ type: 'text', text: '<task_output status="succeeded">\nhello\n</task_output>' }],
+            details: { task_id: 'bg-recalled', status: 'succeeded' },
+          },
+          isError: false,
+        } as never,
+        runInput.signal,
+      );
+      await runInput.hooks?.onHistoryChangedHook?.[0]?.({
+        reason: 'toolResult',
+        messages: [
+          {
+            role: 'toolResult',
+            toolCallId: 'task-output-recalled',
+            toolName: 'task_output',
+            content: [{ type: 'text', text: 'hello' }],
+            isError: false,
+            timestamp: 1,
+          },
+        ],
+      } as never);
+      const beforeSteer = await runInput.getSteeringMessages?.({
+        reason: 'after-tools',
+      } as never);
+      seenBeforeRecall = (beforeSteer ?? []).map((m) => String(m.content));
+
+      await runInput.recallOutputAttemptHistory?.(1);
+
+      const afterSteer = await runInput.getSteeringMessages?.({
+        reason: 'after-tools',
+      } as never);
+      seenAfterRecall = (afterSteer ?? []).map((m) => String(m.content));
+      deliveredAfterRecall = [];
+      await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+    });
+
+    const result = await new LocalRuntimeTurnExecutor(executorOptions).execute(
+      executionInput({
+        history: {
+          revision: 'r1',
+          messages: [{ role: 'user', content: 'history', timestamp: 1 }],
+          identityVector: ['msg-user-v1-history'],
+        },
+        recallOutputAttemptHistory,
+        rearmPrimaryUserMessageIdAfterOutputRecall,
+      }),
+    );
+
+    expect(recallOutputAttemptHistory).toHaveBeenCalledWith(1);
+    expect([...(result.committedFacts?.backgroundTaskReadCandidates ?? [])]).toEqual(
+      deliveredAfterRecall,
+    );
+    expect(seenBeforeRecall).toEqual([]);
+    expect(seenAfterRecall).toEqual([]);
+  });
+
+  it('uses pre-hook child task_output body so appended host reminders do not downgrade delivered to notified', async () => {
+    const rawBody = 'clean-body';
+    const executorOptions = options(async (runInput) => {
+      const childResult = {
+        content: [
+          { type: 'text' as const, text: `<task_output status="succeeded">\n${rawBody}\n</task_output>` },
+        ],
+        details: { task_id: 'bg-ptc-reminder', status: 'succeeded' },
+      };
+      attachHostToolReminders(childResult, [
+        { header: 'Host reminder', sections: [{ label: 'note', text: 'extra context' }] },
+      ]);
+      await runInput.hooks?.afterToolCallHook?.[0]?.(
+        {
+          toolCall: { id: 'rc-rem/1', name: 'task_output', type: 'toolCall' },
+          parentToolCallId: 'rc-rem',
+          args: { task_id: 'bg-ptc-reminder' },
+          result: childResult,
+          isError: false,
+        } as never,
+        runInput.signal,
+      );
+      await runInput.hooks?.afterToolCallHook?.[0]?.(
+        {
+          toolCall: { id: 'rc-rem', name: 'run_code', type: 'toolCall' },
+          args: { code: 'return await tools.task_output({ task_id: "bg-ptc-reminder" })' },
+          result: {
+            content: [{ type: 'text', text: JSON.stringify({ body: rawBody }) }],
+            details: { ptc: { return_truncated: false } },
+          },
+          isError: false,
+        } as never,
+        runInput.signal,
+      );
+      await runInput.hooks?.onHistoryChangedHook?.[0]?.({
+        reason: 'toolResult',
+        messages: [
+          {
+            role: 'toolResult',
+            toolCallId: 'rc-rem',
+            toolName: 'run_code',
+            content: [{ type: 'text', text: JSON.stringify({ body: rawBody }) }],
+            isError: false,
+            timestamp: 1,
+          },
+        ],
+      } as never);
+      await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+    });
+
+    const result = await new LocalRuntimeTurnExecutor(executorOptions).execute(executionInput());
+    expect([...(result.committedFacts?.backgroundTaskReadCandidates ?? [])]).toEqual([
+      'bg-ptc-reminder',
+    ]);
   });
 
   it('reconcileBackgroundTaskSteering strips seen items and drops fully covered delivery messages', () => {

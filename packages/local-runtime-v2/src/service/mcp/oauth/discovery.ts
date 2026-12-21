@@ -275,12 +275,11 @@ async function assertEndpointAllowed(
   } else {
     try {
       addresses = await resolveHost(host);
-    } catch {
-      // Unresolvable hosts fail in fetch itself; nothing private to protect.
-      return;
+    } catch (error) {
+      throw new McpOAuthError('MCP_OAUTH_PRIVATE_NETWORK_BLOCKED', { cause: error });
     }
   }
-  if (addresses.some((address) => isPrivateAddress(address) !== false)) {
+  if (addresses.length === 0 || addresses.some((address) => isPrivateAddress(address) !== false)) {
     throw new McpOAuthError('MCP_OAUTH_PRIVATE_NETWORK_BLOCKED');
   }
 }

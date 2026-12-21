@@ -190,6 +190,10 @@ export function expandProjectMcpEntry(
 }
 
 export function computeProjectMcpEntryDigest(template: ProjectMcpServerTemplate): string {
+  const disclosure = {
+    ...(template.defer !== undefined ? { defer: template.defer } : {}),
+    ...(template.disclosure !== undefined ? { disclosure: template.disclosure } : {}),
+  };
   if (template.type === 'stdio') {
     return projectMcpDigest(
       JSON.stringify({
@@ -197,6 +201,7 @@ export function computeProjectMcpEntryDigest(template: ProjectMcpServerTemplate)
         command: template.command,
         args: template.args,
         env: sortedEntries(template.env),
+        ...disclosure,
       }),
     );
   }
@@ -212,6 +217,7 @@ export function computeProjectMcpEntryDigest(template: ProjectMcpServerTemplate)
               : {}),
           }
         : null,
+      ...disclosure,
     }),
   );
 }
