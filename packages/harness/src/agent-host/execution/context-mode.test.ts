@@ -854,6 +854,39 @@ describe('LocalRuntimeTurnExecutor mini and core context modes', () => {
     expect(nonInteractive.systemPrompt).not.toContain('ask only when blocked');
   });
 
+  it('mentions background bash and dedicated file tools only when the turn admits them', () => {
+    const coreSession = makeSession({ purpose: CORE_SESSION_PURPOSE, workspaceDir: '/repo/app' });
+    const bashOnly = resolveProviderContextMode(
+      coreSession,
+      { systemPrompt: 'full prompt', tools: [makeTool('bash')] },
+      'turn',
+    );
+    expect(bashOnly.systemPrompt).toContain('Each `bash` call uses a fresh shell');
+    expect(bashOnly.systemPrompt).not.toContain('Prefer dedicated file/search tools over `bash`');
+    expect(bashOnly.systemPrompt).not.toContain('run_in_background: true');
+
+    const bashWithTaskOutput = resolveProviderContextMode(
+      coreSession,
+      { systemPrompt: 'full prompt', tools: [makeTool('bash'), makeTool('task_output')] },
+      'turn',
+    );
+    expect(bashWithTaskOutput.systemPrompt).not.toContain(
+      'Prefer dedicated file/search tools over `bash`',
+    );
+    expect(bashWithTaskOutput.systemPrompt).toContain('run_in_background: true');
+
+    const readOnly = resolveProviderContextMode(
+      coreSession,
+      { systemPrompt: 'full prompt', tools: [makeTool('read')] },
+      'turn',
+    );
+    expect(readOnly.systemPrompt).toContain(
+      'Prefer the dedicated file and search tools available in this turn',
+    );
+    expect(readOnly.systemPrompt).not.toContain('`bash`');
+    expect(readOnly.systemPrompt).not.toContain('run_in_background');
+  });
+
   it('renders deep mode on top of core with Deep verification and CORE_ALLOWED_TOOL_NAMES', () => {
     const deepSession = makeSession({
       purpose: DEEP_SESSION_PURPOSE,

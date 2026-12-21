@@ -28,7 +28,10 @@ export function createBuiltinPromptContext(
       ? capabilities.tools === undefined ||
         ['task_query', 'task_output', 'task_stop'].some((name) => admitted.has(name))
       : admitted.has('task'));
-  const memoryRequested = input.memoryEnabled ?? capabilities.features.mavis;
+  const memoryPolicyAllows =
+    input.memoryReadEnabled !== false || input.memoryWriteEnabled !== false;
+  const memoryRequested =
+    (input.memoryEnabled ?? capabilities.features.mavis) && memoryPolicyAllows;
   tools.memory =
     input.admittedToolNames === undefined ? memoryRequested : admitted.has('memory');
   const skills = Object.fromEntries(
@@ -48,7 +51,7 @@ export function createBuiltinPromptContext(
       work: false,
       tui: true,
     },
-    memory: { enabled: memoryRequested && tools.memory },
+    memory: { enabled: memoryRequested && tools.memory && surfaceInteractive(input) },
     cron: { enabled: input.cronEnabled ?? capabilities.features.mavis },
     surface: {
       interactive: input.surface !== 'task-child' && input.interactiveSurface !== false,
@@ -66,6 +69,10 @@ export function createBuiltinPromptContext(
     DATA_DIR: input.dataDirToken ?? '{{DATA_DIR}}',
     ROLE_DIRECTORY: roleDirectoryText(),
   };
+}
+
+function surfaceInteractive(input: BuiltinRenderInput): boolean {
+  return input.surface !== 'task-child' && input.interactiveSurface !== false;
 }
 
 export function renderBuiltinTemplate(

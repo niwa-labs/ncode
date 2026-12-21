@@ -688,7 +688,11 @@ function profileRequest(
     memoryEnabled:
       !isCommandLineRuntimeOwner(options.runtimeOwnerKind) &&
       !isMemoryV2Enabled(config.memory) &&
-      config.memory?.enabled,
+      config.memory?.enabled &&
+      (session.memoryPolicy?.recallEnabled !== false ||
+        session.memoryPolicy?.writeEnabled !== false),
+    memoryReadEnabled: session.memoryPolicy?.recallEnabled !== false,
+    memoryWriteEnabled: session.memoryPolicy?.writeEnabled !== false,
     cronEnabled: !isCommandLineRuntimeOwner(options.runtimeOwnerKind),
     dataDirToken: config.dataDir,
   };

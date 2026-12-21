@@ -31,6 +31,9 @@ export interface BuiltinRenderInput {
   /** Tools actually admitted for this Turn; defaults to the capability tool selection. */
   readonly admittedToolNames?: readonly string[];
   readonly memoryEnabled?: boolean;
+  /** Session Memory recall/write switches; both false disables the memory prompt. */
+  readonly memoryReadEnabled?: boolean;
+  readonly memoryWriteEnabled?: boolean;
   readonly cronEnabled?: boolean;
   /** Bunny only: render the paragraphs for its read-only helper sub-agents. */
   readonly bunnyHelperAgents?: boolean;
@@ -97,6 +100,9 @@ export interface BuiltinSurfaceRenderInput {
   /** Tools actually admitted for this Turn; defaults to the capability tool selection. */
   readonly admittedToolNames?: readonly string[];
   readonly memoryEnabled?: boolean;
+  /** Session Memory recall/write switches; both false disables the memory prompt. */
+  readonly memoryReadEnabled?: boolean;
+  readonly memoryWriteEnabled?: boolean;
   readonly cronEnabled?: boolean;
   readonly dataDirToken?: string;
   readonly agentConfigDir?: string;
@@ -175,6 +181,12 @@ export function toSurfaceRenderInput(input: BuiltinSurfaceRenderInput): BuiltinR
       ? {}
       : { admittedToolNames: input.admittedToolNames }),
     memoryEnabled: input.memoryEnabled,
+    ...(input.memoryReadEnabled === undefined
+      ? {}
+      : { memoryReadEnabled: input.memoryReadEnabled }),
+    ...(input.memoryWriteEnabled === undefined
+      ? {}
+      : { memoryWriteEnabled: input.memoryWriteEnabled }),
     cronEnabled: input.cronEnabled,
     dataDirToken: input.dataDirToken,
     ...(input.promptReadContext === undefined

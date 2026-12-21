@@ -175,6 +175,73 @@ describe('BuiltinAgentCatalog admitted tool prompt matrix', () => {
   });
 });
 
+describe('BuiltinAgentCatalog memory policy and surface prompt matrix', () => {
+  it('hides Memory when both session memory switches are off or the surface is non-interactive', async () => {
+    const catalog = new BuiltinAgentCatalog();
+    const common = {
+      agentName: 'mavis',
+      promptProfile: 'desktop' as const,
+      appMode: 'coding' as const,
+      locale: 'en',
+      promptChannel: 'online' as const,
+      capabilities: resolveAgentCapabilities({ tools: ['read', 'bash'] }),
+      memoryEnabled: true,
+    };
+    const [policyOff, taskChild, interactive] = await Promise.all([
+      catalog.render({
+        ...common,
+        surface: 'interactive',
+        memoryReadEnabled: false,
+        memoryWriteEnabled: false,
+        admittedToolNames: ['read', 'bash', 'memory'],
+      }),
+      catalog.render({
+        ...common,
+        surface: 'task-child',
+        admittedToolNames: ['read', 'bash', 'memory'],
+      }),
+      catalog.render({
+        ...common,
+        surface: 'interactive',
+        admittedToolNames: ['read', 'bash', 'memory'],
+      }),
+    ]);
+    expect(interactive.corePrompt).toContain('# Memory');
+    expect(policyOff.corePrompt).not.toContain('# Memory');
+    expect(policyOff.corePrompt).not.toContain('`memory`');
+    expect(taskChild.corePrompt).not.toContain('# Memory');
+    expect(taskChild.corePrompt).not.toContain('`memory`');
+  });
+
+  it('honors memory policy and non-interactive surfaces in the static fallback reader', async () => {
+    const { createLocalStaticPromptReader } = await import(
+      '../../../../src/service/turn-system/agent-host/preparation/static-prompt-reader.js'
+    );
+    const reader = createLocalStaticPromptReader();
+    const capabilities = resolveAgentCapabilities({ tools: ['read', 'bash'] });
+    const [policyOff, taskChild] = await Promise.all([
+      reader.readBasePrompt('worker', {
+        builtinCapabilities: capabilities,
+        admittedToolNames: ['read', 'bash', 'memory'],
+        memoryEnabled: true,
+        memoryReadEnabled: false,
+        memoryWriteEnabled: false,
+        surface: 'interactive',
+      }),
+      reader.readBasePrompt('worker', {
+        builtinCapabilities: capabilities,
+        admittedToolNames: ['read', 'bash', 'memory'],
+        memoryEnabled: true,
+        surface: 'task-child',
+      }),
+    ]);
+    expect(policyOff).not.toContain('# Memory');
+    expect(policyOff).not.toContain('`memory`');
+    expect(taskChild).not.toContain('# Memory');
+    expect(taskChild).not.toContain('`memory`');
+  });
+});
+
 function promptReadContext(directory: string): PromptReadContext {
   return {
     scopeId: 'scope',

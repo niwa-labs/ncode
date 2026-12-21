@@ -3417,3 +3417,129 @@ it("conditionally clears a removed session reference without overwriting a new M
   ).resolves.toBe(false);
   expect(await repository.get("root-owner")).toBeUndefined();
 });
+
+describe("production profile prompt admission matrix", () => {
+  it("wires real admitted tool names, task authority, and memory policy into full profiles", async () => {
+    const { repository } = await createRepository();
+    const service = new LocalAgentService({
+      repository,
+      nowMs: () => 10,
+      promptVersion: "0.4.1",
+      freezeLocalPrompts: true,
+    });
+    const modelGroup = {
+      model: "provider/model",
+      effort: "high",
+      contextWindow: 32_000,
+    } as const;
+    service.bindBuiltinModelGroupResolver(async () => modelGroup);
+    await service.ensureBuiltinRows({ nowMs: 10 });
+    const base = {
+      exactOwnerName: "mavis",
+      surface: "interactive" as const,
+      promptProfile: "desktop" as const,
+      appMode: "coding" as const,
+      locale: "en",
+      promptChannel: "online" as const,
+      memoryEnabled: true,
+      memoryReadEnabled: true,
+      memoryWriteEnabled: true,
+      cronEnabled: false,
+    };
+    const [withBash, readOnly, memoryPolicyOff, taskChild] = await Promise.all([
+      service.renderProfile({
+        ...base,
+        capabilities: {
+          tools: ["read", "bash"],
+          features: { mavis: false, delegation: true, webSearch: false },
+        },
+      }),
+      service.renderProfile({
+        ...base,
+        capabilities: {
+          tools: ["read"],
+          features: { mavis: false, delegation: false, webSearch: false },
+        },
+      }),
+      service.renderProfile({
+        ...base,
+        memoryReadEnabled: false,
+        memoryWriteEnabled: false,
+        capabilities: {
+          tools: ["read", "bash"],
+          features: { mavis: false, delegation: false, webSearch: false },
+        },
+      }),
+      service.renderProfile({
+        ...base,
+        surface: "task-child",
+        capabilities: {
+          tools: ["read", "bash"],
+          features: { mavis: false, delegation: false, webSearch: false },
+        },
+      }),
+    ]);
+    expect(withBash.corePrompt).toContain("Prefer dedicated tools over `bash`");
+    expect(withBash.corePrompt).toContain("- Use `read` for reading files.");
+    expect(withBash.corePrompt).toContain("# Memory");
+    expect(withBash.corePrompt).not.toContain("`grep`");
+    expect(withBash.corePrompt).not.toContain("`glob`");
+    expect(withBash.corePrompt).not.toContain("- Use `edit` for targeted changes.");
+    expect(withBash.corePrompt).not.toContain("- Use `write` for new files or complete rewrites.");
+    expect(readOnly.corePrompt).toContain("- Use `read` for reading files.");
+    expect(readOnly.corePrompt).not.toContain("`bash`");
+    expect(readOnly.corePrompt).not.toContain("`grep`");
+    expect(readOnly.corePrompt).not.toContain("`glob`");
+    expect(memoryPolicyOff.corePrompt).toContain("Prefer dedicated tools over `bash`");
+    expect(memoryPolicyOff.corePrompt).not.toContain("# Memory");
+    expect(memoryPolicyOff.corePrompt).not.toContain("`memory`");
+    expect(taskChild.corePrompt).not.toContain("# Memory");
+    expect(taskChild.corePrompt).not.toContain("## Preamble messages");
+
+    // The legacy surface template still passes task admission: the primary
+    // built-in owner admits `task`, while a custom Agent's selector does not.
+    const legacyMavis = await service.renderProfile({
+      exactOwnerName: "mavis",
+      surface: "interactive",
+      appMode: "coding",
+      locale: "en",
+      promptChannel: "online",
+      memoryEnabled: false,
+      cronEnabled: false,
+    });
+    expect(legacyMavis.corePrompt).toContain("Task Routing");
+
+    await repository.insert({
+      name: "restricted",
+      agentRole: "worker",
+      creationSource: "manual",
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    });
+    await repository.writeCanonicalConfig("restricted", {
+      name: "restricted",
+      description: "Restricted custom Agent",
+      tools: ["read"],
+      systemPrompt: "Restricted custom prompt",
+    });
+    const custom = await service.renderProfile({
+      exactOwnerName: "restricted",
+      surface: "interactive",
+      promptProfile: "desktop",
+      appMode: "coding",
+      locale: "en",
+      promptChannel: "online",
+      memoryEnabled: true,
+      memoryReadEnabled: true,
+      memoryWriteEnabled: true,
+      cronEnabled: false,
+    });
+    expect(custom.corePrompt).toContain("Restricted custom prompt");
+    expect(custom.corePrompt).toContain("- Use `read` for reading files.");
+    expect(custom.corePrompt).not.toContain("`bash`");
+    expect(custom.corePrompt).not.toContain("`grep`");
+    expect(custom.corePrompt).not.toContain("`glob`");
+    expect(custom.corePrompt).not.toContain("# Memory");
+    expect(custom.corePrompt).not.toContain("Task Routing");
+  });
+});

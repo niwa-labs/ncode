@@ -35,16 +35,27 @@ const CORE_WORKING_RULES = [
 function coreSystemBody(admittedToolNames?: readonly string[]): string {
   const admitted = admittedToolNames === undefined ? undefined : new Set(admittedToolNames);
   const hasTool = (name: string) => admitted === undefined || admitted.has(name);
+  const hasFileSearchTools = ['read', 'write', 'edit', 'apply_patch', 'grep', 'glob'].some(
+    hasTool,
+  );
   const environment = ['Environment:'];
   if (hasTool('bash')) {
     environment.push(
-      '- Prefer dedicated file/search tools over `bash`; batch independent calls in parallel.',
+      hasFileSearchTools
+        ? '- Prefer dedicated file/search tools over `bash`; batch independent calls in parallel.'
+        : '- Batch independent `bash` calls in parallel when safe.',
       '- Each `bash` call uses a fresh shell: pass `workdir` instead of `cd`. Long output keeps head/tail with full output saved to a file.',
-      '- Run servers and long jobs with `run_in_background: true` rather than polling with `sleep` loops.',
     );
+    if (hasTool('task_output')) {
+      environment.push(
+        '- Run servers and long jobs with `run_in_background: true` rather than polling with `sleep` loops.',
+      );
+    }
   } else {
     environment.push(
-      '- Prefer the dedicated file and search tools available in this turn; batch independent calls in parallel.',
+      hasFileSearchTools
+        ? '- Prefer the dedicated file and search tools available in this turn; batch independent calls in parallel.'
+        : '- Batch independent tool calls in parallel when safe.',
     );
   }
   return [...environment, '', ...CORE_WORKING_RULES].join('\n');
