@@ -13,7 +13,7 @@ export type AdvisorConsultationSource =
   | 'structural_stall';
 
 export interface PendingStructuralStall {
-  readonly kind: 'repeat_notice' | 'repeat_blocked' | 'batch_repeat' | 'oscillation';
+  readonly kind: 'repeat_notice' | 'repeat_blocked' | 'denied_repeat' | 'batch_repeat' | 'oscillation';
   readonly toolName?: string;
   readonly stepCount: number;
   readonly repeatHits: number;

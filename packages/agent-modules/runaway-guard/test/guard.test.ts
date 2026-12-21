@@ -1085,3 +1085,185 @@ describe('production PTC run_code task_output polling', () => {
     ).toBe('polling_repeat');
   });
 });
+
+describe('generalized action cycle detection (k = 1..5)', () => {
+  const namedStep = (index: number, label: string): RunawayGuardReplayStep => ({
+    message: {
+      role: 'assistant',
+      content: [{
+        type: 'toolCall',
+        id: `cyc-${index}`,
+        name: 'read',
+        arguments: { path: `${label}.ts` },
+      }],
+      api: 'openai-completions',
+      provider: 'test',
+      model: 'test',
+      stopReason: 'toolUse',
+      timestamp: 0,
+      usage: {
+        input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    } as never,
+    toolResults: [{
+      role: 'toolResult',
+      toolCallId: `cyc-${index}`,
+      toolName: 'read',
+      content: [{ type: 'text', text: `out-${index}` }],
+      isError: false,
+      timestamp: 0,
+    }] as never,
+  });
+
+  it('detects k=1 only at 3 consecutive identical batches and avoids k=2 false positive on A->A->A->A', () => {
+    const steps = ['a', 'a', 'a', 'a'].map((label, i) => namedStep(i + 1, label));
+    const replay = replayRunawayGuardTrajectory({ ...ctx, steps });
+    const cycles = replay.observations.filter((o) => o.signalKind === 'abab_action_cycle');
+    expect(cycles).toEqual([
+      expect.objectContaining({ signalKind: 'abab_action_cycle', stepIndex: 3, occurrences: 3 }),
+    ]);
+  });
+
+  it('deduplicates shifted rotations of an active k=2 cycle and re-arms after a break', () => {
+    const seq = ['a', 'b', 'a', 'b', 'a', 'b', 'c', 'a', 'b', 'a', 'b'];
+    const steps = seq.map((label, i) => namedStep(i + 1, label));
+    const replay = replayRunawayGuardTrajectory({ ...ctx, steps });
+    const cycles = replay.observations.filter((o) => o.signalKind === 'abab_action_cycle');
+    expect(cycles.map((c) => c.stepIndex)).toEqual([4, 11]);
+    expect(cycles.every((c) => c.occurrences === 2)).toBe(true);
+  });
+
+  it.each([
+    [3, ['a', 'b', 'c']],
+    [3, ['a', 'a', 'b']],
+    [4, ['a', 'b', 'c', 'd']],
+    [5, ['a', 'b', 'c', 'd', 'e']],
+  ] as const)('detects primitive k=%i cycle %j with live/replay parity', (k, pattern) => {
+    const seq = [...pattern, ...pattern];
+    const steps = seq.map((label, i) => namedStep(i + 1, label));
+    const liveObs: RunawayGuardObservation[] = [];
+    const guard = createRunawayGuard({ onSignal: (o) => { liveObs.push(o); } });
+    for (const value of steps) guard.observe(ctx, value, false);
+    const replay = replayRunawayGuardTrajectory({ ...ctx, steps });
+    expect(liveObs).toEqual(replay.observations);
+    const cycles = replay.observations.filter((o) => o.signalKind === 'abab_action_cycle');
+    expect(cycles).toEqual([
+      expect.objectContaining({ signalKind: 'abab_action_cycle', stepIndex: k * 2, occurrences: 2 }),
+    ]);
+  });
+
+  it('does not emit a duplicate k=4 cycle for A->B->A->B->A->B->A->B and ignores k=6', () => {
+    const k2Twice = ['a', 'b', 'a', 'b', 'a', 'b', 'a', 'b'].map((label, i) => namedStep(i + 1, label));
+    const r2 = replayRunawayGuardTrajectory({ ...ctx, steps: k2Twice });
+    expect(r2.observations.filter((o) => o.signalKind === 'abab_action_cycle').map((o) => o.stepIndex)).toEqual([4]);
+
+    const k6 = ['a', 'b', 'c', 'd', 'e', 'f', 'a', 'b', 'c', 'd', 'e', 'f'].map((label, i) => namedStep(i + 1, label));
+    const r6 = replayRunawayGuardTrajectory({ ...ctx, steps: k6 });
+    expect(r6.observations.filter((o) => o.signalKind === 'abab_action_cycle')).toEqual([]);
+  });
+});
+
+describe('restartCountAfter polling policies', () => {
+  it('validates restartCountAfter configuration in createRunawayGuard and replay', () => {
+    for (const bad of [0, -1, 1.5, Number.NaN]) {
+      expect(() =>
+        createRunawayGuard({ toolPolicies: { task_output: { kind: 'polling', restartCountAfter: bad } } }),
+      ).toThrow(/restartCountAfter/);
+      expect(() =>
+        replayRunawayGuardTrajectory({
+          ...ctx,
+          steps: [],
+          toolPolicies: { task_output: { kind: 'polling', restartCountAfter: bad } },
+        }),
+      ).toThrow(/restartCountAfter/);
+    }
+    expect(() =>
+      createRunawayGuard({ toolPolicies: { read: { kind: 'detect', restartCountAfter: 3 } } }),
+    ).toThrow(/kind="polling"/);
+    expect(() =>
+      createRunawayGuard({ toolPolicies: { watch: { kind: 'exempt', restartCountAfter: 3 } } }),
+    ).toThrow(/kind="polling"/);
+  });
+
+  it('restarts simple pollingActionStreaks after restartCountAfter observations', () => {
+    const observations: RunawayGuardObservation[] = [];
+    const guard = createRunawayGuard({
+      toolPolicies: { custom_poll: { kind: 'polling', restartCountAfter: 4 } },
+      onSignal: (o) => { observations.push(o); },
+    });
+    const pollStep = (index: number): RunawayGuardReplayStep => ({
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: `cp-${index}`, name: 'custom_poll', arguments: { id: 'job-1' } }],
+        api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'toolUse', timestamp: 0,
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      } as never,
+      toolResults: [{
+        role: 'toolResult', toolCallId: `cp-${index}`, toolName: 'custom_poll',
+        content: [{ type: 'text', text: 'pending' }], isError: false, timestamp: 0,
+      }] as never,
+    });
+
+    for (let i = 1; i <= 6; i += 1) {
+      expect(guard.observe(ctx, pollStep(i), true)).toBeUndefined();
+    }
+    const summary = guard.finishTurn(ctx);
+    expect(summary?.signals.polling_repeat.maxOccurrences).toBe(4);
+    expect(summary?.signals.polling_repeat.episodeCount).toBe(2);
+    expect(observations.filter((o) => o.signalKind === 'polling_repeat').map((o) => o.stepIndex)).toEqual([2, 6]);
+  });
+
+  it('restarts continuous task_output polling streaks, re-arms polling reminders, and isolates tasks', () => {
+    const observations: RunawayGuardObservation[] = [];
+    const guard = createRunawayGuard({
+      remindAfterOccurrences: 3,
+      toolPolicies: {
+        task_output: { ...taskOutputPollingPolicy, restartCountAfter: 5 },
+      },
+      onSignal: (o) => { observations.push(o); },
+    });
+
+    const reminders: (number | undefined)[] = [];
+    for (let i = 1; i <= 8; i += 1) {
+      const rem = guard.observe(ctx, taskOutputStep([{ id: `ra-${i}`, taskId: 'task-a' }]), true);
+      reminders.push(rem?.observation.stepIndex);
+    }
+    expect(reminders.filter((v) => v !== undefined)).toEqual([3, 8]);
+
+    // Task B tracks independently from step 1.
+    expect(guard.observe(ctx, taskOutputStep([{ id: 'rb-1', taskId: 'task-b' }]), true)).toBeUndefined();
+    expect(guard.observe(ctx, taskOutputStep([{ id: 'rb-2', taskId: 'task-b' }]), true)).toBeUndefined();
+    const summary = guard.finishTurn(ctx);
+    expect(summary?.signals.polling_repeat.maxOccurrences).toBe(5);
+    expect(summary?.signals.polling_repeat.episodeCount).toBe(3);
+  });
+
+  it('respects restartCountAfter boundaries 1 and 2 and leaves default production policies unchanged', () => {
+    const one = createRunawayGuard({
+      remindAfterOccurrences: 3,
+      toolPolicies: { task_output: { ...taskOutputPollingPolicy, restartCountAfter: 1 } },
+    });
+    for (let i = 1; i <= 5; i += 1) {
+      expect(one.observe(ctx, taskOutputStep([{ id: `o-${i}`, taskId: 'task-a' }]), true)).toBeUndefined();
+    }
+    expect(one.finishTurn(ctx)?.signals.polling_repeat).toMatchObject({ episodeCount: 0, maxOccurrences: 1 });
+
+    const two = createRunawayGuard({
+      remindAfterOccurrences: 3,
+      toolPolicies: { task_output: { ...taskOutputPollingPolicy, restartCountAfter: 2 } },
+    });
+    for (let i = 1; i <= 6; i += 1) {
+      expect(two.observe(ctx, taskOutputStep([{ id: `t-${i}`, taskId: 'task-a' }]), true)).toBeUndefined();
+    }
+    expect(two.finishTurn(ctx)?.signals.polling_repeat).toMatchObject({ episodeCount: 3, maxOccurrences: 2 });
+
+    const defaultProd = createProductionRunawayGuardToolPolicies();
+    expect(defaultProd.task_output?.restartCountAfter).toBeUndefined();
+    expect(defaultProd.task_query?.restartCountAfter).toBeUndefined();
+
+    const customProd = createProductionRunawayGuardToolPolicies({ pollingRestartCountAfter: 5 });
+    expect(customProd.task_output?.restartCountAfter).toBe(5);
+    expect(customProd.task_query?.restartCountAfter).toBe(5);
+  });
+});

@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import type {
+  RunawayGuardReminderSignalKind,
   RunawayGuardRunIdentity,
   RunawayGuardSignalKind,
+  RunawayGuardToolPolicy,
   RunawayGuardTurnSummary,
 } from './contracts.js';
 
@@ -28,6 +30,7 @@ export interface ShadowState {
    * stuck pattern gets a fresh reminder) but keeps the escalation monotone.
    */
   reminderFiredAtOccurrences?: number;
+  lastReminderSignalKind?: RunawayGuardReminderSignalKind;
   reminderEscalation: number;
   readonly signalStats: Record<RunawayGuardSignalKind, MutableSignalStats>;
   detectActionStreaks: Map<string, number>;
@@ -58,6 +61,27 @@ export function clearDetectionStreaks(state: ShadowState): void {
   // deserves a fresh nudge at its own threshold); the escalation level stays
   // monotone for the turn so repeat offenders get stronger wording.
   state.reminderFiredAtOccurrences = undefined;
+  state.lastReminderSignalKind = undefined;
+}
+
+export function validateToolPolicies(
+  toolPolicies: Readonly<Record<string, RunawayGuardToolPolicy>> | undefined,
+): ReadonlyMap<string, RunawayGuardToolPolicy> {
+  const entries = Object.entries(toolPolicies ?? {});
+  for (const [toolName, policy] of entries) {
+    if (policy.restartCountAfter === undefined) continue;
+    if (policy.kind !== 'polling') {
+      throw new Error(
+        `runawayGuard: tool policy "${toolName}" restartCountAfter requires kind="polling"`,
+      );
+    }
+    if (!Number.isInteger(policy.restartCountAfter) || policy.restartCountAfter < 1) {
+      throw new Error(
+        `runawayGuard: tool policy "${toolName}" restartCountAfter must be an integer >= 1`,
+      );
+    }
+  }
+  return new Map(entries);
 }
 
 export function recordMaxOccurrences(

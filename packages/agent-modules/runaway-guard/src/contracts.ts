@@ -57,6 +57,11 @@ export interface RunawayGuardPollingProgressControl {
    * receipts). Strictly advancing past the task's prior cursor resets its no-progress streak.
    */
   readonly cursor?: number;
+  /**
+   * Optional positive integer boundary after which an unchanged polling streak restarts
+   * its count at 1 on the next observation.
+   */
+  readonly restartCountAfter?: number;
 }
 
 /** Host-owned facts that are already structured and verified before StepView projection. */
@@ -116,6 +121,11 @@ export interface RunawayGuardToolPolicy {
    * count like calls of the same step under their own tool policies.
    */
   readonly projectChildSteps?: (step: RunawayGuardToolStep) => readonly RunawayGuardChildStep[];
+  /**
+   * For `kind: 'polling'` policies, restart the unchanged polling streak count at 1
+   * after this many consecutive observations (positive integer >= 1).
+   */
+  readonly restartCountAfter?: number;
 }
 
 /** One child call as recorded by its parent tool; there is no result text to inspect. */

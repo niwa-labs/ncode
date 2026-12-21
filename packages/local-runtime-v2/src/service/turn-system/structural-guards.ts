@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
-import type { AfterToolCallResult } from '@earendil-works/pi-agent-core';
+import type { AfterToolCallResult, AgentMessage } from '@earendil-works/pi-agent-core';
+import type { PiBeforeLlmCallReplaceMetadata } from '@mavis/agent-core/pi-turn-runner';
 import type { AgentExtension } from '@mavis/agent-runtime';
 import { createLogger } from '@mavis/logging';
 import type { SessionContextStrategyPayload } from '@mavis/protocol/local';
@@ -14,7 +15,31 @@ export { stableJson };
 const log = createLogger('ncode:structural-guards');
 
 export const STRUCTURAL_GUARD_NOTICE_CUSTOM_TYPE = 'structural_guard_observation';
+export const LOOP_STREAK_CROP_CUSTOM_TYPE = 'loop_streak_crop';
+export const LOOP_STREAK_CROP_STRATEGY_VERSION = 'loop_streak_crop_v1';
 export const REPEAT_CALL_BLOCKED_CODE = 'REPEAT_CALL_BLOCKED';
+export const DENIED_REPEAT_BLOCKED_CODE = 'DENIED_REPEAT_BLOCKED';
+export const MAX_CYCLE_PERIOD = 5;
+export const DEFAULT_DENIED_REPEAT_BLOCK_THRESHOLD = 2;
+export const DEFAULT_LOOP_CROP_MIN_SINGLE_STEP_REPEATS = 4;
+export const DEFAULT_LOOP_CROP_MIN_CYCLES = 3;
+
+const RUNAWAY_GUARD_REMINDER_CUSTOM_TYPE = 'runaway_guard_reminder';
+
+/**
+ * Typed structured error codes counted by the dedicated denied-repeat breaker.
+ * Checked strictly by typed object key (zero text regexes).
+ */
+const DENIED_ERROR_CODES: ReadonlySet<string> = new Set([
+  'PERMISSION_DENIED',
+  'PTC_PERMISSION_DENIED',
+  'ACCESS_DENIED',
+  'FORBIDDEN',
+  'DENIED',
+  'EACCES',
+  'EPERM',
+  'DENIED_REPEAT_BLOCKED',
+]);
 
 /** Explicitly typed polling/status tools exempt from repeat/oscillation guards. */
 export const DEFAULT_EXEMPT_POLLING_TOOLS: ReadonlySet<string> = new Set([
@@ -69,7 +94,7 @@ const SPILL_CONTAINER_KEYS: ReadonlySet<string> = new Set([
 
 const SPILL_PATH_KEYS: ReadonlySet<string> = new Set(['path', 'filePath', 'file_path', 'uri']);
 
-const SLIDING_BATCH_WINDOW = 10;
+const SLIDING_BATCH_WINDOW = MAX_CYCLE_PERIOD * 2;
 
 export function isStructuralGuardsEnabled(
   sessionOverride?: SessionContextStrategyPayload,
@@ -151,7 +176,7 @@ export function computeNormalizedToolOutputId(input: {
 
 export interface StructuralStallEvent {
   readonly sessionId: string;
-  readonly kind: 'repeat_notice' | 'repeat_blocked' | 'batch_repeat' | 'oscillation';
+  readonly kind: 'repeat_notice' | 'repeat_blocked' | 'denied_repeat' | 'batch_repeat' | 'oscillation';
   readonly toolName?: string;
   readonly stepCount: number;
   readonly repeatHits: number;
@@ -162,9 +187,17 @@ export interface StructuralStallEvent {
 
 export interface StructuralBeforeToolResult {
   readonly blocked: boolean;
-  readonly errorCode?: typeof REPEAT_CALL_BLOCKED_CODE;
+  readonly errorCode?: typeof REPEAT_CALL_BLOCKED_CODE | typeof DENIED_REPEAT_BLOCKED_CODE;
   readonly reason?: string;
   readonly callId: string;
+  readonly stallEvent?: StructuralStallEvent;
+}
+
+export interface StructuralDeniedCallResult {
+  readonly callId: string;
+  readonly count: number;
+  readonly thresholdReached: boolean;
+  readonly notice?: string;
   readonly stallEvent?: StructuralStallEvent;
 }
 
@@ -173,14 +206,46 @@ export interface StructuralAfterToolResult {
   readonly outputId: string;
   readonly exempt: boolean;
   readonly notice?: string;
+  readonly deniedNotice?: string;
   readonly budgetFooter: string;
   readonly stallEvent?: StructuralStallEvent;
 }
 
 export interface StructuralBatchFinalizeResult {
   readonly batchId: string;
+  readonly period?: number;
   readonly notice?: string;
   readonly stallEvent?: StructuralStallEvent;
+}
+
+export interface LoopStreakCropOptions {
+  readonly exemptTools?: ReadonlySet<string>;
+  readonly maxPeriod?: number;
+  readonly minSingleStepRepeats?: number;
+  readonly minCycles?: number;
+  readonly timestamp?: number;
+}
+
+export interface LoopStreakCropMarkerMessage {
+  readonly role: 'custom';
+  readonly customType: typeof LOOP_STREAK_CROP_CUSTOM_TYPE;
+  readonly content: string;
+  readonly display: false;
+  readonly timestamp: number;
+}
+
+export interface LoopStreakCropPlan {
+  readonly replacementId: string;
+  readonly period: number;
+  readonly cycleCount: number;
+  readonly totalSpanSteps: number;
+  readonly croppedStepCount: number;
+  readonly croppedMessageCount: number;
+  readonly cropStartIndex: number;
+  readonly cropEndIndex: number;
+  readonly marker: LoopStreakCropMarkerMessage;
+  readonly messages: AgentMessage[];
+  readonly metadata: PiBeforeLlmCallReplaceMetadata;
 }
 
 interface UnchangedCallRecord {
@@ -190,14 +255,26 @@ interface UnchangedCallRecord {
   readonly steps: number[];
 }
 
+interface DeniedCallRecord {
+  count: number;
+  blockedBy?: 'permission';
+  lastCode?: string;
+  readonly steps: number[];
+}
+
 interface SessionStructuralState {
   stepCount: number;
   repoMutationCount: number;
   repeatHits: number;
+  cropCount: number;
   lastCacheHitPct: number;
   lastNoticedStep: number;
+  activeTurnId?: string;
+  activeCycleKey?: string;
+  readonly appliedCropIds: Set<string>;
   readonly callOutputSteps: Map<string, number[]>;
   readonly unchangedCalls: Map<string, UnchangedCallRecord>;
+  readonly deniedCalls: Map<string, DeniedCallRecord>;
   readonly currentBatch: { readonly callId: string; readonly outputId: string; readonly toolName: string }[];
   readonly batchOccurrences: Map<string, number[]>;
   readonly recentBatches: { readonly step: number; readonly batchId: string }[];
@@ -205,6 +282,7 @@ interface SessionStructuralState {
 
 export interface StructuralGuardTrackerOptions {
   readonly exemptTools?: ReadonlySet<string>;
+  readonly deniedRepeatThreshold?: number;
   readonly onStructuralStall?: (event: StructuralStallEvent) => void;
 }
 
@@ -212,21 +290,362 @@ function formatSteps(steps: readonly number[]): string {
   return steps.map((s) => `s${s}`).join(', ');
 }
 
+function formatCycleLabel(cycleIds: readonly string[], repeats: number): string {
+  const letters = new Map<string, string>();
+  const single = cycleIds.map((id) => {
+    let label = letters.get(id);
+    if (!label) {
+      label = String.fromCharCode(65 + (letters.size % 26));
+      letters.set(id, label);
+    }
+    return label;
+  });
+  const expanded: string[] = [];
+  for (let i = 0; i < repeats; i += 1) {
+    expanded.push(...single);
+  }
+  return expanded.join('->');
+}
+
+function canonicalCycleKey(cycleIds: readonly string[]): string {
+  const len = cycleIds.length;
+  if (len === 0) return '';
+  let best = cycleIds.join('\u0000');
+  for (let shift = 1; shift < len; shift += 1) {
+    const rotated = [...cycleIds.slice(shift), ...cycleIds.slice(0, shift)].join('\u0000');
+    if (rotated < best) best = rotated;
+  }
+  return `${len}\u0000${best}`;
+}
+
+function hasSmallerPeriod(ids: readonly string[]): boolean {
+  const len = ids.length;
+  for (let p = 1; p <= Math.floor(len / 2); p += 1) {
+    if (len % p !== 0) continue;
+    let periodic = true;
+    for (let i = p; i < len; i += 1) {
+      if (ids[i] !== ids[i % p]) {
+        periodic = false;
+        break;
+      }
+    }
+    if (periodic) return true;
+  }
+  return false;
+}
+
+function detectTrailingBatchCycle(
+  recent: readonly { readonly step: number; readonly batchId: string }[],
+  maxPeriod: number,
+): {
+  readonly period: number;
+  readonly repeats: number;
+  readonly cycleIds: readonly string[];
+  readonly cycleSteps: readonly number[];
+  readonly cycleKey: string;
+} | undefined {
+  const len = recent.length;
+  for (let k = 1; k <= maxPeriod; k += 1) {
+    if (k === 1) {
+      const needed = 3;
+      if (len < needed) continue;
+      const last = recent[len - 1]!.batchId;
+      if (recent[len - 2]!.batchId === last && recent[len - 3]!.batchId === last) {
+        return {
+          period: 1,
+          repeats: needed,
+          cycleIds: [last],
+          cycleSteps: recent.slice(len - needed).map((entry) => entry.step),
+          cycleKey: canonicalCycleKey([last]),
+        };
+      }
+      continue;
+    }
+    const needed = 2 * k;
+    if (len < needed) continue;
+    const cycleIds: string[] = [];
+    let match = true;
+    for (let i = 0; i < k; i += 1) {
+      const first = recent[len - needed + i]!.batchId;
+      const second = recent[len - k + i]!.batchId;
+      if (first !== second) {
+        match = false;
+        break;
+      }
+      cycleIds.push(first);
+    }
+    if (!match) continue;
+    if (new Set(cycleIds).size <= 1 || hasSmallerPeriod(cycleIds)) continue;
+    return {
+      period: k,
+      repeats: 2,
+      cycleIds,
+      cycleSteps: recent.slice(len - needed).map((entry) => entry.step),
+      cycleKey: canonicalCycleKey(cycleIds),
+    };
+  }
+  return undefined;
+}
+
+function extractStructuredDenialCode(details: unknown): string | undefined {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
+  const rec = details as Record<string, unknown>;
+  for (const key of ['errorCode', 'error_code', 'code', 'status']) {
+    const val = rec[key];
+    if (typeof val === 'string') {
+      const normalized = val.trim().toUpperCase();
+      if (DENIED_ERROR_CODES.has(normalized) || normalized === '403') return normalized;
+    } else if (typeof val === 'number' && val === 403) {
+      return '403';
+    }
+  }
+  return undefined;
+}
+
+type CanonicalUnit =
+  | { readonly kind: 'step'; readonly start: number; readonly end: number; readonly signature: string }
+  | { readonly kind: 'marker'; readonly start: number; readonly end: number }
+  | { readonly kind: 'boundary'; readonly start: number; readonly end: number };
+
+function isTransparentNoticeMessage(message: AgentMessage): boolean {
+  if (message.role !== 'custom') return false;
+  const customType = (message as { readonly customType?: unknown }).customType;
+  return (
+    customType === STRUCTURAL_GUARD_NOTICE_CUSTOM_TYPE ||
+    customType === RUNAWAY_GUARD_REMINDER_CUSTOM_TYPE
+  );
+}
+
+function groupCanonicalUnits(
+  messages: readonly AgentMessage[],
+  exemptTools: ReadonlySet<string>,
+): CanonicalUnit[] {
+  const units: CanonicalUnit[] = [];
+  let index = 0;
+  while (index < messages.length) {
+    const message = messages[index]!;
+    if (isTransparentNoticeMessage(message)) {
+      units.push({ kind: 'marker', start: index, end: index + 1 });
+      index += 1;
+      continue;
+    }
+    if (message.role !== 'assistant' || !Array.isArray(message.content)) {
+      units.push({ kind: 'boundary', start: index, end: index + 1 });
+      index += 1;
+      continue;
+    }
+    const toolCalls: { readonly id: string; readonly name: string; readonly arguments: unknown }[] = [];
+    for (const block of message.content) {
+      if (
+        block &&
+        typeof block === 'object' &&
+        (block as { readonly type?: unknown }).type === 'toolCall'
+      ) {
+        const b = block as { readonly id?: unknown; readonly name?: unknown; readonly arguments?: unknown };
+        if (typeof b.id === 'string' && typeof b.name === 'string') {
+          toolCalls.push({ id: b.id, name: b.name, arguments: b.arguments });
+        }
+      }
+    }
+    if (toolCalls.length === 0) {
+      units.push({ kind: 'boundary', start: index, end: index + 1 });
+      index += 1;
+      continue;
+    }
+    const expected = new Map(toolCalls.map((call) => [call.id, call]));
+    const matched = new Map<string, AgentMessage>();
+    let cursor = index + 1;
+    while (cursor < messages.length) {
+      const next = messages[cursor]!;
+      if (next.role !== 'toolResult') break;
+      const callId = (next as { readonly toolCallId?: unknown }).toolCallId;
+      if (typeof callId !== 'string' || !expected.has(callId) || matched.has(callId)) break;
+      matched.set(callId, next);
+      cursor += 1;
+    }
+    if (matched.size !== expected.size || matched.size === 0) {
+      units.push({ kind: 'boundary', start: index, end: index + 1 });
+      index += 1;
+      continue;
+    }
+    const hasNonExempt = toolCalls.some(
+      (call) => !exemptTools.has(call.name.trim().toLowerCase()),
+    );
+    if (!hasNonExempt) {
+      units.push({ kind: 'boundary', start: index, end: cursor });
+      index = cursor;
+      continue;
+    }
+    const entries = toolCalls
+      .map((call) => {
+        const result = matched.get(call.id)! as {
+          readonly isError?: boolean;
+          readonly content?: unknown;
+          readonly details?: unknown;
+        };
+        const callSig = computeToolCallSignature(call.name, call.arguments);
+        const outSig = computeNormalizedToolOutputId({
+          isError: result.isError,
+          content: result.content,
+          details: result.details,
+        });
+        return `${callSig}:${outSig}`;
+      })
+      .sort();
+    units.push({
+      kind: 'step',
+      start: index,
+      end: cursor,
+      signature: sha256Hex(stableJson(entries)),
+    });
+    index = cursor;
+  }
+  return units;
+}
+
+/**
+ * Pure structural planner for persistent `loop_streak_crop` canonical history replacement.
+ * Scans the contiguous trailing span of completed non-exempt tool steps (skipping hidden
+ * observation/reminder markers while stopping at `user`, `system`, prior `loop_streak_crop`
+ * markers, pure-text replies, exempt polling steps, and incomplete tool calls).
+ *
+ * When a primitive cycle of period `k = 1..5` repeats sufficiently (`>= 4` for `k = 1`,
+ * `>= 3` cycles for `k = 2..5`), preserves the first cycle and the latest cycle verbatim
+ * (keeping toolCall/toolResult pairs intact) and replaces only the redundant middle slice
+ * with a durable hidden `loop_streak_crop` custom marker.
+ */
+export function planLoopStreakCrop(
+  messages: readonly AgentMessage[],
+  options: LoopStreakCropOptions = {},
+): LoopStreakCropPlan | undefined {
+  if (!Array.isArray(messages) || messages.length === 0) return undefined;
+  const exemptTools = options.exemptTools ?? DEFAULT_EXEMPT_POLLING_TOOLS;
+  const maxPeriod = Math.max(1, Math.min(MAX_CYCLE_PERIOD, Math.floor(options.maxPeriod ?? MAX_CYCLE_PERIOD)));
+  const minSingleStepRepeats = Math.max(
+    3,
+    Math.floor(options.minSingleStepRepeats ?? DEFAULT_LOOP_CROP_MIN_SINGLE_STEP_REPEATS),
+  );
+  const minCycles = Math.max(3, Math.floor(options.minCycles ?? DEFAULT_LOOP_CROP_MIN_CYCLES));
+  const timestamp =
+    typeof options.timestamp === 'number' && Number.isFinite(options.timestamp)
+      ? options.timestamp
+      : Date.now();
+
+  const units = groupCanonicalUnits(messages, exemptTools);
+  const trailingSteps: Extract<CanonicalUnit, { kind: 'step' }>[] = [];
+  for (let i = units.length - 1; i >= 0; i -= 1) {
+    const unit = units[i]!;
+    if (unit.kind === 'marker') continue;
+    if (unit.kind === 'boundary') break;
+    trailingSteps.push(unit);
+  }
+  trailingSteps.reverse();
+  if (trailingSteps.length < Math.min(minSingleStepRepeats, 2 * minCycles)) return undefined;
+
+  for (let k = 1; k <= maxPeriod; k += 1) {
+    const requiredCycles = k === 1 ? minSingleStepRepeats : minCycles;
+    if (trailingSteps.length < k * requiredCycles) continue;
+
+    const pattern = trailingSteps.slice(trailingSteps.length - k).map((step) => step.signature);
+    if (k >= 2 && (new Set(pattern).size <= 1 || hasSmallerPeriod(pattern))) continue;
+
+    let cycleCount = 1;
+    let cursor = trailingSteps.length - k;
+    while (cursor >= k) {
+      let matches = true;
+      for (let offset = 0; offset < k; offset += 1) {
+        if (trailingSteps[cursor - k + offset]!.signature !== pattern[offset]) {
+          matches = false;
+          break;
+        }
+      }
+      if (!matches) break;
+      cycleCount += 1;
+      cursor -= k;
+    }
+
+    if (cycleCount < requiredCycles) continue;
+
+    const spanStartIdx = trailingSteps.length - cycleCount * k;
+    const firstCycleLastStep = trailingSteps[spanStartIdx + k - 1]!;
+    const lastCycleFirstStep = trailingSteps[trailingSteps.length - k]!;
+    const cropStartIndex = firstCycleLastStep.end;
+    const cropEndIndex = lastCycleFirstStep.start;
+    if (cropEndIndex <= cropStartIndex) continue;
+
+    const croppedStepCount = (cycleCount - 2) * k;
+    const compactedMessages = messages.slice(cropStartIndex, cropEndIndex);
+    const prefix = messages.slice(0, cropStartIndex);
+    const tail = messages.slice(cropEndIndex);
+    const cycleLabel = formatCycleLabel(pattern, 1);
+    const replacementId = `${LOOP_STREAK_CROP_CUSTOM_TYPE}:${sha256Hex(
+      `${cropStartIndex}:${cropEndIndex}:${pattern.join(',')}:${cycleCount}`,
+    ).slice(0, 16)}`;
+    const content =
+      `[${LOOP_STREAK_CROP_CUSTOM_TYPE}] Cropped ${compactedMessages.length} messages ` +
+      `(${croppedStepCount} repeated steps, k=${k}, cycle=${cycleLabel}, streak=${cycleCount}x) ` +
+      'from canonical history to break a runaway loop; first and latest cycle preserved — ' +
+      'advance to a different inspection or edit.';
+    const marker: LoopStreakCropMarkerMessage = {
+      role: 'custom',
+      customType: LOOP_STREAK_CROP_CUSTOM_TYPE,
+      content,
+      display: false,
+      timestamp,
+    };
+    const nextMessages = [...prefix, marker as unknown as AgentMessage, ...tail];
+    const metadata: PiBeforeLlmCallReplaceMetadata = {
+      replacementId,
+      compactionMethod: 'tool_trim',
+      strategyVersion: LOOP_STREAK_CROP_STRATEGY_VERSION,
+      summary: content,
+      compactedMessages: [...compactedMessages],
+      keptMessages: [...prefix, ...tail],
+      firstKeptIndex: cropEndIndex,
+      messagesBefore: messages.length,
+      messagesAfter: nextMessages.length,
+    };
+
+    return {
+      replacementId,
+      period: k,
+      cycleCount,
+      totalSpanSteps: cycleCount * k,
+      croppedStepCount,
+      croppedMessageCount: compactedMessages.length,
+      cropStartIndex,
+      cropEndIndex,
+      marker,
+      messages: nextMessages,
+      metadata,
+    };
+  }
+
+  return undefined;
+}
+
 /**
  * Pure structural per-session state machine for Upgrade 2:
  * - Canonical SHA-256 `(callId, outputId)` repeat tracking (3x notice, 4x `REPEAT_CALL_BLOCKED` short-circuit)
- * - 10-batch sliding-window `A -> B -> A -> B` oscillation detection (>= 2 full cycles)
- * - Explicitly typed polling-tool exemption
+ * - Dedicated denied-repeat breaker (`DENIED_REPEAT_BLOCKED`), incl. trusted `blockedBy: 'permission'`
+ * - Generalized 10-batch sliding-window `k = 1..5` cycle/oscillation detection
+ * - Explicitly typed polling-tool exemption (bypassed only by explicit denial breaker)
  * - Constant-size typed `[budget]` tool-result footer
  * Zero regexes, zero keyword matching, 100% canonical structural hashing.
  */
 export class StructuralGuardTracker {
   private readonly sessions = new Map<string, SessionStructuralState>();
   private readonly exemptTools: ReadonlySet<string>;
+  private readonly deniedRepeatThreshold: number;
   private readonly onStructuralStall?: (event: StructuralStallEvent) => void;
 
   constructor(options: StructuralGuardTrackerOptions = {}) {
     this.exemptTools = options.exemptTools ?? DEFAULT_EXEMPT_POLLING_TOOLS;
+    const rawThreshold = options.deniedRepeatThreshold ?? DEFAULT_DENIED_REPEAT_BLOCK_THRESHOLD;
+    if (!Number.isInteger(rawThreshold) || rawThreshold < 1) {
+      throw new Error('StructuralGuardTracker: deniedRepeatThreshold must be an integer >= 1');
+    }
+    this.deniedRepeatThreshold = rawThreshold;
     this.onStructuralStall = options.onStructuralStall;
   }
 
@@ -237,10 +656,13 @@ export class StructuralGuardTracker {
         stepCount: 0,
         repoMutationCount: 0,
         repeatHits: 0,
+        cropCount: 0,
         lastCacheHitPct: 0,
         lastNoticedStep: -1,
+        appliedCropIds: new Set(),
         callOutputSteps: new Map(),
         unchangedCalls: new Map(),
+        deniedCalls: new Map(),
         currentBatch: [],
         batchOccurrences: new Map(),
         recentBatches: [],
@@ -250,8 +672,36 @@ export class StructuralGuardTracker {
     return state;
   }
 
+  private syncTurn(state: SessionStructuralState, turnId: string | undefined): void {
+    if (turnId === undefined) return;
+    if (state.activeTurnId !== undefined && state.activeTurnId !== turnId) {
+      state.deniedCalls.clear();
+    }
+    state.activeTurnId = turnId;
+  }
+
+  getExemptTools(): ReadonlySet<string> {
+    return this.exemptTools;
+  }
+
   isExemptTool(toolName: string): boolean {
     return this.exemptTools.has(toolName.trim().toLowerCase());
+  }
+
+  clearTurnDeniedCalls(sessionId: string): void {
+    const state = this.sessions.get(sessionId);
+    if (state) state.deniedCalls.clear();
+  }
+
+  hasAppliedCrop(sessionId: string, replacementId: string): boolean {
+    return this.sessions.get(sessionId)?.appliedCropIds.has(replacementId) ?? false;
+  }
+
+  recordLoopStreakCrop(sessionId: string, plan: LoopStreakCropPlan): void {
+    const state = this.ensureSession(sessionId);
+    if (state.appliedCropIds.has(plan.replacementId)) return;
+    state.appliedCropIds.add(plan.replacementId);
+    state.cropCount += 1;
   }
 
   /** Records one completed assistant LLM response and updates the cached hit percentage. */
@@ -279,16 +729,18 @@ export class StructuralGuardTracker {
     readonly stepCount: number;
     readonly repoMutationCount: number;
     readonly repeatHits: number;
+    readonly cropCount: number;
     readonly lastCacheHitPct: number;
   } {
     const state = this.sessions.get(sessionId);
     if (!state) {
-      return { stepCount: 0, repoMutationCount: 0, repeatHits: 0, lastCacheHitPct: 0 };
+      return { stepCount: 0, repoMutationCount: 0, repeatHits: 0, cropCount: 0, lastCacheHitPct: 0 };
     }
     return {
       stepCount: state.stepCount,
       repoMutationCount: state.repoMutationCount,
       repeatHits: state.repeatHits,
+      cropCount: state.cropCount,
       lastCacheHitPct: state.lastCacheHitPct,
     };
   }
@@ -304,18 +756,128 @@ export class StructuralGuardTracker {
   }
 
   /**
-   * Short-circuits on a 4th unchanged repeat of the exact same `callId` within the same
-   * workspace mutation epoch (`REPEAT_CALL_BLOCKED`).
+   * Records a denied tool call for the dedicated denied-repeat breaker.
+   * Covers trusted `blockedBy: 'permission'` admission blocks as well as typed
+   * structured denial errors (e.g. `EACCES`, `EPERM`, `PERMISSION_DENIED`, `403`).
+   */
+  recordDeniedCall(
+    sessionId: string,
+    input: {
+      readonly toolName: string;
+      readonly args: unknown;
+      readonly blockedBy?: 'permission';
+      readonly code?: string;
+      readonly turnId?: string;
+    },
+  ): StructuralDeniedCallResult {
+    const state = this.ensureSession(sessionId);
+    this.syncTurn(state, input.turnId);
+    const step = Math.max(1, state.stepCount);
+    const callId = computeToolCallSignature(input.toolName, input.args);
+    let record = state.deniedCalls.get(callId);
+    if (!record) {
+      record = {
+        count: 0,
+        steps: [],
+      };
+      state.deniedCalls.set(callId, record);
+    }
+    record.count += 1;
+    record.steps.push(step);
+    if (input.blockedBy) record.blockedBy = input.blockedBy;
+    if (input.code) record.lastCode = input.code;
+
+    const thresholdReached = record.count >= this.deniedRepeatThreshold;
+    let notice: string | undefined;
+    let stallEvent: StructuralStallEvent | undefined;
+    if (thresholdReached) {
+      state.repeatHits += 1;
+      state.lastNoticedStep = step;
+      const stepsLabel = formatSteps(record.steps.slice(-4));
+      const cause =
+        record.blockedBy === 'permission'
+          ? 'permission policy'
+          : record.lastCode
+            ? `error code ${record.lastCode}`
+            : 'denial';
+      notice =
+        `[runtime-observation] Identical tool call \`${input.toolName}\` denied ${record.count}x ` +
+        `by ${cause} (steps ${stepsLabel}); further identical attempts in this turn will be blocked ` +
+        `with ${DENIED_REPEAT_BLOCKED_CODE}.`;
+      stallEvent = {
+        sessionId,
+        kind: 'denied_repeat',
+        toolName: input.toolName,
+        stepCount: step,
+        repeatHits: state.repeatHits,
+        steps: [...record.steps],
+        decisionKey: `structural_denied_repeat:${callId.slice(0, 12)}:${record.count}`,
+        notice,
+      };
+      this.onStructuralStall?.(stallEvent);
+    }
+
+    return {
+      callId,
+      count: record.count,
+      thresholdReached,
+      ...(notice ? { notice } : {}),
+      ...(stallEvent ? { stallEvent } : {}),
+    };
+  }
+
+  /**
+   * Short-circuits on:
+   * - Repeated denials (`DENIED_REPEAT_BLOCKED`) once `deniedCalls[callId] >= deniedRepeatThreshold`
+   * - 4th unchanged repeat of the exact same `callId` within the same workspace mutation epoch (`REPEAT_CALL_BLOCKED`)
    */
   beforeToolCall(
     sessionId: string,
-    input: { readonly toolName: string; readonly args: unknown },
+    input: { readonly toolName: string; readonly args: unknown; readonly turnId?: string },
   ): StructuralBeforeToolResult {
     const callId = computeToolCallSignature(input.toolName, input.args);
+    const state = this.ensureSession(sessionId);
+    this.syncTurn(state, input.turnId);
+
+    // Denied-repeat breaker applies even to exempt polling tools when explicitly denied.
+    const denied = state.deniedCalls.get(callId);
+    if (denied && denied.count >= this.deniedRepeatThreshold) {
+      state.repeatHits += 1;
+      const step = Math.max(1, state.stepCount);
+      const stepsLabel = formatSteps(denied.steps.slice(-4));
+      const cause =
+        denied.blockedBy === 'permission'
+          ? 'permission policy'
+          : denied.lastCode
+            ? `error code ${denied.lastCode}`
+            : 'denial';
+      const reason =
+        `${DENIED_REPEAT_BLOCKED_CODE}: Identical tool call \`${input.toolName}\` was previously ` +
+        `denied ${denied.count}x by ${cause} (${stepsLabel}); do not retry the same call unchanged ` +
+        'in this turn — adjust arguments, use an alternative approach, or report the blocker.';
+      const stallEvent: StructuralStallEvent = {
+        sessionId,
+        kind: 'denied_repeat',
+        toolName: input.toolName,
+        stepCount: step,
+        repeatHits: state.repeatHits,
+        steps: [...denied.steps],
+        decisionKey: `structural_denied_repeat:${callId.slice(0, 12)}:${state.repeatHits}`,
+        notice: reason,
+      };
+      this.onStructuralStall?.(stallEvent);
+      return {
+        blocked: true,
+        errorCode: DENIED_REPEAT_BLOCKED_CODE,
+        reason,
+        callId,
+        stallEvent,
+      };
+    }
+
     if (this.isExemptTool(input.toolName)) {
       return { blocked: false, callId };
     }
-    const state = this.ensureSession(sessionId);
     const prev = state.unchangedCalls.get(callId);
     if (prev && prev.count >= 3 && prev.mutationEpoch === state.repoMutationCount) {
       state.repeatHits += 1;
@@ -349,7 +911,7 @@ export class StructuralGuardTracker {
 
   /**
    * Records a completed tool execution, checks `(callId, outputId)` >= 3 repeats, tracks
-   * workspace mutations, and formats the constant-size `[budget]` footer.
+   * typed denial errors and workspace mutations, and formats the constant-size `[budget]` footer.
    */
   afterToolCall(
     sessionId: string,
@@ -360,9 +922,11 @@ export class StructuralGuardTracker {
       readonly isError?: boolean;
       readonly workspaceDir?: string;
       readonly maxSteps?: number;
+      readonly turnId?: string;
     },
   ): StructuralAfterToolResult {
     const state = this.ensureSession(sessionId);
+    this.syncTurn(state, input.turnId);
     const step = Math.max(1, state.stepCount);
     const callId = computeToolCallSignature(input.toolName, input.args);
     const outputId = computeNormalizedToolOutputId({
@@ -378,11 +942,31 @@ export class StructuralGuardTracker {
       state.repoMutationCount += 1;
     }
 
+    let deniedNotice: string | undefined;
+    let deniedStallEvent: StructuralStallEvent | undefined;
+    if (input.isError === true) {
+      const denialCode = extractStructuredDenialCode(input.result.details);
+      if (denialCode) {
+        const denied = this.recordDeniedCall(sessionId, {
+          toolName: input.toolName,
+          args: input.args,
+          code: denialCode,
+          turnId: input.turnId,
+        });
+        deniedNotice = denied.notice;
+        deniedStallEvent = denied.stallEvent;
+      }
+    } else {
+      state.deniedCalls.delete(callId);
+    }
+
     if (this.isExemptTool(input.toolName)) {
       return {
         callId,
         outputId,
         exempt: true,
+        ...(deniedNotice ? { deniedNotice } : {}),
+        ...(deniedStallEvent ? { stallEvent: deniedStallEvent } : {}),
         budgetFooter: this.formatBudgetFooter(sessionId, input.maxSteps),
       };
     }
@@ -415,7 +999,7 @@ export class StructuralGuardTracker {
     }
 
     let notice: string | undefined;
-    let stallEvent: StructuralStallEvent | undefined;
+    let stallEvent: StructuralStallEvent | undefined = deniedStallEvent;
     if (pairSteps.length >= 3) {
       state.repeatHits += 1;
       state.lastNoticedStep = step;
@@ -423,17 +1007,19 @@ export class StructuralGuardTracker {
       notice =
         `[runtime-observation] Identical call+output repeated ${pairSteps.length}x ` +
         `(steps ${stepsLabel}); observed state unchanged — advance to a different inspection or edit.`;
-      stallEvent = {
-        sessionId,
-        kind: 'repeat_notice',
-        toolName: input.toolName,
-        stepCount: step,
-        repeatHits: state.repeatHits,
-        steps: [...pairSteps],
-        decisionKey: `structural_repeat:${pairKey.slice(0, 12)}:${pairSteps.length}`,
-        notice,
-      };
-      this.onStructuralStall?.(stallEvent);
+      if (!deniedStallEvent) {
+        stallEvent = {
+          sessionId,
+          kind: 'repeat_notice',
+          toolName: input.toolName,
+          stepCount: step,
+          repeatHits: state.repeatHits,
+          steps: [...pairSteps],
+          decisionKey: `structural_repeat:${pairKey.slice(0, 12)}:${pairSteps.length}`,
+          notice,
+        };
+        this.onStructuralStall?.(stallEvent);
+      }
     }
 
     return {
@@ -441,6 +1027,7 @@ export class StructuralGuardTracker {
       outputId,
       exempt: false,
       ...(notice ? { notice } : {}),
+      ...(deniedNotice ? { deniedNotice } : {}),
       budgetFooter: this.formatBudgetFooter(sessionId, input.maxSteps),
       ...(stallEvent ? { stallEvent } : {}),
     };
@@ -448,8 +1035,9 @@ export class StructuralGuardTracker {
 
   /**
    * Finalizes the previous turn's sorted tool batch at the next `before_llm_call` boundary:
-   * - Detects identical `batchId` repeats (>= 3x)
-   * - Detects `A -> B -> A -> B` oscillations (>= 2 full cycles) within a 10-batch sliding window
+   * - Detects contiguous cycles of minimal period `k = 1..5` within a 10-batch sliding window
+   *   (`k = 1`: >= 3x consecutive identical batch; `k = 2..5`: >= 2 full cycles)
+   * - Detects non-contiguous identical `batchId` repeats (>= 3x)
    */
   finalizeBatch(sessionId: string): StructuralBatchFinalizeResult | undefined {
     const state = this.sessions.get(sessionId);
@@ -474,39 +1062,60 @@ export class StructuralGuardTracker {
       state.recentBatches.splice(0, state.recentBatches.length - SLIDING_BATCH_WINDOW);
     }
 
-    // Check A -> B -> A -> B oscillation (>= 2 identical full cycles) in the 10-batch window.
-    const recent = state.recentBatches;
-    if (recent.length >= 4) {
-      const b4 = recent[recent.length - 1]!;
-      const b3 = recent[recent.length - 2]!;
-      const b2 = recent[recent.length - 3]!;
-      const b1 = recent[recent.length - 4]!;
-      if (
-        b4.batchId === b2.batchId &&
-        b3.batchId === b1.batchId &&
-        b4.batchId !== b3.batchId
-      ) {
+    const cycle = detectTrailingBatchCycle(state.recentBatches, MAX_CYCLE_PERIOD);
+    if (cycle) {
+      if (cycle.period >= 2) {
+        if (state.activeCycleKey !== cycle.cycleKey) {
+          state.activeCycleKey = cycle.cycleKey;
+          state.repeatHits += 1;
+          state.lastNoticedStep = step;
+          const label = formatCycleLabel(cycle.cycleIds, cycle.repeats);
+          const keyIds = cycle.cycleIds.map((id) => id.slice(0, 8)).join(':');
+          const notice =
+            `[runtime-observation] Identical ${label} call+output oscillation observed ` +
+            `(k=${cycle.period}, steps ${formatSteps(cycle.cycleSteps)}); observed state unchanged — advance to a different inspection or edit.`;
+          const stallEvent: StructuralStallEvent = {
+            sessionId,
+            kind: 'oscillation',
+            stepCount: step,
+            repeatHits: state.repeatHits,
+            steps: [...cycle.cycleSteps],
+            decisionKey: `structural_oscillation:${keyIds}:${state.repeatHits}`,
+            notice,
+          };
+          this.onStructuralStall?.(stallEvent);
+          return { batchId, period: cycle.period, notice, stallEvent };
+        }
+        return { batchId, period: cycle.period };
+      }
+      // Period k = 1 (A->A->A): skip emitting duplicate notice if single-call already noticed this step.
+      if (state.activeCycleKey !== cycle.cycleKey && state.lastNoticedStep !== step) {
+        state.activeCycleKey = cycle.cycleKey;
         state.repeatHits += 1;
         state.lastNoticedStep = step;
-        const cycleSteps = [b1.step, b2.step, b3.step, b4.step];
+        const stepsLabel = formatSteps(cycle.cycleSteps);
         const notice =
-          `[runtime-observation] Identical A->B->A->B call+output oscillation observed ` +
-          `(steps ${formatSteps(cycleSteps)}); observed state unchanged — advance to a different inspection or edit.`;
+          `[runtime-observation] Identical call+output batch repeated ${occurrences.length}x ` +
+          `(k=1, steps ${stepsLabel}); observed state unchanged — advance to a different inspection or edit.`;
         const stallEvent: StructuralStallEvent = {
           sessionId,
-          kind: 'oscillation',
+          kind: 'batch_repeat',
           stepCount: step,
           repeatHits: state.repeatHits,
-          steps: cycleSteps,
-          decisionKey: `structural_oscillation:${b1.batchId.slice(0, 8)}:${b2.batchId.slice(0, 8)}:${state.repeatHits}`,
+          steps: [...cycle.cycleSteps],
+          decisionKey: `structural_batch_repeat:${batchId.slice(0, 12)}:${occurrences.length}`,
           notice,
         };
         this.onStructuralStall?.(stallEvent);
-        return { batchId, notice, stallEvent };
+        return { batchId, period: 1, notice, stallEvent };
       }
+      state.activeCycleKey = cycle.cycleKey;
+      return { batchId, period: 1 };
     }
 
-    // Check identical batchId >= 3x (skip emitting duplicate notice if single-call already noticed this step).
+    state.activeCycleKey = undefined;
+
+    // Check non-contiguous identical batchId >= 3x (skip emitting duplicate notice if single-call already noticed this step).
     if (occurrences.length >= 3 && state.lastNoticedStep !== step) {
       state.repeatHits += 1;
       state.lastNoticedStep = step;
@@ -524,7 +1133,7 @@ export class StructuralGuardTracker {
         notice,
       };
       this.onStructuralStall?.(stallEvent);
-      return { batchId, notice, stallEvent };
+      return { batchId, period: 1, notice, stallEvent };
     }
 
     return { batchId };
@@ -541,6 +1150,7 @@ export interface StructuralGuardsExtensionDeps {
   ) => SessionContextStrategyPayload | undefined;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly tracker?: StructuralGuardTracker;
+  readonly loopStreakCrop?: Omit<LoopStreakCropOptions, 'exemptTools' | 'timestamp'> | false;
   readonly onStructuralStall?: (event: StructuralStallEvent) => void;
 }
 
@@ -583,17 +1193,57 @@ export function createStructuralGuardsExtension(
   return {
     id: 'structural-guards',
     description:
-      'Opt-in canonical repeat/oscillation guard (3x notice, 4x REPEAT_CALL_BLOCKED) and constant-size [budget] tool-result footer.',
+      'Opt-in canonical repeat/oscillation guard (k=1..5 cycles, 3x notice, 4x REPEAT_CALL_BLOCKED, DENIED_REPEAT_BLOCKED, persistent loop_streak_crop) and constant-size [budget] tool-result footer.',
     init(api) {
       api.on('before_llm_call', (hookInput) => {
         if (!isActive(hookInput.sessionId)) return { type: 'continue' };
         const finalized = tracker.finalizeBatch(hookInput.sessionId);
+
+        if (
+          deps.loopStreakCrop !== false &&
+          Array.isArray(hookInput.canonicalMessages) &&
+          hookInput.canonicalMessages.length > 0
+        ) {
+          const plan = planLoopStreakCrop(hookInput.canonicalMessages, {
+            ...(deps.loopStreakCrop ?? {}),
+            exemptTools: tracker.getExemptTools(),
+            timestamp: Date.now(),
+          });
+          if (plan && !tracker.hasAppliedCrop(hookInput.sessionId, plan.replacementId)) {
+            tracker.recordLoopStreakCrop(hookInput.sessionId, plan);
+            const markerContent = finalized?.notice
+              ? `${plan.marker.content}\n\n${finalized.notice}`
+              : plan.marker.content;
+            const marker = { ...plan.marker, content: markerContent };
+            const messages = [...plan.messages];
+            messages[plan.cropStartIndex] = marker as unknown as AgentMessage;
+            log.info('structural guard applied persistent loop_streak_crop', {
+              sessionId: hookInput.sessionId,
+              turnId: hookInput.turnId,
+              replacementId: plan.replacementId,
+              period: plan.period,
+              cycleCount: plan.cycleCount,
+              croppedStepCount: plan.croppedStepCount,
+              croppedMessageCount: plan.croppedMessageCount,
+            });
+            return {
+              type: 'replaceMessages',
+              messages,
+              metadata: {
+                ...plan.metadata,
+                summary: markerContent,
+              },
+            };
+          }
+        }
+
         if (!finalized?.notice) return { type: 'continue' };
         log.info('structural guard injected batch/oscillation observation', {
           sessionId: hookInput.sessionId,
           turnId: hookInput.turnId,
           batchId: finalized.batchId.slice(0, 12),
           kind: finalized.stallEvent?.kind,
+          period: finalized.period,
         });
         return {
           type: 'appendMessage',
@@ -624,9 +1274,13 @@ export function createStructuralGuardsExtension(
         const args =
           toolContext.args ??
           (toolContext.toolCall as { readonly arguments?: unknown } | undefined)?.arguments;
-        const verdict = tracker.beforeToolCall(ctx.sessionId, { toolName, args });
+        const verdict = tracker.beforeToolCall(ctx.sessionId, {
+          toolName,
+          args,
+          turnId: ctx.turnId,
+        });
         if (!verdict.blocked) return undefined;
-        log.warn('structural guard blocked 4th unchanged repeat tool call', {
+        log.warn('structural guard blocked repeated tool call', {
           sessionId: ctx.sessionId,
           turnId: ctx.turnId,
           toolName,
@@ -637,6 +1291,30 @@ export function createStructuralGuardsExtension(
           block: true,
           reason: verdict.reason ?? REPEAT_CALL_BLOCKED_CODE,
         };
+      });
+
+      api.on('on_step_end', (event, ctx) => {
+        if (!isActive(ctx.sessionId)) return;
+        const blocked = event.blockedToolCalls;
+        if (!Array.isArray(blocked) || blocked.length === 0) return;
+        if (event.message.role !== 'assistant' || !Array.isArray(event.message.content)) return;
+        const callsById = new Map<string, { readonly name: string; readonly arguments: unknown }>();
+        for (const block of event.message.content) {
+          if (block && typeof block === 'object' && block.type === 'toolCall') {
+            callsById.set(block.id, { name: block.name, arguments: block.arguments });
+          }
+        }
+        for (const entry of blocked) {
+          if (entry.blockedBy !== 'permission') continue;
+          const call = callsById.get(entry.toolCallId);
+          if (!call) continue;
+          tracker.recordDeniedCall(ctx.sessionId, {
+            toolName: call.name,
+            args: call.arguments,
+            blockedBy: 'permission',
+            turnId: ctx.turnId,
+          });
+        }
       });
 
       api.on('after_tool_call', (toolContext, _signal, ctx) => {
@@ -659,19 +1337,25 @@ export function createStructuralGuardsExtension(
           result: toolContext.result ?? {},
           isError: toolContext.isError,
           workspaceDir: ctx.workspaceDir,
+          turnId: ctx.turnId,
           ...(maxSteps !== undefined ? { maxSteps } : {}),
         });
 
-        const suffix = outcome.notice
-          ? `${outcome.notice}\n\n${outcome.budgetFooter}`
-          : outcome.budgetFooter;
+        const parts = [outcome.deniedNotice, outcome.notice, outcome.budgetFooter].filter(
+          (part): part is string => typeof part === 'string' && part.length > 0,
+        );
         const nextContent = appendTextToToolContent(
           toolContext.result?.content as readonly { readonly type: string; readonly text?: string }[] | undefined,
-          suffix,
+          parts.join('\n\n'),
         );
         return {
           content: nextContent,
         };
+      });
+
+      api.on('turn_end', (_event, ctx) => {
+        if (!isActive(ctx.sessionId)) return;
+        tracker.clearTurnDeniedCalls(ctx.sessionId);
       });
     },
   };

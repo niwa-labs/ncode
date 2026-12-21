@@ -8,10 +8,10 @@ import {
  * child-step and `task_output` polling tracking) overlaid with Ncode's
  * digit-collapsing shell action key so number-varied polling loops are caught.
  */
-export function createProductionRunawayGuardToolPolicies(): Readonly<
-  Record<string, RunawayGuardToolPolicy>
-> {
-  const base = createSharedRunawayGuardToolPolicies();
+export function createProductionRunawayGuardToolPolicies(options?: {
+  readonly pollingRestartCountAfter?: number;
+}): Readonly<Record<string, RunawayGuardToolPolicy>> {
+  const base = createSharedRunawayGuardToolPolicies(options);
   const withShellActionKey = (name: 'bash' | 'sh' | 'shell' | 'zsh'): RunawayGuardToolPolicy => ({
     ...base[name],
     kind: 'detect',

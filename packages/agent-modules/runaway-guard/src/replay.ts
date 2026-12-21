@@ -7,7 +7,7 @@ import type {
   RunawayGuardRunIdentity,
 } from './contracts.js';
 import { DEFAULT_MAX_FINGERPRINT_BYTES, positiveInteger } from './fingerprint.js';
-import { newShadowState, snapshotTurnSummary } from './state.js';
+import { newShadowState, snapshotTurnSummary, validateToolPolicies } from './state.js';
 import {
   projectStep,
   toolCallIdsFromMessage,
@@ -27,7 +27,7 @@ export function replayRunawayGuardTrajectory(
     input.maxFingerprintBytes ?? DEFAULT_MAX_FINGERPRINT_BYTES,
     'maxFingerprintBytes',
   );
-  const policies = new Map(Object.entries(input.toolPolicies ?? {}));
+  const policies = validateToolPolicies(input.toolPolicies);
   const state = newShadowState();
   const observations: RunawayGuardObservation[] = [];
   const ctx: RunawayGuardRunIdentity = {
