@@ -1420,6 +1420,15 @@ export class LocalRuntimeApiHost {
   public consumeThreadGoalExitNotice(sessionId: string): string | undefined {
     return this.threadGoal.consumeExitNotice(sessionId);
   }
+  public claimThreadGoalExitNotice(sessionId: string, turnId: string): string | undefined {
+    return this.threadGoal.claimExitNotice(sessionId, turnId);
+  }
+  public confirmThreadGoalExitNotice(sessionId: string, turnId: string): void {
+    this.threadGoal.confirmExitNotice(sessionId, turnId);
+  }
+  public bindThreadGoalContextEpochReader(reader: (sessionId: string) => number): void {
+    this.threadGoal.bindContextEpochReader(reader);
+  }
   public bindThreadGoalAutomationOwnerConflictReader(
     reader: (sessionId: string) => Promise<boolean> | boolean,
   ): void {

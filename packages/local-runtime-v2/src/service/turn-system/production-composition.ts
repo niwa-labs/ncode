@@ -431,6 +431,9 @@ export interface CreateLocalAgentHostOptions<
   readonly askUserPolicy?: LocalTurnAskUserPolicySource;
   /** Optional one-shot Goal exit notice consumer for the next ordinary turn in a session. */
   readonly consumeGoalExitNotice?: (sessionId: string) => string | undefined;
+  /** Optional two-phase Goal exit notice claim/confirm hooks so pre-run failures never drop it. */
+  readonly claimGoalExitNotice?: (sessionId: string, turnId: string) => string | undefined;
+  readonly confirmGoalExitNotice?: (sessionId: string, turnId: string) => void;
   /** Binds the Goal verifier child's opt-in attempt cap to its provider requests. */
   readonly outputTokenCap?: LocalTurnOutputTokenCapResolver;
   readonly normalExtensions?: readonly AgentExtension[];
@@ -1291,6 +1294,12 @@ function createHostBinding<TAgent extends AgentExecutionSnapshot>(
         isPromptSectionDeltaNoticeEnvEnabled() ? true : undefined,
       ...(options.consumeGoalExitNotice
         ? { consumeGoalExitNotice: options.consumeGoalExitNotice }
+        : {}),
+      ...(options.claimGoalExitNotice
+        ? { claimGoalExitNotice: options.claimGoalExitNotice }
+        : {}),
+      ...(options.confirmGoalExitNotice
+        ? { confirmGoalExitNotice: options.confirmGoalExitNotice }
         : {}),
     },
     fileApi,

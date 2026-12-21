@@ -8156,12 +8156,24 @@ describe('prompt section change diff-gated delta notices', () => {
           request: { ...base.request, executionMode: 'continuation' },
         }),
       );
-      // Budget summary wrap-up turn does not consume.
+      // Real production budget-limit provenance (without pre-populated turnIntent) does not consume.
       await executor.execute(
         executionInput({
-          assemblyContext: {
-            ...base.assemblyContext,
-            turnIntent: { kind: 'goal-budget-summary' },
+          request: {
+            ...base.request,
+            provenance: {
+              ...base.request.provenance,
+              source: 'thread-goal',
+              sourceContext: {
+                origin: {
+                  type: 'thread-goal-continuation',
+                  goalId: 'goal-1',
+                  goalUpdatedAt: 1_000,
+                  objectiveDigest: 'abc',
+                  kind: 'budget-limit',
+                },
+              },
+            },
           },
         }),
       );
@@ -8175,5 +8187,109 @@ describe('prompt section change diff-gated delta notices', () => {
       expect(captured[1]).not.toContain('The active Goal has ended');
       expect(captured[2]).toContain('The active Goal has ended (status: complete).');
       expect(captured[3]).not.toContain('The active Goal has ended');
+    });
+
+    it('preserves a claimed goal exit notice across pre-commit failure and confirms only after user message commit', async () => {
+      let pending: { notice: string; claimedByTurnId?: string } | undefined = {
+        notice: '<system-reminder>\nThe active Goal has ended (status: paused).\n</system-reminder>',
+      };
+      const claimGoalExitNotice = vi.fn((_sessionId: string, turnId: string) => {
+        if (!pending) return undefined;
+        pending = { notice: pending.notice, claimedByTurnId: turnId };
+        return pending.notice;
+      });
+      const confirmGoalExitNotice = vi.fn((_sessionId: string, turnId: string) => {
+        if (pending?.claimedByTurnId === turnId) pending = undefined;
+      });
+      let attempt = 0;
+      const captured: string[] = [];
+      const executor = new LocalRuntimeTurnExecutor({
+        ...options(async (runInput) => {
+          attempt += 1;
+          captured.push(runInput.userMessage.text);
+          if (attempt === 1) {
+            throw new Error('pre-commit failure');
+          }
+          // Simulate durable user message commit before terminal completion.
+          const committed = await runInput.history.commit?.({
+            turnId: runInput.turnId,
+            messages: [{ role: 'user', content: runInput.userMessage.text, timestamp: 1 }],
+          });
+          void committed;
+          await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+        }),
+        claimGoalExitNotice,
+        confirmGoalExitNotice,
+      });
+
+      await expect(
+        executor.execute(executionInput({ lease: { ...executionInput().lease, turnId: 'turn-fail' } })),
+      ).rejects.toThrow('pre-commit failure');
+      expect(confirmGoalExitNotice).not.toHaveBeenCalled();
+      expect(pending).toBeDefined();
+
+      // Retry of same turn still sees the pending notice.
+      await executor.execute(
+        executionInput({ lease: { ...executionInput().lease, turnId: 'turn-fail' } }),
+      );
+      expect(captured[0]).toContain('The active Goal has ended (status: paused).');
+      expect(captured[1]).toContain('The active Goal has ended (status: paused).');
+      // Without userMessage committed in runnerHistory, confirm does not run in this fake runner.
+      expect(confirmGoalExitNotice).not.toHaveBeenCalled();
+      // Calling confirm manually simulates history commit and clears the notice for later turns.
+      confirmGoalExitNotice('session-1', 'turn-fail');
+      await executor.execute(
+        executionInput({ lease: { ...executionInput().lease, turnId: 'turn-next' } }),
+      );
+      expect(captured[2]).not.toContain('The active Goal has ended');
+    });
+
+    it('keeps prompt section delta notice baseline intact across continuation turns', async () => {
+      const sessionId = 'prompt-section-continuation-session';
+      resetPromptSectionBaseline(sessionId);
+      try {
+        const makeExecInput = (
+          turnId: string,
+          memory: string,
+          executionMode?: 'continuation',
+        ) => {
+          const base = executionInput({ lease: { ...executionInput().lease, sessionId, turnId } });
+          return executionInput({
+            ...base,
+            session: { ...base.session, sessionId },
+            request: { ...base.request, ...(executionMode ? { executionMode } : {}) },
+            preparation: {
+              ...base.preparation,
+              agentConfig: {
+                ...base.preparation.agentConfig,
+                system_prompt: memory,
+                contextUsagePromptRanges: [
+                  { kind: 'MEMORY', startOffset: 0, endOffset: memory.length },
+                ],
+              },
+            },
+          });
+        };
+        const captured: string[] = [];
+        const runner = new LocalRuntimeTurnExecutor({
+          ...options(async (runInput) => {
+            captured.push(runInput.userMessage.text);
+            await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+          }),
+          isPromptSectionDeltaNoticeEnabled: () => true,
+        });
+
+        await runner.execute(makeExecInput('c1', 'MEM_V1'));
+        await runner.execute(makeExecInput('c2', 'MEM_V2', 'continuation'));
+        await runner.execute(makeExecInput('c3', 'MEM_V2'));
+        await runner.execute(makeExecInput('c4', 'MEM_V2'));
+
+        expect(captured[0]).not.toContain('System prompt section update');
+        expect(captured[1]).not.toContain('System prompt section update');
+        expect(captured[2]).toContain('System prompt section update (across_turn): memory changed.');
+        expect(captured[3]).not.toContain('System prompt section update');
+      } finally {
+        resetPromptSectionBaseline(sessionId);
+      }
     });
 });

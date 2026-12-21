@@ -61,6 +61,7 @@ interface GoalContinuationDeps {
   readonly turnTimingReader: LocalActiveTurnTimingReader;
   readonly promptSnapshots: LocalThreadGoalIntegrationDeps['promptSnapshots'];
   readonly internalTurnPromptReads: LocalThreadGoalIntegrationDeps['internalTurnPromptReads'];
+  readonly getContextEpoch?: (sessionId: string) => number;
   readonly runtime: GoalContinuationRuntime;
   readonly external: GoalContinuationExternal;
 }
@@ -72,8 +73,10 @@ export class GoalContinuation {
   private readonly rearm: GoalContinuationRearm;
   private readonly initialKickoff: GoalInitialKickoffCoordinator;
   private readonly promptCoordinator: GoalPromptCoordinator;
+  private contextEpochReader?: (sessionId: string) => number;
 
   constructor(private readonly deps: GoalContinuationDeps) {
+    this.contextEpochReader = deps.getContextEpoch;
     this.promptCoordinator = new GoalPromptCoordinator({
       nowMs: deps.runtime.nowMs,
       emitRuntimeEvent: deps.runtime.emitRuntimeEvent,
@@ -82,7 +85,10 @@ export class GoalContinuation {
       store: deps.store,
       preparePrompt: (goal) => this.preparePrompt(goal, 'kickoff', { phase: 'full' }),
       onEnqueued: (goal) =>
-        this.recordPromptSubmitted(goal, 'kickoff', { turnKey: `kickoff:${goal.goalId}` }),
+        this.recordPromptSubmitted(goal, 'kickoff', {
+          turnKey: `kickoff:${goal.goalId}`,
+          phase: 'full',
+        }),
       external: deps.external,
     });
     this.rearm = new GoalContinuationRearm({
@@ -135,6 +141,16 @@ export class GoalContinuation {
     ) {
       this.promptCoordinator.armRecovery(projectedEvent.goal.goalId);
     }
+    if (projectedEvent.type === 'updated' && projectedEvent.goal.status !== 'active') {
+      // Arm exit BEFORE the objectiveChanged early return so a combined
+      // objective/resource edit + pause PATCH never drops the exit notice.
+      this.promptCoordinator.armSessionExit(
+        projectedEvent.goal.sessionId,
+        projectedEvent.goal.goalId,
+        projectedEvent.goal,
+      );
+      this.promptCoordinator.clearRecovery(projectedEvent.goal.goalId);
+    }
     if (projectedEvent.type === 'updated' && projectedEvent.userPatch === true) {
       this.rearm.armUserPatch(projectedEvent.goal);
     }
@@ -169,14 +185,6 @@ export class GoalContinuation {
       }
       if (projectedEvent.type !== 'deleted') void this.initialKickoff.consume(projectedEvent.goal);
       return;
-    }
-    if (projectedEvent.goal.status !== 'active') {
-      this.promptCoordinator.armSessionExit(
-        projectedEvent.goal.sessionId,
-        projectedEvent.goal.goalId,
-        projectedEvent.goal,
-      );
-      this.promptCoordinator.clearRecovery(projectedEvent.goal.goalId);
     }
     void this.maybeKick(projectedEvent);
   }
@@ -222,7 +230,10 @@ export class GoalContinuation {
         ) {
           throw new ObjectiveSteeringTargetChangedError();
         }
-        this.recordPromptSubmitted(goal, 'objective-updated');
+        this.recordPromptSubmitted(goal, 'objective-updated', {
+          turnKey: `objective-updated:${goal.goalId}:${goal.updatedAt}`,
+          phase: 'full',
+        });
         // The steered prompt rides a Turn whose binding this same PATCH has
         // already invalidated, so that Turn's settlement will stop at the
         // stale stage and never enqueue the next one. Re-arm here.
@@ -341,7 +352,7 @@ export class GoalContinuation {
     try {
       const goal = await this.deps.store().getBySession(input.sessionId);
       if (!goal || !isContinuationStatus(goal.status)) return 'not-continuable';
-      const prompt = await this.selectPrompt(goal);
+      const prompt = await this.selectPrompt(goal, { turnKey: input.turnId });
       await enqueue({
         sessionId: input.sessionId,
         turnId: input.turnId,
@@ -357,7 +368,10 @@ export class GoalContinuation {
           : {}),
         ...(prompt.internalPromptRead ? { internalPromptRead: prompt.internalPromptRead } : {}),
       });
-      this.recordPromptSubmitted(goal, prompt.kind);
+      this.recordPromptSubmitted(goal, prompt.kind, {
+        turnKey: input.turnId,
+        ...(prompt.phase ? { phase: prompt.phase } : {}),
+      });
       return 'submitted';
     } catch (error) {
       this.deps.external.reportFailure(
@@ -426,7 +440,9 @@ export class GoalContinuation {
         // This kick is the follow-up for the debt observed above; a newer arm
         // belongs to a newer epoch and must survive.
         this.rearm.clearScheduled(goal.sessionId, observedRearm);
-        this.recordPromptSubmitted(goal, prompt.kind);
+        this.recordPromptSubmitted(goal, prompt.kind, {
+          ...(prompt.phase ? { phase: prompt.phase } : {}),
+        });
       }
     } catch (error) {
       this.deps.external.reportFailure(
@@ -436,8 +452,13 @@ export class GoalContinuation {
     }
   }
 
+  bindContextEpochReader(reader: (sessionId: string) => number): void {
+    this.contextEpochReader = reader;
+  }
+
   async selectPrompt(
     goal: ThreadGoalState,
+    options?: { readonly turnKey?: string },
   ): Promise<
     PreparedGoalPrompt & {
       readonly kind: GoalPromptKind;
@@ -455,7 +476,11 @@ export class GoalContinuation {
         : { content: '', kind: 'continuation' };
     }
     const override = this.promptCoordinator.selectOverride(goal);
-    const phase = this.promptCoordinator.selectPhase(goal);
+    const contextEpoch = this.contextEpochReader?.(goal.sessionId);
+    const phase = this.promptCoordinator.selectPhase(goal, {
+      ...(options?.turnKey !== undefined ? { turnKey: options.turnKey } : {}),
+      ...(contextEpoch !== undefined ? { contextEpoch } : {}),
+    });
     const kind =
       override ?? (goal.noProgressStreak > 0 || goal.noToolStreak > 0 ? 'nudge' : 'continuation');
     return {
@@ -465,6 +490,14 @@ export class GoalContinuation {
     };
   }
 
+  claimExitNotice(sessionId: string, turnId: string): string | undefined {
+    return this.promptCoordinator.claimSessionExitNotice(sessionId, turnId);
+  }
+
+  confirmExitNotice(sessionId: string, turnId: string): void {
+    this.promptCoordinator.confirmSessionExitNotice(sessionId, turnId);
+  }
+
   consumeExitNotice(sessionId: string): string | undefined {
     return this.promptCoordinator.consumeSessionExitNotice(sessionId);
   }
@@ -472,9 +505,13 @@ export class GoalContinuation {
   recordPromptSubmitted(
     goal: ThreadGoalState,
     kind: GoalPromptKind,
-    options?: { readonly turnKey?: string },
+    options?: { readonly turnKey?: string; readonly phase?: GoalReminderPhase },
   ): void {
-    this.promptCoordinator.recordSubmitted(goal, kind, options);
+    const contextEpoch = this.contextEpochReader?.(goal.sessionId);
+    this.promptCoordinator.recordSubmitted(goal, kind, {
+      ...options,
+      ...(contextEpoch !== undefined ? { contextEpoch } : {}),
+    });
   }
 
   preparePrompt(
@@ -494,7 +531,9 @@ export class GoalContinuation {
   private async selectPromptText(goal: ThreadGoalState): Promise<string> {
     const prepared = await this.selectPrompt(goal);
     if (prepared.phase !== 'exit' && prepared.content) {
-      this.recordPromptSubmitted(goal, prepared.kind);
+      this.recordPromptSubmitted(goal, prepared.kind, {
+        ...(prepared.phase ? { phase: prepared.phase } : {}),
+      });
     }
     if (prepared.internalPromptRead) {
       this.deps.internalTurnPromptReads?.()?.discard(prepared.internalPromptRead.requestedTurnId);

@@ -253,6 +253,18 @@ export class LocalThreadGoalIntegration {
     return this.modules.continuation.preparePrompt(goal, kind);
   }
 
+  bindContextEpochReader(reader: (sessionId: string) => number): void {
+    this.modules.continuation.bindContextEpochReader(reader);
+  }
+
+  claimExitNotice(sessionId: string, turnId: string): string | undefined {
+    return this.modules.continuation.claimExitNotice(sessionId, turnId);
+  }
+
+  confirmExitNotice(sessionId: string, turnId: string): void {
+    this.modules.continuation.confirmExitNotice(sessionId, turnId);
+  }
+
   consumeExitNotice(sessionId: string): string | undefined {
     return this.modules.continuation.consumeExitNotice(sessionId);
   }

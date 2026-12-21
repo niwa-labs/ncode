@@ -11,6 +11,7 @@ import {
   type PtcSkillRootInput,
 } from "@mavis/agent-tools";
 import { readConfiguredSkillRoots, type LocalRuntimeConfig } from "@mavis/local-runtime";
+import { getSessionContextEpoch } from "@mavis/harness";
 import { logger as runtimeLogger } from "@mavis/shared/local-runtime-logging";
 import {
   ManagedSkillReceipts,
@@ -1296,6 +1297,9 @@ async function initializeRuntimeServiceOwners(
           sessionApplications.sessionApplications.session.lifecycle,
         )
       : undefined;
+    input.options.compatibility.sessionV2.goals.bindContextEpochReader?.(
+      getSessionContextEpoch,
+    );
     input.options.compatibility.sessionV2.goals.bindAutomationOwnerConflictReader?.(
       (sessionId) =>
         cron ? hasActiveCronSessionOwner(cron.service, sessionId) : false,
@@ -1804,12 +1808,23 @@ async function initializeRuntimeTurnSystem(
         ),
         sessionToolPolicy: input.sessionToolPolicy,
         sessionContextStrategies: input.sessionContextStrategies,
-        ...(input.options.compatibility.sessionV2.goals.consumeExitNotice
+        ...(input.options.compatibility.sessionV2.goals.claimExitNotice
           ? {
-              consumeGoalExitNotice:
-                input.options.compatibility.sessionV2.goals.consumeExitNotice,
+              claimGoalExitNotice:
+                input.options.compatibility.sessionV2.goals.claimExitNotice,
+              ...(input.options.compatibility.sessionV2.goals.confirmExitNotice
+                ? {
+                    confirmGoalExitNotice:
+                      input.options.compatibility.sessionV2.goals.confirmExitNotice,
+                  }
+                : {}),
             }
-          : {}),
+          : input.options.compatibility.sessionV2.goals.consumeExitNotice
+            ? {
+                consumeGoalExitNotice:
+                  input.options.compatibility.sessionV2.goals.consumeExitNotice,
+              }
+            : {}),
         sessionAuxiliaryUsage: input.sessionAuxiliaryUsage,
         ...(input.onStructuralStall ? { onStructuralStall: input.onStructuralStall } : {}),
         sessionPtcModes: input.sessionPtcModes,

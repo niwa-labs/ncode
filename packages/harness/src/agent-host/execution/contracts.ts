@@ -788,6 +788,10 @@ export interface LocalRuntimeTurnExecutorOptions<
   readonly isPromptSectionDeltaNoticeEnabled?: (sessionId: string) => boolean | undefined;
   /** Returns and clears a pending one-shot Goal exit notice for the session's next non-continuation turn. */
   readonly consumeGoalExitNotice?: (sessionId: string) => string | undefined;
+  /** Idempotently claims a pending Goal exit notice for `(sessionId, turnId)` until commit confirms delivery. */
+  readonly claimGoalExitNotice?: (sessionId: string, turnId: string) => string | undefined;
+  /** Confirms a claimed Goal exit notice after the turn's user message is committed to history. */
+  readonly confirmGoalExitNotice?: (sessionId: string, turnId: string) => void;
   /**
    * The coordinator's main-conversation state (spec 8, 9): the delta block written before
    * the Turn's input and the frozen system prompt and tools. Read once per Turn, since the

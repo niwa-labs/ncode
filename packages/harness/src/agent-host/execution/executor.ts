@@ -67,6 +67,7 @@ import {
 } from '../tools/skill-catalog-window.js';
 import {
   observePromptSectionChange,
+  observePromptSectionDeltaNotice,
   renderPromptSectionDeltaNotice,
 } from '../runner/observability/prompt-section-change.js';
 import {
@@ -953,7 +954,7 @@ export class LocalRuntimeTurnExecutor<
       systemPrompt,
       tools,
     });
-    const promptSectionChange = observePromptSectionChange(
+    observePromptSectionChange(
       {
         sessionId: input.lease.sessionId,
         turnId: input.lease.turnId,
@@ -1015,23 +1016,33 @@ export class LocalRuntimeTurnExecutor<
       emitStaticFirstMessage && preparedExecution.staticReminderBlock
         ? [toPiUserMessage({ text: preparedExecution.staticReminderBlock })]
         : [];
-    const promptSectionDeltaNotice =
-      !isForkedChildFirstTurn &&
+    const canDeliverPromptNotice =
+      !isForkedChildFirstTurn && input.request.executionMode !== 'continuation';
+    const promptSectionChange =
+      canDeliverPromptNotice &&
       contextMode === 'full' &&
-      this.options.isPromptSectionDeltaNoticeEnabled?.(input.lease.sessionId) === true &&
-      promptSectionChange
-        ? renderPromptSectionDeltaNotice(promptSectionChange)
+      this.options.isPromptSectionDeltaNoticeEnabled?.(input.lease.sessionId) === true
+        ? observePromptSectionDeltaNotice({
+            sessionId: input.lease.sessionId,
+            turnId: input.lease.turnId,
+            systemPrompt,
+            ranges: contextUsagePromptRanges,
+          })
         : undefined;
+    const promptSectionDeltaNotice = promptSectionChange
+      ? renderPromptSectionDeltaNotice(promptSectionChange)
+      : undefined;
     const baseReminderBlocks = leanCodingMode
       ? preparedExecution.reminderBlocks
       : !emitStaticFirstMessage && preparedExecution.staticReminderBlock
         ? [preparedExecution.staticReminderBlock, ...preparedExecution.reminderBlocks]
         : preparedExecution.reminderBlocks;
+    const isGoalBudgetSummaryTurn = isAuthoritativeGoalBudgetSummaryTurn(input);
     const goalExitNotice =
-      !isForkedChildFirstTurn &&
-      input.request.executionMode !== 'continuation' &&
-      input.assemblyContext.turnIntent?.kind !== 'goal-budget-summary'
-        ? this.options.consumeGoalExitNotice?.(input.lease.sessionId)
+      canDeliverPromptNotice && !isGoalBudgetSummaryTurn
+        ? this.options.claimGoalExitNotice
+          ? this.options.claimGoalExitNotice(input.lease.sessionId, input.lease.turnId)
+          : this.options.consumeGoalExitNotice?.(input.lease.sessionId)
         : undefined;
     const effectiveReminderBlocks =
       promptSectionDeltaNotice || goalExitNotice
@@ -1228,6 +1239,7 @@ export class LocalRuntimeTurnExecutor<
   ): void {
     if (input.request.executionMode === 'continuation') return;
     if (!committedMessages.some((message) => isTurnUserMessage(message, userMessage))) return;
+    this.options.confirmGoalExitNotice?.(input.lease.sessionId, input.lease.turnId);
     this.options.onUserMessageSubmitted?.(input.lease);
   }
 
@@ -1649,4 +1661,15 @@ function turnWireModelContext(
       ...(selection === undefined ? {} : { selection }),
     },
   };
+}
+
+function isAuthoritativeGoalBudgetSummaryTurn<TAgent extends AgentExecutionSnapshot>(
+  input: LocalTurnExecutionInput<TAgent>,
+): boolean {
+  if (input.assemblyContext.turnIntent?.kind === 'goal-budget-summary') return true;
+  if (input.request.provenance.source !== 'thread-goal') return false;
+  const origin = input.request.provenance.sourceContext?.origin;
+  if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return false;
+  const record = origin as Readonly<Record<string, unknown>>;
+  return record.type === 'thread-goal-continuation' && record.kind === 'budget-limit';
 }

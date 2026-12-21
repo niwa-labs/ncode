@@ -37,6 +37,7 @@ export const PROMPT_SECTION_DELTA_NOTICE_TAG = 'prompt-section-update';
 
 /** Sessions remembered per process; the least recently observed one is dropped first. */
 const MAX_TRACKED_SESSIONS = 512;
+const MAX_TRACKED_CONTEXT_EPOCHS = 4096;
 const DIGEST_LENGTH = 16;
 const SECTION_BY_KIND: Readonly<Record<ContextUsagePromptRange['kind'], PromptSection>> = {
   SKILLS: 'skills',
@@ -45,6 +46,16 @@ const SECTION_BY_KIND: Readonly<Record<ContextUsagePromptRange['kind'], PromptSe
 };
 
 const baselines = new Map<string, Baseline>();
+/** Separate baseline for delivered ordinary-turn delta notices (never advanced by continuation bypasses). */
+const noticeBaselines = new Map<string, Baseline>();
+/** Monotonic per-session generation bumped on every committed compaction, context reset, or dispose. */
+let contextEpochSeq = 0;
+const contextEpochs = new Map<string, number>();
+
+/** Returns the current compaction/reset epoch for a Session (0 before first reset). */
+export function getSessionContextEpoch(sessionId: string): number {
+  return contextEpochs.get(sessionId) ?? 0;
+}
 
 /** Opt-in env gate for diff-gated prompt section delta notices (off by default). */
 export function isPromptSectionDeltaNoticeEnvEnabled(
@@ -130,9 +141,57 @@ export function observePromptSectionChange(
   }
 }
 
-/** Drops the Session's baseline: a committed compaction, a context reset or a deleted Session. */
+/**
+ * Tracks section digests for optional diff-gated delta notices independently from
+ * all-preparations telemetry so continuation/resume runs (which never append a user
+ * message) cannot consume a change before the next ordinary turn sees it.
+ */
+export function observePromptSectionDeltaNotice(input: {
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly systemPrompt: string;
+  readonly ranges: readonly ContextUsagePromptRange[] | undefined;
+}): PromptSectionChangeObservation | undefined {
+  try {
+    if (!input.ranges) {
+      noticeBaselines.delete(input.sessionId);
+      return undefined;
+    }
+    const digests = sectionDigests(input.systemPrompt, input.ranges);
+    const previous = noticeBaselines.get(input.sessionId);
+    noticeBaselines.delete(input.sessionId);
+    noticeBaselines.set(input.sessionId, { turnId: input.turnId, digests });
+    evictOldestFrom(noticeBaselines);
+    if (!previous) return undefined;
+    const changed = (Object.keys(digests) as PromptSection[]).filter(
+      (section) => previous.digests[section] !== digests[section],
+    );
+    if (changed.length === 0) return undefined;
+    const scope: PromptSectionChangeScope =
+      previous.turnId === input.turnId ? 'within_turn' : 'across_turn';
+    return {
+      scope,
+      previousTurnId: previous.turnId,
+      changed,
+      previousDigests: previous.digests,
+      digests,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Drops the Session's baselines and bumps its context epoch: committed compaction, context reset, or deleted Session. */
 export function resetPromptSectionBaseline(sessionId: string): void {
   baselines.delete(sessionId);
+  noticeBaselines.delete(sessionId);
+  contextEpochs.delete(sessionId);
+  contextEpochs.set(sessionId, ++contextEpochSeq);
+  while (contextEpochs.size > MAX_TRACKED_CONTEXT_EPOCHS) {
+    const oldest = contextEpochs.keys().next();
+    if (oldest.done) return;
+    contextEpochs.delete(oldest.value);
+  }
 }
 
 function sectionDigests(
@@ -156,9 +215,13 @@ function digest(parts: readonly string[]): string {
 }
 
 function evictOldest(): void {
-  while (baselines.size > MAX_TRACKED_SESSIONS) {
-    const oldest = baselines.keys().next();
+  evictOldestFrom(baselines);
+}
+
+function evictOldestFrom(map: Map<string, Baseline>): void {
+  while (map.size > MAX_TRACKED_SESSIONS) {
+    const oldest = map.keys().next();
     if (oldest.done) return;
-    baselines.delete(oldest.value);
+    map.delete(oldest.value);
   }
 }

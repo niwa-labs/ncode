@@ -20,13 +20,18 @@ interface GoalPromptCoordinatorDeps {
   readonly emitRuntimeEvent: ThreadGoalRuntimeEventSink;
 }
 
+interface PendingSessionExit {
+  readonly notice: string;
+  readonly claimedByTurnId?: string;
+}
+
 /** Owns transient prompt markers and their reminder observation lifecycle. */
 export class GoalPromptCoordinator {
   private readonly pendingObjectiveUpdates = new Set<string>();
   private readonly pendingRecoveryGoals = new Set<string>();
   private readonly deliveredAuditTurns = new Map<string, number>();
   private readonly phaseStates = new Map<string, GoalReminderPhaseState>();
-  private readonly pendingSessionExits = new Map<string, string>();
+  private readonly pendingSessionExits = new Map<string, PendingSessionExit>();
 
   constructor(private readonly deps: GoalPromptCoordinatorDeps) {}
 
@@ -59,7 +64,7 @@ export class GoalPromptCoordinator {
 
   selectPhase(
     goal: Pick<ThreadGoalState, 'goalId' | 'status' | 'turnsUsed' | 'objective'>,
-    options?: { readonly turnKey?: string },
+    options?: { readonly turnKey?: string; readonly contextEpoch?: number },
   ): GoalReminderPhase | undefined {
     const forceFull =
       this.pendingObjectiveUpdates.has(goal.goalId) ||
@@ -73,6 +78,7 @@ export class GoalPromptCoordinator {
       previous: this.phaseStates.get(goal.goalId),
       forceFull,
       ...(options?.turnKey !== undefined ? { turnKey: options.turnKey } : {}),
+      ...(options?.contextEpoch !== undefined ? { contextEpoch: options.contextEpoch } : {}),
     }).phase;
   }
 
@@ -113,12 +119,33 @@ export class GoalPromptCoordinator {
     return true;
   }
 
+  /**
+   * Idempotently claims the session's pending Goal exit notice for `turnId`.
+   * The entry remains pending until `confirmSessionExitNotice` is called after
+   * the turn's user message is committed, so pre-run failures never drop it.
+   */
+  claimSessionExitNotice(sessionId: string, turnId: string): string | undefined {
+    const entry = this.pendingSessionExits.get(sessionId);
+    if (!entry) return undefined;
+    if (entry.claimedByTurnId !== turnId) {
+      this.rememberSessionExit(sessionId, { notice: entry.notice, claimedByTurnId: turnId });
+    }
+    return entry.notice;
+  }
+
+  /** Removes a claimed Goal exit notice once `turnId` actually commits its user message. */
+  confirmSessionExitNotice(sessionId: string, turnId: string): void {
+    const entry = this.pendingSessionExits.get(sessionId);
+    if (!entry || entry.claimedByTurnId !== turnId) return;
+    this.pendingSessionExits.delete(sessionId);
+  }
+
   /** Returns and clears the session's pending one-shot Goal exit notice. */
   consumeSessionExitNotice(sessionId: string): string | undefined {
-    const notice = this.pendingSessionExits.get(sessionId);
-    if (notice === undefined) return undefined;
+    const entry = this.pendingSessionExits.get(sessionId);
+    if (!entry) return undefined;
     this.pendingSessionExits.delete(sessionId);
-    return notice;
+    return entry.notice;
   }
 
   /** Drops any pending exit notice (for example when a Goal becomes active again). */
@@ -138,15 +165,21 @@ export class GoalPromptCoordinator {
   recordSubmitted(
     goal: ThreadGoalState,
     kind: GoalPromptKind,
-    options?: { readonly turnKey?: string },
+    options?: {
+      readonly turnKey?: string;
+      readonly phase?: GoalReminderPhase;
+      readonly contextEpoch?: number;
+    },
   ): void {
     const turnKey = options?.turnKey ?? `turn:${goal.turnsUsed}`;
+    const contextEpoch = options?.contextEpoch;
+    const previous = this.phaseStates.get(goal.goalId);
+    const objectiveKey = goalObjectiveKey(goal.objective);
     if (kind === 'objective-updated') this.clearObjectiveUpdate(goal.goalId);
     if (kind === 'recovery' || kind === 'recovery-terminal-audit') {
       this.clearRecovery(goal.goalId);
     }
     if (kind === 'budget-limit') {
-      const previous = this.phaseStates.get(goal.goalId);
       if (previous?.phase === 'active') {
         this.rememberPhaseState(goal.goalId, {
           goalId: previous.goalId,
@@ -154,17 +187,32 @@ export class GoalPromptCoordinator {
           phase: 'exited',
           lastTurnKey: turnKey,
           lastEmittedPhase: 'exit',
+          ...(contextEpoch !== undefined ? { contextEpoch } : {}),
         });
       }
     } else {
+      const sameContextEpoch =
+        contextEpoch === undefined || previous?.contextEpoch === contextEpoch;
       const emittedPhase: GoalReminderPhase =
-        kind === 'continuation' || kind === 'nudge' ? 'sparse' : 'full';
+        options?.phase ??
+        (kind === 'continuation' || kind === 'nudge'
+          ? !previous ||
+            previous.phase === 'exited' ||
+            previous.goalId !== goal.goalId ||
+            previous.objectiveKey !== objectiveKey ||
+            !sameContextEpoch
+            ? 'full'
+            : previous.lastTurnKey === turnKey
+              ? previous.lastEmittedPhase
+              : 'sparse'
+          : 'full');
       this.rememberPhaseState(goal.goalId, {
         goalId: goal.goalId,
-        objectiveKey: goalObjectiveKey(goal.objective),
+        objectiveKey,
         phase: 'active',
         lastTurnKey: turnKey,
         lastEmittedPhase: emittedPhase,
+        ...(contextEpoch !== undefined ? { contextEpoch } : {}),
       });
     }
     if (!isGoalReminderPromptKind(kind)) return;
@@ -195,9 +243,12 @@ export class GoalPromptCoordinator {
     }
   }
 
-  private rememberSessionExit(sessionId: string, notice: string): void {
+  private rememberSessionExit(sessionId: string, entry: string | PendingSessionExit): void {
     this.pendingSessionExits.delete(sessionId);
-    this.pendingSessionExits.set(sessionId, notice);
+    this.pendingSessionExits.set(
+      sessionId,
+      typeof entry === 'string' ? { notice: entry } : entry,
+    );
     while (this.pendingSessionExits.size > MAX_TRACKED_GOAL_PHASES) {
       const oldest = this.pendingSessionExits.keys().next();
       if (oldest.done) return;
