@@ -100,3 +100,71 @@ describe('ConversationApplication.abortSession', () => {
     expect(pauseActiveForAbort).not.toHaveBeenCalled();
   });
 });
+
+describe('ConversationApplication.requestCompaction', () => {
+  it('rejects manual compaction for peek_btw_session at admission while admitting ordinary and Desktop Peek sessions', async () => {
+    const requestCompaction = vi.fn(async () => ({
+      accepted: true as const,
+      outcome: {
+        status: 'completed' as const,
+        compactionId: 'cmp-1',
+        messagesBefore: 10,
+        messagesAfter: 4,
+        tokensBefore: 1000,
+        tokensAfter: 400,
+      },
+    }));
+    const sessions = new Map([
+      [
+        'btw-1',
+        {
+          sessionId: 'btw-1',
+          agentName: 'mavis',
+          status: 'idle' as const,
+          sessionKind: 'peek',
+          purpose: 'peek_btw_session',
+        },
+      ],
+      [
+        'peek-1',
+        {
+          sessionId: 'peek-1',
+          agentName: 'mavis',
+          status: 'idle' as const,
+          sessionKind: 'peek',
+          purpose: 'peek_one_shot',
+        },
+      ],
+      [
+        'main-1',
+        {
+          sessionId: 'main-1',
+          agentName: 'mavis',
+          status: 'idle' as const,
+          sessionKind: 'conversation',
+          purpose: 'ordinary',
+        },
+      ],
+    ]);
+    const app = new ConversationApplication({
+      sessionReader: { find: vi.fn(async (id: string) => sessions.get(id)) },
+      turn: { requestCompaction },
+    } as never);
+
+    await expect(
+      app.requestCompaction({} as never, { id: 'btw-1', name: 'mavis' }),
+    ).rejects.toMatchObject({
+      status: 400,
+      key: 'BTW_SIDE_SESSION_READ_ONLY',
+    });
+    expect(requestCompaction).not.toHaveBeenCalled();
+
+    await expect(
+      app.requestCompaction({} as never, { id: 'peek-1', name: 'mavis' }),
+    ).resolves.toMatchObject({ success: true, sessionId: 'peek-1' });
+    await expect(
+      app.requestCompaction({} as never, { id: 'main-1', name: 'mavis' }),
+    ).resolves.toMatchObject({ success: true, sessionId: 'main-1' });
+    expect(requestCompaction).toHaveBeenCalledTimes(2);
+  });
+});
