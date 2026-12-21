@@ -1,7 +1,12 @@
 /**
- * The system-reminder tag rule every reminder owner shares, with no other dependency, so any
- * module can use it without an import cycle.
+ * The system-reminder tag rule every reminder owner shares; the escaping rule
+ * lives in `@mavis/system-reminder` so producer and ingress tools share one
+ * implementation without an import cycle.
  */
+
+import { escapeQuotedTags } from '@mavis/system-reminder';
+
+export { escapeQuotedTags };
 
 /**
  * Any opening or closing system-reminder tag, however spaced, also one that ends the text: wrapped
@@ -13,15 +18,6 @@ function tagPattern(names: readonly string[]): string {
 }
 
 const SYSTEM_REMINDER_TAG = tagPattern(['system-reminder']);
-
-/**
- * Text quoted inside a block of the caller's own, with every opening or closing tag of these names
- * made inert the same way as a system-reminder tag; `system-reminder` belongs in the list of any
- * text that reaches the model.
- */
-export function escapeQuotedTags(text: string, names: readonly string[]): string {
-  return text.replace(new RegExp(tagPattern(names), 'giu'), '<\\$1');
-}
 
 
 /** One `<system-reminder>` block with text and no other system-reminder tag inside. */

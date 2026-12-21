@@ -11,15 +11,19 @@
  * instructions are missing or unreadable is not retried on every call.
  */
 
-import type { Stats } from 'node:fs';
+import { constants } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import {
   attachHostToolReminders,
+  toolResultIsError,
   type HostToolReminder,
   type ToolResult,
 } from '@mavis/agent-core/tools';
+import { escapeQuotedTags } from '@mavis/system-reminder';
+import { isSensitivePath } from '@mavis/shared/sensitive-paths';
 
+import { checkBlockedDeviceRead } from '../shared/read-guards.js';
 import { open, realpath, stat } from '../shared/physical-fs.js';
 
 const INSTRUCTION_FILENAMES = ['CLAUDE.md', 'AGENTS.md'] as const;
@@ -31,8 +35,7 @@ const NESTED_INSTRUCTIONS_HEADER =
   'Directory instructions apply to files in their directory and its subdirectories; where they conflict, the deeper directory wins.';
 const NESTED_INSTRUCTIONS_REMINDER_KIND = 'nested-directory-instructions';
 
-const REMINDER_TAG_NAMES = ['system-reminder'] as const;
-const REMINDER_TAG_PATTERN = tagPattern(REMINDER_TAG_NAMES);
+const REMINDER_HOST_TAGS = ['system-reminder'] as const;
 
 /** One session's directories whose instructions were already resolved. */
 const seenDirsBySession = new Map<string, Set<string>>();
@@ -67,8 +70,13 @@ export async function appendNestedDirectoryInstructions(
   result: ToolResult,
   scope: NestedInstructionScope,
   targetPath: string | undefined,
+  signal?: AbortSignal,
 ): Promise<ToolResult> {
   if (!targetPath || !scope.sessionId) return result;
+  // A rejected or aborted operation must neither inject instructions nor
+  // consume the once-per-session directory record: the next successful call
+  // has to be able to deliver them.
+  if (toolResultIsError(result) || signal?.aborted) return result;
   try {
     const reminder = await nestedDirectoryInstructions(scope, targetPath);
     return reminder ? attachHostToolReminders(result, [reminder]) : result;
@@ -112,8 +120,8 @@ async function nestedDirectoryInstructions(
     kind: NESTED_INSTRUCTIONS_REMINDER_KIND,
     header: NESTED_INSTRUCTIONS_HEADER,
     sections: entries.map(({ path, content }) => ({
-      label: escapeReminderContent(path),
-      text: escapeReminderContent(content),
+      label: escapeQuotedTags(path, REMINDER_HOST_TAGS),
+      text: escapeQuotedTags(content, REMINDER_HOST_TAGS),
     })),
   };
 }
@@ -200,6 +208,7 @@ async function readInstructionFile(
   filePath: string,
   allowedRoots: ReadonlySet<string>,
 ): Promise<string | undefined> {
+  if (checkBlockedDeviceRead(filePath) || isSensitivePath(filePath)) return undefined;
   let canonicalFile: string;
   try {
     canonicalFile = await realpath(filePath);
@@ -207,39 +216,38 @@ async function readInstructionFile(
     return undefined;
   }
   if (![...allowedRoots].some((root) => isWithinRoot(root, canonicalFile))) return undefined;
+  // A symlinked instruction file could target a read-denied secret or a
+  // binary/other file the read tool would refuse; only read the literal file.
+  if (comparablePath(canonicalFile) !== comparablePath(resolve(filePath))) return undefined;
+  if (isSensitivePath(canonicalFile)) return undefined;
 
-  let info: Stats;
-  try {
-    info = await stat(canonicalFile);
-  } catch {
-    return undefined;
-  }
-  if (!info.isFile() || info.size === 0) return undefined;
-
-  const truncated = info.size > PROJECT_INSTRUCTIONS_MAX_BYTES;
-  const readLength = Math.min(info.size, PROJECT_INSTRUCTIONS_MAX_BYTES);
-  const buffer = Buffer.alloc(readLength);
+  const flags =
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   let handle: Awaited<ReturnType<typeof open>> | undefined;
-  let offset = 0;
   try {
-    handle = await open(canonicalFile, 'r');
+    handle = await open(canonicalFile, flags);
+    const info = await handle.stat();
+    if (!info.isFile() || info.size === 0) return undefined;
+    const truncated = info.size > PROJECT_INSTRUCTIONS_MAX_BYTES;
+    const readLength = Math.min(info.size, PROJECT_INSTRUCTIONS_MAX_BYTES);
+    const buffer = Buffer.alloc(readLength);
+    let offset = 0;
     while (offset < readLength) {
       const { bytesRead } = await handle.read(buffer, offset, readLength - offset, offset);
       if (bytesRead <= 0) break;
       offset += bytesRead;
     }
+    const source = offset === readLength ? buffer : buffer.subarray(0, offset);
+    if (source.byteLength === 0) return undefined;
+    const content = truncated
+      ? truncateInstructionContent(source, basename(filePath))
+      : source.toString('utf8').trim();
+    return content || undefined;
   } catch {
     return undefined;
   } finally {
     if (handle) await handle.close().catch(() => undefined);
   }
-  const source = offset === readLength ? buffer : buffer.subarray(0, offset);
-  if (source.byteLength === 0) return undefined;
-
-  const content = truncated
-    ? truncateInstructionContent(source, basename(filePath))
-    : source.toString('utf8').trim();
-  return content || undefined;
 }
 
 function truncateInstructionContent(source: Buffer, filename: string): string {
@@ -271,16 +279,6 @@ function decodeUtf8Prefix(source: Buffer, maxBytes: number): string {
     }
   }
   return '';
-}
-
-/** Makes every system-reminder tag in quoted file text inert. */
-function escapeReminderContent(text: string): string {
-  return text.replace(new RegExp(REMINDER_TAG_PATTERN, 'giu'), '<\\$1');
-}
-
-function tagPattern(names: readonly string[]): string {
-  const alternatives = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|');
-  return String.raw`<(\s*\/?\s*(?:${alternatives}))(?=[\s/>]|$)`;
 }
 
 function compareCandidateDepth(a: CandidateDirectory, b: CandidateDirectory): number {

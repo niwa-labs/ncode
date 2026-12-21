@@ -102,6 +102,7 @@ export {
   withMcodeToolsMasterReminder,
 } from './mcode-tools-master-reminder.js';
 export { unwrapSystemReminder, wrapSystemReminderBlocks } from './envelope.js';
+export { escapeQuotedTags, reminderTagPattern } from './tags.js';
 export {
   buildAskUserGuidanceBlock,
   buildAskUserPolicyBlock,

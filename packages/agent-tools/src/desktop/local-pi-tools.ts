@@ -232,6 +232,7 @@ export class LocalReadTool implements ToolImpl<
         await core.execute(ctx, input, signal),
         instructionScope,
         readAbs,
+        signal,
       );
     }
 
@@ -251,7 +252,7 @@ export class LocalReadTool implements ToolImpl<
       const version = seen.reached ? seen.observed : observed;
       if (version && !signal?.aborted) rememberFileVersion(ctx.sessionId, version);
     }
-    return appendNestedDirectoryInstructions(result, instructionScope, readAbs);
+    return appendNestedDirectoryInstructions(result, instructionScope, readAbs, signal);
   }
 
   /**
@@ -379,6 +380,7 @@ export class LocalWriteTool implements ToolImpl<
       result,
       instructionScope,
       resolveInstructionTargetPath(input.file_path, this.workspaceRoot),
+      signal,
     );
   }
 }
@@ -412,6 +414,7 @@ export class LocalEditTool implements ToolImpl<
       result,
       nestedInstructionScope(ctx, this.workspaceRoot),
       resolveInstructionTargetPath(input.file_path, this.workspaceRoot),
+      signal,
     );
   }
 }
