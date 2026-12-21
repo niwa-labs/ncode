@@ -77,6 +77,13 @@ test('KV-CACHE-1a: multi-call Advisor reuses :advisor KV-cache bucket without co
     env: {
       PI_CACHE_RETENTION: 'long',
     },
+    models: [
+      {
+        id: 'fixture-model',
+        limit: { context: 65536, output: 4096 },
+        compat: { supportsLongCacheRetention: true },
+      },
+    ],
     extraProviders: {
       adv: {
         name: 'AdvisorProvider',
@@ -213,6 +220,12 @@ test('KV-CACHE-1a: multi-call Advisor reuses :advisor KV-cache bucket without co
 test('KV-CACHE-1b: multi-call Advisor reuses :advisor bucket and places prefix breakpoint (Anthropic wire)', async (t) => {
   const world = await createWorld(t, {
     serverMode: 'auto',
+    models: [
+      {
+        id: 'fixture-model',
+        limit: { context: 65536, output: 4096 },
+      },
+    ],
     extraProviders: {
       adv: {
         name: 'AdvisorAnthropicProvider',

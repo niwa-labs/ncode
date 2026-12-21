@@ -1073,4 +1073,22 @@ describe('tail-share guard and strict progressive recovery passes', () => {
     expect(singleOutcome!.firstKeptEntryId).toBe(onlyAnswer.id);
     expect(singleSummarizer.callCount).toBe(1);
   });
+
+  it('compacts small windows cleanly instead of falling back to 20K when blockingRatio <= backgroundRatio', async () => {
+    const log = new MemoryLog();
+    const u1 = messageEntry(userMessage(`small window payload ${filler(30_000)}`));
+    const a1 = messageEntry(assistantMessage('ack', { totalTokens: 10_500 }));
+    const u2 = messageEntry(userMessage('continue'));
+    log.entries.push(u1, a1, u2);
+    const summarizer = new RecordingSummarizer('SMALL_WINDOW_SUMMARY');
+    const scheduler = createBackgroundCompactionScheduler({
+      budgets: { tokenBudget: 16_384, backgroundThresholdRatio: 0, blockingThresholdRatio: 0 },
+      session: { entries: log.entries, append: (drafts) => log.append(drafts) },
+      summarizer: summarizer.call,
+    });
+    const outcome = await scheduler.runBlocking();
+    expect(outcome).not.toBeNull();
+    expect(outcome!.firstKeptEntryId).toBe(u2.id);
+    expect(summarizer.callCount).toBe(1);
+  });
 });

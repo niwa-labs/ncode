@@ -61,6 +61,7 @@ import {
 import { projectContext } from './project.js';
 import { isContextOverflowError } from './overflow.js';
 import {
+  ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO,
   MAX_READY_TAIL_SHARE,
   resolveBlockingKeepRecentTokens,
   resolveCompactionBackgroundThresholdRatio,
@@ -684,30 +685,35 @@ export function createBackgroundCompactionScheduler(
         keepRecentTokens = runOptions.keepRecentTokens;
       } else if (policy.keepRecentTokens !== undefined) {
         keepRecentTokens = policy.keepRecentTokens;
-      } else if (
-        Number.isFinite(budgets.tokenBudget) &&
-        budgets.tokenBudget > 0 &&
-        thresholds.blockingRatio > thresholds.backgroundRatio
-      ) {
-        const runwayTail = resolveBlockingKeepRecentTokens({
-          tokenBudget: budgets.tokenBudget,
-          backgroundThresholdRatio: thresholds.backgroundRatio,
-          blockingThresholdRatio: thresholds.blockingRatio,
-          retainedUserTokens: retainedUserHeadroom,
-        });
+      } else if (Number.isFinite(budgets.tokenBudget) && budgets.tokenBudget > 0) {
+        const runwayTail =
+          thresholds.blockingRatio > thresholds.backgroundRatio
+            ? resolveBlockingKeepRecentTokens({
+                tokenBudget: budgets.tokenBudget,
+                backgroundThresholdRatio: thresholds.backgroundRatio,
+                blockingThresholdRatio: thresholds.blockingRatio,
+                retainedUserTokens: retainedUserHeadroom,
+              })
+            : 0;
         if (runOptions?.background === true) {
           keepRecentTokens = 0;
-          const cap = Math.min(8_000, Math.floor(runwayTail * 0.25));
+          const basis =
+            runwayTail > 0
+              ? runwayTail
+              : Math.floor(budgets.tokenBudget * ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO);
+          const cap = Math.min(8_000, Math.floor(basis * 0.25));
           if (cap > 0) preferTurnBoundaryMaxTokens = cap;
         } else if (isBlockingAutoCompaction || runOptions?.deterministic === true) {
-          keepRecentTokens = canFitBlockingCut({
-            entries,
-            keepRecentTokens: runwayTail,
-            blockingTargetTokens: thresholds.blockingRatio * budgets.tokenBudget,
-            retainedUserHeadroomTokens: retainedUserHeadroom,
-          })
-            ? runwayTail
-            : 0;
+          keepRecentTokens =
+            runwayTail > 0 &&
+            canFitBlockingCut({
+              entries,
+              keepRecentTokens: runwayTail,
+              blockingTargetTokens: thresholds.blockingRatio * budgets.tokenBudget,
+              retainedUserHeadroomTokens: retainedUserHeadroom,
+            })
+              ? runwayTail
+              : 0;
         } else {
           keepRecentTokens = runwayTail;
         }
@@ -1007,7 +1013,10 @@ export function createBackgroundCompactionScheduler(
               blockingThresholdRatio: thresholds.blockingRatio,
               retainedUserTokens: retainedUserHeadroom,
             })
-          : DEFAULT_KEEP_RECENT_TOKENS;
+          : Math.min(
+              DEFAULT_KEEP_RECENT_TOKENS,
+              Math.floor(budgets.tokenBudget * ADAPTIVE_MAX_BACKGROUND_LEAD_RATIO),
+            );
     if (appendedTokens < tailThreshold) return false;
     const blockingTarget = thresholds.blockingRatio * budgets.tokenBudget;
     return (
