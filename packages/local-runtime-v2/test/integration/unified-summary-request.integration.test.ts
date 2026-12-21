@@ -694,7 +694,101 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
     expect(Date.now() - t2).toBeLessThan(1_000);
   });
 
-  it("resolves only populated sqlite-zstd archives and never references live messages.jsonl or empty DBs", async () => {
+  it("does not emit late usage or overwrite duration when an uncooperative cold summary resolves after timeout", async () => {
+    const usageEvents: unknown[] = [];
+    const model: Model<"anthropic-messages"> = {
+      id: "fixture-model",
+      name: "Fixture model",
+      api: "anthropic-messages",
+      provider: "fixture",
+      baseUrl: "http://127.0.0.1:1",
+      reasoning: false,
+      input: ["text"],
+      contextWindow: CONTEXT_WINDOW_TOKENS,
+      maxTokens: MODEL_MAX_TOKENS,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    let releaseLate!: () => void;
+    const lateSettled = new Promise<void>((resolve) => {
+      releaseLate = resolve;
+    });
+    const unifiedCompaction = createProductUnifiedCompaction({
+      sessions: { get: async (id) => (id === SESSION ? fixtureSession(model.id) : undefined) },
+      agents: {
+        getExecutionSnapshot: async () => ({ agentName: "fixture", systemPrompt: "fixture prompt" }),
+      } as AgentExecutionSource,
+      preparation: {
+        buildAgentConfig: async () => ({}),
+        resolveModel: async () => ({
+          model,
+          apiKey: "synthetic-key",
+          streamFn: async () => ({
+            result: async () => {
+              await new Promise((resolve) => setTimeout(resolve, 60));
+              releaseLate();
+              return {
+                role: "assistant",
+                content: [{ type: "text", text: "late summary" }],
+                stopReason: "stop",
+                usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120 },
+              };
+            },
+          }),
+        }),
+      } as unknown as ProductionAgentPreparation,
+      canonicalHistory: {
+        readActive: async () => ({ messages: [], identityVector: [] }),
+        compact: async (change) => change,
+      },
+      proactiveDisabled: () => true,
+      summaryTimeoutMs: 20,
+      onCompactionUsage: (event) => usageEvents.push(event),
+    });
+    const wire = createTurnContextWire({ compactionFor: unifiedCompaction.compactionFor });
+    unifiedCompaction.observeSeed({
+      sessionId: SESSION,
+      messages: [
+        { role: "user", content: "Earlier.", timestamp: 1 },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "x".repeat(120_000) }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: "stop",
+          timestamp: 2,
+          usage: {
+            input: 100,
+            output: 10,
+            cacheRead: 185_000,
+            cacheWrite: 0,
+            totalTokens: 185_110,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+        },
+        { role: "user", content: "Continue.", timestamp: 3 },
+      ],
+      model: {
+        provider: model.provider,
+        modelId: model.id,
+        contextWindowTokens: CONTEXT_WINDOW_TOKENS,
+        maxOutputTokens: MODEL_MAX_TOKENS,
+      },
+    });
+    wire.seed({ sessionId: SESSION, messages: [] });
+
+    await expect(wire.compactionBarrier(SESSION)!.runBlocking()).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof Error &&
+        (error.name === "TimeoutError" || String(error).toLowerCase().includes("timeout")),
+    );
+    // Wait for the uncooperative promise to resolve after deadline.
+    await lateSettled;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(usageEvents).toEqual([]);
+  });
+
+  it("resolves only recoverable history entries for the target session and rejects other sessions, non-history rows, live messages.jsonl, and empty DBs", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "ncode-recovery-footer-"));
     tempDirs.push(dataDir);
     const session = fixtureSession("fixture-model");
@@ -732,12 +826,34 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
       }),
     ).toBeUndefined();
 
-    // Populated monolith sqlite-zstd DB -> resolved.
-    const monolithWrite = SqliteZstdBackend.open(durableDir);
-    await monolithWrite.appendBatch([
-      { id: "m1", kind: "history.v2.message", payload: { text: "MONOLITH_ROW" } },
+    // Monolith DB containing ONLY another session's history row -> undefined for target session.
+    const monolithOther = SqliteZstdBackend.open(durableDir);
+    await monolithOther.appendBatch([
+      {
+        id: "other-session|full|seed|r1",
+        kind: "history.v1.full",
+        payload: { sessionId: "other-session", reason: "seed", envelopes: [] },
+      },
     ]);
-    monolithWrite.close();
+    monolithOther.close();
+    expect(
+      await resolveSessionRecoveryEventLog({
+        dataDir,
+        sessionId: SESSION,
+        getSession: async () => session,
+      }),
+    ).toBeUndefined();
+
+    // Populated monolith with target session's real history entry -> resolved.
+    const monolithTarget = SqliteZstdBackend.open(durableDir);
+    await monolithTarget.appendBatch([
+      {
+        id: `${SESSION}|full|seed|r1`,
+        kind: "history.v1.full",
+        payload: { sessionId: SESSION, reason: "seed", envelopes: [] },
+      },
+    ]);
+    monolithTarget.close();
     expect(
       await resolveSessionRecoveryEventLog({
         dataDir,
@@ -746,10 +862,17 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
       }),
     ).toEqual({ path: join(durableDir, "sessions.g1.db"), format: "sqlite-zstd" });
 
-    // Empty per-session DB must not shadow populated monolith DB.
+    // Per-session DB containing only a non-history row must not shadow the real monolith DB.
     const sessionLogDir = join(durableDir, "sessions", safeHistoryPathSegment(SESSION));
-    const emptySessionDb = SqliteZstdBackend.open(sessionLogDir);
-    emptySessionDb.close();
+    const nonHistorySessionDb = SqliteZstdBackend.open(sessionLogDir);
+    await nonHistorySessionDb.appendBatch([
+      {
+        id: `${SESSION}|driver|state|1`,
+        kind: "mcode.usage",
+        payload: { sessionId: SESSION, kind: "summary" },
+      },
+    ]);
+    nonHistorySessionDb.close();
     expect(
       await resolveSessionRecoveryEventLog({
         dataDir,
@@ -758,10 +881,14 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
       }),
     ).toEqual({ path: join(durableDir, "sessions.g1.db"), format: "sqlite-zstd" });
 
-    // Populated per-session sqlite-zstd DB takes precedence over monolith.
+    // Populated per-session sqlite-zstd DB with real history record takes precedence over monolith.
     const perSession = SqliteZstdBackend.open(sessionLogDir);
     await perSession.appendBatch([
-      { id: "s1", kind: "history.v2.message", payload: { text: "SESSION_ROW" } },
+      {
+        id: `${SESSION}|append|t1|1`,
+        kind: "history.v1.append",
+        payload: { sessionId: SESSION, envelopes: [] },
+      },
     ]);
     perSession.close();
     expect(
@@ -779,7 +906,11 @@ describe("unified compaction summary timeout, cancellation, and recovery footer"
     const sessionLogDir = join(dataDir, "durable-history", "sessions", safeHistoryPathSegment(SESSION));
     const backend = SqliteZstdBackend.open(sessionLogDir);
     await backend.appendBatch([
-      { id: "pre-1", kind: "history.v2.message", payload: { text: "PRE_COMPACTION_MARKER_XYZ" } },
+      {
+        id: `${SESSION}|append|pre-1|1`,
+        kind: "history.v1.append",
+        payload: { sessionId: SESSION, envelopes: [{ text: "PRE_COMPACTION_MARKER_XYZ" }] },
+      },
     ]);
     backend.close();
     const expectedDbPath = join(sessionLogDir, "sessions.g1.db");
