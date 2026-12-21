@@ -679,6 +679,93 @@ describe('В1 overflow recovery — progressive compact (up to 3 passes) → rep
     expect(omissions[0]!.targetIds).toEqual(['mcode.message#episode2']);
   });
 
+  it('shrinks 1,000 small messages × 650 bytes across all 70/50/35% rungs on a 100k window without plateauing at 512 bytes/message', async () => {
+    const reseeds: (readonly CanonicalHistoryMessage[])[] = [];
+    const contextWindow = 100_000; // 400,000 bytes -> 280,000 / 200,000 / 140,000
+    const currentMessages = [
+      ...Array.from({ length: 1_000 }, (_, i) => ({
+        role: 'user' as const,
+        content: `msg-${String(i).padStart(4, '0')}-${'x'.repeat(641)}`,
+        timestamp: i + 1,
+      })),
+      { role: 'assistant', content: [{ type: 'text', text: '' }], stopReason: 'error', timestamp: 1_001 },
+    ] as unknown as readonly CanonicalHistoryMessage[];
+
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-1000-small-msgs',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async () => null,
+      }),
+      reseed: (messages) => reseeds.push(messages),
+      getCurrentMessages: () => currentMessages,
+      maxContextTokens: () => contextWindow,
+    });
+
+    await expect(
+      recovery.recover(async () => {
+        throw overflowError();
+      }, { error: overflowError() }),
+    ).rejects.toThrow('context_length_exceeded');
+
+    expect(reseeds).toHaveLength(3);
+    const totalTextBytes = (messages: readonly CanonicalHistoryMessage[]) =>
+      messages.reduce((sum, message) => {
+        const content = Reflect.get(message, 'content');
+        return sum + (typeof content === 'string' ? Buffer.byteLength(content, 'utf8') : 0);
+      }, 0);
+    const sizes = reseeds.map(totalTextBytes);
+    expect(sizes[0]!).toBeLessThanOrEqual(280_000);
+    expect(sizes[1]!).toBeLessThanOrEqual(200_000);
+    expect(sizes[2]!).toBeLessThanOrEqual(140_000);
+    expect(sizes[1]!).toBeLessThan(sizes[0]!);
+    expect(sizes[2]!).toBeLessThan(sizes[1]!);
+  });
+
+  it('shrinks 1,000 small blocks × 650 bytes in one message across all 70/50/35% rungs on a 100k window', async () => {
+    const reseeds: (readonly CanonicalHistoryMessage[])[] = [];
+    const contextWindow = 100_000; // 400,000 bytes -> 280,000 / 200,000 / 140,000
+    const blocks = Array.from({ length: 1_000 }, (_, i) => ({
+      type: 'text',
+      text: `blk-${String(i).padStart(4, '0')}-${'y'.repeat(641)}`,
+    }));
+    const currentMessages = [
+      { role: 'user', content: blocks, timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: '' }], stopReason: 'error', timestamp: 2 },
+    ] as unknown as readonly CanonicalHistoryMessage[];
+
+    const recovery = createLlmContextOverflowRecovery({
+      sessionId: 's-1000-small-blocks',
+      barrier: () => ({
+        evaluate: () => {
+          throw new Error('unused');
+        },
+        runBlocking: async () => null,
+      }),
+      reseed: (messages) => reseeds.push(messages),
+      getCurrentMessages: () => currentMessages,
+      maxContextTokens: () => contextWindow,
+    });
+
+    await expect(
+      recovery.recover(async () => {
+        throw overflowError();
+      }, { error: overflowError() }),
+    ).rejects.toThrow('context_length_exceeded');
+
+    expect(reseeds).toHaveLength(3);
+    const totalSerializedBytes = (messages: readonly CanonicalHistoryMessage[]) =>
+      Buffer.byteLength(JSON.stringify(messages), 'utf8');
+    const sizes = reseeds.map(totalSerializedBytes);
+    expect(sizes[0]!).toBeLessThanOrEqual(280_100);
+    expect(sizes[1]!).toBeLessThanOrEqual(200_100);
+    expect(sizes[2]!).toBeLessThanOrEqual(140_100);
+    expect(sizes[1]!).toBeLessThan(sizes[0]!);
+    expect(sizes[2]!).toBeLessThan(sizes[1]!);
+  });
+
   it('shrinks a 1,000 × 500-byte multi-block user message cleanly <= the 50% rung while preserving non-text blocks', async () => {
     const reseeds: (readonly CanonicalHistoryMessage[])[] = [];
     const blocks = [
