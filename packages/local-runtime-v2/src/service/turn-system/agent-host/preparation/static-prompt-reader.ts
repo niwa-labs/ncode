@@ -29,6 +29,8 @@ export interface LocalStaticPromptReader {
       readonly builtinCapabilities?: ResolvedAgentCapabilities;
       readonly admittedToolNames?: readonly string[];
       readonly memoryEnabled?: boolean;
+      readonly memoryReadEnabled?: boolean;
+      readonly memoryWriteEnabled?: boolean;
       readonly surface?: 'interactive' | 'task-child' | 'cli';
       readonly interactiveSurface?: boolean;
     },
@@ -39,6 +41,9 @@ export interface LocalStaticPromptReader {
     readonly agentConfigDir?: string;
     readonly builtinCapabilities?: ResolvedAgentCapabilities;
     readonly admittedToolNames?: readonly string[];
+    readonly memoryEnabled?: boolean;
+    readonly memoryReadEnabled?: boolean;
+    readonly memoryWriteEnabled?: boolean;
     readonly surface?: 'interactive' | 'task-child' | 'cli';
     readonly interactiveSurface?: boolean;
   }): Promise<string>;
@@ -87,6 +92,8 @@ export function createLocalStaticPromptReader(
             capabilities,
             gates.admittedToolNames,
             gates.memoryEnabled,
+            gates.memoryReadEnabled,
+            gates.memoryWriteEnabled,
             gates.surface,
             gates.interactiveSurface,
           ),
@@ -110,7 +117,9 @@ export function createLocalStaticPromptReader(
             content,
             input.builtinCapabilities ?? resolveAgentCapabilities(),
             input.admittedToolNames,
-            undefined,
+            input.memoryEnabled,
+            input.memoryReadEnabled,
+            input.memoryWriteEnabled,
             input.surface,
             input.interactiveSurface,
           );
@@ -338,13 +347,18 @@ function renderCapabilityTemplate(
   capabilities: ResolvedAgentCapabilities,
   admittedToolNames?: readonly string[],
   memoryEnabled?: boolean,
+  memoryReadEnabled?: boolean,
+  memoryWriteEnabled?: boolean,
   surface?: 'interactive' | 'task-child' | 'cli',
   interactiveSurface?: boolean,
 ): string {
   const admitted = new Set(
     admittedToolNames ?? resolveAdmittedBuiltinToolNames(capabilities),
   );
-  const requestedMemory = memoryEnabled ?? capabilities.features.mavis;
+  const memoryPolicyAllows = memoryReadEnabled !== false || memoryWriteEnabled !== false;
+  const interactive = surface !== 'task-child' && interactiveSurface !== false;
+  const requestedMemory = (memoryEnabled ?? capabilities.features.mavis) && memoryPolicyAllows;
+  const memoryTool = admittedToolNames === undefined ? requestedMemory : admitted.has('memory');
   const context = {
     features: capabilities.features,
     tools: {
@@ -357,17 +371,14 @@ function renderCapabilityTemplate(
           ? capabilities.tools === undefined ||
             ['task_query', 'task_output', 'task_stop'].some((name) => admitted.has(name))
           : admitted.has('task')),
-      memory:
-        admittedToolNames === undefined ? requestedMemory : admitted.has('memory'),
+      memory: memoryTool,
     },
     memory: {
-      enabled:
-        requestedMemory &&
-        (admittedToolNames === undefined ? requestedMemory : admitted.has('memory')),
+      enabled: requestedMemory && memoryTool && interactive,
     },
     skills: { mavis: capabilities.features.mavis },
     surface: {
-      interactive: surface !== 'task-child' && interactiveSurface !== false,
+      interactive,
       taskChild: surface === 'task-child',
       cli: surface === 'cli',
     },

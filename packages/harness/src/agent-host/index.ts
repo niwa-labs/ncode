@@ -55,6 +55,11 @@ export {
   type DurableCanonicalHistoryProvider,
 } from './history/durable-canonical-history-store.js';
 export {
+  isPromptMemoryToolAdmitted,
+  resolveAdmittedPromptToolNames,
+  type PromptToolAdmissionInput,
+} from './assembly/prompt-tool-admission.js';
+export {
   ADVISOR_TOOL_NAME,
   EXPAND_EVIDENCE_TOOL_NAME,
   PTC_MCP_INVOKE_REFUSAL_MESSAGE,

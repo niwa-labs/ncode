@@ -20,6 +20,7 @@ import {
   type SystemPromptMemoryFacts,
   type SystemPromptOverrides,
   type SystemPromptRuntimeRules,
+  resolveAdmittedPromptToolNames,
   resolveAgentPromptSurface,
 } from '@mavis/harness';
 import {
@@ -27,7 +28,6 @@ import {
   isMemoryV2Enabled,
   noBuiltinToolsFromEnv,
   resolveAgentCapabilities,
-  resolveAdmittedBuiltinToolNames,
   type ResolvedAgentCapabilities,
 } from '@mavis/config';
 import type { IAgentConfig } from '@mavis/protocol';
@@ -817,7 +817,12 @@ async function loadPromptLayers(parameters: {
     pluginRecommendationAvailable: options.pluginRecommendationAvailable === true,
     ...(options.namespacedSkillGates ? { namespacedSkillGates: options.namespacedSkillGates } : {}),
   });
-  const capabilityOptions = createPromptCapabilityOptions(input.agent, runtimeFacts, profile);
+  const capabilityOptions = createPromptCapabilityOptions(
+    input.agent,
+    runtimeFacts,
+    input.session,
+    config,
+  );
   const memoryFacts = loadMemoryFacts({
     session: input.session,
     config,
@@ -987,35 +992,27 @@ function exposesPluginDiscovery(session: SessionContext): boolean {
 function createPromptCapabilityOptions(
   agent: AgentExecutionSnapshot,
   runtimeFacts: AgentRuntimeFacts,
-  profile: LocalAgentExecutionProfile | undefined,
+  session: SessionContext,
+  config: LocalConversationRuntimeConfig,
 ): {
   readonly builtinCapabilities?: ResolvedAgentCapabilities;
-  readonly admittedToolNames?: readonly string[];
+  readonly memoryEnabled: boolean;
+  readonly memoryReadEnabled: boolean;
+  readonly memoryWriteEnabled: boolean;
 } {
-  if (profile) {
-    const builtinCapabilities = toResolvedAgentCapabilities(profile.capabilityCeiling);
-    return {
-      builtinCapabilities,
-      admittedToolNames: promptAdmittedToolNames(builtinCapabilities),
-    };
-  }
-  return agent.builtinCapabilities
-    ? {
-        builtinCapabilities: runtimeFacts.builtinCapabilities,
-        admittedToolNames: promptAdmittedToolNames(runtimeFacts.builtinCapabilities),
-      }
-    : {};
-}
-
-function promptAdmittedToolNames(capabilities: ResolvedAgentCapabilities): readonly string[] {
-  const names: string[] = [...resolveAdmittedBuiltinToolNames(capabilities)];
-  const taskControls = ['task_query', 'task_output', 'task_stop'] as const;
-  const hasTaskControls =
-    capabilities.tools === undefined ||
-    taskControls.some((toolName) => capabilities.tools?.includes(toolName));
-  if (capabilities.features.delegation && hasTaskControls) names.push('task');
-  if (capabilities.features.mavis) names.push('memory');
-  return names;
+  const memoryReadEnabled = session.memoryPolicy?.recallEnabled !== false;
+  const memoryWriteEnabled = session.memoryPolicy?.writeEnabled !== false;
+  const memoryEnabled =
+    isLegacyMemoryRecallEnabled(config.memory, runtimeFacts.resourceAgentName) &&
+    (memoryReadEnabled || memoryWriteEnabled);
+  return {
+    ...(agent.builtinCapabilities
+      ? { builtinCapabilities: runtimeFacts.builtinCapabilities }
+      : {}),
+    memoryEnabled,
+    memoryReadEnabled,
+    memoryWriteEnabled,
+  };
 }
 
 /**
@@ -1084,22 +1081,37 @@ async function readStaticIdentity(
   staticPrompts: LocalStaticPromptReader,
   capabilityOptions: {
     readonly builtinCapabilities?: ResolvedAgentCapabilities;
-    readonly admittedToolNames?: readonly string[];
+    readonly memoryEnabled: boolean;
+    readonly memoryReadEnabled: boolean;
+    readonly memoryWriteEnabled: boolean;
   },
 ): Promise<{ readonly basePrompt: string; readonly sessionPrompt: string }> {
   const surface = resolveAgentPromptSurface(input.session, undefined);
+  const admittedToolNames = capabilityOptions.builtinCapabilities
+    ? resolveAdmittedPromptToolNames({
+        capabilities: capabilityOptions.builtinCapabilities,
+        surface,
+        trustedBuiltin: false,
+        memoryEnabled: capabilityOptions.memoryEnabled,
+        memoryReadEnabled: capabilityOptions.memoryReadEnabled,
+        memoryWriteEnabled: capabilityOptions.memoryWriteEnabled,
+      })
+    : undefined;
+  const gateOptions = {
+    ...capabilityOptions,
+    ...(admittedToolNames === undefined ? {} : { admittedToolNames }),
+    surface,
+  };
   const [basePrompt, sessionPrompt] = await Promise.all([
     staticPrompts.readBasePrompt(input.agent.agentRole, {
       includeAllLayer: input.agent.systemPromptIncludesBase !== true,
-      surface,
-      ...capabilityOptions,
+      ...gateOptions,
     }),
     staticPrompts.readSessionPrompt({
       sessionType: input.session.sessionType ?? 'root',
       agentName: runtimeFacts.resourceAgentName,
-      surface,
       ...(input.agent.agentConfigDir ? { agentConfigDir: input.agent.agentConfigDir } : {}),
-      ...capabilityOptions,
+      ...gateOptions,
     }),
   ]);
   return { basePrompt, sessionPrompt };

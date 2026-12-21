@@ -526,6 +526,9 @@ export interface AgentProfileRequest {
   /** Tools actually admitted for this Turn; defaults to the capability tool selection. */
   readonly admittedToolNames?: readonly string[];
   readonly memoryEnabled?: boolean;
+  /** Session Memory recall/write switches; both false disables the memory prompt. */
+  readonly memoryReadEnabled?: boolean;
+  readonly memoryWriteEnabled?: boolean;
   readonly cronEnabled?: boolean;
   /** Local config.yaml `bunny.helperAgents`: Bunny's main conversation may use read-only helpers. */
   readonly bunnyHelperAgents?: boolean;

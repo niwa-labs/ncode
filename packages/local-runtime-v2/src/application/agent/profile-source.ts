@@ -75,7 +75,11 @@ export function createV2AgentProfileSource(
         capabilities,
         memoryEnabled:
           !isCommandLineRuntimeOwner(runtimeOwnerKind) &&
-          isLegacyMemoryRecallEnabled(config.memory, agent.agentName),
+          isLegacyMemoryRecallEnabled(config.memory, agent.agentName) &&
+          (session.memoryPolicy?.recallEnabled !== false ||
+            session.memoryPolicy?.writeEnabled !== false),
+        memoryReadEnabled: session.memoryPolicy?.recallEnabled !== false,
+        memoryWriteEnabled: session.memoryPolicy?.writeEnabled !== false,
         cronEnabled: !isCommandLineRuntimeOwner(runtimeOwnerKind),
         ...bunnyPromptSwitches(config),
         ...(supportsInlineActions(session, runtimeOwnerKind) ? { inlineActions: true } : {}),

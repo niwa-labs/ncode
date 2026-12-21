@@ -2,6 +2,10 @@ import {
   isTrustedBuiltinCreationSource,
   toAgentRequestRef,
 } from '@mavis/agent-tools/desktop/subagent-roles';
+import {
+  resolveAdmittedPromptToolNames,
+  type PromptToolAdmissionInput,
+} from '@mavis/harness';
 
 import {
   resolveCanonicalCapabilities,
@@ -11,6 +15,7 @@ import {
 import {
   DEFAULT_AGENT_SURFACE_FLAGS,
   type AgentCapabilityCeiling,
+  type AgentConfigurationSelection,
   type AgentExecutionProfile,
   type AgentProfileRequest,
   type AgentStoreMeta,
@@ -46,8 +51,12 @@ export interface AgentProfileRenderContext {
 export function toBuiltinRenderInput(
   context: AgentProfileRenderContext,
   resolveLocale: () => string,
+  options: { readonly configSelection?: AgentConfigurationSelection } = {},
 ): BuiltinRenderInput {
   const { input } = context;
+  const admission = promptToolAdmission(context, options.configSelection);
+  const admittedToolNames =
+    input.admittedToolNames ?? resolveAdmittedPromptToolNames(admission);
   return {
     agentName: context.canonicalViewName,
     surface: context.surface,
@@ -60,16 +69,43 @@ export function toBuiltinRenderInput(
     locale: input.locale ?? resolveLocale(),
     promptChannel: input.promptChannel ?? 'online',
     capabilities: context.capabilities,
-    ...(input.admittedToolNames === undefined
-      ? {}
-      : { admittedToolNames: input.admittedToolNames }),
+    admittedToolNames,
     memoryEnabled: input.memoryEnabled,
+    ...(input.memoryReadEnabled === undefined
+      ? {}
+      : { memoryReadEnabled: input.memoryReadEnabled }),
+    ...(input.memoryWriteEnabled === undefined
+      ? {}
+      : { memoryWriteEnabled: input.memoryWriteEnabled }),
     cronEnabled: input.cronEnabled,
     ...(input.bunnyHelperAgents === true ? { bunnyHelperAgents: true } : {}),
     ...(input.bunnyMemory === true ? { bunnyMemory: true } : {}),
     ...(input.bunnyVerdictGate === true ? { bunnyVerdictGate: true } : {}),
     ...(input.inlineActions === true ? { inlineActions: true } : {}),
     ...(input.dataDirToken === undefined ? {} : { dataDirToken: input.dataDirToken }),
+  };
+}
+
+function promptToolAdmission(
+  context: AgentProfileRenderContext,
+  configSelection?: AgentConfigurationSelection,
+): PromptToolAdmissionInput {
+  const { input } = context;
+  return {
+    capabilities: context.capabilities,
+    surface: context.surface,
+    trustedBuiltin: context.canonicalBuiltin && context.meta.creationSource === 'builtin',
+    ...(context.canonicalBuiltin ? { canonicalRole: context.canonicalViewName } : {}),
+    ...(context.coordination ? { coordination: context.coordination } : {}),
+    ...(configSelection ? { configSelection } : {}),
+    memoryEnabled: input.memoryEnabled === true,
+    ...(input.memoryReadEnabled === undefined
+      ? {}
+      : { memoryReadEnabled: input.memoryReadEnabled }),
+    ...(input.memoryWriteEnabled === undefined
+      ? {}
+      : { memoryWriteEnabled: input.memoryWriteEnabled }),
+    memoryReadAgentNames: context.memoryReadAgentNames,
   };
 }
 

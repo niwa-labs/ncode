@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { BUNNY_AGENT_NAME } from '@mavis/shared/agent-avatar';
 import { toAgentRequestRef } from '@mavis/agent-tools/desktop/subagent-roles';
 import type { PromptReadScope } from '@mavis/agent-runtime';
+import { resolveAdmittedPromptToolNames } from '@mavis/harness';
 
 import {
   BuiltinAgentCatalog,
@@ -243,7 +244,10 @@ export async function renderFrozenAgentProfile(
   const renderInput = await withPtcSection(
     dependencies.catalog,
     input,
-    frozenProfileRenderInput(input, canonicalViewName, surface, capabilities),
+    frozenProfileRenderInput(input, canonicalViewName, surface, capabilities, {
+      configSelection,
+      ...(builtin ? { builtin } : {}),
+    }),
   );
   const [surfacePrompt, sharedBase, renderedDefinition] = await Promise.all([
     // Agent-private surface overrides were never part of the saved definition.
@@ -297,7 +301,29 @@ function frozenProfileRenderInput(
   canonicalViewName: string,
   surface: AgentExecutionProfile['surface'],
   capabilities: ReturnType<typeof resolveCanonicalCapabilities>,
+  facts: {
+    readonly configSelection: AgentConfigurationSelection;
+    readonly builtin?: BuiltinAgentDefinition;
+  },
 ): ReturnType<typeof toBuiltinRenderInput> {
+  const admittedToolNames =
+    input.admittedToolNames ??
+    resolveAdmittedPromptToolNames({
+      capabilities,
+      surface,
+      trustedBuiltin: facts.builtin !== undefined,
+      ...(facts.builtin ? { canonicalRole: canonicalViewName } : {}),
+      ...builtinCoordination(facts.builtin, input.bunnyHelperAgents === true),
+      configSelection: facts.configSelection,
+      memoryEnabled: input.memoryEnabled === true,
+      ...(input.memoryReadEnabled === undefined
+        ? {}
+        : { memoryReadEnabled: input.memoryReadEnabled }),
+      ...(input.memoryWriteEnabled === undefined
+        ? {}
+        : { memoryWriteEnabled: input.memoryWriteEnabled }),
+      memoryReadAgentNames: frozenMemoryReadAgentNames(facts.builtin),
+    });
   return withPromptReadContext(
     {
       agentName: canonicalViewName,
@@ -311,10 +337,14 @@ function frozenProfileRenderInput(
       locale: input.locale ?? resolveLocale(),
       promptChannel: input.promptChannel ?? 'online',
       capabilities,
-      ...(input.admittedToolNames === undefined
-        ? {}
-        : { admittedToolNames: input.admittedToolNames }),
+      admittedToolNames,
       memoryEnabled: input.memoryEnabled,
+      ...(input.memoryReadEnabled === undefined
+        ? {}
+        : { memoryReadEnabled: input.memoryReadEnabled }),
+      ...(input.memoryWriteEnabled === undefined
+        ? {}
+        : { memoryWriteEnabled: input.memoryWriteEnabled }),
       cronEnabled: input.cronEnabled,
       ...(input.dataDirToken === undefined ? {} : { dataDirToken: input.dataDirToken }),
     },
@@ -426,11 +456,6 @@ async function renderBuiltinProfile(
   dependencies: AgentProfileRendererDependencies,
   context: AgentProfileRenderContext,
 ): Promise<AgentExecutionProfile> {
-  const renderInput = await withPtcSection(
-    dependencies.catalog,
-    context.input,
-    withPromptReadContext(toBuiltinRenderInput(context, resolveLocale), context.input),
-  );
   const read = dependencies.repository.getBuiltinCanonicalConfig;
   if (!read) {
     throw new AgentServiceError(
@@ -466,6 +491,15 @@ async function renderBuiltinProfile(
       throw await builtinConfigBrokenError(dependencies, name, rereadError);
     }
   }
+  const selected = toConfigSelection(managed);
+  const renderInput = await withPtcSection(
+    dependencies.catalog,
+    context.input,
+    withPromptReadContext(
+      toBuiltinRenderInput(context, resolveLocale, { configSelection: selected }),
+      context.input,
+    ),
+  );
   // Bunny's rules are application-owned, never the seeded data-directory copy.
   const rendered = await dependencies.catalog.render(
     renderInput,
@@ -474,7 +508,7 @@ async function renderBuiltinProfile(
   return {
     ...toBuiltinProfile(context, rendered, resolveLocale, toCapabilityCeiling),
     agentSystemPrompt: rendered.agentSystemPrompt,
-    configSelection: toConfigSelection(managed),
+    configSelection: selected,
   };
 }
 
@@ -575,13 +609,17 @@ async function renderCustomProfile(
   dependencies: AgentProfileRendererDependencies,
   context: AgentProfileRenderContext,
 ): Promise<AgentExecutionProfile> {
+  const canonical = await readCanonicalAgentConfig(dependencies.repository, context.meta.name);
+  const selected = toConfigSelection(canonical);
   const renderInput = await withPtcSection(
     dependencies.catalog,
     context.input,
-    withPromptReadContext(toBuiltinRenderInput(context, resolveLocale), context.input),
+    withPromptReadContext(
+      toBuiltinRenderInput(context, resolveLocale, { configSelection: selected }),
+      context.input,
+    ),
   );
-  const [canonical, surfacePrompt, sharedBasePrompt] = await Promise.all([
-    readCanonicalAgentConfig(dependencies.repository, context.meta.name),
+  const [surfacePrompt, sharedBasePrompt] = await Promise.all([
     dependencies.catalog.renderSurfacePrompt({
       agentName: context.exactOwnerName,
       surface: context.surface,
@@ -596,10 +634,16 @@ async function renderCustomProfile(
       locale: context.input.locale ?? resolveLocale(),
       promptChannel: context.input.promptChannel ?? 'online',
       capabilities: context.capabilities,
-      ...(context.input.admittedToolNames === undefined
+      ...(renderInput.admittedToolNames === undefined
         ? {}
-        : { admittedToolNames: context.input.admittedToolNames }),
+        : { admittedToolNames: renderInput.admittedToolNames }),
       memoryEnabled: context.input.memoryEnabled,
+      ...(context.input.memoryReadEnabled === undefined
+        ? {}
+        : { memoryReadEnabled: context.input.memoryReadEnabled }),
+      ...(context.input.memoryWriteEnabled === undefined
+        ? {}
+        : { memoryWriteEnabled: context.input.memoryWriteEnabled }),
       cronEnabled: context.input.cronEnabled,
       dataDirToken: context.input.dataDirToken,
       agentConfigDir: dependencies.repository.getAgentDir(context.exactOwnerName),
@@ -630,7 +674,7 @@ async function renderCustomProfile(
       .join('\n\n'),
     surfacePrompt,
     capabilityCeiling: toCapabilityCeiling(context.capabilities),
-    configSelection: toConfigSelection(canonical),
+    configSelection: selected,
     provenance: {
       source: 'custom',
       assetAgentName: context.meta.name,
