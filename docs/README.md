@@ -6,6 +6,7 @@
 
 - [Installation, profiles, and daemon](installation.md): npm install, source builds, multi-profile isolation, background daemon, updates, and removal.
 - [Runtime and ACP architecture](architecture.md): durable turn engine, `--no-daemon` execution, context compaction, and extended ACP control plane for orchestrators like Niwa.
+- [Session Goal ACP API specification](goal-acp-api.md): external JSON-RPC contract for autonomous Session Goals, per-goal budgets, two-stage verification, cancellation, and restart recovery.
 - [Examples](examples.md): provider configuration, BYOK key rotation, code fixes, search, and image input.
 - [ACP launcher and source checkout notes](../packages/code-acp/README.md): starting `ncode acp` over stdio for ACP orchestrators and host clients.
 - [Real TUI demo](demo.md): a 20-second replay, still image, and reproduction steps.
