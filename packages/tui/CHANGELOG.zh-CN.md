@@ -1,5 +1,14 @@
 # Ncode 更新日志
 
+## 0.5.14 · 2026-12-22
+
+- **基于摘要锁定的项目 `.mcp.json` 信任门禁与 MCP 传输加固**：在启动项目级 `.mcp.json` 服务器前强制执行配置摘要审批，提供 TUI 启动信任弹窗、`/mcp` 管理操作以及 `ncode mcp list|approve|revoke` CLI 命令（项目 OAuth 登录受审批门禁保护，撤销审批时自动失效已存令牌）；为 MCP HTTP/stdio 传输增加私有网络 SSRF 防护、项目与用户配置的重定向请求头剥离及 OAuth 发现流程对齐。
+- **托管端点迁移至 `code.minimax.*`、`mcode-tools` 0.0.8、LLM 请求 gzip 压缩与数组型 `delta.content`**：将托管 MiniMax 端点迁移至 `code.minimax.cn` / `code.minimax.io`（兼容识别旧默认配置），将内置 `mcode-tools` 升级至 `0.0.8`（来自 `@minimax-ai/code@0.9.1`），为 LLM 与 `count_tokens` 请求启用透明 gzip 压缩（自动剥离过时的 `Content-Length` 请求头），在 `openai-completions` 中支持结构化数组形式 `delta.content` 片段，对齐 MiniMax `User-Agent`，选择性记录会话应用版本并持久化缓存破坏诊断日志。
+- **MCode 0.9.1 运行时、TUI、ACP 与技能安全对齐**：新增 `task_output` 批量等待（`task_ids` 支持 1–32 个任务并支持宿主新输入提前唤醒）、PTC 不可用工具直接调用拦截、后台任务完成引导去重、归档会话级联取消活跃后台任务以及切换后引导连续性；移植 TUI 通知接力（含过期清理、浮层处理与轮询），新增 `ncode acp --config <path>`，并阻止工作区或非内置技能覆盖受保护或保留的内置技能。
+- **统一百分比跑道自动压缩尾部与收紧默认阈值**：将保留的原文尾部完全统一为 `(blocking - background)` 百分比跑道（移除旧版 `+20K` 叠加），将默认后台预热提前量收紧至 `40K`（400K 以下上限 `12%`——例如 `400K` 为 `75%→85%`、`1M` 为 `81%→85%`、`200K` 为 `58%→70%`），精简 `/autocompact` 面板移除冗余尾部行，在零尾部后台截断时将小型尾回合对齐至回合起点，并避免零跑道跨度的极小窗口回退到 20K 尾部。
+- **TUI 与 ACP 交互细节优化**：直接输入 `/goal` 按 `Enter` 即可打开目标菜单，在提示词建议中过滤多语言纯文本弃权回复，并在仅有一条模型/来源记录时省略 TUI 退出汇总与 ACP `/usage`、`/context` 用量表中的冗余 `Total` 行。
+- 基于 MCode 0.8.5（已同步至 `787f87af`，含精选的 0.8.6–0.9.1 功能与修复，内置 `mcode-tools` 0.0.8），内置 Pi 1.9.0（含 Pi `5262a58d` / 1.10.0 TUI 引擎适配）。
+
 ## 0.5.13 · 2026-12-21
 
 - **扩展 `/goal` 资源上限、两阶段沙箱命令验证、交互式 TUI 面板与 ACP 协议**：新增单目标 `turnBudget`、`timeBudgetSeconds` 与 `tokenBudget` 上限；新增沙箱化 Shell 验证命令（`verifyCommand`），可与 LLM `evaluator`/`subagent` 验证器共存，超长日志自动落盘至 CAS 并附带回读引用；新增内置预设（`quick`、`work`、`night`、`day`、`marathon`、`unlimited`）与行内前缀解析的交互式 `/goal` 配置面板；在 `--no-daemon` ACP 附着时安全暂停陈旧活跃目标并通过 goal epoch 守卫重启队列取消；新增扩展 ACP 目标协议规范（`docs/goal-acp-api.md`）与 `minimax-code/goalCapabilities` 能力声明。
