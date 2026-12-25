@@ -1,5 +1,10 @@
 # Ncode 更新日志
 
+## 0.5.15 · 2026-12-25
+
+- **修复冻结插件 MCP 工具导致回合装配崩溃的问题**：将原地 `Object.defineProperty` 写入 MCP 服务器来源标记（`attachRuntimeToolMcpServer`）替换为纯浅拷贝辅助函数（`withRuntimeToolMcpServer`），并在目录过滤前统一完成标记，避免在 `mcode-browser` 等插件暴露不可扩展的冻结 MCP 工具时抛出 `Cannot define property Symbol(mcpServerProvenance), object is not extensible`，同时保持共享插件快照不可变、`def`/`impl` 归属引用一致以及选择器统计计数准确。
+- 基于 MCode 0.8.5（已同步至 `787f87af`，含精选的 0.8.6–0.9.1 功能与修复，内置 `mcode-tools` 0.0.8），内置 Pi 1.9.0（含 Pi `5262a58d` / 1.10.0 TUI 引擎适配）。
+
 ## 0.5.14 · 2026-12-22
 
 - **基于摘要锁定的项目 `.mcp.json` 信任门禁与 MCP 传输加固**：在启动项目级 `.mcp.json` 服务器前强制执行配置摘要审批，提供 TUI 启动信任弹窗、`/mcp` 管理操作以及 `ncode mcp list|approve|revoke` CLI 命令（项目 OAuth 登录受审批门禁保护，撤销审批时自动失效已存令牌）；为 MCP HTTP/stdio 传输增加私有网络 SSRF 防护、项目与用户配置的重定向请求头剥离及 OAuth 发现流程对齐。

@@ -1,5 +1,10 @@
 # Ncode changelog
 
+## 0.5.15 · 2026-12-25
+
+- **Fix turn assembly crash on frozen plugin MCP tools**: replace in-place `Object.defineProperty` server provenance stamping (`attachRuntimeToolMcpServer`) with a pure shallow-copy helper (`withRuntimeToolMcpServer`) applied once before catalog filtering, preventing `Cannot define property Symbol(mcpServerProvenance), object is not extensible` failures whenever plugins such as `mcode-browser` expose frozen MCP tools while preserving shared plugin snapshots, `def`/`impl` owner identity, and selector summary counts.
+- Based on MCode 0.8.5 (synced through `787f87af`, with selected 0.8.6–0.9.1 features and fixes, and embedded `mcode-tools` 0.0.8) and Pi 1.9.0 (with Pi `5262a58d` / 1.10.0 TUI engine adaptations).
+
 ## 0.5.14 · 2026-12-22
 
 - **Digest-pinned project `.mcp.json` trust gate & MCP transport hardening**: require explicit digest-pinned approval before starting project `.mcp.json` servers via a TUI startup trust prompt, `/mcp` manager actions, and `ncode mcp list|approve|revoke` CLI commands (with approval-gated project OAuth login and token invalidation on revoke); harden MCP HTTP/stdio transports with private-network SSRF protection, redirect-header stripping across project and user configs, and OAuth discovery alignment.
