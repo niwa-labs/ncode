@@ -18,19 +18,27 @@ export interface RuntimeToolMcpProvenance {
   readonly server: string;
 }
 
-/** Stamps `tool` (in place) with the configured MCP server it comes from. */
-export function attachRuntimeToolMcpServer(
+/**
+ * Returns a shallow copy of `tool` stamped with the configured MCP server it
+ * comes from, without mutating `tool` (which may be frozen in a shared plugin
+ * snapshot). Preserves `def` and `impl` by reference so downstream plugin
+ * owner resolution stays intact, while placing the enumerable Symbol on the
+ * copy so attribution and execution decorators preserve it across object
+ * spread.
+ */
+export function withRuntimeToolMcpServer(
   tool: RuntimeTool,
   server: string,
 ): RuntimeTool {
-  Object.defineProperty(tool, MCP_SERVER_PROVENANCE, {
-    value: { server } satisfies RuntimeToolMcpProvenance,
+  const stamped: RuntimeTool = { ...tool };
+  Object.defineProperty(stamped, MCP_SERVER_PROVENANCE, {
+    value: Object.freeze({ server } satisfies RuntimeToolMcpProvenance),
     // Attribution and execution decorators copy RuntimeTools with object spread.
     enumerable: true,
     writable: false,
     configurable: true,
   });
-  return tool;
+  return stamped;
 }
 
 /** The configured MCP server behind `tool`, when its host stamped one. */

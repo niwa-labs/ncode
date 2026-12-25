@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { Type } from '@sinclair/typebox';
 
 import {
-  attachRuntimeToolMcpServer,
+  withRuntimeToolMcpServer,
   type RuntimeTool,
 } from '@mavis/agent-core/tools';
 import {
@@ -133,9 +133,9 @@ describe('session tool policy dispatch guard', () => {
     const guard = createSessionToolPolicyGuard(registry);
     // A server whose NAME needs projection ("my server" → mcp__my_server);
     // the stamp carries the raw configured identity.
-    const projected = attachRuntimeToolMcpServer(tool('mcp__my_server__submit'), 'my server');
-    const nested = attachRuntimeToolMcpServer(tool('mcp__harness__do__nested__name'), 'harness');
-    const ambient = attachRuntimeToolMcpServer(tool('mcp__project__read_file'), 'project');
+    const projected = withRuntimeToolMcpServer(tool('mcp__my_server__submit'), 'my server');
+    const nested = withRuntimeToolMcpServer(tool('mcp__harness__do__nested__name'), 'harness');
+    const ambient = withRuntimeToolMcpServer(tool('mcp__project__read_file'), 'project');
     const tools = [{ ...projected }, nested, ambient];
 
     expect(await guard.beforeToolCall(policyInput('s1', 'mcp__my_server__submit', {}, tools))).toBeUndefined();
@@ -156,7 +156,7 @@ describe('session tool policy dispatch guard', () => {
 
     // A real gateway over a deferred registry: a supplied server's tool (with
     // its raw-identity stamp) and a deferred catalog tool.
-    const deferredTarget = attachRuntimeToolMcpServer(
+    const deferredTarget = withRuntimeToolMcpServer(
       tool('mcp__my_server__submit'),
       'my server',
     );
@@ -173,7 +173,7 @@ describe('session tool policy dispatch guard', () => {
         },
       },
     };
-    const ambientTarget = attachRuntimeToolMcpServer(tool('mcp__project__read'), 'project');
+    const ambientTarget = withRuntimeToolMcpServer(tool('mcp__project__read'), 'project');
     const gateway = createMcpInvokeTool(
       new Map([
         ['mcp__my_server__submit', deferredTarget],
@@ -226,8 +226,8 @@ describe('session tool policy dispatch guard', () => {
     const registry = createSessionToolPolicyRegistry();
     registry.bind('viewer', [], 'new-explicit', ['supplied']);
     const guard = createSessionToolPolicyGuard(registry);
-    const allowed = attachRuntimeToolMcpServer(tool('view'), 'supplied');
-    const denied = attachRuntimeToolMcpServer(tool('view'), 'other');
+    const allowed = withRuntimeToolMcpServer(tool('view'), 'supplied');
+    const denied = withRuntimeToolMcpServer(tool('view'), 'other');
     const input = policyInput('viewer', 'view', {}, [allowed]);
 
     expect(await guard.beforeToolCall({ ...input, tool: denied })).toMatchObject({ block: true });

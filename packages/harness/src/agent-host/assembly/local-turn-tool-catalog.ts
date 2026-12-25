@@ -4,7 +4,7 @@ import {
   restoreManagedSkillReceiptsFromHistory,
   type ManagedSkillReceiptStore,
 } from '@mavis/shared/local-runtime-managed-skills';
-import { attachRuntimeToolMcpServer, type RuntimeTool, type RuntimeToolSource } from '@mavis/agent-core/tools';
+import { withRuntimeToolMcpServer, type RuntimeTool, type RuntimeToolSource } from '@mavis/agent-core/tools';
 import type { PiTurnRunnerLogger } from '@mavis/agent-core/pi-turn-runner';
 import { MAVIS_CAPABILITY_TOOL_NAMES } from '@mavis/agent-tools/cron';
 // The host-neutral entry, not the package root: the root carries Node IO and
@@ -409,12 +409,22 @@ export function filterLocalTurnCapabilityInventory(input: {
     profile?.configSelection,
     profile?.toolsAllowlistScope,
   );
+  // Stamp trusted MCP server provenance onto shallow copies before any
+  // filtering so frozen plugin snapshots are never mutated and every
+  // downstream reference check (`selectorSummaryFor`, `runtimeToolBindings`
+  // <-> `runtimeTools`, live policy dispatch) sees one consistent tool object.
+  const rawMcpEntries = input.sources.mcpEntries.map((entry) =>
+    entry.source !== 'builtin-matrix' && entry.serverName
+      ? { ...entry, tool: withRuntimeToolMcpServer(entry.tool, entry.serverName) }
+      : entry,
+  );
+  const rawDesktopCapabilities = stampDesktopCapabilitiesMcpProvenance(input.desktopCapabilities);
   const rules = input.sources.catalog;
   const selectorAlias = (tool: RuntimeTool) =>
     input.hostCapabilityRegistry
       ? rules?.selectorAlias?.(tool, {
           surface: profile?.surface ?? 'interactive',
-          ...(input.desktopCapabilities ? { desktopCapabilities: input.desktopCapabilities } : {}),
+          ...(rawDesktopCapabilities ? { desktopCapabilities: rawDesktopCapabilities } : {}),
         })
       : undefined;
   const keep = (
@@ -459,18 +469,13 @@ export function filterLocalTurnCapabilityInventory(input: {
   // still limited by `tools` and the `builtinTools` / `features` ceiling.
   // A session tool policy gates bundled Builtin Matrix tools by catalog name
   // and configured servers by provenance (client-supplied servers only).
-  const mcpEntries = input.sources.mcpEntries.filter(
+  const mcpEntries = rawMcpEntries.filter(
     ({ tool, source, serverName }) =>
       (source === 'builtin-matrix'
         ? sessionPolicyAllows(input.builtinToolAllowlist, tool.def.name)
         : sessionPolicyServerAllows(input.builtinToolServers, serverName)) &&
       keep(tool, source, serverName ? { serverName } : {}),
   );
-  // Stamp the trusted server identity onto the kept entries' tools so dispatch
-  // and live session tool policies can verify provenance on the object itself.
-  for (const { tool, source, serverName } of mcpEntries) {
-    if (source !== 'builtin-matrix' && serverName) attachRuntimeToolMcpServer(tool, serverName);
-  }
   const threadGoalTools = resolveThreadGoalTools(
     profile,
     input.sources.threadGoalTools.filter(
@@ -479,8 +484,8 @@ export function filterLocalTurnCapabilityInventory(input: {
     ),
   );
   const desktopCapabilities =
-    input.desktopCapabilities && input.sources.externalToolsOnly !== true
-      ? filterDesktopCapabilities(input.desktopCapabilities, keep, input.builtinToolServers)
+    rawDesktopCapabilities && input.sources.externalToolsOnly !== true
+      ? filterDesktopCapabilities(rawDesktopCapabilities, keep, input.builtinToolServers)
       : undefined;
   return {
     selector,
@@ -491,9 +496,9 @@ export function filterLocalTurnCapabilityInventory(input: {
     ...selectorSummaryFor({
       profile,
       selector,
-      raw: [...input.sources.mcpEntries, ...desktopToolServers(input.desktopCapabilities)],
+      raw: [...rawMcpEntries, ...desktopToolServers(rawDesktopCapabilities)],
       kept: [...mcpEntries.map(({ tool }) => tool), ...(desktopCapabilities?.runtimeTools ?? [])],
-      rawPluginTools: input.desktopCapabilities?.runtimeTools ?? [],
+      rawPluginTools: rawDesktopCapabilities?.runtimeTools ?? [],
     }),
   };
 }
@@ -1188,6 +1193,28 @@ function normalizedSelectorName(value: string): string {
   return value.trim().normalize('NFKC').toLocaleLowerCase('en-US');
 }
 
+function stampDesktopCapabilitiesMcpProvenance(
+  capabilities: AgentHostTurnCapabilityView | undefined,
+): AgentHostTurnCapabilityView | undefined {
+  if (!capabilities) return undefined;
+  const stampedByOriginal = new Map<RuntimeTool, RuntimeTool>();
+  const runtimeToolBindings = capabilities.runtimeToolBindings.map((binding) => {
+    if (binding.kind !== 'mcp') return binding;
+    let stamped = stampedByOriginal.get(binding.tool);
+    if (!stamped) {
+      stamped = withRuntimeToolMcpServer(binding.tool, binding.source);
+      stampedByOriginal.set(binding.tool, stamped);
+    }
+    return { ...binding, tool: stamped };
+  });
+  if (stampedByOriginal.size === 0) return capabilities;
+  return {
+    ...capabilities,
+    runtimeToolBindings,
+    runtimeTools: capabilities.runtimeTools.map((tool) => stampedByOriginal.get(tool) ?? tool),
+  };
+}
+
 function filterDesktopCapabilities(
   capabilities: AgentHostTurnCapabilityView | undefined,
   keep: (
@@ -1217,9 +1244,6 @@ function filterDesktopCapabilities(
         ...(binding.kind === 'mcp' ? { serverName: binding.source } : {}),
       }),
     );
-  for (const binding of bindings) {
-    if (binding.kind === 'mcp') attachRuntimeToolMcpServer(binding.tool, binding.source);
-  }
   const allowedBindingTools = new Set(bindings.map((binding) => binding.tool));
   const allBindingTools = new Set(capabilities.runtimeToolBindings.map((binding) => binding.tool));
   return {

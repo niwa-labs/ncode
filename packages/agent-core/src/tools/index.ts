@@ -89,7 +89,7 @@ export {
 } from './define.js';
 export { bindTool, toRuntimeTool } from './bind.js';
 export {
-  attachRuntimeToolMcpServer,
+  withRuntimeToolMcpServer,
   runtimeToolMcpServerOf,
   type RuntimeToolMcpProvenance,
 } from './provenance.js';

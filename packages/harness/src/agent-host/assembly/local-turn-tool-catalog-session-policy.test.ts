@@ -8,6 +8,7 @@ import {
   buildLocalTurnToolCatalog,
   filterLocalTurnCapabilityInventory,
 } from './local-turn-tool-catalog.js';
+import { exactPluginMcpToolOwners } from './local-turn-plugin-capabilities.js';
 import { resolveAdmittedPromptToolNames } from './prompt-tool-admission.js';
 
 interface TestSessionToolPolicy {
@@ -87,20 +88,42 @@ const sources = {
   cuRuntimeAvailable: false,
 };
 
-/** A plugin-host capability view: one app tool and one MCP server binding. */
+function freezeTool(entry: RuntimeTool): RuntimeTool {
+  return Object.freeze({
+    ...entry,
+    def: Object.freeze({ ...entry.def }),
+    impl: Object.freeze({ ...entry.impl }),
+  });
+}
+
+/** A frozen plugin-host capability view matching `PluginMcpRuntime.reconcile()`. */
 function desktopCapabilities() {
-  const app = tool('app_notes_search');
-  const harnessTool = tool('mcp__harness__lookup');
-  return {
+  const app = freezeTool(tool('app_notes_search'));
+  const harnessTool = freezeTool(tool('mcp__harness__lookup'));
+  return Object.freeze({
     revision: 'r1',
-    plugins: [{ name: 'notes', source: 'local', appProviders: ['notes-app'] }],
-    skills: [],
-    runtimeTools: [app, harnessTool],
-    runtimeToolBindings: [
-      { kind: 'app' as const, source: 'notes-app', toolMode: 'tool_search' as const, tool: app },
-      { kind: 'mcp' as const, source: 'harness', toolMode: 'tool_search' as const, tool: harnessTool },
-    ],
-  };
+    plugins: Object.freeze([
+      Object.freeze({ name: 'notes', source: 'local' as const, appProviders: Object.freeze(['notes-app']) }),
+    ]),
+    skills: Object.freeze([]),
+    runtimeTools: Object.freeze([app, harnessTool]),
+    runtimeToolBindings: Object.freeze([
+      Object.freeze({
+        kind: 'app' as const,
+        source: 'notes-app',
+        pluginName: 'notes',
+        toolMode: 'tool_search' as const,
+        tool: app,
+      }),
+      Object.freeze({
+        kind: 'mcp' as const,
+        source: 'harness',
+        pluginName: 'notes',
+        toolMode: 'tool_search' as const,
+        tool: harnessTool,
+      }),
+    ]),
+  });
 }
 
 /** The filtered inventory is the frozen view the turn catalog and Task capture share. */
@@ -275,15 +298,16 @@ describe('session tool policy catalog exposure', () => {
   });
 
   it('kept MCP tools carry their RAW server identity as the dispatch provenance', () => {
+    const frozenConfiguredTool = freezeTool(tool('mcp__my_server__submit_answer'));
     const stampedSources = {
       ...sources,
-      mcpEntries: [
-        {
-          tool: tool('mcp__my_server__submit_answer'),
+      mcpEntries: Object.freeze([
+        Object.freeze({
+          tool: frozenConfiguredTool,
           source: 'configured' as const,
           serverName: 'my server',
-        },
-      ],
+        }),
+      ]),
     };
     const inventory = inventoryOf({
       sources: stampedSources,
@@ -295,17 +319,79 @@ describe('session tool policy catalog exposure', () => {
     // guessing from the mcp__-prefixed tool name.
     expect(inventory.mcpEntries).toHaveLength(1);
     expect(runtimeToolMcpServerOf(inventory.mcpEntries[0].tool)).toBe('my server');
-    // Desktop MCP bindings are stamped too.
-    const desktop = inventoryOf({
+    expect(runtimeToolMcpServerOf(frozenConfiguredTool)).toBeUndefined();
+    expect(inventory.mcpEntries[0].tool.impl).toBe(frozenConfiguredTool.impl);
+
+    // Frozen desktop MCP bindings are stamped cleanly across repeated turns
+    // (with and without policy) while sharing one stamped object between
+    // `runtimeToolBindings` and `runtimeTools` and never mutating the snapshot.
+    const sharedDesktop = desktopCapabilities();
+    const rawMcpBinding = sharedDesktop.runtimeToolBindings.find((entry) => entry.kind === 'mcp')!;
+    const restricted = inventoryOf({
       sources: { ...sources, nativeTools: [] },
       builtinToolAllowlist: new Set([]),
       builtinToolServers: new Set(['harness']),
-      desktopCapabilities: desktopCapabilities(),
+      desktopCapabilities: sharedDesktop,
     });
-    const bindingTool = desktop.desktopCapabilities?.runtimeTools.find(
-      (entry) => entry.def.name === 'mcp__harness__lookup',
-    );
-    expect(runtimeToolMcpServerOf(bindingTool!)).toBe('harness');
+    const legacy = inventoryOf({
+      sources: { ...sources, nativeTools: [] },
+      desktopCapabilities: sharedDesktop,
+    });
+    for (const view of [restricted.desktopCapabilities!, legacy.desktopCapabilities!]) {
+      const binding = view.runtimeToolBindings.find((entry) => entry.kind === 'mcp')!;
+      const runtimeTool = view.runtimeTools.find((entry) => entry.def.name === 'mcp__harness__lookup')!;
+      expect(binding.tool).toBe(runtimeTool);
+      expect(binding.tool).not.toBe(rawMcpBinding.tool);
+      expect(binding.tool.impl).toBe(rawMcpBinding.tool.impl);
+      expect(runtimeToolMcpServerOf(runtimeTool)).toBe('harness');
+    }
+    expect(runtimeToolMcpServerOf(rawMcpBinding.tool)).toBeUndefined();
+  });
+
+  it('keeps selectorSummary mcpKept accurate and preserves plugin MCP ownership for frozen tools', () => {
+    const sharedDesktop = desktopCapabilities();
+    const frozenConfiguredTool = freezeTool(tool('mcp__harness__submit_answer'));
+    const inventory = inventoryOf({
+      sources: {
+        ...sources,
+        mcpEntries: [
+          Object.freeze({
+            tool: frozenConfiguredTool,
+            source: 'configured' as const,
+            serverName: 'harness',
+          }),
+        ],
+      },
+      desktopCapabilities: sharedDesktop,
+      agentProfile: {
+        capabilityCeiling: resolveAgentCapabilities(),
+        trustedBuiltin: true,
+        surface: 'interactive',
+        configSelection: {
+          tools: ['read'],
+        },
+      },
+    });
+    expect(inventory.selectorSummary).toMatchObject({
+      mcpTotal: 2,
+      mcpKept: 2,
+      mcpBlockedByServerSelector: 0,
+      mcpBlockedByDisallowed: 0,
+      mcpBlockedByToolsAllowlist: 0,
+      pluginAppTotal: 1,
+      pluginAppKept: 1,
+    });
+
+    const catalog = buildLocalTurnToolCatalog({
+      sessionId: 's',
+      llmModel: model,
+      sources: { ...sources, nativeTools: [tool('read')], mcpEntries: [] },
+      desktopCapabilities: sharedDesktop,
+      config: { modelWhitelist: ['*'], thresholdPct: 1 },
+      env: {},
+    });
+    const owners = exactPluginMcpToolOwners(sharedDesktop.runtimeToolBindings, catalog.tools);
+    expect(owners.get('mcp__harness__lookup')).toBe('notes');
   });
 });
 

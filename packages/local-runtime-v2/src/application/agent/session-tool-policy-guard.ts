@@ -7,7 +7,7 @@
  * Provenance is read from the TOOL OBJECT, never the name: the model-visible
  * name is a projection (normalized, shortened, collision-disambiguated), so
  * the ready inventory stamps each kept MCP tool with its configured server
- * (`attachRuntimeToolMcpServer`) and this guard trusts only that stamp. A
+ * (`withRuntimeToolMcpServer`) and this guard trusts only that stamp. A
  * name that is not part of this Turn's assembled tools is blocked outright —
  * stale or forged calls have no provenance to check.
  *
