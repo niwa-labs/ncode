@@ -10,6 +10,9 @@ import {
   isLocalSourceProvenanceEnabled,
   normalizePluginName,
   noBuiltinToolsFromEnv,
+  resolveAgentCapabilities,
+  withMinimaxServicesAccess,
+  type MinimaxServicesAccess,
 } from '@mavis/config';
 import { isForkedTaskSession } from '@mavis/shared';
 import {
@@ -56,6 +59,7 @@ export function createV2AgentProfileSource(
       ptcRequested,
       ptcStoreRequested,
       interactiveSurface,
+      minimaxServices,
     }) => {
       const definition = requireCurrentDefinition(
         session,
@@ -67,7 +71,11 @@ export function createV2AgentProfileSource(
       // Freeze one config snapshot for the complete profile render so a live
       // preference update cannot mix capability, memory, and dataDir versions.
       const config = configGetter();
-      const capabilities = resolveConfiguredCapabilities(config, capabilityProfile);
+      const capabilities = resolveConfiguredCapabilities(
+        config,
+        capabilityProfile,
+        minimaxServices,
+      );
       const frozenOwner = definition?.exactOwnerName;
       const requestRef = frozenOwner
         ? `agent:${frozenOwner}`
@@ -157,13 +165,16 @@ function renderProfile(
 function resolveConfiguredCapabilities(
   config: LocalConversationRuntimeConfig,
   capabilityProfile: 'cli' | undefined,
+  minimaxServices: MinimaxServicesAccess | undefined,
 ) {
-  const configured = config.agents?.default;
-  if (capabilityProfile !== 'cli') return configured;
-  return {
-    ...configured,
-    features: { ...configured?.features, mavis: false },
-  };
+  const defaults = config.agents?.default;
+  const configured =
+    capabilityProfile === 'cli'
+      ? { ...defaults, features: { ...defaults?.features, mavis: false } }
+      : defaults;
+  return minimaxServices
+    ? withMinimaxServicesAccess(resolveAgentCapabilities(configured), minimaxServices)
+    : configured;
 }
 
 function requireCurrentDefinition(

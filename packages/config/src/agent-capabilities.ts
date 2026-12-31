@@ -1,3 +1,5 @@
+import type { MinimaxServicesAccess } from './minimax-services.js';
+
 export const AGENT_BUILTIN_TOOL_IDS = [
   'read',
   'write',
@@ -162,6 +164,8 @@ export interface ResolvedAgentCapabilities {
     delegation: boolean;
     webSearch: boolean;
   };
+  /** Set only for a Turn that may not reach every MiniMax service; see `withMinimaxServicesAccess`. */
+  minimaxServices?: MinimaxServicesAccess;
 }
 
 const ROOT_KEYS = new Set([
@@ -402,6 +406,7 @@ export function isAgentBuiltinToolEnabled(
   capabilities: ResolvedAgentCapabilities,
   toolName: AgentBuiltinToolId,
 ): boolean {
+  if (toolName === 'website_deploy' && capabilities.minimaxServices?.account === false) return false;
   return capabilities.tools === undefined || capabilities.tools.includes(toolName);
 }
 

@@ -124,6 +124,12 @@ const BUILTIN_TOOL_DEFINITIONS: readonly TranscriptToolDefinition[] = [
     failedAction: 'Visualization failed',
   },
   {
+    names: ['images_understand'],
+    runningAction: 'Looking at images',
+    completedAction: 'Looked at images',
+    failedAction: 'Could not look at images',
+  },
+  {
     names: ['web_fetch'],
     runningAction: 'Using WebFetch',
     completedAction: 'Used WebFetch',

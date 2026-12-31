@@ -116,6 +116,32 @@ Manage profiles with `ncode profile`:
 
 None of these commands print credentials: listing reports names, statuses, and paths only. To remove profile data without the command, run `ncode profile current` first to confirm the exact path, then delete only that directory. Do not delete a profile directory to move it elsewhere; profile data is not migrated between directories.
 
+### MiniMax services with a custom model
+
+While a MiniMax sign-in is active, a turn on a MiniMax model (Token Plan or MiniMax API key) also uses MiniMax services besides the model itself. A turn on any other model, including one behind OAuth such as Codex, leaves them out unless you opt in, so nothing from the session goes to MiniMax servers:
+
+- The tools `web_search`, `images_understand`, `website_deploy`, other Matrix tools, plugin connectors, and mcode-tools with its Skills are absent from the turn. Local `web_fetch`, your own MCP servers, and local tools stay.
+- Auto permission mode does not send the command and conversation to the MiniMax permission check. It asks you instead; an unattended run gets the usual outcome for a command nobody can confirm.
+- Reviews of coordinator records and memory are skipped.
+
+To opt in, use either switch:
+
+```bash
+NCODE_MINIMAX_SERVICES=1 ncode
+```
+
+```yaml
+# config.yaml
+minimaxServices:
+  enabled: true
+```
+
+The variable accepts `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off`, and overrides `config.yaml`; another value is ignored. A running local daemon keeps the environment it started with, so prefer the config key when you use the daemon.
+
+The model of each turn decides, so switching models in a session or giving a sub-agent another model takes effect on that turn. Switching a session to a MiniMax model sends its earlier messages to that model. A Matrix endpoint of your own, set with `MATRIX_BASE_URL` and `MATRIX_TOKEN`, counts as a choice for the Matrix tools only.
+
+Signing in, `/usage`, feedback, plugin and account status, update checks, and opt-in [telemetry](telemetry.md) work the same with every model. So does a MiniMax model that you name yourself for another job, such as compaction or the advisor.
+
 ## macOS terminal shortcuts: Ghostty Option+M
 
 In the composer, `Alt+M` (`Option+M` on macOS) cycles permission modes through Ask, Auto, and Full access. Its binding ID is `composer.cycle-permission`. `Shift+Tab` toggles **Plan mode**, a separate setting. You can also use `/permission` to choose a permission mode and `/permission status` to inspect it without an Option shortcut.

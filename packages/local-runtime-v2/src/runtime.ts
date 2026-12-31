@@ -1,4 +1,8 @@
-import { resolveBrowserReadV2, resolveEffectivePtc } from '@mavis/config';
+import {
+  readSessionMinimaxServices,
+  resolveBrowserReadV2,
+  resolveEffectivePtc,
+} from '@mavis/config';
 import { DeferredRuntimeConversation } from '@mavis/conversation-contract';
 import {
   FsLocalTaskOutputStore,
@@ -311,8 +315,13 @@ async function createLocalRuntimeHostV2Internal(
     // `permissionExecutionPlan.nativeDelete` so main-session deletes agree
     // with the hosted permission decision, while task sessions
     // (`nativeDelete: false`) and unattributed runs (no plan) stay guarded.
-    (plan) =>
-      resolveAgentBashEnvPolicy(options.dataDir, undefined, () => plan?.nativeDelete !== true),
+    (plan, sessionId) =>
+      resolveAgentBashEnvPolicy(
+        options.dataDir,
+        undefined,
+        () => plan?.nativeDelete !== true,
+        readSessionMinimaxServices(sessionId)?.account !== false,
+      ),
   );
   const agentTelemetry = createDeferredAgentRuntimeTelemetry();
   let database: DatabaseClient | undefined;

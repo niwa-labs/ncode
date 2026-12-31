@@ -31,7 +31,18 @@ export interface McodeProviderModel {
   readonly maxOutputTokens?: number;
   readonly effortOptions?: readonly string[];
   readonly defaultEffort?: string;
+  readonly modalities?: { readonly input?: readonly string[] };
   readonly status?: McodeProviderStatus;
+}
+
+/** One model of a server's own list; absent fields are what the server did not say. */
+export interface McodeDiscoveredModel {
+  readonly modelId: string;
+  readonly displayName?: string;
+  readonly contextWindow?: number;
+  readonly maxOutputTokens?: number;
+  readonly input?: readonly string[];
+  readonly reasoningEfforts?: readonly string[];
 }
 
 export interface McodeProviderApiKeyRest {
@@ -118,6 +129,26 @@ export interface McodeProviderModelInput {
   /** Reasoning effort levels the model accepts; an empty list clears saved levels. */
   readonly effortOptions?: string[];
   readonly defaultEffort?: string;
+}
+
+/** Everything a server listed about a model, as the input that saves it. */
+export function discoveredModelInput(model: McodeDiscoveredModel): McodeProviderModelInput {
+  const { displayName, contextWindow, maxOutputTokens, input, reasoningEfforts } = model;
+  return {
+    modelId: model.modelId.trim(),
+    ...(displayName ? { displayName } : {}),
+    configurationSource: 'discovered',
+    ...(input?.length ? { modalities: { input: [...input] } } : {}),
+    ...(contextWindow !== undefined || maxOutputTokens !== undefined
+      ? {
+          limit: {
+            ...(contextWindow !== undefined ? { context: contextWindow } : {}),
+            ...(maxOutputTokens !== undefined ? { output: maxOutputTokens } : {}),
+          },
+        }
+      : {}),
+    ...(reasoningEfforts?.length ? { effortOptions: [...reasoningEfforts] } : {}),
+  };
 }
 
 export interface McodeProviderTemplate {
@@ -216,7 +247,7 @@ export interface McodeProviderTestResult {
 export interface McodeProviderRuntimePort {
   discoverUserModelsCandidate(
     input: McodeDiscoverProviderModelsInput,
-  ): Promise<readonly McodeProviderModel[]>;
+  ): Promise<readonly McodeDiscoveredModel[]>;
   listProviderPresets(): Promise<readonly McodeProviderTemplate[]>;
   getCodexOAuthStatus(): Promise<McodeCodexOAuthStatus>;
   startCodexOAuthLogin(options?: McodeCodexOAuthLoginOptions): Promise<McodeCodexOAuthStartResult>;

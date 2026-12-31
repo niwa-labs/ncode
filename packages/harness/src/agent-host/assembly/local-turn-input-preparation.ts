@@ -217,6 +217,8 @@ export interface LocalTurnInputPreparationRequest {
    * tells it so instead of naming the tool.
    */
   readonly receiverIsCoordinator?: boolean;
+  /** From `unseenImageHint`: the image tool of this Turn, if it has one. */
+  readonly unseenImageHint?: string;
 }
 
 export interface PreparedLocalTurnInput {
@@ -312,6 +314,7 @@ export class LocalTurnInputPreparer {
       selectedMedia.inlinedKeys,
       capabilities,
       selectedMedia,
+      input.unseenImageHint,
     );
     const skillBlock = reducedContext
       ? ''
@@ -486,6 +489,8 @@ export class LocalTurnInputPreparer {
     readonly provenance: AgentHostTurnProvenance;
     readonly messageIndexOffset: number;
     readonly computerUseAvailable?: boolean;
+    /** As on `LocalTurnInputPreparationRequest`. */
+    readonly unseenImageHint?: string;
     readonly desktopCapabilities?: AgentHostTurnCapabilityView;
     /** As on `LocalTurnInputPreparationRequest`. */
     readonly receiverIsCoordinator?: boolean;
@@ -516,7 +521,13 @@ export class LocalTurnInputPreparer {
       this.options.inlineMediaFs ?? this.options.fs,
     );
     const reminderBlocks = [
-      buildAttachmentReminder(attachments, selectedMedia.inlinedKeys, capabilities, selectedMedia),
+      buildAttachmentReminder(
+        attachments,
+        selectedMedia.inlinedKeys,
+        capabilities,
+        selectedMedia,
+        input.unseenImageHint,
+      ),
       buildSlashSkillReminder(canonical, input.preparation.agentConfig),
     ].filter((block): block is string => Boolean(block));
     const projected = await this.projectCanonicalUserInput({

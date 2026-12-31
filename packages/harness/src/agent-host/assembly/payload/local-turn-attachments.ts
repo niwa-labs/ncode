@@ -160,6 +160,8 @@ interface AttachmentReminderContext {
   readonly dimensionNotes: ReadonlyMap<string, string>;
   /** Why the model provider would reject media that was therefore not inlined. */
   readonly rejectedReasons: ReadonlyMap<string, string>;
+  /** From `unseenImageHint`, for images the model cannot take. */
+  readonly unseenImageHint: string;
   /** Running count of inline media, shared across the attachment elements of one reminder. */
   inlineCount: number;
 }
@@ -174,6 +176,7 @@ export function buildAttachmentReminder(
   inlinedKeys: ReadonlySet<string>,
   capabilities: LocalMultimodalAttachmentCapabilities | undefined,
   mediaNotes: AttachmentMediaNotes = {},
+  unseenImageHint = '',
 ): string {
   if (entries.length === 0) return '';
   // 内联序号按清单里 inline="true" 的条目顺序从 1 开始，与模型收到的媒体顺序一致。一次发多条消息
@@ -183,6 +186,7 @@ export function buildAttachmentReminder(
     capabilities,
     dimensionNotes: mediaNotes.dimensionNotes ?? new Map(),
     rejectedReasons: mediaNotes.rejectedReasons ?? new Map(),
+    unseenImageHint,
     inlineCount: 0,
   };
   const lines = entries.map((entry) => renderAttachmentElement(entry, context));
@@ -347,7 +351,12 @@ function preparedAttachmentElement(
   return [
     `<attachment name="${escapeXmlAttribute(prepared.fileName)}" mime="${escapeXmlAttribute(prepared.mimeType)}" path="${escapeXmlAttribute(prepared.filePath)}" message_index="${entry.messageIndex + 1}" kind="${prepared.kind}" inline="${inline}">`,
     rejectedReason === undefined
-      ? attachmentWorkflowInstruction(prepared.kind, inlineIndex, context.capabilities)
+      ? attachmentWorkflowInstruction(
+          prepared.kind,
+          inlineIndex,
+          context.capabilities,
+          context.unseenImageHint,
+        )
       : rejectedMediaInstruction(prepared.kind, rejectedReason),
     ...(dimensionNote ? [dimensionNote] : []),
     '</attachment>',
@@ -395,6 +404,7 @@ function attachmentWorkflowInstruction(
   kind: LocalTurnPreparedAttachment['kind'],
   inlineIndex: number | undefined,
   capabilities: LocalMultimodalAttachmentCapabilities | undefined,
+  unseenImageHint: string,
 ): string {
   if (inlineIndex !== undefined) {
     const position = `This media attachment is also provided inline as media item ${inlineIndex} of this message.`;
@@ -403,10 +413,10 @@ function attachmentWorkflowInstruction(
       : position;
   }
   if (kind === 'image' && capabilities?.support_image !== true) {
-    return 'The current model cannot read this image inline. Do not use the read tool to infer its visual contents. If images_understand is available, pass the exact path to it; otherwise explain the limitation and ask the user to switch to a multimodal model or provide a text description.';
+    return `The current model cannot read this image inline.${unseenImageHint}`;
   }
   if (kind === 'video' && capabilities?.support_video !== true) {
-    return 'The current model cannot read this video inline. Do not use the read tool to infer its visual contents. If videos_understand is available, pass the exact path to it; otherwise explain the limitation and ask the user to switch to a multimodal model or provide a text description.';
+    return 'The current model cannot read this video inline.';
   }
   // 模型支持图片但没内联：超限、超数量、格式不支持、无法解码都用同一句。
   if (kind === 'image') {

@@ -30,6 +30,7 @@ import {
   resetUnavailableCustomDefaultModel,
   requireCacheStatusView,
 } from './service-helpers.js';
+import { completeModelInputs, withoutServerParameters } from './discovered-model-facts.js';
 import { modelsFromInputs } from './service-input.js';
 
 interface SaveCandidateInput {
@@ -138,12 +139,25 @@ export async function saveUserModelProviderCandidate(
   context: ModelProviderServiceContext,
   input: SaveCandidateInput,
 ): Promise<SaveUserModelProviderCandidateOutcome> {
-  const resolved = context.resolveUserProviderCandidate(input.candidate);
+  const candidate = await completeCandidate(context, input.candidate);
+  let resolved = context.resolveUserProviderCandidate(candidate);
   const previousKeys = readApiKeys(
     context.deps.configGetter().custom_provider?.[resolved.providerKey],
   );
   const modelId = input.modelId?.trim();
-  const test = await prepareCandidateTest(context, resolved, input, modelId);
+  let test = await prepareCandidateTest(context, resolved, input, modelId);
+  const fallback = parametersMayBeRejected(test)
+    ? candidateWithoutServerParameters(context, candidate, input.candidate, modelId)
+    : undefined;
+  if (fallback) {
+    // A limit or effort the server only lists must not block a model that works without it.
+    const plain = context.resolveUserProviderCandidate(fallback);
+    const retried = await prepareCandidateTest(context, plain, input, modelId);
+    if (!retried.failed) {
+      resolved = plain;
+      test = retried;
+    }
+  }
   if (test.failed) return { ok: false, status: requirePreparedCandidateStatus(test) };
   const commit: CandidateCommitState = {
     candidateCacheWritten: false,
@@ -166,6 +180,45 @@ export async function saveUserModelProviderCandidate(
       transaction.existingProviderId ?? resolved.providerKey,
     ),
   };
+}
+
+/** Bad credentials and an unreachable server fail the same way with any parameters. */
+function parametersMayBeRejected(test: PreparedCandidateTest): boolean {
+  const code = test.status?.lastErrorCode;
+  return test.failed && code !== 'unauthorized' && code !== 'network' && code !== 'timeout';
+}
+
+function savedModelsOf(context: ModelProviderServiceContext, candidate: UserModelProviderCandidateView) {
+  if (!candidate.providerId?.trim()) return undefined;
+  const providerKey = context.requireExistingProviderKey(candidate.providerId);
+  return context.deps.configGetter().custom_provider?.[providerKey]?.models;
+}
+
+async function completeCandidate(
+  context: ModelProviderServiceContext,
+  candidate: UserModelProviderCandidateView,
+): Promise<UserModelProviderCandidateView> {
+  if (!candidate.models?.length) return candidate;
+  const { provider } = context.resolveUserProviderCandidate(candidate);
+  const saved = savedModelsOf(context, candidate);
+  return {
+    ...candidate,
+    models: await completeModelInputs(context, provider, candidate.models, saved),
+  };
+}
+
+function candidateWithoutServerParameters(
+  context: ModelProviderServiceContext,
+  completed: UserModelProviderCandidateView,
+  typed: UserModelProviderCandidateView,
+  modelId: string | undefined,
+): UserModelProviderCandidateView | undefined {
+  const index = completed.models?.findIndex((model) => model.modelId.trim() === modelId) ?? -1;
+  const model = completed.models?.[index];
+  const original = typed.models?.[index];
+  if (!modelId || !model || !original || savedModelsOf(context, typed)?.[modelId]) return undefined;
+  const plain = withoutServerParameters(model, original);
+  return plain && { ...completed, models: completed.models?.with(index, plain) };
 }
 
 async function prepareCandidateTest(

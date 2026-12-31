@@ -154,6 +154,7 @@ import {
   parseAgentRuntimeConfig,
   type AgentRuntimeConfig,
 } from './agent-runtime-config.js';
+import type { MinimaxServicesConfig } from './minimax-services.js';
 import { readTrimmedNcodeEnv } from '@mavis/shared/env';
 import { getPrimaryDataDirPath, resolveDataDir } from './data-dir.js';
 import { normalizeProfileSelector, readProfileEnv } from './auth-profile.js';
@@ -1129,6 +1130,8 @@ export interface Config extends WorktreeConfig, PtcConfigFields, AdvisorConfigFi
   /** Request limits of the desktop merge request panel — see `MergeRequestsConfig`. */
   mergeRequests: MergeRequestsConfig;
   /** Resolve beta flags as the public production build does; see betaResolutionContextFor. */
+  /** MiniMax services for Turns on custom models; see `resolveMinimaxServicesAccess`. */
+  minimaxServices: MinimaxServicesConfig;
   productionParity: boolean;
   /** Proactive composer MiniApp recommendations only; does not control Pad or creation. */
   miniAppSuggestion?: { enabled: boolean; enabledSince?: number };
@@ -1957,6 +1960,7 @@ const DEFAULTS: Omit<
   },
   quotaAutoResume: QUOTA_AUTO_RESUME_DEFAULTS,
   mergeRequests: parseMergeRequestsConfig({}),
+  minimaxServices: {},
   productionParity: false,
   nextStepBox: {},
   pluginRecommendation: parsePluginRecommendationConfig({}),
@@ -2445,6 +2449,9 @@ export function resolveConfigFromRaw(
     ),
     quotaAutoResume: section('quotaAutoResume', (source) => parseQuotaAutoResumeConfig(source)),
     mergeRequests: section('mergeRequests', (source) => parseMergeRequestsConfig(source)),
+    minimaxServices: section("minimaxServices", (source) =>
+      parseExplicitEnabled(source.minimaxServices),
+    ),
     productionParity: raw.productionParity === true,
     nextStepBox: section('nextStepBox', (source) => parseExplicitEnabled(source.nextStepBox)),
     genUi: section('genUi', (source) => parseExplicitEnabled(source.genUi)),

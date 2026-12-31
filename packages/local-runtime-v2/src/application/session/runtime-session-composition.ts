@@ -1,7 +1,12 @@
+import { withinCoordinatorAccess } from './bunny-memory-composition.js';
 import { bunnyRootOwnsModelDefaults } from './bunny-root-participant.js';
 import { settleInBackground } from '../../service/plugin-system/index.js';
 import { servesDesktopClients } from './runtime-client-capabilities.js';
-import { isLocalSourceProvenanceEnabled, resolveEffectivePtc } from '@mavis/config';
+import {
+  coordinatorMayUseMinimaxAccount,
+  isLocalSourceProvenanceEnabled,
+  resolveEffectivePtc,
+} from '@mavis/config';
 import type { AgentExtension } from '@mavis/agent-runtime';
 import type { GlobalEventInput, WorktreeCreationProgress } from '@mavis/shared/global-events';
 import { incrementMetric } from '@mavis/shared/local-runtime-logging/metrics';
@@ -589,7 +594,12 @@ function bunnyStoreRepositories(
   const artifactLibrary = new ArtifactLibraryService(input.db, input.bunnyDb, input.dataDir, {
     rootAgents: BUNNY_LIBRARY_ROOT_AGENTS,
     storeHasData: () => input.bunnyStore.hasData(),
-    ...initializeBunnySpaceReview({ review: input.safety, isByokSession }),
+    ...initializeBunnySpaceReview({
+      review: withinCoordinatorAccess(input.safety, async () =>
+        coordinatorMayUseMinimaxAccount(input.modelConfig.read()),
+      ),
+      isByokSession,
+    }),
   });
   const metricsObserver = bunnyTaskHistoryObserver(input.runtimeOwnerKind, input.metrics, input.db);
   return {

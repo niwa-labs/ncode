@@ -99,7 +99,12 @@ export class LocalSystemReminderService {
   async buildReminder(
     session: LocalReminderSessionInfo,
     msg: LocalReminderMessageRequest,
-    options?: { withDiagnostic?: boolean; deferTelemetry?: boolean },
+    options?: {
+      withDiagnostic?: boolean;
+      deferTelemetry?: boolean;
+      /** False: the Turn may not use mcode-tools, so nothing is said about it. */
+      mcodeTools?: boolean;
+    },
   ): Promise<{
     text: string;
     diagnostic?: SystemReminderDiagnostic;
@@ -112,11 +117,13 @@ export class LocalSystemReminderService {
       options?.withDiagnostic ? { withDiagnostic: true } : undefined,
     );
     const text =
-      withMcodeToolsMasterReminder({
-        reminderText: result.text,
-        modelID: msg.model?.modelID,
-        enabled: beta?.mcodeTools === true,
-      }) ?? '';
+      (options?.mcodeTools === false
+        ? result.text
+        : withMcodeToolsMasterReminder({
+            reminderText: result.text,
+            modelID: msg.model?.modelID,
+            enabled: beta?.mcodeTools === true,
+          })) ?? '';
     const memoryBlockNames = extractMemoryBlockNames(text);
     const finalizeTelemetry = once(
       (input: { readonly text: string; readonly diagnostic?: unknown }) =>

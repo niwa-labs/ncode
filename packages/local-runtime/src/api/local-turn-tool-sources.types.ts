@@ -65,6 +65,8 @@ export interface LocalTurnToolSourcesInput {
   matrixLogger?: LocalRuntimeApiHostOptions['matrixLogger'];
   /** Electron, embedded TUI and CLI use the native web_search tool. */
   nativeWebSearchEnabled?: boolean;
+  /** The same surfaces use the native images_understand tool while signed in. */
+  nativeImagesUnderstandEnabled?: boolean;
   mcpService: LocalMcpRuntimeCapability;
   threadGoal: LocalThreadGoalIntegration;
   questionnaireContext?: LocalQuestionnaireServiceDeps;

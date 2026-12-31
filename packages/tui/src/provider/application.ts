@@ -17,7 +17,7 @@ import type {
   McodeTestProviderApiKeyInput,
   McodeUpdateProviderInput,
 } from './contract.js';
-import { isModelProviderApiFormat } from './contract.js';
+import { discoveredModelInput, isModelProviderApiFormat } from './contract.js';
 
 export class McodeProviderApplication {
   constructor(private readonly port: McodeProviderRuntimePort) {}
@@ -113,26 +113,28 @@ export class McodeProviderApplication {
     };
     const discovered = await this.port.discoverUserModelsCandidate(candidate);
     const ids = new Set(provider.models.map(({ modelId }) => modelId));
-    const added = discovered
-      .map(({ modelId, displayName }) => ({
-        modelId: modelId.trim(),
-        ...(displayName ? { displayName } : {}),
-      }))
-      .filter(({ modelId }) => {
-        if (!modelId || ids.has(modelId)) return false;
-        ids.add(modelId);
-        return true;
-      });
-    const firstAdded = added[0];
-    if (!firstAdded) return 0;
+    const added = discovered.map(discoveredModelInput).filter(({ modelId }) => {
+      if (!modelId || ids.has(modelId)) return false;
+      ids.add(modelId);
+      return true;
+    });
+    // Saving completes older models that never declared their inputs.
+    const listedInput = new Set(
+      discovered.filter(({ input }) => input?.length).map(({ modelId }) => modelId.trim()),
+    );
+    const learnable = provider.models.find(
+      ({ modelId, modalities }) => !modalities?.input && listedInput.has(modelId),
+    );
+    const target = added[0] ?? learnable;
+    if (!target) return 0;
     const result = await this.port.saveUserModelProviderCandidate({
       ...candidate,
       // IDs retain every saved model field, including disabled state and limits.
       models: [
         ...provider.models.map(({ modelId }) => ({ modelId })),
-        ...added.map((model) => ({ ...model, configurationSource: 'discovered' as const })),
+        ...added,
       ],
-      modelId: firstAdded.modelId,
+      modelId: target.modelId,
       skipConnectionTest: true,
       saveAndUse: false,
     });
@@ -235,6 +237,7 @@ function normalizeCustomProvider(provider: McodeRuntimeProviderView): McodeProvi
       ...(model.maxOutputTokens !== undefined ? { maxOutputTokens: model.maxOutputTokens } : {}),
       ...(model.effortOptions?.length ? { effortOptions: [...model.effortOptions] } : {}),
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+      ...(model.modalities?.input ? { modalities: { input: [...model.modalities.input] } } : {}),
       ...(model.status ? { status: model.status } : {}),
     })),
     ...(provider.status ? { status: provider.status } : {}),

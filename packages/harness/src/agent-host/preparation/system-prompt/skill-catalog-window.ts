@@ -75,6 +75,8 @@ async function planTurnSkillCatalog(input: {
   /** The composed system prompt before the catalog; ignored for coordinators. */
   readonly upstreamPrompt: string;
   readonly coordinator: boolean;
+  /** What the Turn may use beyond its prompt text; another value starts a new window. */
+  readonly scopeKey?: string;
   readonly commit: boolean;
   /** A read-only preview of the next Turn; see `planSkillCatalogWindow`. */
   readonly predictNextTurn?: boolean;
@@ -94,9 +96,12 @@ async function planTurnSkillCatalog(input: {
     ...(input.contextWindowTokens === undefined
       ? {}
       : { contextWindowTokens: input.contextWindowTokens }),
-    upstreamFingerprint: input.coordinator
-      ? COORDINATOR_UPSTREAM_FINGERPRINT
-      : createHash('sha256').update(input.upstreamPrompt).digest('hex'),
+    upstreamFingerprint: [
+      input.coordinator
+        ? COORDINATOR_UPSTREAM_FINGERPRINT
+        : createHash('sha256').update(input.upstreamPrompt).digest('hex'),
+      ...(input.scopeKey ? [input.scopeKey] : []),
+    ].join(':'),
     readUsage: (entries) =>
       input.usage?.readCatalogUsage(
         entries.map((entry) => entry.name),

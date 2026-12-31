@@ -96,6 +96,7 @@ import {
   formatPtcSyntaxErrorDetail,
   type PtcSyntaxErrorDetail,
 } from '../execution/ptc/preflight/syntax-frame.js';
+import { unseenImageHintInRunCode } from './unseen-image-hint.js';
 import { buildOuterText, withReturnSpill } from '../runner/ptc/outer-result-text.js';
 import {
   createPtcProgramTiming,
@@ -968,7 +969,11 @@ export function createPtcRunCodeTool(
               finalBatch,
             );
 
-            const media = projectPtcOuterMedia(snapshotMedia, modelCapabilities(finalCtx));
+            const media = projectPtcOuterMedia(
+              snapshotMedia,
+              modelCapabilities(finalCtx),
+              unseenImageHintInRunCode(childTools),
+            );
             const toolNames = new Map<string, string>(
               snapshotChildCalls.map((call) => [call.child_tool_call_id, call.tool_name] as const),
             );

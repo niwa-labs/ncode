@@ -64,7 +64,11 @@ import {
   formatProtectedServiceWriteRefusal,
   formatProtectedServiceBashRefusal,
 } from '@mavis/permission';
-import { resolveDaemonControlRoot } from '@mavis/config';
+import {
+  readSessionMinimaxServices,
+  resolveDaemonControlRoot,
+  resolveDefaultMinimaxServicesAccess,
+} from '@mavis/config';
 import { WebFetchNetworkGuard } from '@mavis/shared/web-fetch-network-guard';
 import type { AgentMessageProtocol } from '@mavis/agent-core/protocol/agent-message';
 import type { RuntimePermissionMark } from '@mavis/agent-core/protocol/runtime-event';
@@ -1165,8 +1169,16 @@ export class LocalPermissionFacade {
     // 'on-request-llm' (Smart approval / auto): consult cloud gateway BEFORE ask.
     // Cloud classify only fires in managed runtime contexts (a configured
     // Bearer token resolver). Pure local dev daemons + tests fall through to
-    // ask so they don't hang on a real HTTP call.
-    if (decision.skipAutoClassifier || !shouldUseCloudClassify()) {
+    // ask so they don't hang on a real HTTP call. So does a Turn whose model may not use
+    // MiniMax services: the check would send the command and the conversation there.
+    const minimaxServices =
+      readSessionMinimaxServices(params.sessionId) ??
+      resolveDefaultMinimaxServicesAccess(this.deps.configGetter());
+    if (
+      decision.skipAutoClassifier ||
+      !minimaxServices.account ||
+      !shouldUseCloudClassify()
+    ) {
       logClassifierDecision(
         'skipped',
         'ask',

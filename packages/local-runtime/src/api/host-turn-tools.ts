@@ -84,6 +84,9 @@ export async function buildLocalTurnToolSourcesForHost(
     input.excludeAgentResources || (input.session.sessionKind === 'task' && !forkedTask)
       ? false
       : input.memoryAgentScopeEnabled;
+  const nativeGatewayTools = ['electron', 'tui', 'cli'].includes(
+    input.host.getRuntimeOwnerKind(),
+  );
   return buildLocalTurnToolSources({
     toolsDisabled: input.toolsDisabled,
     ...(input.noBuiltinTools === undefined ? {} : { noBuiltinTools: input.noBuiltinTools }),
@@ -104,7 +107,8 @@ export async function buildLocalTurnToolSourcesForHost(
     ...liveAuthSources(input.host),
     routingContextGetter: input.host.routingContextGetter,
     fetchImpl: input.host.fetchImpl,
-    nativeWebSearchEnabled: ['electron', 'tui', 'cli'].includes(input.host.getRuntimeOwnerKind()),
+    nativeWebSearchEnabled: nativeGatewayTools,
+    nativeImagesUnderstandEnabled: nativeGatewayTools,
     mcpService: input.host.mcpService,
     threadGoal: input.host.threadGoal,
     questionnaireContext: input.host.supportsInteraction('questionnaireReply')

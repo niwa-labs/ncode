@@ -13,6 +13,7 @@ import { readApiKeys, replaceFirstApiKey, writeApiKeys } from '../byok-keys/key-
 import { forgetDroppedApiKeys } from '../byok-keys/operations.js';
 import { generateProviderKey } from './provider-key.js';
 import { type ModelProviderView } from '../catalog/provider-views.js';
+import { completeModelInputs } from './discovered-model-facts.js';
 import { ModelProviderServiceContext } from './service-context.js';
 import {
   modelAccessProviderReadOnlyError,
@@ -91,6 +92,18 @@ export async function createUserProvider(
   const apiFormat = normalizeApiFormat(input.apiFormat);
   const headers = normalizeHeaders(input.headers);
   const name = input.name?.trim();
+  // Validated first so a bad input fails before any request.
+  modelsFromInputs(input.models ?? []);
+  const models =
+    input.models &&
+    (await completeModelInputs(
+      context,
+      {
+        ...(apiFormat ? { api: apiFormat } : {}),
+        options: { apiKey, baseURL: baseUrl, ...(headers ? { headers } : {}) },
+      },
+      input.models,
+    ));
   let providerKey = '';
   await context.deps.updateByokConfig((draft) => {
     const tree = (draft.custom_provider ?? {}) as LocalCustomProvidersConfig;
@@ -110,10 +123,10 @@ export async function createUserProvider(
         authMode: 'api-key',
         ...(headers ? { headers } : {}),
       },
-      ...(input.models
+      ...(models
         ? {
             models: modelsFromInputs(
-              input.models,
+              models,
               undefined,
               context.deps.implicitCustomProviderThinking === true,
             ),

@@ -60,6 +60,7 @@ const REGISTRY_PREDECESSORS: ReadonlySet<string> = new Set([
 const REGISTRY_SUCCESSORS: ReadonlySet<string> = new Set([
   'web_fetch',
   'web_search',
+  'images_understand',
   'task',
   'task_append',
   'task_query',

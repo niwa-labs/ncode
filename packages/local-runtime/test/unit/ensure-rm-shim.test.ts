@@ -2,7 +2,7 @@ import { accessSync, constants, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sanitizeBashSubprocessEnv } from '@mavis/agent-core/bash-subprocess-env';
 
 import {
@@ -14,6 +14,7 @@ import {
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -82,4 +83,31 @@ describe('resolveAgentBashEnvPolicy', () => {
     ).env;
     expect(disabled.PATH).toBe([binDir, '/usr/bin'].join(sep));
   });
+
+  it.each([undefined, '/runtime/data'])(
+    'keeps mcode-tools out of a process that may not use it (data directory %s)',
+    (dataDir) => {
+      const launcher = path.join(path.sep, 'opt', 'ncode', 'internal-bin');
+      const source = {
+        PATH: ['/usr/bin', launcher].join(path.delimiter),
+        __MAVIS_MCODE_TOOLS_REGION: 'cn',
+        KEPT: 'yes',
+      };
+      vi.stubEnv('PATH', source.PATH);
+      const run = (allowed: boolean) =>
+        sanitizeBashSubprocessEnv(
+          source,
+          resolveAgentBashEnvPolicy(dataDir, 'win32', () => true, allowed),
+        );
+      const withheld = run(false);
+      expect(withheld.env.PATH?.split(path.delimiter)).toContain('/usr/bin');
+      expect(withheld.env.PATH?.split(path.delimiter)).not.toContain(launcher);
+      expect(withheld.env).not.toHaveProperty('__MAVIS_MCODE_TOOLS_REGION');
+      expect(withheld.env.KEPT).toBe('yes');
+      expect(withheld.removed).toEqual([]);
+      const allowed = run(true);
+      expect(allowed.env.PATH?.split(path.delimiter)).toContain(launcher);
+      expect(allowed.env.__MAVIS_MCODE_TOOLS_REGION).toBe('cn');
+    },
+  );
 });

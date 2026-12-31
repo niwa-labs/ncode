@@ -210,6 +210,8 @@ export interface LocalConversationRuntimeConfig extends LocalRuntimeConfig {
   /** Post-turn next-message suggestion opt-in — see @mavis/config PromptSuggestionConfig. */
   readonly promptSuggestion?: Config['promptSuggestion'];
   readonly miniAppSuggestion?: Config['miniAppSuggestion'];
+  /** Opt-in to MiniMax services for custom models — see @mavis/config MinimaxServicesConfig. */
+  readonly minimaxServices?: Config['minimaxServices'];
   /** Effective Next Step card opt-in, filled at the host's config read boundary. */
   readonly nextStepBox?: Config['nextStepBox'];
   /** Effective GenUI opt-in, filled at the host's config read boundary. */

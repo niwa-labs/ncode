@@ -1,9 +1,14 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  coordinatorMayUseMinimaxAccount,
   isBunnyEnabledInConfig,
   isBunnyHelperAgentsEnabledInConfig,
   isBunnyMemoryEnabledInConfig,
+  readSessionMinimaxServices,
+  recordSessionMinimaxServices,
+  resolveDefaultMinimaxServicesAccess,
+  resolveMinimaxServicesAccess,
   type MemoryConfig,
 } from '@mavis/config';
 import { resolveSegmentRebuildShares } from '@mavis/context-manager';
@@ -120,10 +125,47 @@ function computerUseGrants(facts: ComputerUseSelectionResolver | undefined): {
   return store ? { computerUseGrants: store } : {};
 }
 
+/** The MiniMax review, passed without a request while Bunny may not use the account services. */
+export function withinCoordinatorAccess(
+  safety: Pick<ContentSafetyService, 'review'>,
+  mayUseAccount: () => Promise<boolean>,
+): Pick<ContentSafetyService, 'review'> {
+  return {
+    review: async (content, scene) =>
+      (await mayUseAccount()) ? safety.review(content, scene) : { pass: true },
+  };
+}
+
+/**
+ * Whether Bunny may use the account services. After a restart its saved conversation has run no
+ * Turn yet, so the model saved with the conversation decides until the next one.
+ */
+export function createCoordinatorAccess(input: {
+  readonly config: () => Parameters<typeof coordinatorMayUseMinimaxAccount>[0];
+  readonly mainSessionId: () => string | undefined;
+  readonly savedModel: (sessionId: string) => Promise<string | null | undefined>;
+}): () => Promise<boolean> {
+  return async () => {
+    const sessionId = input.mainSessionId();
+    if (sessionId && !readSessionMinimaxServices(sessionId)) {
+      const saved = await input.savedModel(sessionId);
+      const providerId = saved?.split('/', 1)[0];
+      // A Turn that started meanwhile knows better.
+      if (providerId && !readSessionMinimaxServices(sessionId))
+        recordSessionMinimaxServices(
+          sessionId,
+          resolveMinimaxServicesAccess({ providerId, config: input.config() }),
+          true,
+        );
+    }
+    return coordinatorMayUseMinimaxAccount(input.config());
+  };
+}
+
 type ReviewTelemetry = { failure(input: { scope: 'ledger'; error: unknown }): void } | undefined;
 
 function bunnyWriteReview(
-  input: { readonly safety?: ContentSafetyService },
+  input: { readonly safety?: Pick<ContentSafetyService, 'review'> },
   telemetry: ReviewTelemetry,
   scene: (typeof SAFETY_SCENE)[keyof typeof SAFETY_SCENE],
 ) {
@@ -137,7 +179,7 @@ function bunnyWriteReview(
 }
 
 function taskWriteReviews(
-  input: { readonly safety?: ContentSafetyService },
+  input: { readonly safety?: Pick<ContentSafetyService, 'review'> },
   telemetry: ReviewTelemetry,
   byok?: {
     readonly isByokSession?: (sessionId?: string) => Promise<boolean>;
@@ -251,6 +293,14 @@ export function composeBunnyWithMemory(
 ) {
   const state = input.bunnyState;
   const telemetry = state?.telemetry;
+  const readConfig = input.product.preparation.configBuilder.config;
+  const mayUseAccount = createCoordinatorAccess({
+    config: readConfig,
+    mainSessionId: () => memory.conversationSearch.currentMainSessionId(),
+    savedModel: async (sessionId) =>
+      (await input.sessionSystem.repositories.sessions.get(sessionId))?.effectiveModel,
+  });
+  const reviewed = { safety: input.safety && withinCoordinatorAccess(input.safety, mayUseAccount) };
   const workingState = initializeWorkingState({
     db: input.options.bunnyDb,
     messages: input.options.db,
@@ -259,10 +309,11 @@ export function composeBunnyWithMemory(
     onChanged: (id, action) =>
       bunny.services.extensionNotifier?.ledgerUpdated(workingState.service, id, action),
     warn: (error) => telemetry?.failure({ scope: 'ledger', error }),
-    writeReview: bunnyWriteReview(input, telemetry, SAFETY_SCENE.BunnyLedgerText),
+    writeReview: bunnyWriteReview(reviewed, telemetry, SAFETY_SCENE.BunnyLedgerText),
   });
   let idleUpkeep: BunnyIdleUpkeepCoordinator | undefined;
   const memory = initializeRuntimeBunnyMemory(input, files, {
+    mayUseAccount,
     tools: (source) => (identity) => workingState.tools(source, identity),
     readWorkingState: () => workingState.service.renderEvidence(),
     afterLint: {
@@ -351,7 +402,7 @@ export function composeBunnyWithMemory(
         readPrompt: () => memory.readPrompt('space-brief-refresh.md'),
       },
       workingState: workingState.service,
-      writeReview: taskWriteReviews(input, telemetry, {
+      writeReview: taskWriteReviews(reviewed, telemetry, {
         isByokSession,
         isByokModel: (selection) => isUnmanagedModelSelection(modelConfig(), selection),
       }),
@@ -575,6 +626,8 @@ export function initializeRuntimeBunnyMemory(
   },
   files: Pick<WorkspaceFileService, 'bindSaveInterceptor'>,
   extras: {
+    /** Whether text of Bunny's conversation may reach a MiniMax model nobody chose. */
+    readonly mayUseAccount?: () => Promise<boolean>;
     readonly tools?: (
       source: BunnyMemorySessionSource,
     ) => NonNullable<CoordinatorTurnExtension['memoryTools']>;
@@ -596,6 +649,7 @@ export function initializeRuntimeBunnyMemory(
   });
   const memory = initializeBunnyMemory({
     readWorkingState: extras.readWorkingState,
+    mayUseAccount: extras.mayUseAccount,
     ...(extras.afterLint ? { afterLint: extras.afterLint } : {}),
     ...input.options,
     preparation: input.preparation,
@@ -780,6 +834,7 @@ function initializeBunnyMemory(options: {
   memoryWritten: (write: BunnyMemoryWrite) => void;
   readWorkingState?: () => string;
   search?: ConstructorParameters<typeof BunnyMemoryService>[0]['search'];
+  mayUseAccount?: () => Promise<boolean>;
   afterLint?: { run(): Promise<unknown>; stop(): void };
 }) {
   const readPrompt = async (name: string) =>
@@ -838,9 +893,23 @@ function initializeBunnyMemory(options: {
     });
   };
 
+  /** Nobody chose this model, so a MiniMax default must not read a custom model's Session. */
+  const withheldFromDefaultModel = async (selected?: string) =>
+    !selected?.trim() &&
+    resolveDefaultMinimaxServicesAccess(options.config()).account &&
+    (await options.mayUseAccount?.()) === false;
+  const selectedMemoryModel = (kind: 'capture' | 'lint') =>
+    kind === 'capture' ? config().captureModel : config().consolidationModel;
+
   const runBackgroundModel = async (
     input: ToolLoopInput & { readonly kind: 'capture' | 'lint' | 'tidy' },
   ): ReturnType<MemoryModel['run']> => {
+    if (
+      await withheldFromDefaultModel(
+        input.kind === 'tidy' ? undefined : selectedMemoryModel(input.kind),
+      )
+    )
+      return { status: 'skipped', reason: 'model-unavailable' };
     if (input.kind === 'tidy') {
       return executeTidyToolLoop({
         isBunnyEnabled,
@@ -931,8 +1000,16 @@ function initializeBunnyMemory(options: {
     service,
     ...lifecycle,
     runBackgroundModel,
-    completeBackgroundModel,
-    completeProactiveScanModel,
+    completeBackgroundModel: async (input: Parameters<typeof completeBackgroundModel>[0]) =>
+      (await withheldFromDefaultModel(
+        config().consolidationModel?.trim() || config().captureModel,
+      ))
+        ? { status: 'skipped' as const, reason: 'model-unavailable' }
+        : completeBackgroundModel(input),
+    completeProactiveScanModel: async (input: Parameters<typeof completeProactiveScanModel>[0]) =>
+      (await withheldFromDefaultModel())
+        ? { status: 'skipped' as const, reason: 'model-unavailable' }
+        : completeProactiveScanModel(input),
     checkDefaultModelQuotaAllowed,
     getDevQuotaOverride: () => devQuotaOverride,
     setDevQuotaOverride: (override: ProactiveDevQuotaOverride | null) => {

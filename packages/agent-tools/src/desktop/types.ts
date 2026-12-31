@@ -94,6 +94,11 @@ export interface LocalRuntimeToolContext extends ToolExecutionContext {
   readonly toolEnv?: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>> };
   /** Set only by the current-session history facade: `session messages` returns conversation text only. */
   readonly sessionHistoryTextOnly?: boolean;
+  /**
+   * Frozen from the final Turn catalog when the model cannot take images: what
+   * `read` adds to an image the model will not see.
+   */
+  readonly unseenImageNote?: string;
   /** Frozen from the final Turn catalog; false keeps ordinary Bash synchronous. */
   readonly allowBashAutoPromotion?: boolean;
   /**

@@ -81,7 +81,12 @@ export function createLocalBackgroundBashExecutor(
         ? readSessionToolEnv(input.identity.sessionId)
         : undefined;
       const sanitizeSpawn = createBashEnvSpawnHook(
-        () => resolvePermissionBashEnvPolicy(envPolicy, input.permissionExecutionPlan),
+        () =>
+          resolvePermissionBashEnvPolicy(
+            envPolicy,
+            input.permissionExecutionPlan,
+            input.identity.sessionId,
+          ),
         (removed) => {
           envSanitized = removed;
           if (removed.length > 0) input.onDetails?.({ envSanitized: removed });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { filterCanonicalNativeToolCeiling } from '@mavis/agent-tools';
-import { parseAgentsConfig } from '@mavis/config';
+import { parseAgentsConfig, resolveAgentCapabilities } from '@mavis/config';
 import type { RuntimeTool } from '@mavis/agent-core/tools';
 import type { IAgentConfig } from '@mavis/protocol';
 
@@ -263,5 +263,38 @@ describe('agent.md preloadSkills, <preloaded-skill> rendering, and receipt lifec
     const catalogInput = createLocalTurnToolCatalogInput(turnCtx);
     expect(catalogInput.sessionFirstTurn).toBe(true);
     expect(catalogInput.sendsUserMessage).toBe(true);
+  });
+
+  it('lists plugin Apps only for a Turn that may use the MiniMax account', () => {
+    const app = fakeTool('app_tool');
+    const mcp = fakeTool('mcp_tool');
+    const view = {
+      plugins: [{ name: 'mail', appProviders: ['provider'] }],
+      runtimeTools: [app, mcp],
+      runtimeToolBindings: [
+        { kind: 'app', tool: app },
+        { kind: 'mcp', tool: mcp },
+      ],
+    };
+    const listed = (minimaxServices?: { account: boolean; matrix: boolean }) =>
+      createLocalTurnToolCatalogInput(
+        {
+          sessionId: 's', turnId: 't', agentName: 'mavis', workspaceDir: '/tmp', history: [],
+          agentConfig: {
+            builtinCapabilities: {
+              ...resolveAgentCapabilities(),
+              ...(minimaxServices ? { minimaxServices } : {}),
+            },
+          },
+          model: { provider: 'minimax', id: 'MiniMax-M3', contextWindow: 128_000 },
+        } as never,
+        view as never,
+      ).desktopCapabilities;
+    expect(listed()).toBe(view);
+    expect(listed({ account: false, matrix: true })).toEqual({
+      plugins: [{ name: 'mail', appProviders: [] }],
+      runtimeTools: [mcp],
+      runtimeToolBindings: [{ kind: 'mcp', tool: mcp }],
+    });
   });
 });

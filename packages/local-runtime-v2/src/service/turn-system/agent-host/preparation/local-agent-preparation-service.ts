@@ -5,12 +5,14 @@ import {
   isAdvisorReviewEverySteps,
   normalizeAdvisorMode,
   normalizeAdvisorSource,
+  recordSessionMinimaxServices,
   resolveAdvisorJoin,
   resolveAdvisorReviewEverySteps,
   type AdvisorMode,
   type AdvisorSource,
   resolveAdvisorReviewIntervalMs,
   resolveAdvisorTimeoutMs,
+  type ResolvedAgentCapabilities,
 } from '@mavis/config';
 import type { IAgentConfig } from '@mavis/protocol';
 
@@ -65,6 +67,14 @@ export interface LocalAgentPreparationServiceOptions {
   readonly modelResolver: LocalModelResolverLike;
   readonly sessionContextStrategies?: Pick<SessionContextStrategyRegistry, 'get'>;
   readonly logger?: LocalAgentPreparationLogger;
+}
+
+/** A built Turn states its access only when something is off limits. */
+function readBuiltMinimaxServices(agentConfig: object) {
+  const capabilities = Reflect.get(agentConfig, 'builtinCapabilities') as
+    | ResolvedAgentCapabilities
+    | undefined;
+  return capabilities?.minimaxServices ?? { account: true, matrix: true };
 }
 
 interface LocalAgentPreparationLogger {
@@ -131,7 +141,7 @@ export class LocalAgentPreparationService
 
   async prepare(input: LocalTurnPreparationInput): Promise<LocalTurnPreparation> {
     const model = toModelOverride(input.request.input.model);
-    return this.prepareResolved({
+    const preparation = await this.prepareResolved({
       session: input.session,
       agent: input.agent,
       turnId: input.turnId,
@@ -149,6 +159,12 @@ export class LocalAgentPreparationService
       sessionModelPin: sessionModelPinRequest(input.history.messages),
       enforceCustomModelContextFloor: true,
     });
+    recordSessionMinimaxServices(
+      input.session.sessionId,
+      readBuiltMinimaxServices(preparation.agentConfig),
+      Reflect.get(preparation.agentConfig, 'hostCapabilityNeedsTools') === true,
+    );
+    return preparation;
   }
 
   prepareCompaction(input: ContextCompactionPreparationInput): Promise<LocalTurnPreparation> {

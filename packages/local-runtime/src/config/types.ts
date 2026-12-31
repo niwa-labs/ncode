@@ -110,6 +110,7 @@ export interface LocalRuntimeConfig {
   promptConfig?: { autoUpdate: boolean };
   runawayGuard?: Config['runawayGuard'];
   promptSuggestion?: Config['promptSuggestion'];
+  minimaxServices?: Config['minimaxServices'];
   toolResultCompaction?: Config['toolResultCompaction'];
   mcp?: {
     nativeToolAllowlist?: string[];

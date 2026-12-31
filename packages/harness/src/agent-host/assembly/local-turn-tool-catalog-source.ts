@@ -2,7 +2,11 @@ import type { RuntimeTool } from '@mavis/agent-core/tools';
 import { isAdvisorCallTimeoutMs, isAdvisorReviewIntervalMs } from '@mavis/shared/advisor-call';
 import type { ModelContextAssemblyCtx } from '@mavis/agent-runtime';
 import type { IModelCapabilities } from '@mavis/protocol';
-import { noBuiltinToolsFromEnv, type ResolvedAgentCapabilities } from '@mavis/config';
+import {
+  noBuiltinToolsFromEnv,
+  type MinimaxServicesAccess,
+  type ResolvedAgentCapabilities,
+} from '@mavis/config';
 import {
   AGENT_PROFILE_COORDINATION_KEY,
   readAgentCoordinationConfig,
@@ -114,11 +118,35 @@ export function createLocalTurnToolCatalogInput(
     ...readTurnBindings(context.agentConfig),
     ...(modelCapabilities ? { modelCapabilities } : {}),
     ...(agentProfile ? { agentProfile } : {}),
-    ...(desktopCapabilities ? { desktopCapabilities } : {}),
+    ...(desktopCapabilities
+      ? {
+          desktopCapabilities: withinMinimaxServices(
+            desktopCapabilities,
+            builtinCapabilities?.minimaxServices,
+          ),
+        }
+      : {}),
     ...(context.agentConfig.isSessionFirstTurn === true || context.history.length === 0
       ? { sessionFirstTurn: true }
       : {}),
     sendsUserMessage,
+  };
+}
+
+/** Plugin Apps are MiniMax connectors, so a Turn without the account services does not list them. */
+function withinMinimaxServices(
+  view: AgentHostTurnCapabilityView,
+  access: MinimaxServicesAccess | undefined,
+): AgentHostTurnCapabilityView {
+  if (access?.account !== false) return view;
+  const appTools = new Set(
+    view.runtimeToolBindings.filter((binding) => binding.kind === 'app').map(({ tool }) => tool),
+  );
+  return {
+    ...view,
+    plugins: view.plugins.map((plugin) => ({ ...plugin, appProviders: [] })),
+    runtimeTools: view.runtimeTools.filter((tool) => !appTools.has(tool)),
+    runtimeToolBindings: view.runtimeToolBindings.filter(({ tool }) => !appTools.has(tool)),
   };
 }
 

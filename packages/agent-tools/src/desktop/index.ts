@@ -55,6 +55,7 @@ import { LocalTaskAppendTool } from './local-task-append.js';
 import { LocalTodoWriteTool } from './local-todowrite.js';
 import { LocalWebFetchTool } from './local-webfetch.js';
 import { LocalWebSearchTool } from './local-web-search.js';
+import { LocalImagesUnderstandTool, type LocalImagesUnderstandDeps } from './local-images-understand.js';
 import { LocalWebsiteDeployTool } from './local-website-deploy.js';
 import { buildLocalWebsiteManageTools } from './local-website-manage-tools.js';
 import { buildLocalGenUiTools } from './local-gen-ui.js';
@@ -157,6 +158,7 @@ export * from './task-verification.js';
 export * from './local-todowrite.js';
 export * from './local-webfetch.js';
 export * from './local-web-search.js';
+export * from './local-images-understand.js';
 export * from './local-website-deploy.js';
 export * from './local-gen-ui.js';
 export * from '../account-hold.js';
@@ -209,6 +211,8 @@ export interface LocalToolRegistryDeps {
   bashEnvPolicy: LocalBashEnvPolicySource;
   webFetchAdapter?: LocalWebFetchAdapter;
   webSearchAdapter?: LocalWebSearchAdapter;
+  /** Adds images_understand; the catalog hides it from models that see images. */
+  imagesUnderstand?: LocalImagesUnderstandDeps;
   taskAdapter?: LocalTaskAdapter;
   taskAppendAdapter?: LocalTaskAppendAdapter;
   taskControlAdapter?: LocalTaskControlAdapter;
@@ -406,6 +410,11 @@ export function buildLocalToolRegistry(deps: LocalToolRegistryDeps): Map<string,
   }
   if (deps.webSearchAdapter) {
     tools.push(toRuntimeTool(new LocalWebSearchTool(deps.webSearchAdapter)));
+  }
+  if (deps.imagesUnderstand) {
+    tools.push(
+      toRuntimeTool(new LocalImagesUnderstandTool(deps.workspaceRoot, deps.imagesUnderstand)),
+    );
   }
   if (deps.taskAdapter) {
     const taskTool = toRuntimeTool(new LocalTaskTool(deps.taskAdapter));

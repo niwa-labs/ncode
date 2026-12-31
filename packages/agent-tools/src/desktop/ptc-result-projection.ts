@@ -506,6 +506,7 @@ const VERIFIED_TOOL_MARKERS: ReadonlyMap<string, MarkerRule> = new Map<string, M
   // The host never cuts these outputs: edit/write (desktop/local-pi-tools.ts and
   // Pi core/tools edit.ts/write.ts), todowrite (desktop/local-todowrite.ts),
   // task_stop (desktop/local-task-control.ts), web_search (desktop/local-web-search.ts),
+  // images_understand (desktop/local-images-understand.ts),
   // session_create (desktop/local-session-create-tool.ts), self_reminder
   // (desktop/local-cron-tools.ts) and workspace_semantic_search
   // (desktop/local-workspace-semantic-search.ts).
@@ -516,6 +517,7 @@ const VERIFIED_TOOL_MARKERS: ReadonlyMap<string, MarkerRule> = new Map<string, M
   ['todowrite', () => []],
   ['task_stop', () => []],
   ['web_search', () => []],
+  ['images_understand', () => []],
   ['session_create', () => []],
   ['self_reminder', () => []],
   ['workspace_semantic_search', () => []],

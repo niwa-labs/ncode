@@ -1072,8 +1072,9 @@ export function filterAdmittedThreadGoalToolNames(
 /**
  * Builtin `web_search` (native or Matrix) is owned by `features.webSearch` on a
  * trusted builtin role, whose `agent.md` `tools` can only name native tools.
- * Custom and Plugin Agents may name `web_search` in `tools`, so their
- * allowlist still decides it.
+ * `images_understand` is owned by the model instead: only one that cannot take
+ * images keeps it. Custom and Plugin Agents may name either in `tools`, so
+ * their allowlist still decides it.
  */
 function isFeatureOwnedBuiltinTool(
   profile: LocalTurnAgentProfileFacts | undefined,
@@ -1082,7 +1083,7 @@ function isFeatureOwnedBuiltinTool(
 ): boolean {
   return (
     profile?.trustedBuiltin === true &&
-    name === 'web_search' &&
+    (name === 'web_search' || name === 'images_understand') &&
     (source === 'builtin' || source === 'builtin-matrix')
   );
 }
@@ -1390,7 +1391,12 @@ function isProfileCapabilityEnabled(
   if (source === 'builtin' && ceiling.tools && BUILTIN_NATIVE_TOOL_NAMES.has(toolName)) {
     return ceiling.tools.includes(toolName as (typeof ceiling.tools)[number]);
   }
-  if (source === 'builtin-matrix' && ceiling.builtinTools && BUILTIN_MCP_TOOL_NAMES.has(toolName)) {
+  // `images_understand` also exists natively, under the same `builtinTools` switch.
+  if (
+    (source === 'builtin-matrix' || source === 'builtin') &&
+    ceiling.builtinTools &&
+    BUILTIN_MCP_TOOL_NAMES.has(toolName)
+  ) {
     return ceiling.builtinTools.includes(toolName as (typeof ceiling.builtinTools)[number]);
   }
   return true;

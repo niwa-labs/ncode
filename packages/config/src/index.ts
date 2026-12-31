@@ -580,6 +580,17 @@ export {
   SESSION_MCP_ONLY_ENV,
 } from './agent-capabilities.js';
 export {
+  coordinatorMayUseMinimaxAccount,
+  isSkillWithinMinimaxServices,
+  NCODE_MINIMAX_SERVICES_ENV,
+  readSessionMinimaxServices,
+  recordSessionMinimaxServices,
+  resolveDefaultMinimaxServicesAccess,
+  resolveMinimaxServicesAccess,
+  withMinimaxServicesAccess,
+} from './minimax-services.js';
+export type { MinimaxServicesAccess, MinimaxServicesConfig } from './minimax-services.js';
+export {
   ACP_SESSION_TOOL_POLICY_META_KEY,
   effectiveSessionToolNames,
   isSessionToolCatalogName,

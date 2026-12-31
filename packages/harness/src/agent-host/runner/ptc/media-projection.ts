@@ -160,6 +160,8 @@ function toPtcSelectionCapabilities(
 export function projectPtcOuterMedia(
   media: readonly PtcMediaDelivery[],
   capabilities: PtcMediaProjectionCapabilities | undefined,
+  /** Names the tool that can read images the model cannot view. */
+  unseenImageHint?: string,
   cuaTargetKeys?: ReadonlyMap<string, string>,
 ): PtcOuterMediaProjection {
   const effectiveMedia = deduplicateIntermediateCuaScreenshots(media, cuaTargetKeys);
@@ -215,7 +217,7 @@ export function projectPtcOuterMedia(
       status: state.status,
       ...(state.refs.length > 0 ? { refs: state.refs } : {}),
     })),
-    notes: multimodalDemotionTextNotes(selected.demoted),
+    notes: multimodalDemotionTextNotes(selected.demoted, unseenImageHint),
   };
 }
 

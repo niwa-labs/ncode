@@ -25,10 +25,15 @@ import {
 import {
   isLegacyMemoryRecallEnabled,
   isMemoryV2Enabled,
+  isSkillWithinMinimaxServices,
   noBuiltinToolsFromEnv,
   resolveAgentCapabilities,
+  resolveMinimaxServicesAccess,
+  withMinimaxServicesAccess,
+  type MinimaxServicesAccess,
   type ResolvedAgentCapabilities,
 } from '@mavis/config';
+import { getLocalMatrixEndpoint } from '@mavis/local-runtime';
 import type { IAgentConfig } from '@mavis/protocol';
 import { isBrowserUseHostCapability, isCoordinatorAgent } from '@mavis/shared/agent-coordination';
 import { isForkedTaskSession } from '@mavis/shared';
@@ -314,12 +319,13 @@ export class LocalAgentConfigBuilder {
     readonly skillCatalogScope: {
       readonly catalogEntries: LoadedPromptLayers['catalogEntries'];
       readonly contextWindowTokens: number | undefined;
+      readonly minimaxServices: MinimaxServicesAccess | undefined;
     };
   }> {
     const config = this.options.config();
     const promptOverride = await this.readPromptOverride(input);
     const sessionPtcMode = this.options.sessionPtcModes?.get(input.session.sessionId);
-    const runtimeFacts = {
+    const configuredFacts = {
       ...resolveAgentRuntimeFacts(input.agent, config, input.session, sessionPtcMode),
       hostCapabilityNeedsTools:
         this.coordinatorScope?.({
@@ -332,16 +338,16 @@ export class LocalAgentConfigBuilder {
       !noBuiltinToolsFromEnv(process.env) &&
       (this.options.ptcStoreRequested?.() === true ||
         (sessionPtcMode === true && isPtcStoreEnabled(effectiveBeta)));
-    const profileAndBinding = await this.renderProfileForTurn({
+    const profileInput = {
       ...input,
-      ptcRequested: runtimeFacts.ptcEnabled,
+      ptcRequested: configuredFacts.ptcEnabled,
       ptcStoreRequested,
-    });
-    const profile = profileAndBinding.profile;
+    };
+    const profileAndBinding = await this.renderProfileForTurn(profileInput);
     const turnInput = await pinAutomaticTurnModel({
       input,
       config,
-      agentSelection: profile?.configSelection,
+      agentSelection: profileAndBinding.profile?.configSelection,
       repair: this.sessionModelRepairFor(input),
       logger: this.options.modelRepairLogger,
     });
@@ -358,6 +364,20 @@ export class LocalAgentConfigBuilder {
       frozenModel,
       frozenSession,
     );
+    // The Agent may choose the model, so the profile is rendered before the model is known and
+    // once more, without the MiniMax sections, when the model may not use those services.
+    const minimaxServices = resolveMinimaxServicesAccess({
+      providerId: selectedModel.provider,
+      config,
+      ownMatrixEndpoint: getLocalMatrixEndpoint().explicitToken !== undefined,
+    });
+    const restricted = !minimaxServices.account || !minimaxServices.matrix;
+    const runtimeFacts = restricted
+      ? withRestrictedMinimaxServices(configuredFacts, minimaxServices)
+      : configuredFacts;
+    const profile = restricted
+      ? (await this.renderProfileForTurn({ ...profileInput, minimaxServices })).profile
+      : profileAndBinding.profile;
     const officialTitleModel = input.useOfficialTitleModel
       ? resolveOfficialTitleModelRef(config, selectedModel)
       : undefined;
@@ -409,6 +429,7 @@ export class LocalAgentConfigBuilder {
       catalogEntries: layers.catalogEntries,
       contextWindowTokens: model.context_window,
       promptFacts,
+      minimaxServices: runtimeFacts.builtinCapabilities.minimaxServices,
       skillsOff: promptOverride?.layers.skills === false || sessionContextMode !== 'full',
     });
     const composeFacts = { ...promptFacts, skillsCatalog: skillCatalog.catalog };
@@ -434,6 +455,7 @@ export class LocalAgentConfigBuilder {
       skillCatalogScope: {
         catalogEntries: layers.catalogEntries,
         contextWindowTokens: model.context_window,
+        minimaxServices: runtimeFacts.builtinCapabilities.minimaxServices,
       },
       ...(skillCatalog.notice ? { skillAvailabilityNotice: skillCatalog.notice } : {}),
     };
@@ -463,6 +485,7 @@ export class LocalAgentConfigBuilder {
     readonly catalogEntries: LoadedPromptLayers['catalogEntries'];
     readonly contextWindowTokens: number | undefined;
     readonly promptFacts: SystemPromptFacts;
+    readonly minimaxServices: MinimaxServicesAccess | undefined;
     readonly skillsOff: boolean;
   }): Promise<{ readonly catalog: string; readonly notice?: string }> {
     if (scope.skillsOff) return { catalog: '' };
@@ -475,6 +498,9 @@ export class LocalAgentConfigBuilder {
       promptFacts: scope.promptFacts,
       commit: input.commitSkillCatalog === true,
       ...(input.preview ? { predictNextTurn: true } : {}),
+      ...(scope.minimaxServices
+        ? { scopeKey: `minimax:${scope.minimaxServices.account}:${scope.minimaxServices.matrix}` }
+        : {}),
       freeze: scope.config.skills?.freezeCatalog !== false,
       nowMs: this.nowMs(),
       firstTurn: input.isSessionFirstTurn,
@@ -617,6 +643,7 @@ export class LocalAgentConfigBuilder {
     readonly isSessionFirstTurn: boolean;
     readonly ptcRequested?: boolean;
     readonly ptcStoreRequested?: boolean;
+    readonly minimaxServices?: MinimaxServicesAccess;
   }): Promise<{
     readonly profile?: LocalAgentExecutionProfile;
     readonly binding?: TaskSessionBinding;
@@ -863,7 +890,7 @@ function createExecutionScope(
     ...profileResourceScope(profile),
     workspaceDir: session.workspaceDir,
     ...builtinSkillScope(session, runtimeFacts),
-    ...profileSelectionScope(profile),
+    ...profileSelectionScope(profile, runtimeFacts.builtinCapabilities.minimaxServices),
     ...runtimeFeatureScope(session, runtimeFacts, profile, hostFeatures),
     ...namespacedSkillScope(session, runtimeFacts, profile, hostFeatures),
   };
@@ -894,7 +921,10 @@ function builtinSkillNamesFor(
   );
 }
 
-function profileSelectionScope(profile: LocalAgentExecutionProfile | undefined) {
+function profileSelectionScope(
+  profile: LocalAgentExecutionProfile | undefined,
+  minimaxServices: MinimaxServicesAccess | undefined,
+) {
   return {
     ...(profile
       ? {
@@ -906,7 +936,10 @@ function profileSelectionScope(profile: LocalAgentExecutionProfile | undefined) 
             ...(isCoordinatorAgent(trustedProfileCoordination(profile))
               ? { coordinator: true }
               : {}),
-            capabilities: toResolvedAgentCapabilities(profile.capabilityCeiling),
+            capabilities: {
+              ...toResolvedAgentCapabilities(profile.capabilityCeiling),
+              ...(minimaxServices ? { minimaxServices } : {}),
+            },
           },
         }
       : {}),
@@ -1019,6 +1052,24 @@ function withOperatorToolsBlocked(
 ): AgentRuntimeFacts {
   if (trustedProfileCoordination(profile)?.blockOperatorTools !== true) return facts;
   return { ...facts, computerUseActive: false, hostCapabilityNeedsTools: true };
+}
+
+function withRestrictedMinimaxServices<TFacts extends AgentRuntimeFacts>(
+  facts: TFacts,
+  access: MinimaxServicesAccess,
+): TFacts {
+  const builtinCapabilities = withMinimaxServicesAccess(facts.builtinCapabilities, access);
+  return {
+    ...facts,
+    builtinCapabilities,
+    ...(facts.builtinSkillNames
+      ? {
+          builtinSkillNames: facts.builtinSkillNames.filter((name) =>
+            isSkillWithinMinimaxServices(normalizedSkillName(name), access),
+          ),
+        }
+      : {}),
+  };
 }
 
 function suppressesCodeReviewSkill(session: SessionContext): boolean {

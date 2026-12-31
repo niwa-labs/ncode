@@ -5,6 +5,7 @@ import {
   buildLocalToolRegistry,
   restrictMavisToSessionHistory,
   createCasToolOutputSpill,
+  LocalImagesUnderstandToolDef,
   LocalTodoWriteToolDef,
   type CasToolOutputSpill,
   type LocalAskUserAdapter,
@@ -51,6 +52,7 @@ import { emitLocalTodoUpdatedEvent } from '../turns/todo-event.js';
 import { LocalWebFetchClient } from '../web-fetch/index.js';
 import { type WebFetchNetworkGuard } from '../web-fetch/network-guard.js';
 import { createManagedLocalWebSearchClient } from '../web-search/index.js';
+import { resolveLocalImagesUnderstand } from '../matrix/local-images-understand.js';
 import { LocalWebsiteDeployClient } from '../website-deploy/index.js';
 import { buildLocalAskUserAdapter } from './local-ask-user-adapter.js';
 import { mergeDesktopTurnTools } from './local-desktop-tool-modes.js';
@@ -143,6 +145,8 @@ export function buildLocalNativeRuntimeTools(input: {
   /** Local product gate for native web_search. */
   webSearchEnabled?: boolean;
   webSearchAdapter?: LocalWebSearchAdapter;
+  /** Local product gate for native images_understand; it also needs a signed-in account. */
+  imagesUnderstandEnabled?: boolean;
   taskAdapter?: LocalTaskAdapter;
   taskAppendAdapter?: LocalTaskAppendAdapter;
   taskControlAdapter?: LocalTaskControlAdapter;
@@ -241,9 +245,12 @@ export function buildLocalNativeRuntimeTools(input: {
                 input.sessionKind === 'task' ||
                 (input.configGetter ?? getConfig)().permission?.dangerousCommandGateEnabled !==
                   false,
+          capabilities.minimaxServices?.account !== false,
         ),
       webFetchAdapter,
       webSearchAdapter,
+      imagesUnderstand:
+        input.imagesUnderstandEnabled === true ? resolveLocalImagesUnderstand(input) : undefined,
       taskAdapter: input.taskAdapter,
       taskAppendAdapter: input.taskAppendAdapter,
       taskControlAdapter: input.taskControlAdapter,
@@ -360,6 +367,7 @@ export async function buildLocalTurnToolSources(
   }
   const cuRuntimeAvailable = input.cuModeActive === true;
   const builtinCapabilities = input.builtinCapabilities ?? resolveAgentCapabilities();
+  const matrixAllowed = builtinCapabilities.minimaxServices?.matrix !== false;
   const enableTaskControlTools = input.enableTaskControlTools ?? !!input.taskControlAdapter;
   // `task` and `task_append` are the same delegation entry point: a surface
   // that may not start a task may not continue one either.
@@ -387,7 +395,8 @@ export async function buildLocalTurnToolSources(
       : {}),
     routingContextGetter: input.routingContextGetter,
     fetchImpl: input.fetchImpl,
-    webSearchEnabled: input.nativeWebSearchEnabled === true,
+    webSearchEnabled: input.nativeWebSearchEnabled === true && matrixAllowed,
+    imagesUnderstandEnabled: input.nativeImagesUnderstandEnabled === true && matrixAllowed,
     taskAdapter: delegationEntryPointsEnabled ? input.taskAdapter : undefined,
     taskAppendAdapter: delegationEntryPointsEnabled ? input.taskAppendAdapter : undefined,
     taskToolReactive: input.taskToolReactive,
@@ -423,13 +432,16 @@ export async function buildLocalTurnToolSources(
     input.enableTodoWriteTool === false
       ? nativeTools.filter((tool) => tool.def.name !== LocalTodoWriteToolDef.name)
       : nativeTools;
-  const allEntries = await input.mcpService.listToolEntriesForTurn({
+  const listedEntries = await input.mcpService.listToolEntriesForTurn({
     sessionId: input.sessionId,
     workspaceRoot: input.workspaceRoot,
     ...(input.authContext ? { authContext: input.authContext } : {}),
     routingContextGetter: input.routingContextGetter,
     emitBusEvent: input.emitBusEvent,
   });
+  const allEntries = matrixAllowed
+    ? listedEntries
+    : listedEntries.filter((entry) => entry.source !== "builtin-matrix");
   const selectedBuiltinMcpEntries =
     builtinCapabilities.builtinTools === undefined
       ? allEntries
@@ -449,7 +461,17 @@ export async function buildLocalTurnToolSources(
             entry.source === 'builtin-matrix' && entry.tool.def.name === MatrixWebSearchToolDef.name
           ),
       );
-  const mcpEntries = selectedMcpEntries;
+  // The native tool replaces its Matrix twin: two tools of one name cannot coexist.
+  const hasNativeImagesUnderstand = nativeTools.some(
+    (tool) => tool.def.name === LocalImagesUnderstandToolDef.name,
+  );
+  const mcpEntries = hasNativeImagesUnderstand
+    ? selectedMcpEntries.filter(
+        (entry) =>
+          entry.source !== "builtin-matrix" ||
+          entry.tool.def.name !== LocalImagesUnderstandToolDef.name,
+      )
+    : selectedMcpEntries;
   const threadGoalTools = (await input.threadGoal.runtimeToolsFor(
     false,
     input.sessionId,
