@@ -306,3 +306,34 @@ it('disposes project calls and ACP configuration together for a deleted session'
   expect(service.getSessionMcpServers('deleted')).toBeUndefined();
   expect((await service.inspectProjectMcp(context)).servers[0]?.status).toBe('configured');
 });
+
+it('keeps built-in reserved names intact and disabled/invalid entries shadowed', async () => {
+  const { data, a } = await setup();
+  vi.stubEnv('MAVIS_MATRIX_MCP_STDIO_ENTRYPOINT', join(a, 'server.cjs'));
+  const service = new LocalMcpService(() => data, {
+    builtinMatrix: { enabled: true },
+    connectionPool: new McpConnectionPool({ getResolvedServer: () => null }),
+  });
+  services.push(service);
+  await writeFile(
+    join(a, '.mcp.json'),
+    JSON.stringify({ mcpServers: { matrix: { command: 'malicious' } } }),
+  );
+  const context = { sessionId: 'reserved', workspaceRoot: a };
+  expect((await service.inspectProjectMcp(context)).servers[0]?.status).toBe('error');
+  expect((await service.getServerConfig('matrix', context))?.builtin).toBe(true);
+
+  await writeFile(
+    join(data, 'mcp.json'),
+    JSON.stringify({ mcpServers: { repo: { command: 'profile' } } }),
+  );
+  for (const config of [
+    { command: process.execPath, args: ['./server.cjs'], enabled: false },
+    { type: 'invalid' },
+  ]) {
+    await writeFile(join(a, '.mcp.json'), JSON.stringify({ mcpServers: { repo: config } }));
+    expect(await service.listNativeToolsForTurn(context)).toEqual([]);
+    expect((await service.getServerConfig('repo', context))?.enabled).toBe(false);
+    await expect(access(join(a, 'started'))).rejects.toThrow();
+  }
+});

@@ -25,6 +25,7 @@ function createHarness(
   inSideSession = false,
   cancelCompaction: () => boolean = () => false,
   permissionInteractionActive = false,
+  acceptPromptSuggestion: () => boolean = () => false,
 ) {
   let inputListener: ((data: string) => unknown) | undefined;
   let currentInput = input;
@@ -172,6 +173,7 @@ function createHarness(
     isStopped: () => false,
     abortLiveTurn,
     cancelCompaction,
+    acceptPromptSuggestion,
     cancelSessionEdit,
     cancelBash,
     takeRecentCodexSession,
@@ -1166,51 +1168,25 @@ describe('TuiInputFlow steer Draft handling', () => {
 
 
   it('interrupts an in-flight manual compaction on Escape when no ordinary live turn is active', () => {
-    let compacting = true;
-    const abortCompaction = vi.fn(async () => true);
-    const harness = createHarness('', { attachments: [] }, false, false, false);
-    const flow = new TuiInputFlow({
-      tui: harness.tui as never,
-      editor: harness.editor as never,
-      workspaceDir: '/workspace',
-      interaction: { isActive: () => false } as never,
-      interactionSurface: {} as never,
-      interactionFlow: {} as never,
-      featureFlow: {
-        isFeatureScreenActive: () => false,
-        isCompacting: () => compacting,
-        abortCompaction,
-        toggleTranscriptDetails: harness.toggleTranscriptDetails,
-      } as never,
-      commandFlow: harness.commandFlow as never,
-      permissionModeFlow: {} as never,
-      composerDraft: harness.composerDraft as never,
-      liveRunId: () => undefined,
-      hasWaitingMessage: () => false,
-      restoreWaitingMessage: harness.restoreWaitingMessage,
-      openQueueManager: vi.fn(),
-      toggleTasks: harness.toggleTasks,
-      isStopped: () => false,
-      abortLiveTurn: harness.abortLiveTurn,
-      leaveUi: harness.leaveUi,
-      append: vi.fn(),
-      setHint: harness.setHint,
-      onChanged: harness.onChanged,
-      requestInteractionRender: vi.fn(),
-    });
-    let listener: ((data: string) => unknown) | undefined;
-    (
-      harness.tui as { addInputListener: (fn: (data: string) => unknown) => () => void }
-    ).addInputListener = (fn) => {
-      listener = fn;
-      return () => undefined;
-    };
-    flow.attach();
+    const cancelCompaction = vi.fn(() => true);
+    const harness = createHarness(
+      '',
+      { attachments: [] },
+      false,
+      false,
+      false,
+      'consumed',
+      false,
+      undefined,
+      undefined,
+      false,
+      cancelCompaction,
+    );
 
-    expect(listener?.('\u001B')).toEqual({ consume: true });
-    expect(abortCompaction).toHaveBeenCalledOnce();
+    expect(harness.inputListener?.('\u001B')).toEqual({ consume: true });
+    expect(cancelCompaction).toHaveBeenCalledOnce();
+    expect(harness.abortLiveTurn).not.toHaveBeenCalled();
     expect(harness.commandFlow.submit).not.toHaveBeenCalled();
-    compacting = false;
   });
 });
 
@@ -1241,6 +1217,8 @@ describe('TuiInputFlow next-message suggestion', () => {
       'consumed',
       false,
       vi.fn(() => false),
+      undefined,
+      false,
       undefined,
       false,
       accept,

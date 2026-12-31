@@ -6,14 +6,8 @@ import { isAgentSelectorMcpToolName } from '../../service/turn-system/index.js';
 type ProfileRequest = Parameters<LocalAgentService['renderFrozenProfile']>[0];
 type FrozenAgentDefinition = Parameters<LocalAgentService['renderFrozenProfile']>[1];
 
-const PLUGIN_ROOT_PLACEHOLDERS = new Set([
-  'NCODE_PLUGIN_ROOT',
-  'MINIMAX_PLUGIN_ROOT',
-  '\u0043LAUDE_PLUGIN_ROOT',
-  'CODEX_PLUGIN_ROOT',
-  'PLUGIN_ROOT',
-]);
-const PLUGIN_DATA_PLACEHOLDERS = new Set(['\u0043LAUDE_PLUGIN_DATA', 'PLUGIN_DATA']);
+/** `PLUGIN_ROOT`, `PLUGIN_DATA` and every host or plugin prefixed spelling of them. */
+const PLUGIN_PLACEHOLDER = /\$\{(?:[A-Z][A-Z0-9_]*_)?(PLUGIN_ROOT|PLUGIN_DATA)\}/gu;
 
 /** Durable Plugin identity kept beside the frozen Task definition. */
 export interface CapturedPluginAgentSource {
@@ -81,11 +75,9 @@ export function pluginAgentSource(
 /** @internal Exported only for focused placeholder tests. */
 export function expandPluginAgentPlaceholders(agent: ConversationPluginAgentDefinition): string {
   const pluginData = resolvePluginDataDirectory(agent.pluginRoot, agent.pluginName);
-  return agent.systemPrompt.replace(/\$\{([A-Z][A-Z0-9_]*)\}/gu, (placeholder, name: string) => {
-    if (PLUGIN_ROOT_PLACEHOLDERS.has(name)) return agent.pluginRoot;
-    if (PLUGIN_DATA_PLACEHOLDERS.has(name)) return pluginData;
-    return placeholder;
-  });
+  return agent.systemPrompt.replace(PLUGIN_PLACEHOLDER, (_placeholder, which: string) =>
+    which === 'PLUGIN_ROOT' ? agent.pluginRoot : pluginData,
+  );
 }
 
 function pluginAgentSelectors(

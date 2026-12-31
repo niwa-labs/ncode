@@ -117,10 +117,13 @@ export class TuiChatLayout implements Component {
   }
   readonly fullscreenLayoutRoot: Component;
   private readonly fullscreenBodyViewport: ScrollView;
-  private pendingFullscreenFrame:
-    { readonly width: number; readonly frame: FullscreenChatFrame } | undefined;
   private fullscreenFooterFrame:
-    { readonly width: number; readonly frame: FullscreenChatFrame } | undefined;
+    | {
+        readonly width: number;
+        readonly bodyWidth: number;
+        readonly frame: FullscreenChatFrame;
+      }
+    | undefined;
   private fullscreenBodyMouseTarget: Component | undefined;
   private fullscreenBodyHorizontalPadding = 0;
   private fullscreenBodyMouseRange: ChatFrameRange | undefined;
@@ -135,7 +138,6 @@ export class TuiChatLayout implements Component {
       handleLayoutMouse: (event) => this.handleFullscreenBodyMouse(event),
       getScrollSnapshot: () => this.fullscreenBodySnapshot,
       invalidate: () => {
-        this.pendingFullscreenFrame = undefined;
         this.fullscreenBodyMouseTarget = undefined;
         this.fullscreenBodyMouseRange = undefined;
         this.fullscreenBodySnapshot = undefined;
@@ -189,7 +191,6 @@ export class TuiChatLayout implements Component {
     const footer = {
       render: (width: number) => this.renderFullscreenFooter(width),
       invalidate: () => {
-        this.pendingFullscreenFrame = undefined;
         this.fullscreenFooterFrame = undefined;
       },
       [LAYOUT_NODE]: () => footerLayout[LAYOUT_NODE](),
@@ -236,7 +237,6 @@ export class TuiChatLayout implements Component {
     this.parts.status.invalidate();
     this.cachedInsetTranscript = undefined;
     this.fullscreenBodySnapshot = undefined;
-    this.pendingFullscreenFrame = undefined;
     this.fullscreenFooterFrame = undefined;
     this.fullscreenBodyMouseTarget = undefined;
     this.fullscreenBodyMouseRange = undefined;
@@ -504,14 +504,14 @@ export class TuiChatLayout implements Component {
   }
 
   private renderFullscreenBody(width: number): string[] {
-    // Footer measurement owns the full frame; the ScrollView passes the narrower
-    // content width here. Reuse that frame instead of rendering the footer again.
-    const pending = this.pendingFullscreenFrame ?? this.fullscreenFooterFrame;
-    const frame =
-      pending && this.fullscreenBodyViewport.getContentWidth(pending.width) === width
-        ? pending.frame
-        : this.resolveFullscreenFrame(width);
-    this.pendingFullscreenFrame = undefined;
+    // The ScrollView passes its content width. Page padding and row budgets still follow the
+    // full width the footer was measured with; that frame has no body, so compose one here.
+    const measured = this.fullscreenFooterFrame;
+    const frame = this.composeFullscreenFrame(
+      measured?.bodyWidth === width ? measured.width : width,
+      true,
+      width,
+    );
     this.fullscreenBodyMouseTarget = frame.bodyMouseTarget;
     this.fullscreenBodyHorizontalPadding = frame.horizontalPadding;
     this.fullscreenBodyMouseRange = frame.bodyMouseRange;
@@ -541,24 +541,18 @@ export class TuiChatLayout implements Component {
         return [...(frame.footerSections[index] ?? [])];
       },
       invalidate: () => {
-        this.pendingFullscreenFrame = undefined;
         this.fullscreenFooterFrame = undefined;
       },
     };
   }
 
-  private resolveFullscreenFrame(width: number): FullscreenChatFrame {
-    const pending = this.pendingFullscreenFrame;
-    if (pending?.width === width) return pending.frame;
-    const frame = this.composeFullscreenFrame(width);
-    this.pendingFullscreenFrame = { width, frame };
-    this.fullscreenFooterFrame = { width, frame };
-    return frame;
-  }
-
   private renderFullscreenFooter(width: number): string[] {
     const frame = this.composeFullscreenFrame(width, false);
-    this.fullscreenFooterFrame = { width, frame };
+    this.fullscreenFooterFrame = {
+      width,
+      bodyWidth: this.fullscreenBodyViewport.getContentWidth(width),
+      frame,
+    };
     return frame.footerSections.flatMap((section) => section);
   }
 
@@ -568,12 +562,13 @@ export class TuiChatLayout implements Component {
 
   // Footer measurement uses the full width, while the body has a scrollbar
   // gutter. Rendering history for both widths thrashes every transcript cache.
-  private composeFullscreenFrame(width: number, includeBody = true): FullscreenChatFrame {
+  private composeFullscreenFrame(
+    width: number,
+    includeBody: boolean,
+    bodyWidth = width,
+  ): FullscreenChatFrame {
     const frame = resolveChatFrame(width, this.terminal.rows);
-    const bodyFrame = resolveChatFrame(
-      this.fullscreenBodyViewport.getContentWidth(width),
-      this.terminal.rows,
-    );
+    const bodyFrame = resolveChatFrame(bodyWidth, this.terminal.rows);
     const surface = this.getSurface();
     const renderPart = (component: Component): string[] => [
       ...insetLines(component.render(frame.contentWidth), frame.horizontalPadding),
@@ -646,7 +641,7 @@ export class TuiChatLayout implements Component {
           transcript,
           welcomeAndTranscript.length - transcript.length,
           bodyFrame.horizontalPadding,
-          width,
+          bodyWidth,
           body.length,
         ),
       };
@@ -714,7 +709,7 @@ export class TuiChatLayout implements Component {
         transcript,
         joined.length - transcript.length,
         bodyFrame.horizontalPadding,
-        width,
+        bodyWidth,
         body.length,
       ),
     };

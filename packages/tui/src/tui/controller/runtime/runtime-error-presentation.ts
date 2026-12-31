@@ -64,9 +64,11 @@ export function resolveTuiRuntimeFailure(
   errorCode?: number,
   metadata: TuiRuntimeFailureMetadata = {},
 ): TuiRuntimeFailurePresentation {
+  // A custom provider may use the same number for its own errors; only MiniMax can hold an account.
   if (
-    errorCode === ACCOUNT_ON_HOLD_PLATFORM_ERROR_CODE ||
-    metadata.code === ACCOUNT_ON_HOLD_EXEC_ERROR_CODE
+    metadata.errorSource !== 'byok_upstream' &&
+    (errorCode === ACCOUNT_ON_HOLD_PLATFORM_ERROR_CODE ||
+      metadata.code === ACCOUNT_ON_HOLD_EXEC_ERROR_CODE)
   ) {
     // 封控期重试也会被拒，只给需求定的固定文案，不加 /retry 提示。
     return { content: ACCOUNT_ON_HOLD_MESSAGE, retryable: false };

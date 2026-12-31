@@ -193,6 +193,59 @@ describe('parseAdvisorConfigFields', () => {
       }).advisor,
     ).toEqual({});
   });
+
+  it('keeps a valid review mode and interval, and drops each bad one on its own', () => {
+    expect(
+      parseAdvisorConfigFields({
+        advisor: { enabled: true, mode: 'proactive', reviewEverySteps: 5 },
+      }).advisor,
+    ).toEqual({ enabled: true, mode: 'proactive', reviewEverySteps: 5 });
+    expect(
+      parseAdvisorConfigFields({ advisor: { enabled: true, mode: 'guarded' } }).advisor,
+    ).toEqual({ enabled: true, mode: 'verify' });
+    expect(
+      parseAdvisorConfigFields({
+        advisor: {
+          enabled: true,
+          mode: 'adaptive',
+          source: 'evidence',
+          cooldownSteps: 5,
+        },
+      }).advisor,
+    ).toEqual({
+      enabled: true,
+      mode: 'verify',
+      source: 'auto',
+      cooldownSteps: 5,
+    });
+    for (const removed of [
+      'thinker_gated',
+      'triage',
+      'commit_gate',
+      'belief_ledger',
+      'dual',
+    ] as const) {
+      expect(
+        parseAdvisorConfigFields({
+          advisor: { enabled: true, mode: removed, source: 'brief' },
+        }).advisor,
+      ).toEqual({ enabled: true });
+    }
+    expect(
+      parseAdvisorConfigFields({ advisor: { enabled: true, cooldownSteps: 0 } }).advisor,
+    ).toEqual({ enabled: true, cooldownSteps: 0 });
+    expect(
+      parseAdvisorConfigFields({
+        advisor: {
+          enabled: true,
+          mode: 'often',
+          reviewEverySteps: 0,
+          cooldownSteps: -1,
+        },
+      }).advisor,
+    ).toEqual({ enabled: true });
+    expect(parseAdvisorConfigFields({ advisor: { reviewEverySteps: 2.5 } }).advisor).toEqual({});
+  });
 });
 
 describe('resolveAdvisorReviewEverySteps, resolveAdvisorReviewIntervalMs and resolveAdvisorTimeoutMs', () => {

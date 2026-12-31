@@ -150,13 +150,13 @@ describe('login/logout forward the profile to their runners', () => {
   it('forwards --profile <name> on login', async () => {
     const runLogin = vi.fn(async () => undefined);
     await parse(['login', '--profile', 'work'], { runLogin });
-    expect(runLogin).toHaveBeenCalledWith(undefined, true, undefined, 'work');
+    expect(runLogin).toHaveBeenCalledWith(undefined, true, { lane: undefined }, 'work');
   });
 
   it('forwards the explicit default profile on login', async () => {
     const runLogin = vi.fn(async () => undefined);
     await parse(['login', '--profile', 'default'], { runLogin });
-    expect(runLogin).toHaveBeenCalledWith(undefined, true, undefined, 'default');
+    expect(runLogin).toHaveBeenCalledWith(undefined, true, { lane: undefined }, 'default');
   });
 
   it('forwards --profile on acp login', async () => {
@@ -176,7 +176,7 @@ describe('login/logout forward the profile to their runners', () => {
     const runLogout = vi.fn(async () => undefined);
     await parse(['login'], { runLogin });
     await parse(['logout'], { runLogout });
-    expect(runLogin).toHaveBeenCalledWith(undefined, true, undefined, undefined);
+    expect(runLogin).toHaveBeenCalledWith(undefined, true, { lane: undefined }, undefined);
     expect(runLogout).toHaveBeenCalledWith(undefined, undefined);
   });
 });

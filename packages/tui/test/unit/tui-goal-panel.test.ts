@@ -225,10 +225,10 @@ describe("TuiGoalPanel", () => {
       requestRender: vi.fn(),
     });
 
-    const initialScreen = stripAnsi(editPanel.renderViewport(100, 30).join("\n"));
-    expect(initialScreen).toContain("Verify command failed (exit 1)");
-    expect(initialScreen).toContain("3/200 turns");
-    expect(initialScreen).toContain("18m/12h");
+    const initialScreen = stripAnsi(editPanel.renderViewport(100, 30).join('\n'));
+    expect(initialScreen).toContain('Verify command failed (exit 1)');
+    expect(initialScreen).toContain('3 / 200 turns');
+    expect(initialScreen).toContain('18m/12h');
 
     // Toggle pause with 'p'
     editPanel.handleInput("p");
@@ -394,8 +394,8 @@ describe("TuiGoalFlow interactive menu and Variant 1 commands", () => {
     await expect(flow.execute("resume")).resolves.toBe("consumed");
     expect(runtime.patchGoal).not.toHaveBeenCalled();
     expect(append).toHaveBeenCalledWith(
-      expect.stringContaining("/goal 24h, /goal 400r, /goal t=clear"),
-      "warning",
+      expect.stringContaining('/goal 24h, /goal 400r, /goal t=clear'),
+      'error',
     );
   });
 

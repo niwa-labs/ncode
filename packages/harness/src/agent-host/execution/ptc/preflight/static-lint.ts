@@ -35,8 +35,6 @@ const UNSUPPORTED_GLOBALS: ReadonlySet<string> = new Set([
   'TextEncoder',
   'TextDecoder',
   'structuredClone',
-  'atob',
-  'btoa',
   'Intl',
   'setTimeout',
   'setInterval',

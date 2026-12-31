@@ -635,9 +635,6 @@ export class TranscriptView implements Component {
       }
     }
     this.pruneUnitCaches(activeUnitKeys);
-    if (appendOnly && this.trimmedBeforeCellId) {
-      source?.evictSettledPayloadsBefore?.(this.trimmedBeforeCellId);
-    }
     this.stableRows = stableRows;
     const rowMap = new TranscriptFrameRowMap(
       this.rowMapOwner,
@@ -655,7 +652,7 @@ export class TranscriptView implements Component {
           width: normalizedWidth,
           lines,
           source,
-          sourceRevision: source?.revision,
+          sourceRevision,
           presentationRevision,
           appendOnly,
           stableRows,

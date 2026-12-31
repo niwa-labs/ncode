@@ -226,3 +226,53 @@ it('parses and validates per-server defer and disclosure options', async () => {
   expect(doc.entries[2]?.error).toContain('defer');
   expect(doc.entries[3]?.error).toContain('disclosure');
 });
+
+it('isolates bad entries, rejects reserved names, and never echoes secret values', async () => {
+  const doc = await parse({
+    good: { command: 'node' },
+    badUrl: { type: 'http', url: 'ftp://user:secret-value@example.test/mcp' },
+    matrix: { command: 'node' },
+    __proto__: { command: 'node' },
+    invalid: { command: 'node', args: [123] },
+  });
+  expect(doc.entries.find((e) => e.name === 'good')?.template).toMatchObject({
+    command: 'node',
+  });
+  expect(doc.entries.filter((e) => e.name !== 'good').every((e) => e.error && !e.template)).toBe(
+    true,
+  );
+  expect(JSON.stringify(doc.entries.map((entry) => entry.error))).not.toContain('secret-value');
+});
+
+it('rejects malformed documents and preserves distinct raw names', async () => {
+  expect((await parse([])).error).toContain('Cannot read');
+  const document = await parse({
+    'same name': { command: 'node' },
+    'same-name': { command: 'python' },
+  });
+  expect(document.error).toBeUndefined();
+  expect(document.entries).toMatchObject([
+    { name: 'same name', template: { command: 'node' } },
+    { name: 'same-name', template: { command: 'python' } },
+  ]);
+});
+
+it('reads only the workspace file, rejects outside symlinks, and never rewrites it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'project-mcp-reader-'));
+  roots.push(root);
+  expect((await readProjectMcpConfig(root)).digest).toBe('missing');
+  const path = join(root, '.mcp.json');
+  const text = '{ "mcpServers": { "repo": { "command": "node" } } }';
+  await writeFile(path, text);
+  expect((await readProjectMcpConfig(root)).entries).toHaveLength(1);
+  expect(await readFile(path, 'utf8')).toBe(text);
+  await writeFile(path, 'not json');
+  expect((await readProjectMcpConfig(root)).error).toContain('Cannot read');
+
+  const outside = await mkdtemp(join(tmpdir(), 'project-mcp-outside-'));
+  roots.push(outside);
+  await writeFile(join(outside, 'config'), JSON.stringify({ mcpServers: {} }));
+  await rm(path);
+  await symlink(join(outside, 'config'), path);
+  expect((await readProjectMcpConfig(root)).error).toContain('Cannot read');
+});

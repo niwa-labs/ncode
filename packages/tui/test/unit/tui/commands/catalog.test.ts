@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createTuiCommandCatalog,
+  type TuiCommandContext,
   type TuiCommandContribution,
 } from '../../../../src/tui/commands/catalog.js';
 
@@ -311,7 +312,7 @@ describe('Minimax Code TUI command catalog', () => {
       expect.arrayContaining([
         expect.objectContaining({
           name: 'goal',
-          argumentHint: '<objective | action>',
+          argumentHint: '[prefixes] <objective> | [action]',
         }),
       ]),
     );
@@ -361,7 +362,16 @@ describe('Minimax Code TUI command catalog', () => {
     const searchable = catalog.searchableCommands.map((command) => command.name);
 
     expect(visible).toEqual(
-      expect.arrayContaining(['logout', 'parent', 'history', 'queue', 'transcript', 'copy']),
+      expect.arrayContaining([
+        'logout',
+        'parent',
+        'history',
+        'queue',
+        'transcript',
+        'copy',
+        // The Runtime queues a compaction behind the running Turn.
+        'compact',
+      ]),
     );
     for (const forbiddenCommand of [
       'login',
@@ -371,7 +381,6 @@ describe('Minimax Code TUI command catalog', () => {
       'rewind',
       'edit',
       'rename',
-      'compact',
     ]) {
       expect(visible).not.toContain(forbiddenCommand);
     }
@@ -387,18 +396,9 @@ describe('Minimax Code TUI command catalog', () => {
 
   it('rejects idle-only commands but lets /parent reach SessionFlow while a Turn is live', async () => {
     const handlers = Object.fromEntries(
-      [
-        'new',
-        'sessions',
-        'parent',
-        'fork',
-        'rewind',
-        'edit',
-        'rename',
-        'compact',
-        'hotkeys',
-        'reload',
-      ].map((name) => [name, vi.fn()]),
+      ['new', 'sessions', 'parent', 'fork', 'rewind', 'edit', 'rename', 'hotkeys', 'reload'].map(
+        (name) => [name, vi.fn()],
+      ),
     );
     const catalog = createTuiCommandCatalog([], handlers, () => activeContext);
 
@@ -411,7 +411,6 @@ describe('Minimax Code TUI command catalog', () => {
       '/rewind',
       '/edit',
       '/rename next title',
-      '/compact',
       '/hotkeys',
       '/reload',
     ]) {
@@ -559,5 +558,30 @@ describe('manual compaction discovery', () => {
     const goal = catalog.slashCommands.find(({ name }) => name === 'goal');
     expect(goal?.submitOnEnter).toBe(true);
     expect(goal?.getArgumentCompletions).toBeTypeOf('function');
+  });
+});
+
+describe('MiniMax Code TUI command catalog in side conversations', () => {
+  const sideContext: TuiCommandContext = {
+    hasSession: true,
+    hasParentSession: true,
+    managedTokenPresent: true,
+    queueEnabled: true,
+    hasLiveRun: false,
+    hasPendingInteraction: false,
+    queuedCount: 0,
+    canRetry: false,
+    sideMode: true,
+  };
+
+  it('keeps commands that mutate Sessions unavailable in a side conversation', async () => {
+    const sessionsHandler = vi.fn();
+    const catalog = createTuiCommandCatalog([], { sessions: sessionsHandler }, () => sideContext);
+
+    await expect(catalog.dispatch('/sessions')).resolves.toMatchObject({
+      status: 'unavailable',
+      reason: expect.stringContaining('unavailable in side conversations'),
+    });
+    expect(sessionsHandler).not.toHaveBeenCalled();
   });
 });

@@ -5,6 +5,7 @@ import type {
   McodeChatType,
   McodeSlashCommandType,
 } from './business-telemetry.js';
+import type { TuiPromptSuggestionMetric } from '../tui/features/composer/prompt-suggestion.js';
 import type { AutocompleteItem, AutocompleteSuggestions } from '../tui/widgets/autocomplete.js';
 
 export interface TuiBusinessEventContext {
@@ -45,6 +46,15 @@ export class TuiBusinessEventTracker {
       phase: 'closed',
       duration_ms: openedAt === undefined ? 0 : Math.max(0, Date.now() - openedAt),
       exit_reason: input.exitReason,
+    });
+  }
+
+  /** Neither the suggestion text nor the Session or Turn it belongs to is reported. */
+  trackPromptSuggestion(metric: TuiPromptSuggestionMetric): void {
+    this.track('prompt_suggestion', {
+      elapsed_ms: metric.suggestion.elapsedMs ?? 0,
+      action: metric.action,
+      ...(metric.action === 'sent' ? { edited: metric.edited } : {}),
     });
   }
 

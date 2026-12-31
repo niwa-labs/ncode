@@ -446,3 +446,49 @@ describe('providerKind helpers and legacy managed MiniMax recognition', () => {
     ).toBe('minimax-api-key');
   });
 });
+
+it('rewrites a retired managed minimax-legacy default and clears stale parameters while keeping third-party custom providers untouched', async () => {
+  fs.writeFileSync(
+    file,
+    yaml.dump({
+      defaultModel: 'custom_provider:minimax-legacy/retired-model',
+      defaultModelVariant: 'thinking',
+      defaultModelThinking: { effort: 'high' },
+      defaultModelContextWindow: 512_000,
+      defaultLightModel: 'custom_provider:minimax-legacy-2/MiniMax-M2.7-highspeed',
+      custom_provider: {
+        'minimax-legacy': {
+          options: { baseURL: 'https://agent.minimax.cn/mavis/api/v1/llm/v1' },
+          models: { 'MiniMax-M3.1-Flash': {} },
+        },
+        'minimax-legacy-2': {
+          options: { baseURL: 'https://proxy.example.invalid/v1' },
+          models: { 'MiniMax-M2.7-highspeed': {} },
+        },
+      },
+    }),
+    { mode: 0o600 },
+  );
+  resetConfig();
+
+  const result = await replaceLocalManagedMinimaxProvider({
+    models: { 'MiniMax-M4': {}, 'MiniMax-M3.1-Flash': {} },
+    model_order: ['MiniMax-M4', 'MiniMax-M3.1-Flash'],
+  });
+
+  expect(result.replacedDefaults).toEqual([
+    {
+      field: 'defaultModel',
+      from: 'custom_provider:minimax-legacy/retired-model',
+      to: 'minimax/MiniMax-M4',
+    },
+  ]);
+  const persisted = yaml.load(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+  expect(persisted.defaultModel).toBe('minimax/MiniMax-M4');
+  expect(persisted.defaultLightModel).toBe(
+    'custom_provider:minimax-legacy-2/MiniMax-M2.7-highspeed',
+  );
+  expect(persisted).not.toHaveProperty('defaultModelVariant');
+  expect(persisted).not.toHaveProperty('defaultModelThinking');
+  expect(persisted).not.toHaveProperty('defaultModelContextWindow');
+});

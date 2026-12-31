@@ -6,7 +6,7 @@
 
 import { scanJsSegments } from './js-segments.js';
 
-const POSITION = /run_code\.js:(\d+)(?::(\d+))?/u;
+const POSITION = /(?:run_code|codemode)\.js:(\d+)(?::(\d+))?/u;
 const LINE_BREAK = /\r\n|[\n\r]/u;
 const MAX_LINE_CHARS = 120;
 
@@ -19,7 +19,7 @@ const UNCLOSED_STRING = /unexpected end of string|unterminated/iu;
 // typed `let` or a type alias is "expecting ';'", and an enum names itself.
 const ENUM_KEYWORD = /unsupported keyword:\s*enum\b/iu;
 const MISSING_TOKEN =
-  /expecting ';'|expecting ','|expecting '\)'|expecting '\('|unexpected token|missing initializer for const variable/iu;
+  /expecting ';'|expecting ','|expecting '\)'|expecting '\('|unexpected token|missing initializer for (?:const )?variable/iu;
 const TYPESCRIPT_ANNOTATION =
   /\binterface\s+[A-Z_$]|\btype\s+[A-Z_$][\w$]*\s*=|\benum\s+[A-Z_$]|:\s*(?:readonly\s+)?(?:string|number|boolean|unknown|any|void|never|Record|Array|Promise|Readonly)\b|\bas\s+(?:const|string|number|boolean|unknown|any|[A-Z][\w$]*)\b/u;
 

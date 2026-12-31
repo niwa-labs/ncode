@@ -80,6 +80,7 @@ describe('expandPluginAgentPlaceholders', () => {
       'MINIMAX_PLUGIN_ROOT',
       '\u0043LAUDE_PLUGIN_ROOT',
       'CODEX_PLUGIN_ROOT',
+      'TEAM_TOOLS_PLUGIN_ROOT',
       'PLUGIN_ROOT',
       '\u0043LAUDE_PLUGIN_DATA',
       'PLUGIN_DATA',
@@ -90,6 +91,7 @@ describe('expandPluginAgentPlaceholders', () => {
 
     expect(expandPluginAgentPlaceholders(pluginAgent({ systemPrompt: body }))).toBe(
       [
+        '/plugins/review',
         '/plugins/review',
         '/plugins/review',
         '/plugins/review',

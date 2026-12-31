@@ -532,6 +532,17 @@ export class TuiMcpManager implements Component, Focusable {
     } catch (error) {
       if (this.disposed) return;
       this.phase = { kind: 'list' };
+      if (mcpAuthErrorCode(error) === 'MCP_PROJECT_CONFIG_CHANGED') {
+        // The approval is pinned to the reviewed entry; show the edited one before asking again.
+        const content = await this.options.reload().catch(() => undefined);
+        if (this.disposed) return;
+        if (content) this.setContent(content);
+        this.setStatus(
+          'Project MCP configuration changed before approval. Review the updated entry and try again.',
+          'warning',
+        );
+        return;
+      }
       this.setStatus(
         formatTuiActionFailure(error, {
           summary: `Couldn't approve ${label}.`,

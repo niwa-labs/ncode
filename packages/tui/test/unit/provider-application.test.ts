@@ -125,7 +125,7 @@ describe('McodeProviderApplication', () => {
     expect(port.getCodexOAuthStatus).not.toHaveBeenCalled();
   });
 
-  it('carries several API keys masked and drops a single key list', async () => {
+  it('carries API key lists masked, a single key included', async () => {
     const port = createPort();
     const keys = [
       { id: 'k_a', name: 'Main', masked: 'sk-****1234', enabled: true, key: 'must-never-cross' },
@@ -147,9 +147,16 @@ describe('McodeProviderApplication', () => {
 
     expect(relay?.apiKeys).toEqual([
       { id: 'k_a', name: 'Main', masked: 'sk-****1234', enabled: true },
-      { id: 'k_b', masked: 'sk-****5678', enabled: false, rest: { reason: 'rate', until: 9 } },
+      {
+        id: 'k_b',
+        masked: 'sk-****5678',
+        enabled: false,
+        rest: { reason: 'rate', status: 429, until: 9 },
+      },
     ]);
-    expect(solo).not.toHaveProperty('apiKeys');
+    expect(solo?.apiKeys).toEqual([
+      { id: 'k_a', name: 'Main', masked: 'sk-****1234', enabled: true },
+    ]);
     expect(JSON.stringify(snapshot)).not.toContain('must-never-cross');
   });
 

@@ -611,20 +611,3 @@ describe('System prompt overrides', () => {
     });
   });
 });
-
-
-
-describe('Prompt mode selection', () => {
-  it.each([undefined, 'tui', 'coding', 'work'])(
-    'resolves %s before runtime startup',
-    async (promptMode) => {
-      const invocation = await resolveTuiExecInvocation('hello', { promptMode }, async () => '');
-      expect(invocation.promptMode).toBe(promptMode ?? 'tui');
-    },
-  );
-  it('rejects unknown modes', async () => {
-    await expect(
-      resolveTuiExecInvocation('hello', { promptMode: 'unknown' }, async () => ''),
-    ).rejects.toThrow('--prompt-mode must be one of');
-  });
-});

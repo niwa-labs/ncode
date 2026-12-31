@@ -173,13 +173,11 @@ describe('TuiFeatureFlow.promptProjectMcpTrustIfNeeded', () => {
     expect(harness.approveProjectMcp).toHaveBeenCalledTimes(2);
     expect(harness.approveProjectMcp).toHaveBeenCalledWith({
       sessionId: 's1',
-      workspaceRoot: '/workspace/demo',
       serverName: 'repo-tools',
       expectedEntryDigest: 'a'.repeat(64),
     });
     expect(harness.approveProjectMcp).toHaveBeenCalledWith({
       sessionId: 's1',
-      workspaceRoot: '/workspace/demo',
       serverName: 'docs',
       expectedEntryDigest: 'b'.repeat(64),
     });

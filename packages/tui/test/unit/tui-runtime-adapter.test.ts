@@ -4,8 +4,8 @@ import {
   CORE_SESSION_PURPOSE,
   DEEP_SESSION_PURPOSE,
   MINI_SESSION_PURPOSE,
-  PermissionReply,
 } from '@mavis/shared/mcode-context-mode';
+import { PermissionReply } from '@mavis/protocol/local';
 
 describe('TuiRuntimeAdapter process-local facades', () => {
   it.each([
@@ -259,17 +259,19 @@ describe('TuiRuntimeAdapter process-local facades', () => {
       ownerSessionId: 'session-1',
       statuses: ['queued', 'running', 'stopping'],
       kinds: ['bash', 'workflow', 'custom', 'subagent'],
+      includeNotification: true,
       limit: 100,
     });
     expect(listBackgroundTasks).toHaveBeenNthCalledWith(2, {
       ownerSessionId: 'session-1',
       statuses: ['succeeded', 'failed', 'canceled', 'lost'],
       kinds: ['bash', 'workflow', 'custom', 'subagent'],
+      includeNotification: true,
       limit: 100,
     });
   });
 
-  it('lists only bash/workflow/custom Tasks without notification receipts outside the [V] machine status', async () => {
+  it('lists every Task kind without notification receipts outside the [V] machine status', async () => {
     const listBackgroundTasks = vi.fn(async () => []);
     const adapter = new TuiRuntimeAdapter({ listBackgroundTasks } as never);
 
@@ -278,7 +280,7 @@ describe('TuiRuntimeAdapter process-local facades', () => {
     for (const [query] of listBackgroundTasks.mock.calls as unknown as [
       Record<string, unknown>,
     ][]) {
-      expect(query).toMatchObject({ kinds: ['bash', 'workflow', 'custom'] });
+      expect(query).toMatchObject({ kinds: ['bash', 'workflow', 'custom', 'subagent'] });
       expect(query).not.toHaveProperty('includeNotification');
     }
     expect(listBackgroundTasks).toHaveBeenCalledTimes(2);
@@ -1329,25 +1331,150 @@ describe('TuiRuntimeAdapter process-local facades', () => {
     expect(account.identity).toEqual({ name: 'Profile Name', email: 'user@example.com' });
     expect(account.tokenPlanQuotaState).toBe('available');
   });
+
+  it('projects active and recent terminal Runtime background work for the current Session', async () => {
+    const listBackgroundTasks = vi.fn(async (input: { statuses?: readonly string[] }) =>
+      input.statuses?.includes('succeeded')
+        ? [
+            {
+              taskId: 'bg-failed',
+              kind: 'bash' as const,
+              status: 'failed' as const,
+              ownerSessionId: 'session-1',
+              description: 'build docs',
+              metadata: { command: 'pnpm build\necho complete' },
+              createdAt: 100,
+              updatedAt: 300,
+              startedAt: 120,
+              endedAt: 280,
+              lastError: { message: 'exit code 1' },
+            },
+            {
+              taskId: 'bg-delivered',
+              kind: 'bash' as const,
+              status: 'succeeded' as const,
+              ownerSessionId: 'session-1',
+              description: 'build docs successfully',
+              createdAt: 90,
+              updatedAt: 250,
+              startedAt: 100,
+              endedAt: 220,
+              deliveredAt: 250,
+            },
+          ]
+        : [
+            {
+              taskId: 'bg-running',
+              kind: 'bash' as const,
+              status: 'running' as const,
+              ownerSessionId: 'session-1',
+              description: 'pnpm test',
+              metadata: {
+                command: 'pnpm test',
+                executionMode: 'managed_foreground',
+              },
+              createdAt: 100,
+              updatedAt: 200,
+              startedAt: 110,
+            },
+            {
+              taskId: 'bg-promoted',
+              kind: 'subagent' as const,
+              status: 'running' as const,
+              ownerSessionId: 'session-1',
+              description: 'Long child',
+              metadata: { executionMode: 'background' },
+              createdAt: 150,
+              updatedAt: 210,
+              startedAt: 160,
+            },
+          ],
+    );
+    const adapter = new TuiRuntimeAdapter({ listBackgroundTasks } as never);
+
+    await expect(adapter.listBackgroundTasks('session-1')).resolves.toEqual([
+      {
+        taskId: 'bg-failed',
+        kind: 'bash',
+        status: 'failed',
+        ownerSessionId: 'session-1',
+        description: 'build docs',
+        command: 'pnpm build\necho complete',
+        createdAtMs: 100,
+        updatedAtMs: 300,
+        startedAtMs: 120,
+        endedAtMs: 280,
+        lastError: 'exit code 1',
+      },
+      {
+        taskId: 'bg-delivered',
+        kind: 'bash',
+        status: 'succeeded',
+        ownerSessionId: 'session-1',
+        description: 'build docs successfully',
+        createdAtMs: 90,
+        updatedAtMs: 250,
+        startedAtMs: 100,
+        endedAtMs: 220,
+        deliveredAtMs: 250,
+      },
+      {
+        taskId: 'bg-promoted',
+        kind: 'subagent',
+        status: 'running',
+        ownerSessionId: 'session-1',
+        description: 'Long child',
+        createdAtMs: 150,
+        updatedAtMs: 210,
+        startedAtMs: 160,
+      },
+      {
+        taskId: 'bg-running',
+        kind: 'bash',
+        status: 'running',
+        ownerSessionId: 'session-1',
+        description: 'pnpm test',
+        command: 'pnpm test',
+        createdAtMs: 100,
+        updatedAtMs: 200,
+        startedAtMs: 110,
+        foreground: true,
+      },
+    ]);
+    expect(listBackgroundTasks).toHaveBeenNthCalledWith(1, {
+      ownerSessionId: 'session-1',
+      statuses: ['queued', 'running', 'stopping'],
+      kinds: ['bash', 'workflow', 'custom', 'subagent'],
+      limit: 100,
+    });
+    expect(listBackgroundTasks).toHaveBeenNthCalledWith(2, {
+      ownerSessionId: 'session-1',
+      statuses: ['succeeded', 'failed', 'canceled', 'lost'],
+      kinds: ['bash', 'workflow', 'custom', 'subagent'],
+      limit: 100,
+    });
+  });
 });
 
 describe('TuiRuntimeAdapter Plugin Hook Sessions', () => {
   it('drives the Runtime harness Plugin Hook Session lifecycle through CliService', async () => {
-    const pluginHookSessions = {
-      markNextSessionStart: vi.fn(),
-      abortSessionTurn: vi.fn(async () => undefined),
-      endSession: vi.fn(async () => undefined),
+    const cliService = {
+      markNextPluginHookSessionStart: vi.fn(async () => undefined),
+      abortPluginHookSessionTurn: vi.fn(async () => undefined),
+      endPluginHookSession: vi.fn(async () => undefined),
     };
-    const adapter = new TuiRuntimeAdapter({ pluginHookSessions } as never);
+    const adapter = new TuiRuntimeAdapter(cliService as never);
     const abortSession = vi.fn(async () => true);
 
     adapter.markNextPluginHookSessionStart('session-new', 'clear');
     await adapter.abortPluginHookSessionTurn('session-old', abortSession);
     await adapter.endPluginHookSession('session-old', 'resume_other');
 
-    expect(pluginHookSessions.markNextSessionStart).toHaveBeenCalledWith('session-new', 'clear');
-    expect(pluginHookSessions.abortSessionTurn).toHaveBeenCalledWith('session-old', abortSession);
-    expect(pluginHookSessions.endSession).toHaveBeenCalledWith('session-old', 'resume_other');
+    expect(cliService.markNextPluginHookSessionStart).toHaveBeenCalledWith('session-new', 'clear');
+    // The Runtime aborts the Turn itself: a callback cannot cross the daemon boundary.
+    expect(cliService.abortPluginHookSessionTurn).toHaveBeenCalledWith('session-old');
+    expect(abortSession).not.toHaveBeenCalled();
+    expect(cliService.endPluginHookSession).toHaveBeenCalledWith('session-old', 'resume_other');
   });
 
   it('is a no-op when the Runtime has no harness Plugin Hook lifecycle', async () => {

@@ -487,7 +487,7 @@ describe('CLI ncode mcp [login|logout] routing', () => {
       await expect(
         run(login({ serverName: 'repo-tools', projectDir: root }), auth, loginIo, createContext)
           .result,
-      ).rejects.toThrow('is pending approval. Run "mcode mcp approve repo-tools --project" first.');
+      ).rejects.toThrow('is pending approval. Run "ncode mcp approve repo-tools --project" first.');
 
       // List shows pending_approval, target, and referenced env vars.
       const { io: listIo } = createIo();
@@ -546,6 +546,40 @@ describe('CLI ncode mcp [login|logout] routing', () => {
       expect(revokedMsg).toContain(
         `Revoked approval for project MCP server "same name" in ${workspaceRoot}.`,
       );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('tolerates METHOD_NOT_ALLOWED from older daemons during mcp login --project', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mcode-mcp-old-daemon-'));
+    try {
+      const auth = createAuth();
+      auth.startMcpAuth.mockResolvedValueOnce({ status: 'already_authorized' });
+      const projectMcp = {
+        inspectProjectMcpByWorkspace: vi.fn(async () => {
+          throw Object.assign(new Error('METHOD_NOT_ALLOWED'), {
+            code: 'METHOD_NOT_ALLOWED',
+          });
+        }),
+      };
+      const out = await runMcodeMcpCommand({
+        request: {
+          action: 'login',
+          serverName: 'docs',
+          projectDir: root,
+          openBrowser: false,
+          setClientSecret: false,
+        },
+        version: 'test',
+        io: createIo().io,
+        createContext: async () => ({
+          auth,
+          projectMcp,
+          shutdown: async () => undefined,
+        }),
+      });
+      expect(out).toContain('already authorized');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

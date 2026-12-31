@@ -79,5 +79,10 @@ function preservesOriginalContentPrefix(
 ): boolean {
   if (final === original) return true;
   if (original.length === 0 || final.length < original.length) return false;
-  return original.every((block, index) => final[index] === block);
+  return original.every((block, index) => {
+    const kept = final[index];
+    if (kept === block) return true;
+    // Host reminders are appended to the last text block; the tool's own text stays in front.
+    return block.type === 'text' && kept?.type === 'text' && kept.text.startsWith(block.text);
+  });
 }

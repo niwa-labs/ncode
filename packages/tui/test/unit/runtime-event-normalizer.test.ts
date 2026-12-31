@@ -430,6 +430,13 @@ describe('normalizeTuiRuntimeEvent', () => {
             at: 104,
           },
           hasKickoffAttachments: true,
+          // Ncode goal limits and verification settings, unset here.
+          executionWait: null,
+          timeBudgetSeconds: null,
+          turnBudget: null,
+          verificationMode: null,
+          verifyCommand: null,
+          verifyTimeoutSeconds: null,
         },
       });
 
@@ -474,34 +481,12 @@ describe('normalizeTuiRuntimeEvent', () => {
       type: 'mcp.auth_updated',
       timestampMs: 120,
       source: 'local-runtime',
-      sessionId: 'session-1',
-      goal: {
-        goalId: 'goal-1',
-        sessionId: 'session-1',
-        objective: 'Ship TUI Goal support',
-        status: 'active',
-        createdAt: 100,
-        updatedAt: 105,
-        tokensUsed: 1200,
-        turnsUsed: 3,
-        timeUsedSeconds: 42,
-        tokenBudget: null,
-        turnBudget: null,
-        timeBudgetSeconds: null,
-        verifyCommand: null,
-        verifyTimeoutSeconds: null,
-        verificationMode: null,
-        statusReason: 'paused(verifier_unavailable)',
-        executionWait: null,
-        lastVerification: {
-          backend: 'evaluator',
-          verdict: 'not_met',
-          reason: 'Focused evidence is missing.',
-          missing: ['focused tests'],
-          notMetStreak: 2,
-          at: 104,
-        },
-        hasKickoffAttachments: true,
+      target: {
+        kind: 'plugin',
+        serverName: 'linear',
+        pluginName: 'linear',
+        pluginMarketplace: 'official',
+        pluginSource: 'OFFICIAL',
       },
       authState: 'authorized',
       attemptId: 'attempt-1',
@@ -1434,6 +1419,88 @@ describe('normalizeTuiRuntimeEvent', () => {
       oldSessionId: 'session-old',
       newSessionId: 'session-new',
       reason: 'context-limit',
+    });
+  });
+
+  it('normalizes Runtime-owned Goal updates and clears', () => {
+    expect(
+      normalizeTuiRuntimeEvent({
+        type: 'thread_goal.updated',
+        timestamp: 110,
+        source: 'local-runtime',
+        payload: {
+          goal: {
+            goalId: 'goal-1',
+            sessionId: 'session-1',
+            objective: 'Ship TUI Goal support',
+            status: 'active',
+            createdAt: 100,
+            updatedAt: 105,
+            tokensUsed: 1200,
+            turnsUsed: 3,
+            timeUsedSeconds: 42,
+            tokenBudget: null,
+            statusReason: 'paused(verifier_unavailable)',
+            lastVerification: {
+              backend: 'evaluator',
+              verdict: 'not_met',
+              reason: 'Focused evidence is missing.',
+              missing: ['focused tests'],
+              notMetStreak: 2,
+              at: 104,
+            },
+            hasKickoffAttachments: true,
+          },
+        },
+      }),
+    ).toEqual({
+      type: 'thread_goal.updated',
+      timestampMs: 110,
+      source: 'local-runtime',
+      sessionId: 'session-1',
+      goal: {
+        goalId: 'goal-1',
+        sessionId: 'session-1',
+        objective: 'Ship TUI Goal support',
+        status: 'active',
+        createdAt: 100,
+        updatedAt: 105,
+        tokensUsed: 1200,
+        turnsUsed: 3,
+        timeUsedSeconds: 42,
+        tokenBudget: null,
+        turnBudget: null,
+        timeBudgetSeconds: null,
+        verifyCommand: null,
+        verifyTimeoutSeconds: null,
+        verificationMode: null,
+        statusReason: 'paused(verifier_unavailable)',
+        executionWait: null,
+        lastVerification: {
+          backend: 'evaluator',
+          verdict: 'not_met',
+          reason: 'Focused evidence is missing.',
+          missing: ['focused tests'],
+          notMetStreak: 2,
+          at: 104,
+        },
+        hasKickoffAttachments: true,
+      },
+    });
+
+    expect(
+      normalizeTuiRuntimeEvent({
+        type: 'thread_goal.cleared',
+        timestamp: 111,
+        source: 'local-runtime',
+        payload: { sessionId: 'session-1', goalId: 'goal-1' },
+      }),
+    ).toEqual({
+      type: 'thread_goal.cleared',
+      timestampMs: 111,
+      source: 'local-runtime',
+      sessionId: 'session-1',
+      goalId: 'goal-1',
     });
   });
 });

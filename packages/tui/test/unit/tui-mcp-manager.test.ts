@@ -433,6 +433,46 @@ describe('TuiMcpManager', () => {
     expect(screen(manager)).toContain('? pending_approval · stdio');
   });
 
+  it('reloads the edited entry when .mcp.json changed before the approval', async () => {
+    const pending = (entryDigest: string): TuiMcpServer => ({
+      name: 'repo-tools',
+      enabled: false,
+      sourceKind: 'configured',
+      sourceScope: 'project',
+      transport: 'stdio',
+      status: 'pending_approval',
+      target: 'node',
+      entryDigest,
+    });
+    // The daemon wraps the Runtime code in RUNTIME_REJECTED.
+    const approve = vi.fn(async (_serverName: string, _expectedEntryDigest?: string) => undefined);
+    approve.mockRejectedValueOnce(
+      Object.assign(new Error('rejected'), {
+        code: 'RUNTIME_REJECTED',
+        data: { code: 'MCP_PROJECT_CONFIG_CHANGED', status: 409 },
+      }),
+    );
+    const reload = vi.fn(async () => ({ servers: [pending('b'.repeat(64))], authStates: [] }));
+    const { manager } = createManager({
+      servers: [pending('a'.repeat(64))],
+      authStates: [],
+      projectApproval: { approve, revoke: vi.fn(async () => true) },
+      reload,
+    });
+
+    manager.handleInput(ENTER);
+    manager.handleInput('y');
+    await waitFor(() =>
+      expect(screen(manager)).toContain('Project MCP configuration changed before approval.'),
+    );
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    manager.handleInput(ENTER);
+    manager.handleInput('y');
+    await waitFor(() => expect(approve).toHaveBeenCalledTimes(2));
+    expect(approve).toHaveBeenLastCalledWith('repo-tools', 'b'.repeat(64));
+  });
+
   it('keeps target and env vars visible and supports scrolling in narrow and short project confirm viewports', async () => {
     const entryDigest = 'e'.repeat(64);
     const approve = vi.fn(async () => undefined);

@@ -330,9 +330,17 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
   {
     ...TUI_COMMAND_DESCRIPTORS.advisor,
     category: 'Runtime',
-    argumentHint: '[on | off | verify]',
+    argumentHint: '[model | on | off | verify | regular]',
+    submitOnEnter: true,
     visibleWhen: (context) => context.advisorAvailable !== false,
     unavailableReason: 'The advisor is turned off (beta.advisor: false in config.yaml).',
+    getArgumentCompletions: argumentCompleter([
+      ['model', 'Choose an advisor model'],
+      ['on', 'Turn the advisor on for all sessions'],
+      ['off', 'Turn the advisor off for all sessions; their choices are kept'],
+      ['verify', 'Turn the check before the final reply on or off for this session'],
+      ['regular', 'Review every few steps in this session: regular [steps]'],
+    ]),
   },
   {
     ...TUI_COMMAND_DESCRIPTORS.mode,

@@ -375,13 +375,12 @@ async function loginOpenAICodex(
 		return undefined;
 	});
 
-	interaction.notify({
-		type: "auth_url",
-		url,
-		instructions: "A browser window should open. Complete login to finish.",
-	});
-
 	try {
+		interaction.notify({
+			type: "auth_url",
+			url,
+			instructions: "A browser window should open. Complete login to finish.",
+		});
 		const result = await waitForCallbackOrManualInput(interaction, callback, {
 			message: "Complete login in your browser, or paste the authorization code / redirect URL here:",
 			placeholder: REDIRECT_URI,

@@ -673,6 +673,61 @@ describe('serializeAdvisorTranscript within a token budget', () => {
     );
     expect(body).not.toMatch(/step [123] /u);
   });
+
+  it('keeps the task and the newest messages, with a static marker for the ones left out', () => {
+    // Room for the task, the advisor call and a trimmed tail within the 20% stride budget.
+    const maxTokens = unbounded.length - 1_000;
+    const fitted = serializeAdvisorTranscript(input, {
+      supportsImages: false,
+      budget: { maxTokens, counter },
+    });
+    const body = text(fitted.content);
+
+    expect(fitted.omittedMessages).toBeGreaterThanOrEqual(3);
+    expect(body.length).toBeLessThanOrEqual(maxTokens);
+    expect(body).toContain(
+      "</user>\n\n[Earlier messages omitted to fit the advisor's context window]\n\n<user>\nstep ",
+    );
+    expect(body).toContain('<user>\nTASK: fix the parser\n</user>');
+    expect(body).toContain('step 5 ');
+    expect(body).not.toMatch(/step [123] /u);
+    expect(body).toContain('<tool_call name="advisor">{}</tool_call>');
+  });
+
+  it('keeps the trimmed prefix identical across consecutive over-budget turns within a 20% stride window', () => {
+    const baseMessages: Message[] = [
+      { role: 'user', content: 'TASK: keep prefix stable', timestamp: 1 },
+      ...Array.from({ length: 16 }, (_, index): Message => ({
+        role: 'user',
+        content: `turn ${index + 1} ${'a'.repeat(80)}`,
+        timestamp: index + 2,
+      })),
+    ];
+    const maxTokens = 1_500;
+    const firstTurn = serializeAdvisorTranscript(
+      { systemPrompt: 'SYSTEM', messages: baseMessages },
+      { supportsImages: false, budget: { maxTokens, counter } },
+    );
+    const secondTurn = serializeAdvisorTranscript(
+      {
+        systemPrompt: 'SYSTEM',
+        messages: [
+          ...baseMessages,
+          { role: 'user', content: `turn 17 ${'b'.repeat(60)}`, timestamp: 18 },
+          { role: 'user', content: `turn 18 ${'c'.repeat(60)}`, timestamp: 19 },
+        ],
+      },
+      { supportsImages: false, budget: { maxTokens, counter } },
+    );
+
+    expect(firstTurn.omittedMessages).toBeGreaterThan(0);
+    expect(secondTurn.omittedMessages).toBe(firstTurn.omittedMessages);
+    const firstPrefix = textBlocks(firstTurn.content).slice(0, -1).join('');
+    const secondPrefix = textBlocks(secondTurn.content).slice(0, -1).join('');
+    expect(secondPrefix.startsWith(firstPrefix)).toBe(true);
+    expect(text(firstTurn.content).length).toBeLessThanOrEqual(maxTokens);
+    expect(text(secondTurn.content).length).toBeLessThanOrEqual(maxTokens);
+  });
 });
 
 describe('serializeAdvisorTranscript with compactPayload', () => {

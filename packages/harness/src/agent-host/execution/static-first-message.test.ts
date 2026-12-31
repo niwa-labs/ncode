@@ -245,4 +245,40 @@ describe('LocalRuntimeTurnExecutor static first message (P1-6) and history GC re
     expect(input.history.messages).toHaveLength(2);
     expect(input.runnerHistory?.messages).toHaveLength(2);
   });
+
+  it('keeps default behavior unchanged when useStaticFirstMessage is omitted or history is non-empty', async () => {
+    let capturedDefault: LocalRuntimeTurnRunnerInput | undefined;
+    const { executor: defaultExecutor, buildSystem: defaultBuildSystem } = makeExecutor(
+      async (runInput) => {
+        capturedDefault = runInput;
+      },
+    );
+    await defaultExecutor.execute(makeExecutionInput());
+    expect(defaultBuildSystem.mock.calls[0]?.[0]).not.toHaveProperty('splitStatic');
+    expect(capturedDefault?.beforeUserMessages).toBeUndefined();
+
+    let capturedTurn2: LocalRuntimeTurnRunnerInput | undefined;
+    const { executor: optInExecutor, buildSystem: optInBuildSystem } = makeExecutor(
+      async (runInput) => {
+        capturedTurn2 = runInput;
+      },
+      { useStaticFirstMessage: true },
+    );
+    await optInExecutor.execute(
+      makeExecutionInput({
+        history: {
+          revision: 'r2',
+          messages: [
+            {
+              role: 'user',
+              content: [{ type: 'text', text: 'earlier' }],
+              timestamp: 1,
+            },
+          ],
+        },
+      }),
+    );
+    expect(optInBuildSystem.mock.calls[0]?.[0]).not.toHaveProperty('splitStatic');
+    expect(capturedTurn2?.beforeUserMessages).toBeUndefined();
+  });
 });

@@ -719,4 +719,36 @@ describe('runtime default read-boundary parameter normalization', () => {
     });
     expect(differentModel.thinking).toBeUndefined();
   });
+
+  it('preserves a BYOK smaller custom context window and disabled thinking effort unless explicitly enabled', () => {
+    const byokConfig: LocalRuntimeConfig = {
+      dataDir: '/tmp/byok-smaller-window-and-off',
+      defaultModel: 'custom_provider:work/custom-thinker',
+      defaultModelContextWindow: 450_000,
+      defaultModelThinking: { effort: 'off' },
+      provider: {},
+      custom_provider: {
+        work: {
+          models: {
+            'custom-thinker': {
+              limit: { context: 512_000, output: 16_000 },
+              contextWindowOptions: [512_000],
+              thinking: { effortOptions: ['low', 'medium', 'high'] },
+            },
+          },
+        },
+      },
+    };
+    expect(resolveRequestedSessionModel(byokConfig, {})).toEqual({
+      providerId: 'custom_provider:work',
+      modelId: 'custom-thinker',
+      variant: undefined,
+      contextLimit: 450_000,
+      thinking: { effort: 'off' },
+    });
+    expect(resolveRequestedSessionModel(byokConfig, { reasoning: true }).thinking).toBeUndefined();
+    expect(
+      resolveRequestedSessionModel(byokConfig, { variant: 'thinking' }).thinking,
+    ).toBeUndefined();
+  });
 });

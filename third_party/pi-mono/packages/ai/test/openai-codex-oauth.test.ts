@@ -583,4 +583,21 @@ describe("OpenAI Codex OAuth", () => {
 			blocker.close();
 		}
 	});
+
+	it("closes the callback server when the auth URL cannot be shown", async () => {
+		const login = () =>
+			openaiCodexOAuth.login(
+				{
+					signal: neverAbortedSignal,
+					notify: () => {
+						throw new Error("no display");
+					},
+					prompt: async () => "browser",
+				},
+				{ requireLocalCallback: true },
+			);
+		await expect(login()).rejects.toThrow("no display");
+		// A leaked server would fail the second attempt with EADDRINUSE.
+		await expect(login()).rejects.toThrow("no display");
+	});
 });

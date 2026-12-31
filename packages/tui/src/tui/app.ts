@@ -632,7 +632,9 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
   // Post-turn next-message suggestion store. The Runtime gates generation per
   // turn (interactive surface), so this only renders what was generated for a
   // composer that can show it.
-  const promptSuggestions = new TuiPromptSuggestionStore();
+  const promptSuggestions = new TuiPromptSuggestionStore((metric) =>
+    businessEventTracker?.trackPromptSuggestion(metric),
+  );
   let pendingSuggestionSend:
     { readonly submissionToken: unknown; readonly reportSent: () => void } | undefined;
   editor.onAutocompleteView = (suggestions) =>

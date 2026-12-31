@@ -1794,6 +1794,44 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
     expect(refused.text).toContain('invalid_inputs');
   }, 20000);
 
+  it('refuses a program that is certain to fail and frames one that does not compile', async () => {
+    const calls: string[] = [];
+    const runCode = createPtcRunCodeTool([], {}, []);
+    const run = async (code: string) => {
+      const args = { code };
+      calls.push(code);
+      return await runCode.impl.execute(
+        {
+          sessionId: 'ses-lint',
+          turnId: 'turn-lint',
+          toolCallId: `rc-lint-${String(calls.length)}`,
+        } as never,
+        runCode.def.prepareArguments!(args) as never,
+        undefined,
+      );
+    };
+
+    const refused = await run("const a = 1;\nawait fetch('https://example.com');");
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('<ptc_error code="invalid_code">');
+    expect(refused.text).toContain('fetch');
+
+    // The sandbox does have these two.
+    const bound = await run("return btoa(atob('aGk='))");
+    expect(bound.isError).toBeFalsy();
+    expect(bound.text).toContain('aGk=');
+
+    const typed = await run("const x = 1;\nconst s: string = 'a';\nreturn s;");
+    expect(typed.isError).toBe(true);
+    expect(typed.text).toContain("> 2 | const s: string = 'a';");
+    expect(typed.text).toContain('plain JavaScript, not TypeScript');
+
+    // A SyntaxError the running program threw names no compile position.
+    const thrown = await run("return JSON.parse('{')");
+    expect(thrown.isError).toBe(true);
+    expect(thrown.text).not.toContain('> 1 |');
+  }, 20000);
+
   it('gives Browser programs the documented result object, also for a failed call', async () => {
     const browser: RuntimeTool = {
       def: {

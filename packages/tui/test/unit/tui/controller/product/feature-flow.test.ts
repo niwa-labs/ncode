@@ -1516,18 +1516,24 @@ describe('TuiFeatureFlow', () => {
     );
 
     const pending = harness.flow.compactSession('', false);
-    expect(harness.flow.isCompacting()).toBe(true);
-    await expect(harness.flow.abortCompaction()).resolves.toBe(true);
+    expect(harness.setCompacting).toHaveBeenLastCalledWith(true);
+    expect(harness.flow.cancelCompaction()).toBe(true);
     expect(harness.runtime.abortSession).toHaveBeenCalledWith({
       id: 'session-a',
-      reason: 'user_stop',
+      reason: 'compaction_cancel',
+      busyReason: 'compaction',
     });
 
-    rejectCompaction?.(Object.assign(new Error('user_stop'), { key: 'local_compaction_aborted', status: 409 }));
+    rejectCompaction?.(
+      Object.assign(new Error('compaction_cancel'), {
+        key: 'local_compaction_aborted',
+        status: 409,
+      }),
+    );
     await pending;
 
-    expect(harness.flow.isCompacting()).toBe(false);
-    expect(harness.append).not.toHaveBeenCalled();
+    expect(harness.setCompacting).toHaveBeenLastCalledWith(false);
+    expect(harness.append).not.toHaveBeenCalledWith(expect.anything(), 'error');
   });
 
 
@@ -1542,7 +1548,7 @@ describe('TuiFeatureFlow', () => {
     );
 
     const first = harness.flow.compactSession('', false);
-    expect(harness.flow.isCompacting()).toBe(true);
+    expect(harness.setCompacting).toHaveBeenLastCalledWith(true);
 
     // A duplicate `/compact` must not send a second request or clear `compacting` in finally.
     await harness.flow.compactSession('', false);
@@ -1550,21 +1556,26 @@ describe('TuiFeatureFlow', () => {
     expect(harness.setHint).toHaveBeenCalledWith(
       'Context compaction is already in progress. Press Esc to stop.',
     );
-    expect(harness.flow.isCompacting()).toBe(true);
+    expect(harness.setCompacting).toHaveBeenLastCalledWith(true);
 
-    await expect(harness.flow.abortCompaction()).resolves.toBe(true);
+    expect(harness.flow.cancelCompaction()).toBe(true);
     expect(harness.runtime.abortSession).toHaveBeenCalledWith({
       id: 'session-a',
-      reason: 'user_stop',
+      reason: 'compaction_cancel',
+      busyReason: 'compaction',
     });
 
-    rejectCompaction?.(Object.assign(new Error('user_stop'), { key: 'local_compaction_aborted', status: 409 }));
+    rejectCompaction?.(
+      Object.assign(new Error('compaction_cancel'), {
+        key: 'local_compaction_aborted',
+        status: 409,
+      }),
+    );
     await first;
-    expect(harness.flow.isCompacting()).toBe(false);
+    expect(harness.setCompacting).toHaveBeenLastCalledWith(false);
   });
 
-
-  it('drops a late abortCompaction failure after switching to another Session', async () => {
+  it('drops a late compaction stop failure after switching to another Session', async () => {
     const harness = createHarness();
     let rejectCompaction: ((error: Error) => void) | undefined;
     let rejectAbort: ((error: Error) => void) | undefined;
@@ -1582,12 +1593,11 @@ describe('TuiFeatureFlow', () => {
     );
 
     const pendingCompaction = harness.flow.compactSession('', false);
-    const pendingAbort = harness.flow.abortCompaction();
+    expect(harness.flow.cancelCompaction()).toBe(true);
     harness.switchSession('session-b');
     rejectAbort?.(new Error('transport disconnected'));
     rejectCompaction?.(new Error('transport disconnected'));
 
-    await expect(pendingAbort).resolves.toBe(false);
     await pendingCompaction;
     expect(harness.append).not.toHaveBeenCalled();
   });

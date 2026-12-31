@@ -2648,10 +2648,11 @@ describe('createTuiApp', () => {
     ['cn', 'https://code.minimax.cn'],
     ['en', 'https://code.minimax.io'],
   ] as const)(
-    'guides /checkin to MiniMax Code Desktop or the %s web app without claiming over HTTP',
+    'points a failed /checkin at MiniMax Code Desktop or the %s web app',
     async (region, expectedUrl) => {
       vi.stubEnv('MAVIS_REGION', region);
       const runtime = createRuntime();
+      vi.mocked(runtime.runDailyCheckin).mockRejectedValue(new Error('signin unavailable'));
       const app = createTuiApp({
         runtime,
         terminal: new FakeTerminal(),
@@ -2662,24 +2663,16 @@ describe('createTuiApp', () => {
       try {
         app.start();
         await app.ready;
-        vi.mocked(runtime.getAccountStatus).mockClear();
         await app.submit('/checkin');
 
-        expect(runtime.runDailyCheckin).not.toHaveBeenCalled();
-        expect(runtime.getAccountStatus).not.toHaveBeenCalled();
-        expect(app.transcript.snapshot()).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              kind: 'final-summary',
-              content: expect.stringContaining(expectedUrl),
-            }),
-          ]),
-        );
+        expect(runtime.runDailyCheckin).toHaveBeenCalledOnce();
         const transcript = app.transcript
           .snapshot()
           .map((cell) => cell.content)
           .join('\n');
         expect(transcript).toContain('MiniMax Code Desktop');
+        expect(transcript).toContain(expectedUrl);
+        expect(transcript).not.toContain('signin unavailable');
       } finally {
         await app.stop();
         vi.unstubAllEnvs();
@@ -2867,7 +2860,11 @@ describe('createTuiApp', () => {
       warnings: [],
     });
     const auth = {
-      login: vi.fn(),
+      login: vi.fn(async () => ({
+        state: 'authenticated' as const,
+        restartRequired: true,
+        message: 'Signed in with MiniMax Global.',
+      })),
       logout: vi.fn(async () => ({
         state: 'signed-out' as const,
         message: 'Signed out of MiniMax.',
@@ -14788,53 +14785,10 @@ describe('createTuiApp', () => {
       await new Promise<void>((resolve) => {
         finishFirstTurn = resolve;
       });
-      vi.mocked(runtime.enqueueMessage).mockImplementation(async (sessionId, content) => {
-        const item: TuiQueuedMessage = {
-          itemId: 'queue-b',
-          sessionId,
-          status: 'queued',
-          content,
-        };
-        queuedItems.push(item);
-        return { itemId: item.itemId, status: item.status, position: 1 };
-      });
-      vi.mocked(runtime.listQueuedMessages).mockImplementation(async () => [...queuedItems]);
-      vi.mocked(runtime.getMessages).mockImplementation(async () => durableMessages);
-      vi.mocked(runtime.watchEvents).mockImplementation(async function* watchEvents(signal) {
-        while (!signal.aborted) {
-          if (busEvents.length === 0) await waitForNextBusEvent(signal);
-          if (signal.aborted) return;
-          const event = busEvents.shift();
-          if (event) yield event;
-        }
-      });
-      const emit = (event: RawTuiRuntimeEvent) => {
-        busEvents.push(runtimeEvent(event));
-        wakeBus?.();
-        wakeBus = undefined;
-      };
-      const app = createTuiApp({
-        runtime,
-        terminal,
-        version: '0.1.0',
-        workspaceDir: '/workspace',
-        productFeatures: { queue: true },
-      });
-
-      const screen = new VirtualTerminalScreen(terminal.columns, terminal.rows);
-      let writeIndex = 0;
-      const assertScreen = () => {
-        app.tui.renderNow();
-        for (; writeIndex < terminal.writes.length; writeIndex++)
-          screen.feed(terminal.writes[writeIndex]!);
-        const expected = stripAnsi(app.tui.render(terminal.columns).join('\n'))
-          .split('\n')
-          .map((line) => line.trimEnd())
-          .join('\n')
-          .trimEnd();
-        expect(screen.text()).toBe(expected);
-      };
-      app.start();
+      yield { type: 'delta', content: 'First answer' };
+      yield { type: 'done' };
+    });
+    vi.mocked(runtime.watchSessionTurn).mockImplementation(async function* watchSessionTurn() {
       try {
         await new Promise<void>((resolve) => {
           finishQueuedStream = resolve;
@@ -14842,10 +14796,7 @@ describe('createTuiApp', () => {
         yield { type: 'delta', content: 'Queued answer' };
         yield { type: 'done' };
       } finally {
-        finishFirstTurn?.();
-        finishQueuedStream?.();
-        await app.stop();
-        screen.dispose();
+        queuedStreamClosed();
       }
     });
     vi.mocked(runtime.enqueueMessage).mockImplementation(async (sessionId, content) => {
@@ -15311,54 +15262,323 @@ describe('createTuiApp', () => {
     }
   });
 
-
-  it('shows /checkin Desktop and Web guidance without opening login or restarting when signed out', async () => {
-    vi.stubEnv('MAVIS_REGION', 'en');
-    const runtime = createRuntime();
-    const requestRestart = vi.fn();
-    vi.mocked(runtime.getAccountStatus).mockResolvedValue({
-      status: 'needs-login',
-      authMode: 'managed-login',
-      modelSource: 'byok',
-      managedTokenPresent: false,
-      warnings: [],
-    });
-    const auth = {
-      login: vi.fn(),
-      logout: vi.fn(async () => ({
-        state: 'signed-out' as const,
-        message: 'Signed out of MiniMax.',
-      })),
+  it('wires complete chat and autocomplete business events into the TUI surface', async () => {
+    const events: McodeBusinessEvent[] = [];
+    const businessTelemetry: McodeBusinessTelemetry = {
+      track: (event, properties) => events.push({ event, properties } as McodeBusinessEvent),
+      flush: async () => undefined,
     };
     const app = createTuiApp({
-      runtime,
-      auth,
+      runtime: createRuntime(),
       terminal: new FakeTerminal(),
       version: '0.1.0',
-      region: 'cn',
-      workspaceDir: '/workspace',
-      requestRestart,
+      workspaceDir: '/workspace/agent-archon',
+      businessTelemetry,
     });
 
-    try {
+    await app.ready;
+    await app.submit('First prompt');
+    await app.submit('Second prompt');
+    for (const character of '/he') app.editor.handleInput(character);
+    await vi.waitFor(() =>
+      expect(events.some((item) => item.event === 'slash_command_menu_view')).toBe(true),
+    );
+    app.editor.handleInput('\r');
+
+    expect(events.filter((item) => item.event === 'chat_send')).toEqual([
+      {
+        event: 'chat_send',
+        properties: {
+          chat_type: 'chat',
+          is_first_message: 1,
+          is_attachment: 'text',
+        },
+      },
+      {
+        event: 'chat_send',
+        properties: {
+          chat_type: 'chat',
+          is_first_message: 0,
+          is_attachment: 'text',
+        },
+      },
+    ]);
+    expect(events).toContainEqual({
+      event: 'slash_command_click',
+      properties: {
+        chat_type: 'chat',
+        command_type: 'other',
+      },
+    });
+    await app.stop();
+  });
+
+  it.each([true, false])(
+    'hydrates the BYOK model and welcome status with managed token %s',
+    async (managedTokenPresent) => {
+      const terminal = new FakeTerminal();
+      const runtime = createRuntime();
+      vi.mocked(runtime.getAccountStatus).mockResolvedValue({
+        status: 'ready',
+        defaultModel: 'custom_provider:innerTest/MiniMax-M3',
+        providerId: 'custom_provider:innerTest',
+        modelId: 'MiniMax-M3',
+        authMode: 'byok',
+        managedTokenPresent,
+        modelSource: 'byok',
+        warnings: [],
+      });
+      vi.mocked(runtime.listModels).mockResolvedValue([
+        {
+          providerId: 'custom_provider:innerTest',
+          modelId: 'MiniMax-M3',
+          displayName: 'm3.05',
+          selected: true,
+        },
+      ]);
+      const app = createTuiApp({
+        runtime,
+        terminal,
+        version: '0.1.0',
+        workspaceDir: '/workspace',
+      });
+
       app.start();
       await app.ready;
-      vi.mocked(runtime.getAccountStatus).mockClear();
-      await app.submit('/checkin');
 
-      expect(app.interaction.current()).toBeUndefined();
-      expect(auth.login).not.toHaveBeenCalled();
-      expect(requestRestart).not.toHaveBeenCalled();
-      expect(runtime.getAccountStatus).not.toHaveBeenCalled();
-      expect(runtime.runDailyCheckin).not.toHaveBeenCalled();
-      const transcript = app.transcript.snapshot().map((cell) => cell.content).join('\n');
-      expect(transcript).toContain('MiniMax Code Desktop');
-      expect(transcript).toContain('https://code.minimax.cn');
-    } finally {
+      await vi.waitFor(() => expect(app.tui.render(120).join('\n')).toContain('✦ m3.05'));
+      const welcome = stripAnsi(app.tui.render(120).join('\n'));
+      expect(welcome).toContain('● Local runtime ready');
+      expect(welcome).not.toContain('Login required');
+      expect(welcome).not.toContain('Sign in with /login');
       await app.stop();
-      vi.unstubAllEnvs();
-    }
+    },
+  );
+
+  it('fails closed when the Runtime Plan capability cannot be loaded', async () => {
+    const runtime = createRuntime();
+    vi.mocked(runtime.getPlanModeCapabilities).mockRejectedValue(new Error('Runtime unavailable'));
+    const terminal = new FakeTerminal();
+    const app = createTuiApp({
+      runtime,
+      terminal,
+      version: '0.1.0',
+      workspaceDir: '/workspace',
+    });
+
+    app.start();
+    await app.ready;
+    terminal.input?.('\x1b[Z');
+    await app.submit('/plan on');
+
+    expect(app.tui.render(100).join('\n')).not.toContain('PLAN next');
+    expect(runtime.sendMessage).not.toHaveBeenCalled();
+    await app.stop();
   });
+
+  it.each([1, 100])(
+    'settles an auto-drained follow-up of %i lines with unique terminal history',
+    async (lineCount) => {
+      const queuedText = Array.from(
+        { length: lineCount },
+        (_, i) => `Queue line ${i}: 合成测试文字`,
+      ).join('\n');
+      const terminal = new FakeTerminal();
+      const runtime = createRuntime();
+      const busEvents: TuiRuntimeEvent[] = [];
+      const queuedItems: TuiQueuedMessage[] = [];
+      let wakeBus: (() => void) | undefined;
+      let finishFirstTurn: (() => void) | undefined;
+      let finishQueuedStream: (() => void) | undefined;
+      const queuedStreamClosed = vi.fn();
+      let durableMessages: Awaited<ReturnType<TuiRuntime['getMessages']>> = [];
+      const waitForNextBusEvent = (signal: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          wakeBus = resolve;
+          signal.addEventListener('abort', resolve, { once: true });
+        });
+      vi.mocked(runtime.sendMessage).mockImplementation(async function* sendMessage() {
+        await new Promise<void>((resolve) => {
+          finishFirstTurn = resolve;
+        });
+        yield { type: 'delta', content: 'First answer' };
+        yield { type: 'done' };
+      });
+      vi.mocked(runtime.watchSessionTurn).mockImplementation(async function* watchSessionTurn() {
+        try {
+          await new Promise<void>((resolve) => {
+            finishQueuedStream = resolve;
+          });
+          yield { type: 'delta', content: 'Queued answer' };
+          yield { type: 'done' };
+        } finally {
+          queuedStreamClosed();
+        }
+      });
+      vi.mocked(runtime.enqueueMessage).mockImplementation(async (sessionId, content) => {
+        const item: TuiQueuedMessage = {
+          itemId: 'queue-b',
+          sessionId,
+          status: 'queued',
+          content,
+        };
+        queuedItems.push(item);
+        return { itemId: item.itemId, status: item.status, position: 1 };
+      });
+      vi.mocked(runtime.listQueuedMessages).mockImplementation(async () => [...queuedItems]);
+      vi.mocked(runtime.getMessages).mockImplementation(async () => durableMessages);
+      vi.mocked(runtime.watchEvents).mockImplementation(async function* watchEvents(signal) {
+        while (!signal.aborted) {
+          if (busEvents.length === 0) await waitForNextBusEvent(signal);
+          if (signal.aborted) return;
+          const event = busEvents.shift();
+          if (event) yield event;
+        }
+      });
+      const emit = (event: RawTuiRuntimeEvent) => {
+        busEvents.push(runtimeEvent(event));
+        wakeBus?.();
+        wakeBus = undefined;
+      };
+      const app = createTuiApp({
+        runtime,
+        terminal,
+        version: '0.1.0',
+        workspaceDir: '/workspace',
+        productFeatures: { queue: true },
+      });
+
+      const screen = new VirtualTerminalScreen(terminal.columns, terminal.rows);
+      let writeIndex = 0;
+      const assertScreen = () => {
+        app.tui.renderNow();
+        for (; writeIndex < terminal.writes.length; writeIndex++)
+          screen.feed(terminal.writes[writeIndex]!);
+        const expected = stripAnsi(app.tui.render(terminal.columns).join('\n'))
+          .split('\n')
+          .map((line) => line.trimEnd())
+          .join('\n')
+          .trimEnd();
+        expect(screen.text()).toBe(expected);
+      };
+      app.start();
+      try {
+        await app.ready;
+        const first = app.submit('A');
+        await vi.waitFor(() => expect(app.controller.snapshot().activeTurnId).toBeDefined());
+        terminal.input?.(`\x1b[200~${queuedText}\x1b[201~`);
+        assertScreen();
+        terminal.input?.('\x1b\r');
+        await vi.waitFor(() => expect(runtime.enqueueMessage).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(app.editor.getText()).toBe(''));
+        expect(vi.mocked(runtime.enqueueMessage).mock.calls[0]?.[1]).toBe(queuedText);
+        expect(app.tui.render(80).join('\n')).toContain('Next · after current response');
+        expect(app.tui.render(80).join('\n')).toContain('Queue line 0:');
+
+        assertScreen();
+        finishFirstTurn?.();
+        await first;
+        const queuedItem = queuedItems[0];
+        expect(queuedItem).toBeDefined();
+        if (!queuedItem) throw new Error('Expected B to be queued.');
+        queuedItems[0] = { ...queuedItem, status: 'running' };
+        emit({
+          type: 'session.queue.updated',
+          timestamp: 200,
+          source: 'runtime',
+          payload: {
+            sessionId: 'session-1',
+            itemId: 'queue-b',
+            status: 'running',
+            queuedCount: 0,
+          },
+        });
+        emit({
+          type: 'session.start',
+          timestamp: 201,
+          source: 'runtime',
+          payload: {
+            sessionId: 'session-1',
+            turnId: 'turn_queue_b',
+            source: 'queued-drain',
+            queueItemIds: ['queue-b'],
+          },
+        });
+        await vi.waitFor(() => expect(app.tui.render(80).join('\n')).toContain('Loading'));
+        expect(app.tui.render(80).join('\n')).not.toContain('Loading · 0s');
+
+        assertScreen();
+        queuedItems.length = 0;
+        durableMessages = [
+          {
+            id: 'history-user-a',
+            turnId: 'turn_a',
+            role: 'user',
+            content: 'A',
+            timestamp: 100,
+          },
+          {
+            id: 'history-assistant-a',
+            turnId: 'turn_a',
+            role: 'assistant',
+            content: 'First answer',
+            timestamp: 101,
+          },
+          {
+            id: 'history-user-b',
+            turnId: 'turn_queue_b',
+            role: 'user',
+            content: queuedText,
+            timestamp: 202,
+          },
+          {
+            id: 'history-assistant-b',
+            turnId: 'turn_queue_b',
+            role: 'assistant',
+            content: 'Queued answer',
+            timestamp: 203,
+          },
+        ];
+        finishQueuedStream?.();
+        await vi.waitFor(() => expect(queuedStreamClosed).toHaveBeenCalledOnce());
+        emit({
+          type: 'session.finish',
+          timestamp: 3_201,
+          source: 'runtime',
+          payload: {
+            sessionId: 'session-1',
+            turnId: 'turn_queue_b',
+            status: 'finished',
+          },
+        });
+
+        await vi.waitFor(() =>
+          expect(
+            app.transcript.snapshot().filter((cell) => cell.content === 'Queued answer'),
+          ).toHaveLength(1),
+        );
+        await vi.waitFor(() =>
+          expect(app.transcript.get('turn-duration:turn_queue_b')).toMatchObject({
+            status: 'succeeded',
+            durationMs: 3_000,
+          }),
+        );
+        const settledUi = app.tui.render(80).join('\n');
+        expect(settledUi).toContain('Completed in 3s');
+        expect(settledUi.indexOf('Completed in 3s')).toBeGreaterThan(
+          settledUi.indexOf('Queued answer'),
+        );
+        expect(settledUi).not.toContain('message waiting');
+        expect(settledUi).not.toContain('Next · after current response');
+        assertScreen();
+      } finally {
+        finishFirstTurn?.();
+        finishQueuedStream?.();
+        await app.stop();
+        screen.dispose();
+      }
+    },
+  );
 });
 
 describe.each([
@@ -15750,13 +15970,12 @@ describe('interactive CLI advisor startup', () => {
     }
   });
 
-  // Naming a model is an explicit choice to use the advisor, as picking one in /advisor is.
   it.each([
     ['off', false, ['--advisor', 'custom_provider:acme/critic', 'hello']],
     ['on', true, ['--advisor', 'custom_provider:acme/critic', 'hello']],
     ['off, for --advisor off', false, ['--advisor', 'off', 'hello']],
   ] as const)(
-    'turns the advisor switch on for --advisor when it is %s',
+    'keeps the advisor switch for --advisor when it is %s',
     async (_name, initial, args) => {
       const dataDir = await mkdtemp(join(tmpdir(), 'mcode-advisor-switch-'));
       const terminal = new FakeTerminal();
@@ -15821,18 +16040,11 @@ describe('interactive CLI advisor startup', () => {
       });
       try {
         await waitFor(() => expect(runtime.sendMessage).toHaveBeenCalledOnce());
-        if (initial || args[1] === 'off') {
-          expect(runtime.setAdvisorEnabled).not.toHaveBeenCalled();
-          return;
-        }
-        expect(runtime.setAdvisorEnabled).toHaveBeenCalledWith(true);
-        expect(vi.mocked(runtime.setAdvisorEnabled!).mock.invocationCallOrder[0]).toBeLessThan(
+        // Ncode applies the choice to this Session whatever the switch says, so config.yaml stays.
+        expect(runtime.setAdvisorEnabled).not.toHaveBeenCalled();
+        expect(runtime.selectSessionAdvisor).toHaveBeenCalled();
+        expect(vi.mocked(runtime.selectSessionAdvisor!).mock.invocationCallOrder[0]).toBeLessThan(
           vi.mocked(runtime.sendMessage).mock.invocationCallOrder[0]!,
-        );
-        await waitFor(() =>
-          expect(stripAnsi(terminal.writes.join(''))).toContain(
-            'Advisor turned on for all sessions.',
-          ),
         );
       } finally {
         await app?.stop();
@@ -15950,6 +16162,22 @@ describe('interactive model argument contract', () => {
         true,
       ),
     ).toBeUndefined();
+  });
+
+  it('rejects a model with an untargeted Session picker', async () => {
+    const { command, launch } = program();
+    await expect(
+      command.parseAsync(['--session', '--model', 'provider/model'], {
+        from: 'user',
+      }),
+    ).rejects.toThrow('requires a Session id');
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('retains the default launch contract without a model', async () => {
+    const { command, launch } = program();
+    await command.parseAsync(['hello'], { from: 'user' });
+    expect(launch).toHaveBeenCalledWith({ initialPrompt: 'hello' });
   });
 });
 

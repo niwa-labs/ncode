@@ -8,6 +8,9 @@ import { McodeAuthApplication } from '../../src/auth/application.js';
 import { formatAccountHoldNotice } from '../../src/auth/account-hold-notice.js';
 import { runTuiLogin, runTuiLogout } from '../../src/cli/auth-command.js';
 
+/** Keeps the profile identity request that follows a login out of the scripted `fetch` order. */
+const identityUnavailable: typeof fetch = async () => new Response(null, { status: 404 });
+
 describe('Minimax Code auth commands', () => {
   it.each([true, false])('returns after dispatching browser logout (%s)', async (openBrowser) => {
     const writeError = vi.fn();
@@ -116,6 +119,7 @@ describe('Minimax Code auth commands', () => {
       prepareDataDir: async () => dataDir,
       openBrowser: false,
       writeError: () => {},
+      fetchImpl: identityUnavailable,
     };
     try {
       await expect(runTuiLogin({ ...options, accountHoldCheck: {} })).resolves.toContain(
@@ -144,6 +148,7 @@ describe('Minimax Code auth commands', () => {
       dataDir: fixture.dataDir,
       ...scope,
       sharedAuthCore: fixture.createCore(),
+      fetchImpl: identityUnavailable,
     });
     const fetchStatus = vi
       .spyOn(globalThis, 'fetch')

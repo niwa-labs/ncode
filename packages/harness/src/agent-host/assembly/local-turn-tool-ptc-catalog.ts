@@ -91,6 +91,11 @@ import {
   mediaDeliverySummary,
   projectPtcOuterMedia,
 } from '../runner/ptc/media-projection.js';
+import { lintPtcProgramCode } from '../execution/ptc/preflight/static-lint.js';
+import {
+  formatPtcSyntaxErrorDetail,
+  type PtcSyntaxErrorDetail,
+} from '../execution/ptc/preflight/syntax-frame.js';
 import { buildOuterText, withReturnSpill } from '../runner/ptc/outer-result-text.js';
 import {
   createPtcProgramTiming,
@@ -329,6 +334,18 @@ export function createPtcRunCodeTool(
         const parentToolCallId = turnCtx.toolCallId ?? turnCtx.turnId;
         const executor = turnCtx.ptcExecutor;
         const wallClock = resolvePtcWallClock(preparedInput.timeout_ms);
+        // Before any child tool can run: a program that is certain to fail on a line it has not
+        // reached yet must not leave the writes of its first lines behind.
+        const lintIssue = lintPtcProgramCode(preparedInput.code);
+        if (lintIssue) {
+          logRunCodeRejected(turnCtx, parentToolCallId, {
+            code: 'invalid_code',
+            wallClock,
+            hasInputs: programInputs.keysCount > 0,
+            lintRule: lintIssue.rule,
+          });
+          return failedRunCode('invalid_code', lintIssue.message);
+        }
         const parentDescription = parentDescriptionOf(
           turnCtx,
           parentToolCallId,
@@ -974,10 +991,11 @@ export function createPtcRunCodeTool(
               ...forcedPluginFeedback,
             ];
 
+            const syntax = compileErrorDetail(output, preparedInput.code);
             const primaryBody =
               output.isError && output.errorKind === 'timeout' && output.errorBudget !== 'compute'
                 ? `${output.rawOutput}\nThis program had ${Math.round(allowedMs)} ms. ${WALL_CLOCK_HINT}`
-                : output.rawOutput;
+                : (syntax?.text ?? output.rawOutput);
             const headerLine = output.header.replace(/\n$/u, '');
             let outer = buildOuterText(hostNotes, undefined, {
               header: headerLine,
@@ -1023,6 +1041,7 @@ export function createPtcRunCodeTool(
                 snapshotMedia,
                 committedStore,
                 snapshotRefusedToolCalls,
+                syntax !== undefined,
               );
               logRunCodeFinished(finalCtx, parentToolCallId, executionResult, {
                 verdicts: snapshotTruncations,
@@ -1042,12 +1061,16 @@ export function createPtcRunCodeTool(
                 inputsBytes: programInputs.bytes,
                 storeBytes: ptcStore ? ptcStore.sessionBytes(finalCtx.sessionId) : 0,
                 timing: timing.fields(),
+                ...(syntax ? { syntax } : {}),
               });
               reportPtcProgramFinished(
                 finalCtx.ptcObserver,
                 executionResult,
                 Math.max(0, Date.now() - startedAtMs - admissionWaitMs),
-                { source: ptcRunCodeSource(rawInput, scriptRoots !== undefined) },
+                {
+                  source: ptcRunCodeSource(rawInput, scriptRoots !== undefined),
+                  ...(syntax ? { syntax } : {}),
+                },
               );
             }
 
@@ -1557,6 +1580,7 @@ function toPtcExecutionResult(
   media: readonly PtcMediaDelivery[],
   storeWrites: PtcStoreCommit | undefined,
   refusedToolCalls = 0,
+  syntaxError = false,
 ): PtcExecutionResult {
   const base = {
     childCalls: [] as const,
@@ -1595,6 +1619,7 @@ function toPtcExecutionResult(
     error: {
       code,
       message: output.errorMessage ?? 'PTC script execution failed.',
+      ...(syntaxError ? { syntaxError: true } : {}),
     },
     ...base,
   };
@@ -1941,6 +1966,26 @@ function withoutEmptyInputs(input: unknown): unknown {
 function bindProgramInputs(code: string, inputsJson: string | undefined): string {
   if (inputsJson === undefined && !/\binputs\b/u.test(code)) return code;
   return `globalThis.inputs = Object.freeze(JSON.parse(${JSON.stringify(inputsJson ?? '{}')})); ${code}`;
+}
+
+/** What QuickJS prints for a program it could not compile: no function name in the frame. */
+const COMPILE_ERROR = /SyntaxError: [^\n]*\n\s+at codemode\.js:(\d+)(?::\d+)?(?=\n|$)/u;
+
+/**
+ * The failed program's text with the source lines around a compile error and at most one hint;
+ * undefined for every other result. The first line shares the engine's line with the wrapper and
+ * the `inputs` binding, so its column would point at the wrong character and is left out.
+ */
+function compileErrorDetail(
+  output: CodemodeToolOutput,
+  code: string,
+): PtcSyntaxErrorDetail | undefined {
+  if (!output.isError) return undefined;
+  const match = COMPILE_ERROR.exec(output.rawOutput);
+  if (!match) return undefined;
+  const engine = match[1] === '1' ? match[0].replace(/:1:\d+$/u, ':1') : match[0];
+  const detail = formatPtcSyntaxErrorDetail(engine, code);
+  return { ...detail, text: output.rawOutput.replace(match[0], () => detail.text) };
 }
 
 export function buildRunCodeScriptProgram(scriptPath: string, argsJson: string): string {

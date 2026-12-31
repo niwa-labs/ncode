@@ -618,7 +618,7 @@ export function applyInteractiveCliContract(
     configured.addOption(
       new Option(
         '--advisor <provider/model|off>',
-        'select the advisor for this Session only, or off; the default is unchanged, and a model turns the advisor switch on',
+        'select the advisor for this Session only, or off; config.yaml is unchanged',
       ),
     );
   }

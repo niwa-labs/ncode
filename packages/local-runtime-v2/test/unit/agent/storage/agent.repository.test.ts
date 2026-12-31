@@ -3880,3 +3880,143 @@ describe('DrizzleAgentRepository legacy Follow tier compatibility', () => {
     ).rejects.toMatchObject({ code: 'AGENT_CONFIG_INVALID', status: 422 });
   });
 });
+
+it('rebuilds a legacy partial-policy Builtin with the resolver-provided M3 thinking group and removes stale Mavis/main files', async () => {
+  const { repository, dataDir } = await createRepository();
+  const mavisBuiltin = join(dataDir, 'agents', '.builtin', 'mavis', 'agent.md');
+  const mainBuiltin = join(dataDir, 'agents', '.builtin', 'main', 'agent.md');
+  const exploreBuiltin = join(dataDir, 'agents', '.builtin', 'explore', 'agent.md');
+  await mkdir(join(dataDir, 'agents', '.builtin', 'mavis'), {
+    recursive: true,
+  });
+  await mkdir(join(dataDir, 'agents', '.builtin', 'main'), {
+    recursive: true,
+  });
+  await mkdir(join(dataDir, 'agents', '.builtin', 'explore'), {
+    recursive: true,
+  });
+  await writeFile(mavisBuiltin, 'stale mavis config');
+  await writeFile(mainBuiltin, 'stale main config');
+  await writeFile(
+    exploreBuiltin,
+    '---\nname: explore\ndescription: stale description\nmodel: provider/model\neffort: high\nx-mavis:\n  contextWindow: 32000\n  maxOutputTokens: 4096\nmcpServers:\n  - not-a-tool-id\nfeatures:\n  webSearch: true\n---\n\nstale prompt\n',
+  );
+
+  const service = createTestAgentService({ repository, nowMs: () => 10 });
+  const bundled = {
+    model: 'bundled/default',
+    effort: 'low',
+    contextWindow: 16_000,
+    maxOutputTokens: 1_024,
+  } as const;
+  const resolveModelGroup = vi.fn(async (input) => {
+    if (input.previous?.model === 'provider/model') {
+      return {
+        model: 'minimax/MiniMax-M3',
+        effort: 'on',
+        contextWindow: 64_000,
+        maxOutputTokens: 2_048,
+      };
+    }
+    return bundled;
+  });
+  service.bindBuiltinModelGroupResolver(resolveModelGroup, bundled);
+  await service.ensureBuiltinRows({ nowMs: 10 });
+
+  await expect(readFile(mavisBuiltin, 'utf8')).resolves.toContain('name: mavis');
+  await expect(readFile(mainBuiltin, 'utf8')).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+  await expect(
+    readFile(join(dataDir, 'agents', 'mavis', 'agent.md'), 'utf8'),
+  ).rejects.toMatchObject({ code: 'ENOENT' });
+  const rebuilt = await repository.getBuiltinCanonicalConfig('explore');
+  expect(rebuilt).toMatchObject({
+    name: 'explore',
+    model: 'minimax/MiniMax-M3',
+    effort: 'on',
+    xMavis: { contextWindow: 64_000, maxOutputTokens: 2_048 },
+    systemPrompt: expect.not.stringContaining('stale prompt'),
+  });
+  expect(rebuilt.mcpServers).toBeUndefined();
+  expect(rebuilt).not.toHaveProperty('features');
+  const rebuiltPolicies = Object.fromEntries(
+    await Promise.all(
+      ['explore', 'worker', 'verifier'].map(
+        async (name) =>
+          [
+            name,
+            await readFile(join(dataDir, 'agents', '.builtin', name, 'agent.md'), 'utf8'),
+          ] as const,
+      ),
+    ),
+  );
+  expect(rebuiltPolicies).toMatchObject({
+    explore: expect.stringContaining(
+      'features:\n  mavis: false\n  delegation: false\n  webSearch: true',
+    ),
+    worker: expect.stringContaining(
+      'features:\n  mavis: true\n  delegation: false\n  webSearch: true',
+    ),
+    verifier: expect.stringContaining(
+      'features:\n  mavis: false\n  delegation: false\n  webSearch: true',
+    ),
+  });
+  expect(resolveModelGroup).toHaveBeenCalledWith({
+    previous: {
+      model: 'provider/model',
+      effort: 'high',
+      contextWindow: 32_000,
+      maxOutputTokens: 4_096,
+    },
+    bundled,
+  });
+});
+
+it('persists only model-group changes through a Builtin raw Config PUT', async () => {
+  const { repository, dataDir } = await createRepository();
+  const service = createTestAgentService({ repository, nowMs: () => 10 });
+  const initialModel = {
+    model: 'minimax/MiniMax-M3',
+    effort: 'high',
+    contextWindow: 32_768,
+    maxOutputTokens: 4_096,
+  } as const;
+  service.bindBuiltinModelGroupResolver(async () => initialModel, initialModel);
+  await service.ensureBuiltinRows({ nowMs: 10 });
+
+  const initial = await service.getConfigDocument('explore');
+  const modelOnlyContent = initial.content
+    .replace('model: minimax/MiniMax-M3', 'model: openai/gpt-6')
+    .replace('effort: high', 'effort: low')
+    .replace('contextWindow: 32768', 'contextWindow: 65536')
+    .replace('maxOutputTokens: 4096', 'maxOutputTokens: 8192');
+  expect(modelOnlyContent).not.toBe(initial.content);
+
+  const updated = await service.putConfigDocument({
+    requestRef: 'explore',
+    content: modelOnlyContent,
+    expectedRevision: initial.revision,
+  });
+  expect(updated).toMatchObject({
+    ownerKind: 'builtin',
+    content: modelOnlyContent,
+    configured: {
+      model: 'openai/gpt-6',
+      effort: 'low',
+      mavis: { contextWindow: 65_536, maxOutputTokens: 8_192 },
+      systemPrompt: initial.configured.systemPrompt,
+    },
+  });
+  const agentFile = join(dataDir, 'agents', '.builtin', 'explore', 'agent.md');
+  await expect(readFile(agentFile, 'utf8')).resolves.toBe(modelOnlyContent);
+
+  await expect(
+    service.putConfigDocument({
+      requestRef: 'explore',
+      content: modelOnlyContent.replace(/^description: .+$/mu, 'description: Changed'),
+      expectedRevision: updated.revision,
+    }),
+  ).rejects.toMatchObject({ code: 'BUILTIN_AGENT_IMMUTABLE', status: 403 });
+  await expect(readFile(agentFile, 'utf8')).resolves.toBe(modelOnlyContent);
+});

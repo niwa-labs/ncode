@@ -433,6 +433,86 @@ describe('TuiAdvisorFlow', () => {
     expect(harness.runtime.getAdvisor).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(harness.append).toHaveBeenCalledWith('Advisor off as the default.'));
   });
+
+  it("starts the advisor's row from its own saved effort and omits manual context-window selection", async () => {
+    const harness = createHarness({
+      advisor: {
+        enabled: true,
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        thinking: { effort: 'low' },
+        contextLimit: 512_000,
+      },
+    });
+    harness.runtime.selectAdvisor.mockImplementationOnce(async (selection) => ({
+      ...selection,
+      enabled: true,
+      thinking: { effort: 'low' },
+    }));
+
+    await harness.flow.show('');
+    const picker = harness.shown[0];
+    const rendered = render(picker);
+    // An advisor stores effort only (max context window is chosen automatically): no Thinking or tab context step.
+    expect(rendered).not.toContain('Thinking');
+    expect(rendered).not.toContain('tab context');
+    picker?.handleInput(ENTER);
+
+    await waitFor(() =>
+      expect(harness.runtime.selectAdvisor).toHaveBeenCalledWith(
+        {
+          enabled: true,
+          providerId: 'minimax',
+          modelId: 'MiniMax-M3',
+          thinking: { effort: 'low' },
+        },
+        'session-a',
+      ),
+    );
+    await waitFor(() =>
+      expect(harness.append).toHaveBeenCalledWith(
+        'Advisor on: minimax/MiniMax-M3 · Effort low for this session and saved as the default. The full conversation, including tool results and images, is sent to this model.',
+      ),
+    );
+  });
+
+  it('copies a default that has a model into a new Session without contextLimit and never fails Session creation', async () => {
+    const saved = {
+      enabled: false,
+      providerId: 'custom_provider:acme',
+      modelId: 'critic',
+      thinking: { effort: 'high' },
+      contextLimit: 200_000,
+    };
+    const withModel = createHarness({ advisor: saved });
+    await withModel.flow.copyDefaultToSession('session-new');
+    expect(withModel.runtime.getAdvisor).toHaveBeenCalledWith();
+    expect(withModel.runtime.selectSessionAdvisor).toHaveBeenCalledWith(
+      {
+        enabled: false,
+        providerId: 'custom_provider:acme',
+        modelId: 'critic',
+        thinking: { effort: 'high' },
+      },
+      'session-new',
+    );
+    expect(withModel.runtime.selectAdvisor).not.toHaveBeenCalled();
+
+    const noModel = createHarness({ advisor: { enabled: false } });
+    await noModel.flow.copyDefaultToSession('session-new');
+    expect(noModel.runtime.selectSessionAdvisor).not.toHaveBeenCalled();
+
+    const failing = createHarness({ advisor: { ...saved, enabled: true } });
+    await failing.flow.refresh();
+    failing.runtime.selectSessionAdvisor.mockRejectedValueOnce(new Error('model unavailable'));
+    await expect(failing.flow.copyDefaultToSession('session-new')).resolves.toBeUndefined();
+    expect(failing.append).toHaveBeenCalledWith(
+      expect.stringContaining("Couldn't apply the default advisor to this session"),
+      'warning',
+    );
+    // The new Session has no advisor, so the welcome value leaves the status line.
+    expect(failing.flow.selected()).toBeUndefined();
+  });
 });
 
 describe('advisor defaults and one-step enable', () => {
@@ -548,14 +628,14 @@ const BASE_COMMAND_CONTEXT: TuiCommandContext = {
 };
 
 describe('TUI /advisor catalog gating, invalid usage, transcript labels & activity line', () => {
-  it('registers /advisor in catalog without argument completions so Tab+Enter opens picker in one press', () => {
+  it('registers /advisor in catalog so one Enter opens the picker while its arguments still complete', () => {
     const catalog = createTuiCommandCatalog();
     const cmd = catalog.commands.find((item) => item.name === 'advisor');
     expect(cmd).toBeDefined();
     expect(cmd?.category).toBe('Runtime');
-    expect(cmd?.argumentHint).toBe('[on | off | verify]');
-    expect(cmd?.submitOnEnter).toBeUndefined();
-    expect(cmd?.getArgumentCompletions).toBeUndefined();
+    expect(cmd?.argumentHint).toBe('[model | on | off | verify | regular]');
+    expect(cmd?.submitOnEnter).toBe(true);
+    expect(cmd?.getArgumentCompletions).toBeTypeOf('function');
     expect(cmd?.visibleWhen?.({ ...BASE_COMMAND_CONTEXT, advisorAvailable: true })).toBe(true);
     expect(cmd?.visibleWhen?.({ ...BASE_COMMAND_CONTEXT, advisorAvailable: false })).toBe(false);
     expect(cmd?.unavailableReason).toBe(
