@@ -70,6 +70,11 @@ export interface BashEnvPolicy {
    */
   resolveRemovePath?: () => readonly string[] | undefined;
   /**
+   * Host-owned variables this subprocess may not use, by name prefix. They are not credentials the
+   * user would miss, so they are left out of {@link BashEnvSanitizeResult.removed}.
+   */
+  removeEnvPrefixes?: readonly string[];
+  /**
    * Host-injected gate that runs before every bash subprocess launch; throwing
    * blocks the spawn. The desktop runtime uses it to verify — and re-seed when
    * possible — the recoverable-delete `rm` shim, so a lost shim fails the
@@ -185,6 +190,7 @@ export function resolveBashEnvPolicy(
     ...(overrides?.resolvePrependPath ? { resolvePrependPath: overrides.resolvePrependPath } : {}),
     ...(overrides?.removePath ? { removePath: overrides.removePath } : {}),
     ...(overrides?.resolveRemovePath ? { resolveRemovePath: overrides.resolveRemovePath } : {}),
+    ...(overrides?.removeEnvPrefixes ? { removeEnvPrefixes: overrides.removeEnvPrefixes } : {}),
     ...(overrides?.spawnPreflight ? { spawnPreflight: overrides.spawnPreflight } : {}),
   };
 }
@@ -216,6 +222,11 @@ export function sanitizeBashSubprocessEnv(
   }
 
   removed.sort();
+  for (const name of Object.keys(out)) {
+    if (policy.removeEnvPrefixes?.some((prefix) => name.toUpperCase().startsWith(prefix))) {
+      delete out[name];
+    }
+  }
   removePathEntries(out, policy.resolveRemovePath?.() ?? policy.removePath);
   applyPathPrefix(out, policy.resolvePrependPath?.() ?? policy.prependPath);
   return { env: out, removed };

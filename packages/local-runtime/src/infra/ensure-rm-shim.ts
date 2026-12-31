@@ -121,19 +121,28 @@ export function resolveManagedBinDir(dataDir: string): string {
  * the shim active. With the guard off, deletes run as written and any inherited
  * shim directory is actively stripped from the agent PATH; the managed bin
  * directory stays.
+ *
+ * `mcodeToolsAllowed` is false for a Turn that may not use MiniMax services: its processes get
+ * neither the mcode-tools launcher nor the broker settings the launcher needs.
  */
 export function resolveAgentBashEnvPolicy(
   dataDir?: string,
   platform: NodeJS.Platform = process.platform,
   isGuardEnabled: () => boolean = () => true,
+  mcodeToolsAllowed = true,
 ): BashEnvPolicy {
-  if (!dataDir) return resolveBashEnvPolicy({});
+  const removeEnvPrefixes = mcodeToolsAllowed ? [] : [MCODE_TOOLS_ENV_PREFIX];
+  const launcherDirs = mcodeToolsAllowed ? [] : mcodeToolsLauncherDirs();
+  const resolveRemovePath = (shimDir: string) => () =>
+    isGuardEnabled() ? launcherDirs : [...launcherDirs, shimDir];
+  if (!dataDir) return resolveBashEnvPolicy({ removeEnvPrefixes, removePath: launcherDirs });
   const managedBinDir = resolveManagedBinDir(dataDir);
   const shimDir = resolveRmShimDir(dataDir);
   if (platform === 'win32') {
     return resolveBashEnvPolicy({
       prependPath: [managedBinDir],
-      resolveRemovePath: () => (isGuardEnabled() ? undefined : [shimDir]),
+      removeEnvPrefixes,
+      resolveRemovePath: resolveRemovePath(shimDir),
     });
   }
   const shimPath = path.join(shimDir, 'rm');
@@ -143,7 +152,8 @@ export function resolveAgentBashEnvPolicy(
       if (isGuardEnabled()) entries.push(shimDir);
       return entries;
     },
-    resolveRemovePath: () => (isGuardEnabled() ? undefined : [shimDir]),
+    removeEnvPrefixes,
+    resolveRemovePath: resolveRemovePath(shimDir),
     spawnPreflight: () => {
       if (!isGuardEnabled()) return;
       try {
@@ -165,6 +175,16 @@ export function resolveAgentBashEnvPolicy(
       }
     },
   });
+}
+
+/** Every variable `activateMcodeToolsHostEnvironment` puts into the host environment. */
+const MCODE_TOOLS_ENV_PREFIX = '__MAVIS_MCODE_TOOLS_';
+
+/** The bundled launcher directory, which the same activation puts on PATH. */
+function mcodeToolsLauncherDirs(): string[] {
+  return (process.env.PATH ?? process.env.Path ?? '')
+    .split(path.delimiter)
+    .filter((entry) => path.basename(entry) === 'internal-bin');
 }
 
 /**

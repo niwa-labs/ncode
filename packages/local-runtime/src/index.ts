@@ -10,6 +10,7 @@ export {
 } from "./background-task/index.js";
 export { isLocalChildWorkerSession } from "./sessions/session-policy.js";
 export { resolveAgentBashEnvPolicy } from "./infra/ensure-rm-shim.js";
+export { getLocalMatrixEndpoint } from "./matrix/matrix-env.js";
 export {
   ManagedWorktreeService,
   type ManagedWorktreeServicePort,

@@ -232,6 +232,7 @@ export function resolveCanonicalCapabilities(
       delegation: base.features.delegation && override.features?.delegation !== false,
       webSearch: base.features.webSearch && override.features?.webSearch !== false,
     },
+    ...(base.minimaxServices ? { minimaxServices: base.minimaxServices } : {}),
   };
 }
 

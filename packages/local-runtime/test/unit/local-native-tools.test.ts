@@ -287,6 +287,49 @@ describe('local native turn tools', () => {
         expect(names(sources.mcpEntries.map(({ tool }) => tool))).toEqual(['image_synthesize']);
       });
     });
+
+    it('leaves out every Matrix tool when the Turn may not use Matrix', async () => {
+      await withDirs(async ({ root, workspaceRoot }) => {
+        const entry = (name: string, source: 'builtin-matrix' | 'user') => ({
+          tool: { def: { name, description: name, schema: {} } } as never,
+          source,
+        });
+        const list = async (matrix: boolean) => {
+          const sources = await buildLocalTurnToolSources({
+            dataDir: join(root, 'data'),
+            workspaceRoot,
+            agentName: 'mavis',
+            sessionId: 'matrix-session',
+            toolsDisabled: false,
+            nativeWebSearchEnabled: true,
+            nativeImagesUnderstandEnabled: true,
+            builtinCapabilities: {
+              ...resolveAgentCapabilities(),
+              ...(matrix ? {} : { minimaxServices: { account: false, matrix } }),
+            },
+            authContext: { accessToken: 'token' },
+            mcpService: {
+              createMavisAdapter: () => undefined,
+              listToolEntriesForTurn: async () => [
+                entry('image_synthesize', 'builtin-matrix'),
+                entry('user_tool', 'user'),
+              ],
+            } as never,
+            threadGoal: { runtimeToolsFor: async () => [] } as never,
+            emitBusEvent: vi.fn(),
+          });
+          return [
+            ...names(sources.nativeTools),
+            ...names(sources.mcpEntries.map(({ tool }) => tool)),
+          ];
+        };
+        const matrixTools = ['web_search', 'images_understand', 'image_synthesize'];
+        expect(await list(true)).toEqual(expect.arrayContaining([...matrixTools, 'user_tool']));
+        const withheld = await list(false);
+        expect(withheld).toEqual(expect.arrayContaining(['read', 'web_fetch', 'user_tool']));
+        for (const name of matrixTools) expect(withheld).not.toContain(name);
+      });
+    });
   });
 
   it('omits Memory from Custom and factless tool catalogs while retaining full Mavis Memory', async () => {

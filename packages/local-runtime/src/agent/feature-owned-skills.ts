@@ -1,6 +1,7 @@
 import {
   AGENT_BUILTIN_SKILL_IDS,
   isAgentBuiltinToolEnabled,
+  isSkillWithinMinimaxServices,
   type AgentBuiltinSkillId,
   type ResolvedAgentCapabilities,
 } from '@mavis/config';
@@ -21,7 +22,11 @@ export function resolveFeatureAwareBuiltinSkillNames(
 ): string[] {
   const configuredSkills = capabilities.skills ?? AGENT_BUILTIN_SKILL_IDS;
   const selected = new Set<string>(
-    configuredSkills.filter((skillName) => isStandaloneSkillUsable(skillName, capabilities)),
+    configuredSkills.filter(
+      (skillName) =>
+        isStandaloneSkillUsable(skillName, capabilities) &&
+        isSkillWithinMinimaxServices(skillName, capabilities.minimaxServices),
+    ),
   );
 
   if (capabilities.features.mavis) {

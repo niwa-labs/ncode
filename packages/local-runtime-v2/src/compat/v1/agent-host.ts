@@ -4,6 +4,7 @@ import {
   type RuntimeEvent,
 } from "@mavis/agent-core/protocol";
 import { createHookExtension, type AgentExtension } from "@mavis/agent-runtime";
+import type { ResolvedAgentCapabilities } from "@mavis/config";
 import { normalizeSkillCatalogSource } from "@mavis/context-manager";
 import type {
   CreatedLocalRuntimeHost,
@@ -204,6 +205,7 @@ export function createV1AgentHostProductCapabilities(
             deferTelemetry: true,
             ...(input.sessionIdInContext ? { sessionIdInContext: true } : {}),
             ...(model ? { model } : {}),
+            ...(hasMinimaxAccountServices(input.agentConfig) ? {} : { mcodeTools: false }),
           });
         },
         confirmBackgroundTaskReads: async (input) => {
@@ -743,6 +745,12 @@ function readModelId(
 ): string | undefined {
   if (typeof model.model_id === "string") return model.model_id;
   return typeof model.id === "string" ? model.id : undefined;
+}
+
+/** A built Turn states its access only when something is off limits. */
+function hasMinimaxAccountServices(agentConfig: Readonly<Record<string, unknown>>): boolean {
+  const capabilities = agentConfig.builtinCapabilities as ResolvedAgentCapabilities | undefined;
+  return capabilities?.minimaxServices?.account !== false;
 }
 
 function systemReminderModel(agentConfig: Readonly<Record<string, unknown>>):

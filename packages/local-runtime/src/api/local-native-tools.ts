@@ -248,6 +248,7 @@ export function buildLocalNativeRuntimeTools(input: {
                 input.sessionKind === 'task' ||
                 (input.configGetter ?? getConfig)().permission?.dangerousCommandGateEnabled !==
                   false,
+          capabilities.minimaxServices?.account !== false,
         ),
       webFetchAdapter,
       webSearchAdapter,
@@ -374,6 +375,7 @@ export async function buildLocalTurnToolSources(
   const cuRuntimeAvailable = input.cuModeActive === true;
   const builtinCapabilities =
     input.builtinCapabilities ?? resolveAgentCapabilities();
+  const matrixAllowed = builtinCapabilities.minimaxServices?.matrix !== false;
   const enableTaskControlTools =
     input.enableTaskControlTools ?? !!input.taskControlAdapter;
   // `task` and `task_append` are the same delegation entry point: a surface
@@ -402,8 +404,8 @@ export async function buildLocalTurnToolSources(
       : {}),
     routingContextGetter: input.routingContextGetter,
     fetchImpl: input.fetchImpl,
-    webSearchEnabled: input.nativeWebSearchEnabled === true,
-    imagesUnderstandEnabled: input.nativeImagesUnderstandEnabled === true,
+    webSearchEnabled: input.nativeWebSearchEnabled === true && matrixAllowed,
+    imagesUnderstandEnabled: input.nativeImagesUnderstandEnabled === true && matrixAllowed,
     taskAdapter: delegationEntryPointsEnabled ? input.taskAdapter : undefined,
     taskAppendAdapter: delegationEntryPointsEnabled
       ? input.taskAppendAdapter
@@ -445,13 +447,16 @@ export async function buildLocalTurnToolSources(
           (tool) => tool.def.name !== LocalTodoWriteToolDef.name,
         )
       : nativeTools;
-  const allEntries = await input.mcpService.listToolEntriesForTurn({
+  const listedEntries = await input.mcpService.listToolEntriesForTurn({
     sessionId: input.sessionId,
     workspaceRoot: input.workspaceRoot,
     ...(input.authContext ? { authContext: input.authContext } : {}),
     routingContextGetter: input.routingContextGetter,
     emitBusEvent: input.emitBusEvent,
   });
+  const allEntries = matrixAllowed
+    ? listedEntries
+    : listedEntries.filter((entry) => entry.source !== "builtin-matrix");
   const selectedBuiltinMcpEntries =
     builtinCapabilities.builtinTools === undefined
       ? allEntries

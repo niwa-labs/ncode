@@ -1,4 +1,5 @@
 import type { PromptReadScope } from '@mavis/agent-runtime';
+import type { MinimaxServicesAccess } from '@mavis/config';
 import type {
   AgentExecutionSnapshot,
   AgentExecutionSource,
@@ -81,6 +82,8 @@ export interface LocalAgentProfileSource {
     readonly ptcStoreRequested?: boolean;
     /** False when the current turn runs on a non-interactive surface (exec/ACP). */
     readonly interactiveSurface?: boolean;
+    /** Set when the Turn's model may not use every MiniMax service; the prompt then omits them. */
+    readonly minimaxServices?: MinimaxServicesAccess;
   }): Promise<LocalAgentExecutionProfile>;
 }
 

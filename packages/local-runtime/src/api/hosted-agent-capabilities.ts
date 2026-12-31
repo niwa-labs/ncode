@@ -303,6 +303,8 @@ export function createHostedAgentCapabilities(
         readonly deferTelemetry?: boolean;
         /** Model-visible context already carries this session's ID. */
         readonly sessionIdInContext?: boolean;
+        /** False: the Turn may not use mcode-tools, so the reminder leaves it out. */
+        readonly mcodeTools?: boolean;
         readonly model?: {
           readonly providerID: string;
           readonly modelID: string;
@@ -326,11 +328,14 @@ export function createHostedAgentCapabilities(
           input.turnId,
           input.model,
         );
-        const reminder = input.deferTelemetry
-          ? await host.systemReminderService.buildReminder(reminderSession, reminderMessage, {
-              deferTelemetry: true,
-            })
-          : await host.systemReminderService.buildReminder(reminderSession, reminderMessage);
+        const reminder = await host.systemReminderService.buildReminder(
+          reminderSession,
+          reminderMessage,
+          {
+            ...(input.deferTelemetry ? { deferTelemetry: true } : {}),
+            ...(input.mcodeTools === false ? { mcodeTools: false } : {}),
+          },
+        );
         return {
           content: asSingleReminderBlock(reminder.text),
           ...(reminder.diagnostic !== undefined ? { diagnostic: reminder.diagnostic } : {}),

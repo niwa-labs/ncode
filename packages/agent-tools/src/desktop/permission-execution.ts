@@ -32,13 +32,14 @@ export type LocalPermissionExecutionPlan = Readonly<{
 /** Local hosts resolve deletion policy from the approved invocation when present. */
 export type LocalBashEnvPolicySource =
   | BashEnvPolicy
-  | ((plan?: LocalPermissionExecutionPlan) => BashEnvPolicy);
+  | ((plan?: LocalPermissionExecutionPlan, sessionId?: string) => BashEnvPolicy);
 
 export function resolvePermissionBashEnvPolicy(
   source: LocalBashEnvPolicySource,
   plan?: LocalPermissionExecutionPlan,
+  sessionId?: string,
 ): BashEnvPolicy {
-  return typeof source === 'function' ? source(plan) : source;
+  return typeof source === 'function' ? source(plan, sessionId) : source;
 }
 
 export function withPermissionExecutionPlan<T extends Record<string, unknown>>(
