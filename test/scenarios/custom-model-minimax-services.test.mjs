@@ -128,7 +128,11 @@ function assertWithheld({ requests, models }) {
 function assertOffered({ requests, models }) {
     // A MiniMax model takes images itself, so it never gets images_understand.
   const tools = isCustom(models[0]) ? ['images_understand'] : [];
-  for (const name of [...tools, 'web_search', 'website_deploy']) assert.ok(offered(models[0]).includes(name), `${name} is missing`);
+  for (const name of [...tools, 'web_search']) {
+    assert.ok(offered(models[0]).includes(name), `${name} is missing`);
+  }
+  // tool_search and this Skill reveal website_deploy, so the first request names only the Skill.
+  assert.match(models[0].rawBody, /- deploy-website:/u);
   assert.match(models[0].rawBody, /- mcode-tools-master:/u);
   assert.ok(leaks(requests).includes(PERMISSION_CHECK), 'The permission check was not used');
 }
