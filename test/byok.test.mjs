@@ -456,6 +456,30 @@ test(
       "--effort", "medium", "--timeout", "20s", "--max-steps", "1"]),
     /Available levels: low, high, max/);
     assert.equal(requests.length, beforeInvalidEffort, "Invalid effort must fail before transport");
+    // Levels declared by `provider add` must reach the request both when an
+    // effort is chosen and when the saved default applies.
+    await run([
+      "provider", "add", "--name", "Effort", "--base-url", baseUrl,
+      "--api-format", "openai-completions", "--model", "effort-model",
+      "--effort-levels", "xhigh,low,high", "--default-effort", "xhigh",
+    ]);
+    const effortFields = { effortOptions: ["low", "high", "xhigh"], defaultEffort: "xhigh" };
+    assert.deepEqual(savedConfig().custom_provider.effort.models["effort-model"].thinking, effortFields);
+    const listedEffort = JSON.parse(await run(["provider", "list", "--json"])).providers.find(
+      (provider) => provider.name === "Effort",
+    ).models[0];
+    assert.deepEqual(listedEffort.effortOptions, effortFields.effortOptions);
+    assert.equal(listedEffort.defaultEffort, "xhigh");
+    for (const [args, expected] of [[["--effort", "low"], "low"], [[], "xhigh"]]) {
+      const beforeDeclared = requests.length;
+      await run(["exec", "DECLARED_EFFORT_TEST", "--model", "custom_provider:effort/effort-model",
+        ...args, "--timeout", "20s", "--max-steps", "1"]);
+      const declared = requests.slice(beforeDeclared).filter(
+        ({ body }) => body.model === "effort-model" && body.stream === true,
+      );
+      assert.ok(declared.length > 0);
+      for (const { body } of declared) assert.equal(body.reasoning_effort, expected);
+    }
     // Real Plugin packages exercise command execution and all three output adapters.
     const hookMarkers = ["minimax", "claude", "codex"].map((format) => {
       const name = `hook-notice-${format}`;

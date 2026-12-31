@@ -25,6 +25,8 @@ const OPTIONS_WITH_REQUIRED_VALUES = new Set([
   '--api-key-env',
   '--context-limit',
   '--output-limit',
+  '--effort-levels',
+  '--default-effort',
   '--marketplace',
   '--ref',
   '--plugin',

@@ -73,6 +73,18 @@ pnpm ncode provider list --json
 
 `--context-limit` and `--output-limit` each accept a positive safe integer (at most `9007199254740991`). Either flag can be used independently. The same limits apply to every repeated `--model`; only the first model is tested and selected by `--use`. The JSON list shows the configured values as `contextLimit` and `maxOutputTokens`. Without these flags, the existing defaults remain unchanged (unknown custom models currently fall back to 200,000 context tokens and 16,384 output tokens). Model discovery does not infer your local server's context size.
 
+If the models accept a reasoning effort, declare the levels so that `--effort`, `/model` and ACP clients can select them:
+
+```bash
+pnpm ncode provider add --name my-provider --base-url https://example.com/v1 \
+  --api-format openai-completions --model my-model \
+  --api-key-env NCODE_PROVIDER_API_KEY \
+  --effort-levels low,medium,high,xhigh --default-effort xhigh --use
+pnpm ncode exec "Explain this project's test entry points" --effort low
+```
+
+`--effort-levels` applies to every repeated `--model`, and Ncode sends the names to the provider as written. `--default-effort` must be one of them; without it Ncode uses the middle level. The connection test tries every declared level, so an unsupported one is reported before `--use` saves the provider. Without these flags Ncode does not guess the levels. To change them for an existing provider, edit the connection in `/provider`.
+
 `--api-key-env` reads the current environment variable value and stores that value in the active profile's `config.yaml`; it does not save an environment-variable reference. The file still contains plaintext credentials. On POSIX systems, config writes and temporary copies use `0600`. When loading existing files, MCode removes group/other access while preserving the owner's permissions; already-private files such as `0400` or `0600` do not require a permission change. Loading fails if an unsafe main config cannot be restricted. Older migration backups are also checked, but inspection or repair failures produce a warning identifying the directory or backup that needs manual attention rather than preventing the main config from loading. Windows file modes do not provide equivalent ACL protection; restrict access to the profile directory using Windows permissions.
 
 ### Third-party relays and custom auth headers

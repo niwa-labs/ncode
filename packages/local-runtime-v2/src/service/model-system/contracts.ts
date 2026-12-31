@@ -554,6 +554,8 @@ export interface UserModelInputView {
   limit?: { context?: number; output?: number };
   thinkingConfig?: { mode?: string; defaultValue?: string };
   effortOptions?: string[];
+  /** Must be one of `effortOptions`; replacing the options without it clears a stored default. */
+  defaultEffort?: string;
 }
 
 export interface ByokProviderPresetView {

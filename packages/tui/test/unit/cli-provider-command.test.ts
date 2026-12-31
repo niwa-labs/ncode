@@ -123,3 +123,39 @@ describe('CLI provider list multi-key output', () => {
     ]);
   });
 });
+
+describe('CLI provider add effort levels', () => {
+  it.each([false, true])('sends levels and the default for every model (use: %s)', async (use) => {
+    const port = createPort([]);
+    await runMcodeProviderCommand({
+      version: '0.1.0',
+      environment: { TEST_KEY: 'synthetic-key' },
+      request: {
+        action: 'add',
+        name: 'Work',
+        baseUrl: 'https://models.example/v1',
+        apiFormat: 'openai-completions',
+        models: ['one', 'two'],
+        apiKeyEnv: 'TEST_KEY',
+        effortLevels: ['low', 'high'],
+        defaultEffort: 'high',
+        saveAndUse: use,
+      },
+      createContext: async () => ({
+        application: new McodeProviderApplication(port),
+        shutdown: vi.fn(async () => undefined),
+      }),
+    });
+    const effort = { effortOptions: ['low', 'high'], defaultEffort: 'high' };
+    expect(
+      use ? port.saveUserModelProviderCandidate : port.createUserModelProvider,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        models: [
+          { modelId: 'one', ...effort },
+          { modelId: 'two', ...effort },
+        ],
+      }),
+    );
+  });
+});

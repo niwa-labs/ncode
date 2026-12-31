@@ -15,6 +15,8 @@ export type McodeProviderCliRequest =
       readonly contextLimit?: number;
       readonly outputLimit?: number;
       readonly supportImage?: boolean;
+      readonly effortLevels?: readonly string[];
+      readonly defaultEffort?: string;
       readonly apiKeyEnv?: string;
       readonly saveAndUse?: boolean;
     }
@@ -73,6 +75,8 @@ export async function runMcodeProviderCommand(
         models: request.models.map((modelId) => ({
           modelId,
           ...(request.supportImage ? { capabilities: { support_image: true } } : {}),
+          ...(request.effortLevels?.length ? { effortOptions: [...request.effortLevels] } : {}),
+          ...(request.defaultEffort ? { defaultEffort: request.defaultEffort } : {}),
           ...(request.contextLimit !== undefined || request.outputLimit !== undefined
             ? {
                 limit: {

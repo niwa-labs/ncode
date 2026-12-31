@@ -3,6 +3,7 @@ import { LocalModelProviderError } from '../contracts.js';
 import { isModelProviderApi } from '../identity.js';
 import {
   isMiniMaxM3ModelId,
+  normalizeModelThinkingEffort,
   normalizeModelThinkingEffortOptions,
 } from '../resolution/model-ref.js';
 
@@ -147,7 +148,7 @@ function modelFromInput(
       : {}),
     ...modelReasoningFields(model, effortOptions, defaultThinkingConfig),
     ...modelThinkingConfigFields(model, defaultThinkingConfig),
-    ...modelEffortFields(effortOptions),
+    ...modelEffortFields(model, effortOptions),
   };
   if (model.reasoning === false && !model.thinkingConfig?.mode) {
     delete nextModel.thinking_config;
@@ -208,8 +209,20 @@ function modelThinkingConfigFields(
   };
 }
 
-function modelEffortFields(effortOptions: string[] | undefined): Partial<LocalModelConfig> {
-  return effortOptions ? { thinking: { effortOptions } } : {};
+function modelEffortFields(
+  model: UserModelInputView,
+  effortOptions: string[] | undefined,
+): Partial<LocalModelConfig> {
+  const defaultEffort = normalizeModelThinkingEffort(model.defaultEffort);
+  if (defaultEffort && !effortOptions?.includes(defaultEffort)) {
+    throw new LocalModelProviderError(
+      400,
+      `Default effort "${defaultEffort}" must be one of the model's effort levels`,
+      'VALIDATION_ERROR',
+    );
+  }
+  if (!effortOptions) return {};
+  return { thinking: { effortOptions, ...(defaultEffort ? { defaultEffort } : {}) } };
 }
 
 function normalizeModelConfigurationSource(
@@ -243,7 +256,7 @@ function mergeModelInput(
   const patch = normalized[modelId];
   if (!current || !patch) return [modelId, patch ?? {}];
   const merged = mergeModelConfig(current, patch);
-  applyEffortOptions(merged, current, patch, input);
+  applyEffortOptions(merged, current, input);
   applyThinkingCleanup(merged, modelId, input);
   return [modelId, merged];
 }
@@ -263,15 +276,19 @@ function mergeModelConfig(current: LocalModelConfig, patch: LocalModelConfig): L
 function applyEffortOptions(
   merged: LocalModelConfig,
   current: LocalModelConfig,
-  patch: LocalModelConfig,
   input: UserModelInputView,
 ): void {
   if (input.effortOptions === undefined) return;
-  const thinking = { ...(current.thinking ?? {}), ...(patch.thinking ?? {}) };
+  const thinking = { ...(current.thinking ?? {}) };
   delete (thinking as Record<string, unknown>).effort;
-  if (patch.thinking?.effortOptions) thinking.effortOptions = patch.thinking.effortOptions;
-  else delete thinking.effortOptions;
-  delete (thinking as Record<string, unknown>).defaultEffort;
+  delete thinking.effortOptions;
+  delete thinking.defaultEffort;
+  // An empty list clears the levels, so read the request instead of the patch,
+  // which still carries the stored values in that case.
+  Object.assign(
+    thinking,
+    modelEffortFields(input, normalizeModelThinkingEffortOptions(input.effortOptions)).thinking,
+  );
   if (Object.keys(thinking).length > 0) merged.thinking = thinking;
   else delete merged.thinking;
 }

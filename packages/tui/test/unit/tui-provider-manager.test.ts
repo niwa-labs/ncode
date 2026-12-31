@@ -576,7 +576,7 @@ it("opens the custom editor and keeps the provider ID and revision when replacin
   expect(stripAnsi(manager.render(100).join("\n"))).not.toContain(
     "replacement-secret",
   );
-  for (let i = 0; i < 4; i++) manager.handleInput("\u001b[B");
+  for (let i = 0; i < 6; i++) manager.handleInput("\u001b[B");
   manager.handleInput("\r");
   await vi.waitFor(() => expect(onSaveCustom).toHaveBeenCalledOnce());
   expect(onSaveCustom).toHaveBeenCalledWith(

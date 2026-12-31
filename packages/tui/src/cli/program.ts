@@ -3,6 +3,7 @@ import { formatComponentVersions } from '../application/build-marker.js';
 import { Command, InvalidArgumentError, Option } from 'commander';
 import type { MavisRegion } from '@mavis/config';
 import { parsePluginSelector } from '@mavis/shared';
+import { normalizeThinkingEffortList } from '@mavis/shared/thinking-effort';
 import { TuiContributionRegistry } from '../contributions/index.js';
 import type { RawTuiExecOptions } from '../headless/invocation.js';
 import type { McodeContextMode, SessionContextStrategyPayload } from '@mavis/protocol/local';
@@ -482,6 +483,16 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     .option('--context-limit <tokens>', 'context limit for every listed model', parsePositiveSafeInteger)
     .option('--output-limit <tokens>', 'output limit for every listed model', parsePositiveSafeInteger)
     .option('--support-image', 'declare image input support for every listed model')
+    .option(
+      '--effort-levels <levels>',
+      'comma-separated reasoning effort levels every listed model accepts, e.g. low,medium,high',
+      parseEffortLevels,
+    )
+    .option(
+      '--default-effort <level>',
+      'effort used when none is chosen; must be one of --effort-levels',
+      requiredText('an effort level'),
+    )
     .option('--use', 'test the first model, then save and select it as the default')
     .action(
       (commandOptions: {
@@ -492,11 +503,21 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         contextLimit?: number;
         outputLimit?: number;
         supportImage?: boolean;
+        effortLevels?: string[];
+        defaultEffort?: string;
         apiKeyEnv?: string;
         use?: boolean;
       }) => {
         if (commandOptions.model.length === 0) {
           throw new Error('At least one --model <id> is required.');
+        }
+        const { effortLevels, defaultEffort } = commandOptions;
+        if (defaultEffort && !effortLevels?.includes(defaultEffort)) {
+          throw new Error(
+            effortLevels
+              ? `--default-effort ${defaultEffort} is not one of --effort-levels: ${effortLevels.join(', ')}.`
+              : '--default-effort requires --effort-levels.',
+          );
         }
         return runProvider({
           action: 'add',
@@ -507,6 +528,8 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
           contextLimit: commandOptions.contextLimit,
           outputLimit: commandOptions.outputLimit,
           supportImage: commandOptions.supportImage,
+          effortLevels,
+          defaultEffort,
           apiKeyEnv: commandOptions.apiKeyEnv,
           saveAndUse: commandOptions.use,
         });
@@ -883,6 +906,14 @@ function parseLoginRegion(value: string): MavisRegion {
 function parseApiFormat(value: string): McodeProviderApiFormat {
   if (isModelProviderApiFormat(value)) return value;
   throw new InvalidArgumentError(`expected one of: ${MCODE_PROVIDER_API_FORMATS.join(', ')}`);
+}
+
+function parseEffortLevels(value: string): string[] {
+  const levels = normalizeThinkingEffortList(value.split(','));
+  if (levels.length === 0) {
+    throw new InvalidArgumentError('expected at least one level, e.g. low,medium,high');
+  }
+  return levels;
 }
 
 function parseProviderSource(value: string): 'token_plan' | 'minimax_api_key' {

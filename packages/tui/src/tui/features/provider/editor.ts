@@ -1,4 +1,6 @@
+import { normalizeThinkingEffortList } from '@mavis/shared/thinking-effort';
 import type {
+  McodeProviderModelInput,
   McodeProviderView,
   McodeSaveProviderCandidateInput,
   McodeSaveProviderCandidateResult,
@@ -11,7 +13,18 @@ import { truncateToWidth } from '../../rendering/text.js';
 import { sanitizeTuiUrl } from '../../rendering/url.js';
 import { tuiChalk as chalk, tuiColors as colors } from '../../theme/runtime.js';
 
-const FIELDS = ['API Key', 'Base URL', 'Models', 'Alias', 'Test and save'] as const;
+const FIELDS = [
+  'API Key',
+  'Base URL',
+  'Models',
+  'Alias',
+  'Effort levels',
+  'Default effort',
+  'Test and save',
+] as const;
+const EFFORT_LEVELS_FIELD = FIELDS.indexOf('Effort levels');
+const DEFAULT_EFFORT_FIELD = FIELDS.indexOf('Default effort');
+const SAVE_FIELD = FIELDS.indexOf('Test and save');
 
 export class TuiProviderEditor implements Component, Focusable {
   private selected = 0;
@@ -23,6 +36,10 @@ export class TuiProviderEditor implements Component, Focusable {
   private modelIds: string[];
   private name: string;
   private modelsEdited = false;
+  /** Undefined while the saved models disagree, so an untouched save keeps each one's levels. */
+  private effortLevels: readonly string[] | undefined;
+  private defaultEffort: string | undefined;
+  private effortEdited = false;
   private busy = false;
   private disposed = false;
   private status = '';
@@ -42,6 +59,12 @@ export class TuiProviderEditor implements Component, Focusable {
     this.baseUrl = options.provider.baseUrl ?? '';
     this.modelIds = options.provider.models.map((model) => model.modelId);
     this.name = options.provider.name;
+    this.effortLevels = sharedValue(
+      options.provider.models.map((model) => model.effortOptions ?? []),
+    );
+    this.defaultEffort = sharedValue(
+      options.provider.models.map((model) => model.defaultEffort ?? ''),
+    );
     this.textInput.onSubmit = (value) => this.commitField(value);
     this.secretInput.onSubmit = (value) => this.commitField(value);
     this.textInput.onEscape = this.secretInput.onEscape = () => this.cancelField();
@@ -66,7 +89,7 @@ export class TuiProviderEditor implements Component, Focusable {
     } else if (matchesKey(data, Key.down) || matchesKey(data, 'tab')) {
       this.selected = (this.selected + 1) % FIELDS.length;
     } else if (matchesKey(data, Key.enter)) {
-      if (this.selected === 4) void this.save();
+      if (this.selected === SAVE_FIELD) void this.save();
       else this.editField();
     }
     this.options.requestRender();
@@ -83,6 +106,8 @@ export class TuiProviderEditor implements Component, Focusable {
       sanitizeTuiUrl(this.baseUrl),
       this.modelIds.join(', ') || 'No models',
       this.name,
+      this.effortLevels ? this.effortLevels.join(', ') || 'Not set' : 'Varies by model',
+      this.defaultEffort === undefined ? 'Varies by model' : this.defaultEffort || 'Automatic',
       '',
     ];
     const rows = FIELDS.map((field, index) => {
@@ -103,6 +128,20 @@ export class TuiProviderEditor implements Component, Focusable {
         ? [
             chalk.hex(colors.dim)(
               'Model IDs separated by commas; remove an ID to remove that model.',
+            ),
+          ]
+        : []),
+      ...(this.selected === EFFORT_LEVELS_FIELD
+        ? [
+            chalk.hex(colors.dim)(
+              'Levels every model accepts, separated by commas, e.g. low, medium, high. Leave empty to clear.',
+            ),
+          ]
+        : []),
+      ...(this.selected === DEFAULT_EFFORT_FIELD
+        ? [
+            chalk.hex(colors.dim)(
+              'One of the effort levels. Leave empty to use the middle level.',
             ),
           ]
         : []),
@@ -132,7 +171,14 @@ export class TuiProviderEditor implements Component, Focusable {
   private editField(): void {
     this.editing = true;
     this.status = '';
-    const values = ['', this.baseUrl, this.modelIds.join(', '), this.name];
+    const values = [
+      '',
+      this.baseUrl,
+      this.modelIds.join(', '),
+      this.name,
+      this.effortLevels?.join(', ') ?? '',
+      this.defaultEffort ?? '',
+    ];
     const input = this.selected === 0 ? this.secretInput : this.textInput;
     input.setValue(values[this.selected] ?? '');
     input.moveCursorToEnd();
@@ -141,6 +187,10 @@ export class TuiProviderEditor implements Component, Focusable {
 
   private commitField(value: string): void {
     const trimmed = value.trim();
+    if (this.selected === EFFORT_LEVELS_FIELD || this.selected === DEFAULT_EFFORT_FIELD) {
+      this.commitEffort(trimmed);
+      return;
+    }
     if (!trimmed) {
       this.status = 'A value is required. Press Esc to keep the saved value.';
       return;
@@ -176,6 +226,40 @@ export class TuiProviderEditor implements Component, Focusable {
     this.cancelField();
   }
 
+  private commitEffort(value: string): void {
+    if (this.selected === EFFORT_LEVELS_FIELD) {
+      // An empty answer over differing models is not a request to clear them all.
+      if (value || this.effortLevels) {
+        const levels = normalizeThinkingEffortList(value.split(','));
+        this.effortLevels = levels;
+        if (!this.defaultEffort || !levels.includes(this.defaultEffort)) this.defaultEffort = '';
+        this.effortEdited = true;
+      }
+    } else if (value || this.defaultEffort !== undefined) {
+      if (!this.effortLevels || (value && !this.effortLevels.includes(value))) {
+        this.status = this.effortLevels?.length
+          ? `Default effort must be one of: ${this.effortLevels.join(', ')}.`
+          : 'Set the effort levels first.';
+        return;
+      }
+      this.defaultEffort = value;
+      this.effortEdited = true;
+    }
+    this.cancelField();
+  }
+
+  private modelInputs(): McodeProviderModelInput[] {
+    return this.modelIds.map((modelId) => ({
+      modelId,
+      ...(this.effortEdited && this.effortLevels
+        ? {
+            effortOptions: [...this.effortLevels],
+            ...(this.defaultEffort ? { defaultEffort: this.defaultEffort } : {}),
+          }
+        : {}),
+    }));
+  }
+
   private cancelField(): void {
     this.editing = false;
     this.secretInput.setValue('');
@@ -209,7 +293,7 @@ export class TuiProviderEditor implements Component, Focusable {
         baseUrl: this.baseUrl,
         ...(provider.apiFormat ? { apiFormat: provider.apiFormat } : {}),
         ...(this.apiKey ? { apiKey: this.apiKey } : {}),
-        ...(this.modelsEdited ? { models: this.modelIds.map((id) => ({ modelId: id })) } : {}),
+        ...(this.modelsEdited || this.effortEdited ? { models: this.modelInputs() } : {}),
         modelId,
         saveAndUse: false,
       });
@@ -235,4 +319,9 @@ export class TuiProviderEditor implements Component, Focusable {
     this.secretInput.focused = this._focused && this.editing && !this.busy && this.selected === 0;
     this.textInput.focused = this._focused && this.editing && !this.busy && this.selected !== 0;
   }
+}
+
+function sharedValue<T extends string | readonly string[]>(values: readonly T[]): T | undefined {
+  const [first] = values;
+  return values.every((value) => String(value) === String(first)) ? first : undefined;
 }

@@ -29,6 +29,8 @@ export interface McodeProviderModel {
   readonly selected?: boolean;
   readonly contextLimit?: number;
   readonly maxOutputTokens?: number;
+  readonly effortOptions?: readonly string[];
+  readonly defaultEffort?: string;
   readonly status?: McodeProviderStatus;
 }
 
@@ -113,6 +115,9 @@ export interface McodeProviderModelInput {
   readonly capabilities?: Readonly<NonNullable<ModelConfig['capabilities']>>;
   readonly modalities?: { readonly input?: readonly string[]; readonly output?: readonly string[] };
   readonly limit?: { readonly context?: number; readonly output?: number };
+  /** Reasoning effort levels the model accepts; an empty list clears saved levels. */
+  readonly effortOptions?: string[];
+  readonly defaultEffort?: string;
 }
 
 export interface McodeProviderTemplate {

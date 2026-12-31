@@ -16,21 +16,36 @@ const provider: McodeProviderView = {
   configRevision: "rev-1",
   models: [{ modelId: "chat", selected: true }, { modelId: "reasoner" }],
 };
-function setup(onSave = vi.fn(async () => ({ success: true }))) {
+function setup(onSave = vi.fn(async () => ({ success: true })), models = provider.models) {
   const onSaved = vi.fn();
   const onCancel = vi.fn();
   const editor = new TuiProviderEditor({
-    provider,
+    provider: { ...provider, models },
     onSave,
     onSaved,
     onCancel,
     requestRender: vi.fn(),
   });
   const save = () => {
-    for (let i = 0; i < 4; i++) editor.handleInput("\u001b[B");
+    for (let i = 0; i < 6; i++) editor.handleInput("\u001b[B");
     editor.handleInput("\r");
   };
-  return { editor, onSave, onSaved, onCancel, save };
+  const edit = (field: string, value: string) => {
+    for (let i = 0; i < 7 && !screen().includes(`→ ${field}:`); i++)
+      editor.handleInput("\u001b[B");
+    editor.handleInput("\r");
+    editor.handleInput("\u0001");
+    editor.handleInput("\u000b");
+    if (value) editor.handleInput(value);
+    editor.handleInput("\r");
+  };
+  const screen = () => stripAnsi(editor.render(200).join("\n"));
+  const submit = () => {
+    for (let i = 0; i < 7 && !screen().includes("→ Test and save"); i++)
+      editor.handleInput("\u001b[B");
+    editor.handleInput("\r");
+  };
+  return { edit, screen, submit, editor, onSave, onSaved, onCancel, save };
 }
 
 describe("TuiProviderEditor", () => {
@@ -107,9 +122,7 @@ describe("TuiProviderEditor", () => {
     h.editor.handleInput("\u000b");
     h.editor.handleInput("chat, new-model, new-model");
     h.editor.handleInput("\r");
-    h.editor.handleInput("\u001b[B");
-    h.editor.handleInput("\u001b[B");
-    h.editor.handleInput("\r");
+    h.submit();
     await vi.waitFor(() => expect(h.onSave).toHaveBeenCalledOnce());
     expect(h.onSave).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -117,6 +130,52 @@ describe("TuiProviderEditor", () => {
         baseUrl: provider.baseUrl,
       }),
     );
+  });
+
+  it("applies edited effort levels and the default to every model", async () => {
+    const h = setup();
+    h.edit("Default effort", "high");
+    expect(h.screen()).toContain("Set the effort levels first");
+    h.editor.handleInput("\u001b");
+    h.edit("Effort levels", "high, low, low, xhigh");
+    expect(h.screen()).toContain("Effort levels: low, high, xhigh");
+    h.edit("Default effort", "max");
+    expect(h.screen()).toContain("must be one of: low, high, xhigh");
+    h.editor.handleInput("\u001b");
+    h.edit("Default effort", "xhigh");
+    h.submit();
+    await vi.waitFor(() => expect(h.onSave).toHaveBeenCalledOnce());
+    const effort = { effortOptions: ["low", "high", "xhigh"], defaultEffort: "xhigh" };
+    expect(h.onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        models: [
+          { modelId: "chat", ...effort },
+          { modelId: "reasoner", ...effort },
+        ],
+      }),
+    );
+  });
+
+  it("clears shared levels but keeps differing levels when left empty", async () => {
+    const shared = setup(undefined, [
+      { modelId: "chat", effortOptions: ["low", "high"], defaultEffort: "high" },
+    ]);
+    shared.edit("Effort levels", "");
+    shared.submit();
+    await vi.waitFor(() => expect(shared.onSave).toHaveBeenCalledOnce());
+    expect(shared.onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ models: [{ modelId: "chat", effortOptions: [] }] }),
+    );
+
+    const mixed = setup(undefined, [
+      { modelId: "chat" },
+      { modelId: "reasoner", effortOptions: ["low", "high"] },
+    ]);
+    expect(mixed.screen()).toContain("Effort levels: Varies by model");
+    mixed.edit("Effort levels", "");
+    mixed.submit();
+    await vi.waitFor(() => expect(mixed.onSave).toHaveBeenCalledOnce());
+    expect(mixed.onSave.mock.calls[0]?.[0]).not.toHaveProperty("models");
   });
 
   it("does not reopen a disposed editor after a pending save", async () => {

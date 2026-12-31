@@ -181,6 +181,28 @@ describe('model provider value normalization', () => {
     expect(modelsFromInputs([{ modelId: 'old' }], { old: {} }, true).old).toEqual({});
   });
 
+  it('saves, replaces and clears the default effort together with its levels', () => {
+    const effortOptions = ['low', 'high'];
+    const saved = modelsFromInputs([{ modelId: 'm', effortOptions, defaultEffort: ' high ' }]);
+    expect(saved.m).toEqual({ reasoning: true, thinking: { effortOptions, defaultEffort: 'high' } });
+    expect(mergeModelsFromInputs(saved, [{ modelId: 'm' }]).m).toEqual(saved.m);
+    expect(
+      mergeModelsFromInputs(saved, [{ modelId: 'm', effortOptions, defaultEffort: 'low' }]).m
+        ?.thinking,
+    ).toEqual({ effortOptions, defaultEffort: 'low' });
+    expect(mergeModelsFromInputs(saved, [{ modelId: 'm', effortOptions }]).m?.thinking).toEqual({
+      effortOptions,
+    });
+    expect(
+      mergeModelsFromInputs(saved, [{ modelId: 'm', effortOptions: [] }]).m,
+    ).not.toHaveProperty('thinking');
+    for (const input of [{ effortOptions, defaultEffort: 'max' }, { defaultEffort: 'low' }]) {
+      expect(() => modelsFromInputs([{ modelId: 'm', ...input }])).toThrowError(
+        expect.objectContaining({ code: 'VALIDATION_ERROR' }),
+      );
+    }
+  });
+
   it('merges nested model fields and cleans replaced thinking state', () => {
     const existing: Record<string, LocalModelConfig> = {
       'model-1': {

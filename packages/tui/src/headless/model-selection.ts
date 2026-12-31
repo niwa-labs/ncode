@@ -146,7 +146,11 @@ export async function resolveHeadlessModelSelection(
   }
   if (effortOptions.length === 0) {
     throw invocationError(
-      `${reference} does not support reasoning effort selection, so --effort ${effort} cannot be applied.`,
+      `${reference} does not support reasoning effort selection, so --effort ${effort} cannot be applied.${
+        base.providerId.startsWith('custom_provider:')
+          ? ' If the model accepts effort levels, declare them with /provider or `ncode provider add --effort-levels`.'
+          : ''
+      }`,
     );
   }
   if (!effortOptions.includes(effort)) {

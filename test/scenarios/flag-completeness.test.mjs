@@ -114,6 +114,8 @@ const FLAG_CLASSIFICATION = {
   '--context-limit': 'exempt',
   '--output-limit': 'exempt',
   '--support-image': 'exempt',
+  '--effort-levels': 'exempt',
+  '--default-effort': 'exempt',
   '--yes': 'exempt',
   '--marketplace': 'exempt',
   '--plugin': 'exempt',
