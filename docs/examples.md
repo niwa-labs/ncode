@@ -212,7 +212,7 @@ pnpm ncode exec "Describe this UI screenshot's layout and suggest three improvem
   --file /absolute/path/to/your-screenshot.png
 ```
 
-The image is sent as input to the selected model service. Use content suitable for sending and a model that supports images. This is an executable usage example, not a live-service acceptance result from this review. Search, image understanding, and media generation are separate capabilities; mcode-tools generation also requires the relevant account permissions and credits.
+The image is sent as input to the selected model service. Use content suitable for sending and a model that supports images. This is an executable usage example, not a live-service acceptance result from this review. A custom model gets search and image understanding from MiniMax only after an [opt-in](installation.md#minimax-services-with-a-custom-model). Search, image understanding, and media generation are separate capabilities; mcode-tools generation also requires the relevant account permissions and credits.
 
 See [capability coverage](tui-capabilities.md) for custom MCP, managed connectors, and media tools, and the [authenticated project MCP walkthrough](#5-connect-an-authenticated-project-mcp-server) below for your own remote server.
 

@@ -5777,6 +5777,7 @@
     "test/scenarios/chaos-and-ptc-xray.test.mjs",
     "test/scenarios/cloud-identity-plugins.test.mjs",
     "test/scenarios/custom-model-images.test.mjs",
+    "test/scenarios/custom-model-minimax-services.test.mjs",
     "test/scenarios/daemon-flags-parity.test.mjs",
     "test/scenarios/flag-completeness.test.mjs",
     "test/scenarios/kv-cache-invariants.test.mjs",

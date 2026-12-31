@@ -1,6 +1,7 @@
 // Single local HTTP server simulating LLM (OpenAI completions + SSE),
 // MiniMax Cloud / Matrix, and OAuth endpoints for offline scenario tests.
 import { createServer } from 'node:http';
+import { gunzipSync } from 'node:zlib';
 import { createKvCacheOracle } from './kv-cache-oracle.mjs';
 
 const DEFAULT_USAGE = Object.freeze({ prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 });
@@ -212,7 +213,11 @@ export async function startFakeWorldServer(serverOpts = {}) {
     const parsed = new URL(rawUrl, 'http://127.0.0.1');
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const rawBody = Buffer.concat(chunks).toString('utf8');
+    const bytes = Buffer.concat(chunks);
+    // Managed model requests arrive compressed; record what they carry.
+    const rawBody = (
+      req.headers['content-encoding'] === 'gzip' ? gunzipSync(bytes) : bytes
+    ).toString('utf8');
     const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
     const { body, form } = parseRequestBody(rawBody, contentType);
     const fakeOriginHeader = req.headers['x-fake-origin'];

@@ -180,8 +180,11 @@ for (const ptc of [false, true]) {
     assert.ok(!world.server.requests.some(({ pathname }) => pathname === IMAGE_TOOL_PATH));
   });
 
-  test(`a MiniMax sign-in alone offers images_understand (${mode})`, async (t) => {
-    const world = await createWorld(t, { models: ['text-model'] });
+  test(`a MiniMax sign-in offers images_understand after the opt-in (${mode})`, async (t) => {
+    const world = await createWorld(t, {
+      models: ['text-model'],
+      config: { minimaxServices: { enabled: true } },
+    });
     world.seedAuth();
     world.server.cloud.setUserInfo({ realUserID: 'uid-images' });
     world.server.cloud.setFullState({
