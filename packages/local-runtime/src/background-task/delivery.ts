@@ -63,6 +63,23 @@ export function scheduleLocalBackgroundTaskDelivery(
   scheduler.schedule(taskId);
 }
 
+/**
+ * A Turn of this session has started: hand it the results whose notification a dead process
+ * never sent. They join the running Turn, or get one of their own if it ends first.
+ */
+export async function redeliverAbandonedNotifications(
+  host: LocalTaskRunnerHostWithSessionLookup,
+  ownerSessionId: string,
+): Promise<void> {
+  try {
+    const tasks = await host.backgroundTaskService.listAbandonedNotifications(ownerSessionId);
+    for (const task of tasks) scheduleLocalBackgroundTaskDelivery(host, task.taskId);
+  } catch (error) {
+    // The next Turn of the session looks again.
+    logger.warn({ err: error, sessionId: ownerSessionId }, 'Abandoned Task results could not be read');
+  }
+}
+
 /** Deliver a completed task through the V2 Conversation ingress only. */
 export async function startLocalBackgroundTaskDeliveryTurn(
   host: LocalTaskRunnerHostWithSessionLookup,

@@ -521,7 +521,12 @@ export function createV1RuntimeCompatibility(
         channel: createV1ChannelProductCapabilities(host.apiHost),
         backgroundTasks: {
           bindRuntimeOwner: (owner) => api.backgroundTaskService.bindRuntimeOwner(owner),
-          bindNotificationReceipts: (receipts) => notifications.bind(receipts),
+          bindNotificationReceipts: (receipts) => {
+            notifications.bind(receipts);
+            api.backgroundTaskService.bindNotifiedTasks((sessionId, taskIds) =>
+              findNotifiedTaskIds(receipts, sessionId, taskIds),
+            );
+          },
           recover: async (recoveredTurnIds) => {
             await api.backgroundTaskService.reconcileStartupLostTasks({
               recoveredTurnIds,
@@ -878,6 +883,21 @@ export interface BackgroundTaskNotificationReceiptReader {
     readonly sessionId: string;
     readonly clientRequestIds: readonly string[];
   }): Promise<readonly TurnClientRequestBinding[]>;
+}
+
+async function findNotifiedTaskIds(
+  receipts: BackgroundTaskNotificationReceiptReader,
+  sessionId: string,
+  taskIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const bindings = await receipts.findClientRequestBindings({
+    sessionId,
+    clientRequestIds: taskIds.map(backgroundTaskNotificationReceiptId),
+  });
+  const bound = new Set(bindings.map((binding) => binding.clientRequestId));
+  return new Set(
+    taskIds.filter((taskId) => bound.has(backgroundTaskNotificationReceiptId(taskId))),
+  );
 }
 
 interface BackgroundTaskNotificationProjection {

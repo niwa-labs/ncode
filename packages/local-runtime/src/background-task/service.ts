@@ -83,13 +83,25 @@ const OWNER_INPUT_PROBE_INTERVAL_MS = 250;
  */
 type OwnerInputGenerationProbe = (ownerSessionId: string) => number;
 
+/** Which of these Tasks a Turn of the owner session already took the notification of. */
+type NotifiedTaskProbe = (
+  ownerSessionId: string,
+  taskIds: readonly string[],
+) => Promise<ReadonlySet<string>>;
+
 export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
   private runtimeOwner?: BackgroundTaskRuntimeOwner;
   private readonly startupRecovery: StartupTaskRecovery;
   private ownerInputGeneration?: OwnerInputGenerationProbe;
+  private notifiedTasks?: NotifiedTaskProbe;
 
   bindRuntimeOwner(owner: BackgroundTaskRuntimeOwner): void {
     this.runtimeOwner = owner;
+  }
+
+  /** Late-binds the durable delivery receipts; without them nothing proves what already went out. */
+  bindNotifiedTasks(probe: NotifiedTaskProbe): void {
+    this.notifiedTasks = probe;
   }
 
   /**
@@ -383,21 +395,44 @@ export class LocalBackgroundTaskService implements LocalTaskControlAdapter {
    * for what this returns. Read-only; scheduling stays with the host.
    */
   async listUndeliveredTerminalTasksOfDeadOwners(): Promise<BackgroundTask[]> {
-    if (!this.runtimeOwner) return [];
+    return this.listUndeliveredOfDeadOwners({ kinds: ['subagent'], limit: 500 });
+  }
+
+  /**
+   * Terminal Tasks of any kind in one session whose notification died with the process that ran
+   * them. The startup sweep above leaves Bash out, as it would wake every session at once; a
+   * session that runs again picks up its own here. Until then such a Task reads as a pending
+   * notification that nobody is going to send.
+   */
+  async listAbandonedNotifications(ownerSessionId: string): Promise<BackgroundTask[]> {
+    if (!this.notifiedTasks) return [];
+    const tasks = await this.listUndeliveredOfDeadOwners({ ownerSessionId, limit: 100 });
+    if (tasks.length === 0) return [];
+    const notified = await this.notifiedTasks(
+      ownerSessionId,
+      tasks.map((task) => task.taskId),
+    );
+    return tasks.filter((task) => !notified.has(task.taskId));
+  }
+
+  private async listUndeliveredOfDeadOwners(
+    query: Pick<TaskQuery, 'kinds' | 'ownerSessionId' | 'limit'>,
+  ): Promise<BackgroundTask[]> {
+    const owner = this.runtimeOwner;
+    if (!owner) return [];
     const list = await this.store.list({
-      kinds: ['subagent'],
+      ...query,
       statuses: ['succeeded', 'failed', 'canceled', 'lost'],
       undeliveredOnly: true,
       excludeDeliveryDeferred: true,
-      limit: 500,
     });
     return list.items.filter((task) => {
       if (task.metadata?.deliveryDeferred === true) return false;
       const ownerId = task.metadata?.runtimeOwnerId;
       return (
         typeof ownerId === 'string' &&
-        ownerId !== this.runtimeOwner!.ownerId &&
-        this.runtimeOwner!.isOwnerAlive(ownerId) === false
+        ownerId !== owner.ownerId &&
+        owner.isOwnerAlive(ownerId) === false
       );
     });
   }

@@ -31,6 +31,9 @@
  * - №16b: crash rupture "terminal persist before the delivery enqueue" —
  *   the notification a dead process lost is re-scheduled at startup and
  *   wakes the session.
+ * - №16d: a background Bash that died with its process — startup wakes nobody,
+ *   the next Turn of the session receives the result once, and the session
+ *   reads as idle after it.
  * - №16c: crash rupture "admission ACK before consumption" — the accepted
  *   input stays a durable, inspectable fact (the seam delivery index), a
  *   duplicate RPC replays safely after the restart, and nothing relaunches.
@@ -56,6 +59,7 @@ import type { LocalRuntimeToolContext, ToolResult } from '@mavis/agent-tools/des
 import type { ConversationSteerInput } from '@mavis/conversation-contract';
 
 import { closeLocalRuntimeDb } from '../../../local-runtime/src/persistence/db.js';
+import { startBackgroundLocalBash } from '../../../local-runtime/src/background-task/bash-runner.js';
 import { openUserStopWindow } from '../../../local-runtime/src/background-task/user-stop-suppression.js';
 
 // The rig reads the PUBLISHED canonical history (messages.jsonl) — the
@@ -64,6 +68,7 @@ import { openUserStopWindow } from '../../../local-runtime/src/background-task/u
 process.env.MCODE_PUBLISH_JSONL = 'on';
 import { createLocalRuntimeHostV2ForTest } from '../../src/runtime.js';
 import type { CliService } from '../../src/local/cli-service.js';
+import { SessionActivityItemKind, SessionActivityState } from '../../src/local/index.js';
 
 interface ScriptedTurnInput {
   readonly sessionId: string;
@@ -1002,6 +1007,93 @@ describe('reactive subagents wave 3 over the production host', () => {
       expect(deliveryTurns().map((turn) => turn.text)).toEqual([
         expect.stringContaining(`task_id="${taskId}" status="succeeded"`),
       ]);
+    },
+    HOST_TIMEOUT_MS,
+  );
+
+  it(
+    '№16d: a background Bash cut off with its process reaches the next Turn once and does not keep the session active',
+    async () => {
+      const { cli, conversation } = await startRig();
+      await createOwner(conversation);
+      const startBash = async (command: string): Promise<string> => {
+        const started = await startBackgroundLocalBash({
+          host: host!.apiHost,
+          parentSession: (await host!.apiHost.getSessionById(ownerSessionId))!,
+          toolCtx: { sessionId: ownerSessionId, turnId: 'turn_bash', toolCallId: command },
+          bashInput: { command, description: command },
+          executor: {
+            execute: async (input) => {
+              await input.onPreflightComplete?.();
+              if (command !== 'echo reported') {
+                await new Promise<void>((resolve) =>
+                  input.signal!.addEventListener('abort', () => resolve(), { once: true }),
+                );
+                throw input.signal!.reason;
+              }
+              return { text: 'reported', details: { execution: { status: 'succeeded' } } };
+            },
+          },
+        });
+        return started.taskId;
+      };
+      const ask = (content: string) =>
+        host!.apiHost.runtimeConversation!.ingress.submit({
+          sessionId: ownerSessionId,
+          source: 'api',
+          allowQueue: false,
+          message: { content, attachments: [] },
+        });
+      const reported = await startBash('echo reported');
+      const cutOff = await startBash('sleep 600');
+      const pending = async () =>
+        (await (host!.cliService as CliService).getSessionActivity({ id: ownerSessionId })).items
+          ?.filter((item) => item.kind === SessionActivityItemKind.TaskNotification)
+          .map((item) => item.refId);
+      await waitFor(
+        async () =>
+          (await host!.apiHost.backgroundTaskService.get(reported))?.status === 'succeeded' &&
+          (await pending())?.length === 0,
+        'the first result was delivered',
+      );
+      await waitOwnerIdle(cli);
+      await closeHost();
+
+      const restarted = await restartHost();
+      // Bash results wake nobody at startup: every session of the profile would start at once.
+      expect(await pending()).toEqual([cutOff]);
+      const turnsBefore = ownerTurns().length;
+
+      let received = '';
+      harness.scripts = [
+        async (input) => {
+          // The real runner opens every Turn with this event.
+          await input.eventWriter.pushRuntime(
+            terminalEvent(input, RuntimeEventStatus.RUNNING, 'running'),
+          );
+          await waitFor(async () => {
+            received += JSON.stringify(
+              (await input.getSteeringMessages?.({ boundary: 'mid-turn' })) ?? [],
+            );
+            return received.includes(cutOff);
+          }, 'the running Turn received the lost result');
+        },
+      ];
+      await ask('go on');
+      await waitFor(async () => received.includes(cutOff), 'the result is in the Turn');
+      await waitOwnerIdle(restarted.cli);
+      expect(received).toContain('status=\\"canceled\\"');
+      expect(received).not.toContain(reported);
+      expect(ownerTurns()).toHaveLength(turnsBefore + 1);
+      expect((await restarted.cli.getSessionActivity({ id: ownerSessionId })).state).toBe(
+        SessionActivityState.Idle,
+      );
+
+      // The receipt stands for every later Turn.
+      await ask('and again');
+      await waitFor(() => ownerTurns().length === turnsBefore + 2, 'the next Turn ran');
+      await waitOwnerIdle(restarted.cli);
+      expect(ownerTurns()).toHaveLength(turnsBefore + 2);
     },
     HOST_TIMEOUT_MS,
   );

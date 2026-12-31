@@ -26,7 +26,10 @@ import {
   type LocalAgentRuntimePort,
 } from "../agent/runtime-port.js";
 import { stopBackgroundLocalBashTask } from "../background-task/bash-runner.js";
-import { closeLocalBackgroundTaskDelivery } from "../background-task/delivery.js";
+import {
+  closeLocalBackgroundTaskDelivery,
+  redeliverAbandonedNotifications,
+} from "../background-task/delivery.js";
 import { createLocalBackgroundTaskService } from "../background-task/index.js";
 import {
   abortAdmittedBackgroundTask,
@@ -1253,6 +1256,7 @@ export class LocalRuntimeApiHost {
       input.turnId,
       input.source,
     );
+    void redeliverAbandonedNotifications(this, input.sessionId);
   }
   public checkHostedTurnBudget(input: HostedTurnBudgetCheckInput) {
     return this.threadGoal.checkTurnBudget(input);
