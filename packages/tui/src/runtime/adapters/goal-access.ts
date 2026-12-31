@@ -77,7 +77,7 @@ export class TuiGoalAccess {
     return this.context.service('goal.clear').clearGoal(sessionId);
   }
 
-  runningTurnId(sessionId: string): string | undefined {
+  runningTurnId(sessionId: string): Promise<string | undefined> | string | undefined {
     return this.context.service('goal.running-turn').getRunningGoalTurnId(sessionId);
   }
 

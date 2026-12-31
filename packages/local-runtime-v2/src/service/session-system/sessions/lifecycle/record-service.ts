@@ -7,7 +7,6 @@ import {
   type ConversationModelSelection,
   type ConversationPluginAgentDefinition,
   type ConversationTaskModelSelection,
-  type ConversationTaskPluginAgent,
   type ConversationTaskToolEntry,
 } from '@mavis/conversation-contract';
 
@@ -187,7 +186,7 @@ export interface SessionRecordServiceDeps {
   readonly taskAgentBindingCapture?: {
     capture(input: {
       readonly agentName: string;
-      readonly pluginAgent?: ConversationPluginAgentDefinition | ConversationTaskPluginAgent;
+      readonly pluginAgent?: ConversationPluginAgentDefinition;
       readonly session?: SessionRecord;
       readonly parent?: SessionRecord;
       readonly appMode?: SessionRecord['appMode'];
@@ -418,7 +417,6 @@ export class SessionRecordService
     });
     const taskCapture = await this.captureSessionAgentDefinition({
       agentName: input.agentName,
-      ...(input.taskPluginAgent ? { taskPluginAgent: input.taskPluginAgent } : {}),
       ...(input.model ? { requestedModel: input.model } : {}),
       session: sessionCaptureCandidate({
         sessionId,
@@ -573,7 +571,7 @@ export class SessionRecordService
           ? { taskModelSelection: input.taskModelSelection }
           : {}),
         ...(input.input.taskToolEntry ? { taskToolEntry: input.input.taskToolEntry } : {}),
-        pluginAgent: input.input.pluginAgentDefinition ?? input.input.taskPluginAgent,
+        pluginAgent: input.input.pluginAgentDefinition,
       }),
     };
   }
@@ -714,8 +712,7 @@ export class SessionRecordService
 
   private async captureSessionAgentDefinition(input: {
     readonly agentName: string;
-    readonly pluginAgent?: ConversationPluginAgentDefinition | ConversationTaskPluginAgent;
-    readonly taskPluginAgent?: ConversationTaskPluginAgent;
+    readonly pluginAgent?: ConversationPluginAgentDefinition;
     readonly session: SessionRecord;
     readonly parent: SessionRecord | undefined;
     readonly appMode?: SessionRecord['appMode'];
@@ -723,7 +720,7 @@ export class SessionRecordService
     readonly taskToolEntry?: ConversationTaskToolEntry;
     readonly requestedModel?: ConversationModelSelection;
   }): Promise<CapturedTaskAgentBinding | undefined> {
-    const pluginAgent = input.pluginAgent ?? input.taskPluginAgent;
+    const { pluginAgent } = input;
     assertPluginAgentTaskSession(input.session, pluginAgent);
     if (!isTaskSession(input.session)) return undefined;
     const capture = this.taskAgentBindingCapture;

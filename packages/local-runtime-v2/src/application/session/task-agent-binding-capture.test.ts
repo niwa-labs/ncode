@@ -223,13 +223,14 @@ describe('task agent binding capture model group', () => {
       parentModel,
       pluginAgent: {
         pluginName: 'fixture',
-        name: 'fixture:probe',
+        scopedName: 'fixture:probe',
+        sourceFormat: 'minimax',
         agentName: 'probe',
         description: 'Probe',
         systemPrompt: 'PLUGIN_PROMPT',
         pluginRoot: '/plugin',
         packageDigest: 'digest',
-        sourceKind: 'local',
+        origin: 'local',
         skills: ['fixture:probe-skill'],
       },
     });

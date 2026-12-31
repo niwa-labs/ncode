@@ -9,19 +9,18 @@ describe("CliService process drain projection", () => {
       applications: {} as never,
       application: {} as never,
       conversation: {} as never,
-      turnSystem: {
-        processLifecycle: {
-          beginDrain: () => ({
-            activeTurnCount: 1,
-            pendingAdmissionCount: 2,
-            activeBackgroundTaskCount: 3,
-            idle,
-          }),
-          tryBeginDrainIfIdle: vi.fn(),
-        },
+      processLifecycle: {
+        beginDrain: () => ({
+          activeTurnCount: 1,
+          pendingAdmissionCount: 2,
+          activeBackgroundTaskCount: 3,
+          idle,
+        }),
+        tryBeginDrainIfIdle: vi.fn(),
       },
     });
     expect(withCount.beginProcessDrain()).toEqual({
+      accepted: true,
       activeTurnCount: 1,
       pendingAdmissionCount: 2,
       activeBackgroundTaskCount: 3,
@@ -32,18 +31,17 @@ describe("CliService process drain projection", () => {
       applications: {} as never,
       application: {} as never,
       conversation: {} as never,
-      turnSystem: {
-        processLifecycle: {
-          beginDrain: () => ({
-            activeTurnCount: 0,
-            pendingAdmissionCount: 0,
-            idle,
-          }),
-          tryBeginDrainIfIdle: vi.fn(),
-        },
+      processLifecycle: {
+        beginDrain: () => ({
+          activeTurnCount: 0,
+          pendingAdmissionCount: 0,
+          idle,
+        }),
+        tryBeginDrainIfIdle: vi.fn(),
       },
     });
     expect(withoutCount.beginProcessDrain()).toEqual({
+      accepted: true,
       activeTurnCount: 0,
       pendingAdmissionCount: 0,
       activeBackgroundTaskCount: 0,
@@ -78,34 +76,30 @@ describe("CliService process drain projection", () => {
       applications: {} as never,
       application: {} as never,
       conversation: {} as never,
-      turnSystem: {
-        processLifecycle: {
-          beginDrain: vi.fn(),
-          tryBeginDrainIfIdle,
-        },
+      processLifecycle: {
+        beginDrain: vi.fn(),
+        tryBeginDrainIfIdle,
       },
     });
 
     expect(cli.tryBeginProcessDrainIfIdle()).toEqual({
-      acquired: false,
+      accepted: false,
       activeTurnCount: 0,
       pendingAdmissionCount: 0,
       activeBackgroundTaskCount: 2,
     });
     expect(cli.tryBeginProcessDrainIfIdle()).toEqual({
-      acquired: false,
+      accepted: false,
       activeTurnCount: 1,
       pendingAdmissionCount: 0,
       activeBackgroundTaskCount: 0,
     });
     expect(cli.tryBeginProcessDrainIfIdle()).toEqual({
-      acquired: true,
-      drain: {
-        activeTurnCount: 0,
-        pendingAdmissionCount: 0,
-        activeBackgroundTaskCount: 0,
-        idle,
-      },
+      accepted: true,
+      activeTurnCount: 0,
+      pendingAdmissionCount: 0,
+      activeBackgroundTaskCount: 0,
+      idle,
     });
   });
 });

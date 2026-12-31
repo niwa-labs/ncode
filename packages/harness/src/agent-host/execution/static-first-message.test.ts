@@ -125,26 +125,20 @@ function makeExecutionInput(
   };
 }
 
+const STATIC_BLOCK =
+  '<system-reminder>\n<agent-context>\n  workspaceDir: /workspace\n</agent-context>\n</system-reminder>';
+const DYNAMIC_BLOCK =
+  '<system-reminder>\n<agent-context>\n  date: 2026-12-09\n</agent-context>\n</system-reminder>';
+
 function makeExecutor(
   runTurn: (input: LocalRuntimeTurnRunnerInput) => Promise<void>,
-  options: { useStaticFirstMessage?: boolean; buildSystem?: ReturnType<typeof vi.fn> } = {},
+  options: { staticContent?: string } = {},
 ) {
-  const buildSystem =
-    options.buildSystem ??
-    vi.fn(async (input: { splitStatic?: boolean }) =>
-      input.splitStatic
-        ? {
-            staticContent: '<system-reminder>\n<agent-context>\n  sessionId: session-static-1\n</agent-context>\n</system-reminder>',
-            content: '<system-reminder>\n<agent-context>\n  date: 2026-12-09\n</agent-context>\n</system-reminder>',
-          }
-        : {
-            content: '<system-reminder>\n<agent-context>\n  sessionId: session-static-1\n  date: 2026-12-09\n</agent-context>\n</system-reminder>',
-          },
-    );
+  const buildSystem = vi.fn(async () => ({
+    ...(options.staticContent ? { staticContent: options.staticContent } : {}),
+    content: DYNAMIC_BLOCK,
+  }));
   const preparer = new LocalTurnInputPreparer({
-    ...(options.useStaticFirstMessage !== undefined
-      ? { useStaticFirstMessage: options.useStaticFirstMessage }
-      : {}),
     reminders: {
       buildBackground: vi.fn(async () => ({
         tasks: [],
@@ -174,68 +168,63 @@ function makeExecutor(
 }
 
 describe('LocalRuntimeTurnExecutor static first message (P1-6) and history GC release (P0-5)', () => {
-  it('emits static turn-1 reminder as a leading beforeUserMessage when useStaticFirstMessage is enabled', async () => {
+  async function requestMessages(captured: LocalRuntimeTurnRunnerInput | undefined) {
+    const messages = [{ role: 'user', content: 'hello', timestamp: 5 }];
+    let current: readonly unknown[] = messages;
+    for (const hook of captured?.hooks?.beforeLlmCallHook ?? []) {
+      const decision = await hook({
+        sessionId: 'session-static-1',
+        turnId: 'turn-1',
+        phase: 'initial',
+        messages: current,
+        canonicalMessages: messages,
+        tools: [],
+        thinkingLevel: 'off',
+      } as never);
+      if (decision?.type === 'replaceRequestMessages') current = decision.messages;
+    }
+    return current as Array<{ role: string; content: unknown }>;
+  }
+
+  it('sends static reminder content as a request-only leading user message', async () => {
     let captured: LocalRuntimeTurnRunnerInput | undefined;
-    const { executor, buildSystem } = makeExecutor(
+    const { executor } = makeExecutor(
       async (runInput) => {
         captured = runInput;
       },
-      { useStaticFirstMessage: true },
+      { staticContent: STATIC_BLOCK },
     );
 
     await executor.execute(makeExecutionInput());
 
-    expect(buildSystem).toHaveBeenCalledOnce();
-    expect(buildSystem.mock.calls[0]?.[0]).toMatchObject({ splitStatic: true });
-    expect(captured?.beforeUserMessages).toHaveLength(1);
-    const firstMsg = captured?.beforeUserMessages?.[0] as {
-      role?: string;
-      content?: Array<{ type: string; text?: string }>;
-    };
-    expect(firstMsg?.role).toBe('user');
-    expect(firstMsg?.content?.[0]?.text).toContain('sessionId: session-static-1');
-    expect(firstMsg?.content?.[0]?.text).not.toContain('date: 2026-12-09');
+    // The canonical user message carries the dynamic part only.
+    expect(captured?.beforeUserMessages).toBeUndefined();
     expect(captured?.userMessage.text).toContain('date: 2026-12-09');
     expect(captured?.userMessage.text).toContain('hello');
-    expect(captured?.userMessage.text).not.toContain('sessionId: session-static-1');
+    expect(captured?.userMessage.text).not.toContain('workspaceDir: /workspace');
+    const sent = await requestMessages(captured);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.role).toBe('user');
+    expect(sent[0]?.content).toContain('workspaceDir: /workspace');
+    expect(sent[0]?.content).not.toContain('date: 2026-12-09');
   });
 
-  it('keeps default behavior unchanged when useStaticFirstMessage is omitted or history is non-empty', async () => {
-    let capturedDefault: LocalRuntimeTurnRunnerInput | undefined;
-    const { executor: defaultExecutor, buildSystem: defaultBuildSystem } = makeExecutor(
-      async (runInput) => {
-        capturedDefault = runInput;
-      },
-    );
-    await defaultExecutor.execute(makeExecutionInput());
-    expect(defaultBuildSystem.mock.calls[0]?.[0]).not.toHaveProperty('splitStatic');
-    expect(capturedDefault?.beforeUserMessages).toBeUndefined();
-
-    let capturedTurn2: LocalRuntimeTurnRunnerInput | undefined;
-    const { executor: optInExecutor, buildSystem: optInBuildSystem } = makeExecutor(
-      async (runInput) => {
-        capturedTurn2 = runInput;
-      },
-      { useStaticFirstMessage: true },
-    );
-    await optInExecutor.execute(
-      makeExecutionInput({
-        history: {
-          revision: 'r2',
-          messages: [{ role: 'user', content: [{ type: 'text', text: 'earlier' }], timestamp: 1 }],
-        },
-      }),
-    );
-    expect(optInBuildSystem.mock.calls[0]?.[0]).not.toHaveProperty('splitStatic');
-    expect(capturedTurn2?.beforeUserMessages).toBeUndefined();
-  });
-
-  it('fires onInitialHistoryConsumed once runTurn starts without mutating caller input history', async () => {
-    let consumedBeforeResolve = false;
-    let capturedHistoryLength = -1;
-    const onInitialHistoryConsumed = vi.fn(() => {
-      consumedBeforeResolve = true;
+  it('adds no leading message when the Host supplies no static content', async () => {
+    let captured: LocalRuntimeTurnRunnerInput | undefined;
+    const { executor } = makeExecutor(async (runInput) => {
+      captured = runInput;
     });
+    await executor.execute({
+      ...makeExecutionInput(),
+      session: { ...makeExecutionInput().session, sessionId: 'session-static-none' },
+      lease: { ...makeExecutionInput().lease, sessionId: 'session-static-none' },
+    });
+    expect(captured?.beforeUserMessages).toBeUndefined();
+    expect(await requestMessages(captured)).toHaveLength(1);
+  });
+
+  it('passes the initial history to the runner without mutating the caller input', async () => {
+    let capturedHistoryLength = -1;
     const historyMessages: LocalTurnExecutionInput['history']['messages'] = [
       { role: 'user', content: [{ type: 'text', text: 'old-1' }], timestamp: 1 },
       { role: 'user', content: [{ type: 'text', text: 'old-2' }], timestamp: 2 },
@@ -243,19 +232,14 @@ describe('LocalRuntimeTurnExecutor static first message (P1-6) and history GC re
     const input = makeExecutionInput({
       history: { revision: 'r-gc', messages: historyMessages },
       runnerHistory: { revision: 'r-gc', messages: historyMessages },
-      onInitialHistoryConsumed,
     });
 
     const { executor } = makeExecutor(async (runInput) => {
-      // Yield a microtask so releaseConsumedInitialHistory has already run while turn is active.
-      await Promise.resolve();
-      expect(consumedBeforeResolve).toBe(true);
       capturedHistoryLength = runInput.history?.length ?? -1;
     });
 
     await executor.execute(input);
 
-    expect(onInitialHistoryConsumed).toHaveBeenCalledOnce();
     expect(capturedHistoryLength).toBe(2);
     // External caller's object must never be mutated directly by executor.
     expect(input.history.messages).toHaveLength(2);

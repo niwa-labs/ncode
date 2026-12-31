@@ -486,6 +486,7 @@ export {
   type StorageRetentionSettingKey,
   type ProfileConfigNotice,
 } from './config.js';
+export { parseStorageRetentionConfig } from './storage-retention-config.js';
 export {
   LEGACY_MAVIS_DIR_BASENAME,
   LEGACY_MINIMAX_DIR_BASENAME,
@@ -565,8 +566,6 @@ export {
   type LocalDefaultAdvisorWriteInput,
 } from './local-model-provider-write.js';
 export {
-  resolveBrowserScreenshotPtcAuto,
-  resolveCompactInspect,
   type BrowserScreenshotConfig,
 } from './browser-config.js';
 export type { SandboxFilesystemMode } from './sandbox-config.js';

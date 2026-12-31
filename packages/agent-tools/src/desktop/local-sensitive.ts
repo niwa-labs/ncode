@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 
 import { lstat, realpath, realpathSync, stat, statSync } from '../shared/physical-fs.js';
 
+import { resolveNcodeHome } from '@mavis/shared/ncode-paths';
 import { isSensitivePath, LOCAL_SENSITIVE_GLOB_EXCLUDES } from '@mavis/shared/sensitive-paths';
 
 export function sensitiveExcludeArgs(): string[] {
@@ -27,7 +28,8 @@ export async function isSensitiveSearchRoot(
 
 /** The default private runtime directories (`.ncode` and legacy `.minimax`) under `home`. */
 export function defaultPrivateRuntimeRoot(home: string | undefined): readonly string[] {
-  return home === undefined ? [] : [join(home, '.ncode'), join(home, '.minimax')];
+  if (home === undefined) return [];
+  return [...new Set([resolveNcodeHome(), join(home, '.ncode'), join(home, '.minimax')])];
 }
 
 const NON_FALLBACK_CODES = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM']);

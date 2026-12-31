@@ -4183,6 +4183,7 @@ describe('unified backoff', () => {
       await withLLMRetry(
         inner,
         retryOptions({
+          policy: { maxRetryElapsedMs: 300_000 },
           nowMs: () => now,
           sleep: vi.fn(async (delayMs: number) => {
             now += delayMs;
@@ -4259,6 +4260,7 @@ describe('unified backoff', () => {
       await withLLMRetry(
         inner1,
         retryOptions({
+          policy: { maxRetryElapsedMs: 300_000 },
           recoverPartialStream: true,
           nowMs: () => now1,
           sleep: vi.fn(async (delayMs: number) => {
@@ -4317,6 +4319,7 @@ describe('unified backoff', () => {
       await withLLMRetry(
         inner2,
         retryOptions({
+          policy: { maxRetryElapsedMs: 300_000 },
           recoverPartialStream: true,
           nowMs: () => now2,
           sleep: vi.fn(async (delayMs: number) => {

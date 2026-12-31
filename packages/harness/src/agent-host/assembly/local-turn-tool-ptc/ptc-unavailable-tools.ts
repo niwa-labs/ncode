@@ -41,8 +41,7 @@ export const PTC_MCP_INVOKE_UNAVAILABLE_MESSAGE = [
 
 /**
  * What a top-level call of a run_code child reads: the call did not run, where the name does
- * run, and — for `read` — where the file text is, the mistake the native tool's `output`
- * caused when a model wrote line numbers back into a file.
+ * run, and — for `read` — what the program receives.
  */
 export function ptcHiddenToolRefusalText(toolName: string): string {
   return [
@@ -51,7 +50,7 @@ export function ptcHiddenToolRefusalText(toolName: string): string {
       ? 'Call it inside run_code instead: await tools.bash({ command: ... }).'
       : `Call it inside run_code instead: await tools[${JSON.stringify(toolName)}]({ ... }).`,
     ...(toolName === 'read'
-      ? ['The file text is in r.data.content; r.output carries line numbers.']
+      ? ['It resolves to the file text as a string.']
       : []),
     'Put your next tool calls in one run_code program.',
   ].join(' ');

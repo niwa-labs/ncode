@@ -68,20 +68,16 @@ const MAIN_PROFILE = {
 };
 
 describe('pure native vs pure PTC catalog parity (mcode 0.7.10)', () => {
-  const workingToolNames = ['read', 'edit', 'write', 'grep', 'glob', 'bash', 'todowrite', 'browser', 'web_search'];
+  const workingToolNames = ['read', 'edit', 'write', 'grep', 'glob', 'bash', 'todowrite', 'browser', 'web_search', 'request_feature_enable', 'get_goal', 'update_goal', 'website_deploy'];
   const directControlNames = [
     'ask_user',
     'suggest_task',
     'session_send',
-    'request_feature_enable',
     'request_plugin',
     'EnterPlanMode',
     'ExitPlanMode',
     'create_goal',
-    'get_goal',
-    'update_goal',
     'skill',
-    'website_deploy',
     'task',
     'task_append',
     'code_review',
@@ -333,11 +329,14 @@ describe('PTC mutual-exclusion tool policy (local-turn-tool-ptc-policy)', () => 
     ).toBeUndefined();
   });
 
-  it('blocks direct mcp_invoke while allowing direct fallback calls to hidden PTC child tools (0.8.5)', () => {
+  it('blocks direct mcp_invoke and direct calls to hidden PTC child tools (0.9.4)', () => {
     const ptcChildTools = [makeTool('read'), makeTool('bash'), makeTool('mavis')];
     const visibleTools = [makeTool('run_code'), makeTool('ask_user'), makeTool('tool_search'), makeTool('mavis')];
 
-    expect(evaluatePtcDirectToolPolicy({ name: 'read' }, ptcChildTools)).toBeUndefined();
+    expect(evaluatePtcDirectToolPolicy({ name: 'read' }, ptcChildTools)).toEqual({
+      block: true,
+      reason: 'read is only callable inside run_code in a PTC turn: await tools.read(args).',
+    });
     expect(evaluatePtcDirectToolPolicy({ name: 'mcp_invoke' }, ptcChildTools)).toEqual({
       block: true,
       reason: PTC_MCP_INVOKE_REFUSAL_MESSAGE,
@@ -352,8 +351,8 @@ describe('PTC mutual-exclusion tool policy (local-turn-tool-ptc-policy)', () => 
         context: { toolCall: { id: 'c1', name: 'read' } as never, args: {} },
         tools: visibleTools,
         ptcChildTools,
-      }),
-    ).toBeUndefined();
+      })?.block,
+    ).toBe(true);
     expect(
       evaluatePtcChildToolPolicy({
         context: { toolCall: { id: 'c1b', name: 'mcp_invoke' } as never, args: {} },

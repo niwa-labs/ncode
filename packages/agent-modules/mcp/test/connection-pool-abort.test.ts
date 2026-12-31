@@ -22,6 +22,10 @@ import type {
   McpToolInfo,
   ResolvedMcpServer,
 } from '../src/runtime/types.js';
+import { McpTimeoutError } from '@earendil-works/pi-mcp';
+import { McpToolCallNotDispatchedError } from '../src/runtime/connection-pool.js';
+import { McpToolCallTimeoutError } from '../src/runtime/connection-pool.js';
+import { describeMcpCallError } from '../src/runtime/call-error.js';
 
 interface RecordedCall {
   readonly toolName: string;
@@ -558,6 +562,11 @@ describe('McpConnectionPool.callTool — abort propagation', () => {
 });
 
 describe('McpConnectionPool.callTool — server timeout', () => {
+  // The Pi client owns the request timer: it rejects once `timeoutMs` passes.
+  const timeOutAfterBound = async (): Promise<never> => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    throw new McpTimeoutError(20);
+  };
   const server: ResolvedMcpServer = {
     name: 'slow',
     enabled: true,
@@ -567,7 +576,7 @@ describe('McpConnectionPool.callTool — server timeout', () => {
 
   it('reports the pool bound firing as a typed timeout of a dispatched call', async () => {
     const pool = new McpConnectionPool(stubLookup(server), { maxConcurrency: 1 });
-    seedFakeConnection(pool, 'slow', () => new Promise<never>(() => undefined), []);
+    seedFakeConnection(pool, 'slow', timeOutAfterBound, []);
 
     const failure = await pool.callTool('slow', 'search', {}).catch((error: unknown) => error);
 
@@ -575,13 +584,13 @@ describe('McpConnectionPool.callTool — server timeout', () => {
     expect(failure).toMatchObject({ timeoutMs: 20, message: expect.stringContaining('timed out') });
   });
 
-  it('reports the SDK request timeout the same way', async () => {
+  it('reports an immediate client timeout the same way', async () => {
     const pool = new McpConnectionPool(stubLookup(server), { maxConcurrency: 1 });
     seedFakeConnection(
       pool,
       'slow',
       async () => {
-        throw new McpError(ErrorCode.RequestTimeout, 'Request timed out');
+        throw new McpTimeoutError(20);
       },
       [],
     );
@@ -609,7 +618,7 @@ describe('McpConnectionPool.callTool — server timeout', () => {
   });
 
   it('keeps the SDK or pool timeout as the cause that raw-error callers describe', async () => {
-    const sdkTimeout = new McpError(ErrorCode.RequestTimeout, 'Request timed out');
+    const sdkTimeout = new McpTimeoutError(20);
     const pool = new McpConnectionPool(stubLookup(server), { maxConcurrency: 1 });
     seedFakeConnection(
       pool,
@@ -625,12 +634,12 @@ describe('McpConnectionPool.callTool — server timeout', () => {
     expect(sdkFailure).toBeInstanceOf(McpToolCallTimeoutError);
     expect((sdkFailure as Error).cause).toBe(sdkTimeout);
     expect(describeMcpCallError(sdkFailure)).toEqual({
-      code: ErrorCode.RequestTimeout,
-      message: 'Request timed out',
+      name: 'McpTimeoutError',
+      message: sdkTimeout.message,
     });
 
     const boundPool = new McpConnectionPool(stubLookup(server), { maxConcurrency: 1 });
-    seedFakeConnection(boundPool, 'slow', () => new Promise<never>(() => undefined), []);
+    seedFakeConnection(boundPool, 'slow', timeOutAfterBound, []);
 
     const boundFailure = await boundPool
       .callTool('slow', 'search', {})
@@ -638,8 +647,8 @@ describe('McpConnectionPool.callTool — server timeout', () => {
 
     expect(boundFailure).toBeInstanceOf(McpToolCallTimeoutError);
     expect(describeMcpCallError(boundFailure)).toEqual({
-      name: 'Error',
-      message: 'MCP tool call "search" on "slow" timed out after 20ms',
+      name: 'McpTimeoutError',
+      message: sdkTimeout.message,
     });
   });
 });

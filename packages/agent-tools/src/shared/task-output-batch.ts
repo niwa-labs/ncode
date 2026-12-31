@@ -2,6 +2,8 @@ import { withProgrammaticResult, type ToolResult } from '@mavis/agent-core/tools
 import type { BackgroundTask, BackgroundTaskStatus } from '@mavis/background-task';
 
 export const MAX_TASK_OUTPUT_WAIT_MS = 30_000;
+/** The schema's limit, held here too for callers that skip schema validation. */
+const MAX_TASK_OUTPUT_BATCH_IDS = 32;
 export const TASK_POLLING_NO_PROGRESS_CODE = 'TASK_POLLING_NO_PROGRESS';
 
 const PTC_BATCH_NO_PROGRESS_READ_LIMIT = 3;
@@ -42,7 +44,9 @@ export function normalizeTaskOutputSelector(input: {
       ...(typeof input.task_id === 'string' ? [input.task_id] : []),
       ...input.task_ids,
     ]);
-    return taskIds.length > 0 ? { kind: 'batch', taskIds } : { kind: 'invalid' };
+    return taskIds.length > 0 && taskIds.length <= MAX_TASK_OUTPUT_BATCH_IDS
+      ? { kind: 'batch', taskIds }
+      : { kind: 'invalid' };
   }
   const taskId = typeof input.task_id === 'string' ? input.task_id.trim() : '';
   return taskId ? { kind: 'single', taskId } : { kind: 'invalid' };
@@ -92,6 +96,8 @@ export function invalidTaskOutputSelectorResult(toolName: string): ToolResult {
 const OWNER_INPUT_RELEASE_HINT =
   "<task_output_hint>The user sent a new message while this batch wait was in flight, so the wait returned early with the current task statuses. The tasks keep running in the background; do not re-issue a waiting read — completion notices will arrive automatically. Respond to the user's latest message now.</task_output_hint>";
 
+const WAIT_LIMIT_HINT = `<task_output_hint>Your requested wait_ms was capped at ${MAX_TASK_OUTPUT_WAIT_MS} ms (30 seconds) and this batch wait reached that limit; the background tasks were not stopped.</task_output_hint>`;
+
 export function renderTaskOutputBatchResult(
   toolName: string,
   input: {
@@ -110,6 +116,7 @@ export function renderTaskOutputBatchResult(
     `<task_output_batch all_terminal="${input.allTerminal}" timed_out="${input.timedOut}">`,
     ...(released ? [OWNER_INPUT_RELEASE_HINT] : []),
     ...(input.hint ? [input.hint] : []),
+    ...(input.waitMsClamped && input.timedOut && !released ? [WAIT_LIMIT_HINT] : []),
     ...input.tasks.map((entry) => JSON.stringify(entry)),
     'Call task_output({ task_id }) to read the output body of a finished task when needed.',
     '</task_output_batch>',

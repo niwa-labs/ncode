@@ -30,7 +30,6 @@ import { createV2AgentRuntimeManagementPort } from './local/agent-runtime-port.j
 import { assertHardLinkPublicationSupported } from './infra/file/jsonl.js';
 import { DatabaseClient } from './infra/db/client.js';
 import { initializeDatabase, type DatabaseInitializationResult } from './infra/db/initialize.js';
-import { assertDataDirSupportsHardLinks } from './infra/file/jsonl.js';
 import { createCliService } from './local/app.js';
 import { createBackgroundTasksRetentionPolicy } from './service/session-system/storage-retention.js';
 import { resolveHistoryProviderMode } from './service/session-system/messages/history/durable-canonical-history-provider.js';
@@ -263,7 +262,7 @@ async function createLocalRuntimeHostV2Internal(
   options: LocalRuntimeProductHostOptions,
   overrides: LocalRuntimeV2TestOverrides,
 ): Promise<CreatedLocalRuntimeHost> {
-  await assertDataDirSupportsHardLinks(options.dataDir);
+  await assertHardLinkPublicationSupported(options.dataDir);
   const compatibility = createV1Compatibility(isV2RuntimeOwner(options));
   // Out-of-the-box Browser tooling (owner bug 2026-11-07): a host that does
   // not inject its own Browser adapter — the mcoded daemon surface has no
@@ -350,7 +349,6 @@ async function createLocalRuntimeHostV2Internal(
     // Layout migration must complete before the authoritative V2 target is
     // opened.  The services composition below gates all legacy access on the
     // target Agent row count.
-    await assertHardLinkPublicationSupported(options.dataDir);
     const completedLayoutMigration = measureStage('layout_migration_ms', () =>
       ensureCurrentLocalRuntimeDataMigratedToV2OrThrow(() => options.dataDir, options.nowMs),
     );

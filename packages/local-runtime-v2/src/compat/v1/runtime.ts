@@ -26,6 +26,7 @@ import {
   resolveTaskTarget,
   roleClass,
   searchFiles,
+  stopSessionForArchive,
   SUBAGENT_TELEMETRY_EVENT,
   ThreadGoalContractError,
   updateLocalConfigFile,
@@ -325,6 +326,8 @@ export interface V1ServiceCompatibility extends V1ProcessLocalSupport {
       listener: (event: { readonly ownerSessionId: string; readonly activeCount: number }) => void,
     ): () => void;
     closeAdmission?(): void;
+    /** Cancel running background tasks when their owning Session is archived. */
+    stopForArchive?(sessionId: string): Promise<void>;
     readonly userStop: UserStopCascade;
   };
   readonly conversation: {
@@ -532,6 +535,9 @@ export function createV1RuntimeCompatibility(
           onActiveCountChange: (listener) =>
             api.backgroundTaskService.onActiveCountChange(listener),
           closeAdmission: () => api.backgroundTaskService.closeAdmission(),
+          stopForArchive: async (sessionId) => {
+            await stopSessionForArchive(api, sessionId);
+          },
           listTaskIdsForSession: async (ownerSessionId) => {
             const taskIds: string[] = [];
             const seenCursors = new Set<string>();

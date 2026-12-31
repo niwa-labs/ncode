@@ -960,6 +960,8 @@ describe('buffered Gemini tool-call + thinking stream activity (real SSE decoder
       'toolcall_delta',
       'toolcall_end',
       'thinking_start',
+      // The vendored Google adapter releases each buffered part as its own delta.
+      'thinking_delta',
       'thinking_delta',
       'thinking_end',
       'done',

@@ -4,10 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Model } from '@earendil-works/pi-ai';
 
-import {
-  AutomaticContextCompactor,
-  projectAutomaticRequestMessages,
-} from '../automatic-context-compactor.js';
+import { AutomaticContextCompactor } from '../automatic-context-compactor.js';
+import { projectRequestMedia } from './request-projection/request-media-projection.js';
 import {
   createIncrementalHistoryHasher,
   hashHistoryMessages,
@@ -130,12 +128,12 @@ describe('compaction and reminder request-media projection alignment (P0-5)', ()
 
     expect(measureMessagesSerializedBytes(messages)).toBeGreaterThan(maxSerializedInputBytes);
 
-    const projected = projectAutomaticRequestMessages({
+    const projected = projectRequestMedia({
       sessionId: 'sess-proj-1',
       messages,
       model: testModel,
       maxSerializedInputBytes,
-    });
+    }).messages;
     expect(measureMessagesSerializedBytes(projected)).toBeLessThanOrEqual(maxSerializedInputBytes);
 
     const compactor = new AutomaticContextCompactor(undefined, undefined, undefined, {});

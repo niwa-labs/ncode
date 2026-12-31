@@ -16,6 +16,8 @@ export interface TurnControllerOptions {
   ) => void;
   /** Observes the number of in-process Turns; must not change Turn behavior. */
   readonly onActiveTurnCountChanged?: (count: number) => void;
+  /** Background tasks that keep the process busy; admission closes with the drain. */
+  readonly backgroundTasks?: BackgroundTaskDrainPort;
   readonly renew: (input: {
     readonly sessionId: string;
     readonly leaseId: string;
@@ -60,9 +62,16 @@ export interface TurnControllerOptions {
   readonly renewalIntervalMs?: number;
 }
 
+/** Narrow process-drain hook for tracking active background tasks and closing admission. */
+export interface BackgroundTaskDrainPort {
+  activeCount(): number;
+  closeAdmission(): void;
+}
+
 interface RuntimeProcessDrain {
   readonly activeTurnCount: number;
   readonly pendingAdmissionCount: number;
+  readonly activeBackgroundTaskCount: number;
   readonly idle: Promise<void>;
 }
 
@@ -72,6 +81,7 @@ type RuntimeIdleDrainAttempt =
       readonly acquired: false;
       readonly activeTurnCount: number;
       readonly pendingAdmissionCount: number;
+      readonly activeBackgroundTaskCount: number;
     };
 
 /** Process shutdown admission gate owned by TurnController. */

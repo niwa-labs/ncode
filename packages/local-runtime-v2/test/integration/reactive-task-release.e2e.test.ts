@@ -83,7 +83,7 @@ interface ScriptedTurnInput {
       };
     }[];
   };
-  readonly tryBeginClose?: () => Promise<
+  readonly tryBeginClose?: (context: object) => Promise<
     { readonly closed: true } | { readonly closed: false; readonly reason: string }
   >;
   readonly getSteeringMessages?: (context?: {
@@ -117,10 +117,10 @@ vi.mock('@mavis/agent-core/pi-turn-runner', async (importOriginal) => {
         // The real runner's exit boundary: user steering is discarded through
         // the exit-close requeue (queue + wake), machine steering holds the
         // close until the poll consumes it. Reproduce one poll-and-retry.
-        let close = await input.tryBeginClose?.();
+        let close = await input.tryBeginClose?.({});
         if (close && close.closed === false && close.reason === 'steer-pending') {
           await input.getSteeringMessages?.({ boundary: 'exit' });
-          close = await input.tryBeginClose?.();
+          close = await input.tryBeginClose?.({});
         }
         // An aborted Turn settles through its abort; pushing a synthetic
         // completed terminal into it would only park the event pipeline the

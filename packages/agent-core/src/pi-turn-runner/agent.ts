@@ -263,6 +263,12 @@ export function newAgent(turn: turnState, runLoop?: typeof runAgentLoop): Agent 
     streamFn: turn.streamFn,
     getApiKey: (provider) => (provider === turn.llm.model.provider ? turn.llm.apiKey : undefined),
     toolExecution: 'parallel',
+    ...(turn.input.toolConfig.missingToolMessage
+      ? { missingToolMessage: turn.input.toolConfig.missingToolMessage }
+      : {}),
+    ...(turn.input.toolConfig.resolveMissingTool
+      ? { resolveMissingTool: (toolCall) => resolveMissingTool(turn, toolCall) }
+      : {}),
     sessionId: turn.input.sessionId,
     // W04 §5.1 row 32: shouldStopAfterTurn migrates onto the pin-native
     // finishTurn hook — product `true` → {action:"end"}, `false`/`undefined` →

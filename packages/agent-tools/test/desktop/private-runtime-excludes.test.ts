@@ -1,15 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { LocalGlobTool, withPrivateRuntimeRoots } from '../../src/desktop/local-glob.js';
+import { LocalGlobTool } from '../../src/desktop/local-glob.js';
 import { LocalGrepTool } from '../../src/desktop/local-grep.js';
-import {
-  buildPrivateRuntimeExcludeArgs,
-  escapeRipgrepGlob,
-  resolvePrivateRuntimeRoots,
-} from '../../src/desktop/private-runtime-excludes.js';
+import { localCoreToolHost } from '../../src/desktop/local-core-tool-host.js';
 
 const testCtx = {
   sessionId: 'sess-private-excludes',
@@ -27,79 +23,11 @@ describe('private-runtime-excludes', () => {
   }
 
   afterEach(() => {
+    vi.restoreAllMocks();
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  it('escapes ripgrep glob metacharacters and emits --glob or --iglob pairs', () => {
-    expect(escapeRipgrepGlob('dir[1]/a*b?{c}')).toBe('dir\\[1\\]/a\\*b\\?\\{c\\}');
-
-    const fakeHome = makeTempDir('ncode-rg-excl-');
-    const ncodeDir = path.join(fakeHome, '.ncode');
-    const minimaxDir = path.join(fakeHome, '.minimax');
-    fs.mkdirSync(ncodeDir, { recursive: true });
-    fs.mkdirSync(minimaxDir, { recursive: true });
-
-    const sensitiveArgs = buildPrivateRuntimeExcludeArgs(fakeHome, [ncodeDir, minimaxDir], {
-      caseInsensitive: false,
-      homeDir: fakeHome,
-    });
-    expect(sensitiveArgs).toEqual([
-      '--glob',
-      '!/.ncode',
-      '--glob',
-      '!/.ncode/**',
-      '--glob',
-      '!/.minimax',
-      '--glob',
-      '!/.minimax/**',
-    ]);
-
-    const insensitiveArgs = buildPrivateRuntimeExcludeArgs(fakeHome, [ncodeDir, minimaxDir], {
-      caseInsensitive: true,
-      homeDir: fakeHome,
-    });
-    expect(insensitiveArgs).toEqual([
-      '--iglob',
-      '!/.ncode',
-      '--iglob',
-      '!/.ncode/**',
-      '--iglob',
-      '!/.minimax',
-      '--iglob',
-      '!/.minimax/**',
-    ]);
-  });
-
-  it('always includes ~/.minimax alongside explicit dataDir roots and handles non-existent roots', () => {
-    const fakeHome = makeTempDir('ncode-roots-');
-    const customDataDir = path.join(fakeHome, '.ncode-work');
-    const resolved = resolvePrivateRuntimeRoots([customDataDir], fakeHome);
-    expect(resolved).toContain(path.resolve(customDataDir));
-    expect(resolved).toContain(path.resolve(fakeHome, '.minimax'));
-
-    const missingRoot = path.join(fakeHome, '.does-not-exist');
-    expect(() =>
-      buildPrivateRuntimeExcludeArgs(fakeHome, [customDataDir, missingRoot], {
-        caseInsensitive: false,
-        homeDir: fakeHome,
-      }),
-    ).not.toThrow();
-  });
-
-  it('omits a private root when searchDir is already at or inside that root', () => {
-    const fakeHome = makeTempDir('ncode-inside-');
-    const ncodeDir = path.join(fakeHome, '.ncode');
-    const skillsDir = path.join(ncodeDir, 'skills');
-    fs.mkdirSync(skillsDir, { recursive: true });
-
-    const args = buildPrivateRuntimeExcludeArgs(skillsDir, [ncodeDir], {
-      caseInsensitive: false,
-      homeDir: fakeHome,
-    });
-    expect(args).toEqual([]);
   });
 
   it('excludes files inside fake $HOME/.ncode, $HOME/.minimax, and symlinks in grep and glob while allowing explicit inside-root searches', async () => {
@@ -182,16 +110,9 @@ describe('private-runtime-excludes', () => {
       expect(res.text).not.toContain('minimax-secret.txt');
     }
 
-    // Host wrapper `withPrivateRuntimeRoots` threads roots via context symbol cleanly.
-    const bareGrep = new LocalGrepTool(fakeHome);
-    const wrappedTool = withPrivateRuntimeRoots(
-      {
-        def: { name: 'grep' } as never,
-        impl: bareGrep as never,
-      },
-      [ncodeDir, minimaxDir],
-    );
-    const wrappedResult = await wrappedTool.impl.execute(testCtx, {
+    // Without configured roots, the tool still prunes both default directories of the home.
+    vi.spyOn(localCoreToolHost, 'homedir').mockReturnValue(fakeHome);
+    const wrappedResult = await new LocalGrepTool(fakeHome).execute(testCtx, {
       pattern: needle,
       path: fakeHome,
       output_mode: 'files_with_matches',

@@ -572,7 +572,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   clearGoal(sessionId: string): Promise<boolean> {
     return this.goalAccess.clear(sessionId);
   }
-  runningGoalTurnId(sessionId: string): string | undefined {
+  runningGoalTurnId(sessionId: string): Promise<string | undefined> | string | undefined {
     return this.goalAccess.runningTurnId(sessionId);
   }
   recoverGoalOnSessionAttach(sessionId: string) {

@@ -24,6 +24,25 @@ import {
   resolveBackgroundBashMaxRunMs,
 } from '../../../local-runtime/src/background-task/bash-runner-limits.js';
 import { createLocalBackgroundBashExecutor } from '../../../local-runtime-v2/src/service/background-bash/executor.js';
+import { DEFAULT_FOREGROUND_BASH_TIMEOUT_SECONDS } from '../../src/desktop/local-pi-tools.js';
+import { DEFAULT_PTC_FOREGROUND_BASH_TIMEOUT_SECONDS } from '../../src/desktop/local-pi-tools.js';
+import type { LocalBashAdapter } from '../../src/desktop/types.js';
+import type { LocalBashBackgroundStartResult } from '../../src/desktop/types.js';
+import type { LocalRuntimeToolContext } from '../../src/desktop/types.js';
+import type { LocalSandboxBashOperationsFactory } from '../../src/desktop/types.js';
+import { MAX_FOREGROUND_BASH_TIMEOUT_SECONDS } from '../../src/desktop/local-pi-tools.js';
+import { PTC_HARD_KILL_SHORT_TIMEOUT_SECONDS } from '../../src/desktop/local-pi-tools.js';
+import { createDesktopPtcResultProjection } from '../../src/desktop/ptc-result-projection.js';
+import * as piBash from '../../src/core-tools/pi-bash.js';
+import { projectDesktopPtcToolResult } from '../../src/desktop/ptc-result-projection.js';
+import { resolveForegroundTimeout } from '../../src/desktop/local-pi-tools.js';
+import { resolvePtcForegroundTimeout } from '../../src/desktop/local-pi-tools.js';
+
+const context = {
+  sessionId: 'test-session',
+  turnId: 'test-turn',
+  canConsumeBackgroundBashOutput: true,
+};
 
 const SESSION_CTX = {
   sessionId: 'sess-test',

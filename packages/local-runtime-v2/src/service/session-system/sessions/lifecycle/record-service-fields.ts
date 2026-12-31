@@ -4,7 +4,6 @@ import type {
   ConversationPluginAgentDefinition,
   ConversationRunLocationRequest,
   ConversationTaskModelSelection,
-  ConversationTaskPluginAgent,
   ConversationTaskToolEntry,
 } from '@mavis/conversation-contract';
 
@@ -149,7 +148,7 @@ export function assertTaskParent(
 
 export function assertPluginAgentTaskSession(
   session: SessionRecord,
-  pluginAgent: ConversationPluginAgentDefinition | ConversationTaskPluginAgent | undefined,
+  pluginAgent: ConversationPluginAgentDefinition | undefined,
 ): void {
   if (pluginAgent && !isTaskSession(session)) {
     throw new SessionServiceError('invalid-session-kind', 'Plugin Agent requires a Task Session');
@@ -430,7 +429,6 @@ export interface SessionCreateInput {
   /** Trusted creator-supplied identity for a session-owned workspace. */
   readonly sessionId?: string;
   readonly agentName: string;
-  readonly taskPluginAgent?: ConversationTaskPluginAgent;
   readonly workspaceDir?: string;
   readonly title?: string | null;
   readonly parentSessionId?: string | null;
@@ -462,7 +460,6 @@ export interface SessionCreateInput {
 export interface InternalSessionCreateInput {
   readonly titleSource?: SessionRecord['titleSource'];
   readonly agentName: string;
-  readonly taskPluginAgent?: ConversationTaskPluginAgent;
   readonly workspaceDir?: string;
   readonly sessionType?: 'root' | 'branch';
   readonly sessionKind?: SessionKind;

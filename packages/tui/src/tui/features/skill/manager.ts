@@ -48,7 +48,7 @@ const SKILL_GROUPS: ReadonlyArray<{ readonly kind: SkillGroupKind; readonly titl
  */
 export class TuiSkillsManager implements Component, Focusable {
   readonly fullscreenViewport = true;
-  readonly handlesViewportKeys = true;
+  readonly capturesViewportInput = true;
   focused = false;
   private skills: TuiSkill[] = [];
   private hasMore = false;

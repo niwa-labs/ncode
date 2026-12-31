@@ -12,6 +12,7 @@ function makePackage(overrides: Partial<ReadPluginPackage> = {}): ReadPluginPack
     rootDir: '/plugins/dev-kit',
     manifestPath: '/plugins/dev-kit/plugin.json',
     category: 'development',
+    apps: [],
     mcpServers: [],
     skills: [],
     hooks: [],
@@ -68,6 +69,7 @@ describe('PluginDesktopFacade agentCount and detail agents projection', () => {
     const facade = new PluginDesktopFacade({
       system: {
         forbiddenPluginNames: new Set<string>(),
+        currentSnapshot: { enabledPlugins: [], localPlugins: [] },
         listOfficialPluginStates: vi.fn(async () => [
           {
             installation: {
@@ -81,9 +83,10 @@ describe('PluginDesktopFacade agentCount and detail agents projection', () => {
           officialWithoutPackage,
         ]),
         refreshLocalPluginsForMarketplace: vi.fn(async () => ({
+          enabledPlugins: [],
           localPlugins: [
-            { name: 'with-agents', enabled: true, plugin: localWithAgents },
-            { name: 'no-agents', enabled: false, plugin: localWithoutAgents },
+            { id: { name: 'with-agents', marketplace: 'local' }, name: 'with-agents', enabled: true, plugin: localWithAgents },
+            { id: { name: 'no-agents', marketplace: 'local' }, name: 'no-agents', enabled: false, plugin: localWithoutAgents },
           ],
         })),
       } as never,

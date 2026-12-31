@@ -329,17 +329,17 @@ describe('TuiGoalBanner', () => {
     banner.setGoal(goal);
 
     const wide = banner.render(160);
-    expect(wide[1]).toContain('1.2M/50M tokens');
-    expect(wide[1]).toContain('3/200 turns');
-    expect(wide[1]).toContain('18m/12h');
+    expect(wide[1]).toContain('1.2M / 50M tokens');
+    expect(wide[1]).toContain('3 / 200 turns');
+    expect(wide[0]).toContain('18min0s / 12h0min0s');
     expect(wide[1]).toContain('✓ verify: pnpm test && pnpm lint');
 
     const narrow = banner.render(28);
     expect(narrow.every((line) => visibleWidth(line) <= 28)).toBe(true);
 
     const summary = formatGoalSummary(goal);
-    expect(summary).toContain('Time used: 18min0s / 12h');
-    expect(summary).toContain('1.2M/50M tokens · 3/200 turns');
+    expect(summary).toContain('Time used: 18min0s / 12h0min0s');
+    expect(summary).toContain('1.2M / 50M tokens · 3 / 200 turns');
     expect(summary).toContain('Verify command: pnpm test && pnpm lint (timeout 5m)');
     expect(summary).toContain('LLM verifier: Subagent');
   });
@@ -439,7 +439,7 @@ describe('TuiGoalBanner', () => {
   });
 
 
-  it('guides a budget-limited Goal to editing without offering resume', () => {
+  it('guides a budget-limited Goal to its limits without offering resume', () => {
     const banner = new TuiGoalBanner({
       animate: false,
       chalk: createTuiChalk({ noColor: true }),
@@ -447,7 +447,7 @@ describe('TuiGoalBanner', () => {
     banner.setGoal({ ...activeGoal, status: 'budget_limited' });
 
     const output = banner.render(100).join('\n');
-    expect(output).toContain('/goal edit · /goal clear');
+    expect(output).toContain('/goal raise/clear limits to resume · /goal clear');
     expect(output).not.toContain('/goal resume');
   });
 });

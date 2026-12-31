@@ -21,7 +21,7 @@ import {
   type RuntimeTool,
   type ToolExecutionContext,
 } from '@mavis/agent-core/tools';
-import { createContextTaskReadsTracker } from '../../execution/task-output-read.js';
+import { classifyTaskOutputRead, createContextTaskReads } from '../../execution/task-output-read.js';
 import { createControlledToolHooks } from '../../execution/plugin-hook-tool-lifecycle.js';
 
 import {
@@ -1767,6 +1767,112 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
     expect(capturedResults[0]?.text).toContain('recovered');
   }, 20000);
 
+  it('binds inputs as a program global and refuses inputs that are not JSON', async () => {
+    const runCode = createPtcRunCodeTool([], {}, []);
+    const context = { sessionId: 'ses-inputs', turnId: 'turn-inputs', toolCallId: 'rc-inputs' };
+    const run = (args: Record<string, unknown>) =>
+      runCode.impl.execute(
+        context as never,
+        runCode.def.prepareArguments!(args) as never,
+        undefined,
+      );
+    const doc = 'line 1 `tick`\n${not.evaluated} "quote" \\ back';
+
+    const bound = await run({ code: 'return inputs.doc', inputs: { doc } });
+    expect(bound.isError).toBeFalsy();
+    expect(bound.text).toContain(doc);
+
+    const absent = await run({ code: 'return Object.keys(inputs).length', inputs: null });
+    expect(absent.isError).toBeFalsy();
+    expect(absent.text).toContain('0');
+
+    const shadowed = await run({ code: 'const inputs = 7; return inputs', inputs: { doc } });
+    expect(shadowed.text).toContain('7');
+
+    const refused = await run({ code: 'return 1', inputs: { bad: Number.NaN } });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('invalid_inputs');
+  }, 20000);
+
+  it('gives Browser programs the documented result object, also for a failed call', async () => {
+    const browser: RuntimeTool = {
+      def: {
+        name: 'browser',
+        description: 'Browser',
+        schema: Type.Object({ fail: Type.Boolean() }),
+        executionMode: 'sequential',
+      },
+      source: 'builtin',
+      impl: {
+        execute: async (_ctx, input) => {
+          const { fail } = input as { fail: boolean };
+          const text = fail ? 'program failed' : 'program ran';
+          return {
+            tool_name: 'browser',
+            text,
+            content: [{ type: 'text', text }],
+            programmatic: { data: fail ? { failure: { message: 'no row' } } : { value: 42 } },
+            ...(fail ? { isError: true } : {}),
+          };
+        },
+      },
+    };
+    const runCode = createPtcRunCodeTool([browser], {}, [browser]);
+    expect(runCode.def.description).toContain(
+      'Promise<{ isError: boolean; output: string; data?: any }>',
+    );
+    const results: string[] = [];
+    const provider = scriptedProvider([
+      assistant(
+        [
+          toolCallBlock('rc-browser', 'run_code', {
+            code: `
+              const read = async (fail) => {
+                const r = await tools.browser({ fail });
+                return r.isError ? (r.data?.failure?.message ?? r.output) : r.data.value;
+              };
+              return [await read(false), await read(true)];
+            `,
+          }),
+        ],
+        'toolUse',
+      ),
+      assistant([{ type: 'text', text: 'done' }], 'stop'),
+    ]);
+    await new PiTurnRunner().runTurn({
+      sessionId: 'ses-browser',
+      turnId: 'turn-browser',
+      workspaceDir: '/tmp',
+      systemPrompt: 'sys',
+      userMessage: { text: 'go' },
+      llm: { model, apiKey: 'test', streamFn: provider.streamFn },
+      eventWriter: collectWriter([]),
+      toolConfig: {
+        tools: [runCode],
+        ptcTools: [browser],
+        disableBuiltinToolFallback: true,
+        context: {
+          sessionId: 'ses-browser',
+          turnId: 'turn-browser',
+          ptcFactCollector: createPtcToolFactCollector(),
+        },
+      },
+      hooks: {
+        afterToolCallHook: [
+          async (ctx) => {
+            if (ctx.toolCall.name === 'run_code') {
+              results.push((ctx.result.content[0] as { text?: string } | undefined)?.text ?? '');
+            }
+            return undefined;
+          },
+        ],
+      },
+    });
+    expect(results).toHaveLength(1);
+    expect(results[0]).toContain('no row');
+    expect(results[0]).toMatch(/\[\s*42,\s*"no row"\s*\]/u);
+  }, 20000);
+
   it('does not start queued sequential siblings on unhandled Promise.all rejection, while Promise.allSettled continues', async () => {
     const started: string[] = [];
     const seqBash: RuntimeTool = {
@@ -2239,22 +2345,22 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
         'bash is not a top-level tool in this turn, so this call did not run.',
         'Call it inside run_code instead: await tools.bash({ command: ... }).',
         'Put your next tool calls in one run_code program.',
-      ].join('\n'),
+      ].join(' '),
     );
     expect(byName.get('read')?.text).toBe(
       [
         'read is not a top-level tool in this turn, so this call did not run.',
         'Call it inside run_code instead: await tools["read"]({ ... }).',
-        'The file text is in r.data.content; r.output carries line numbers.',
+        'It resolves to the file text as a string.',
         'Put your next tool calls in one run_code program.',
-      ].join('\n'),
+      ].join(' '),
     );
     expect(byName.get('grep')?.text).toBe(
       [
         'grep is not a top-level tool in this turn, so this call did not run.',
         'Call it inside run_code instead: await tools["grep"]({ ... }).',
         'Put your next tool calls in one run_code program.',
-      ].join('\n'),
+      ].join(' '),
     );
     expect(byName.get('mcp_invoke')?.text).toBe(
       'This turn has no mcp_invoke. A tool found through tool_search is called inside run_code under its own name: await tools["<tool_name>"](args).',
@@ -2384,7 +2490,7 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
   });
 
   it('sets details.ptc.return_truncated=true on truncated run_code output and downgrades child task_output to notified', async () => {
-    const tracker = createContextTaskReadsTracker();
+    const tracker = createContextTaskReads();
     const taskOutputBody = 'A'.repeat(70_000);
     const childTools: RuntimeTool[] = [
       {
@@ -2457,21 +2563,10 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
               capturedDetails = ctx.result.details;
               capturedText = text;
               const ptc = (ctx.result.details as { ptc?: { return_truncated?: boolean } })?.ptc;
-              tracker.finalizeOuterCall({
-                toolCallId: ctx.toolCall.id,
+              tracker.finalizeOuterCall(ctx.toolCall.id, {
                 succeededUnreplaced: !ctx.isError,
-                returnTruncated: ptc?.return_truncated === true,
-                visibleOuterText: text,
-              });
-            } else {
-              tracker.recordCall({
-                toolCallId: ctx.toolCall.id,
-                parentToolCallId: ctx.parentToolCallId,
-                toolName: ctx.toolCall.name,
-                isError: ctx.isError,
-                args: ctx.args,
-                details: ctx.result.details,
-                contentText: text,
+                returnCut: ptc?.return_truncated === true,
+                visibleText: text,
               });
             }
             return undefined;
@@ -2483,20 +2578,20 @@ describe('PTC codemode-host + PiTurnRunner security, multimodal, and parity inte
     expect((capturedDetails as { ptc?: { return_truncated?: boolean } })?.ptc?.return_truncated).toBe(true);
     expect(capturedText.length).toBeGreaterThan(0);
     // Simulate child read captured during run_code + outer commit (since PiTurnRunner only fires afterToolCall for outer run_code in this test).
-    tracker.recordCall({
-      toolCallId: 'rc-trunc/1',
-      parentToolCallId: 'rc-trunc',
-      toolName: 'task_output',
-      args: { task_id: 'bg-trunc-1' },
-      details: { task_id: 'bg-trunc-1', status: 'succeeded' },
-      contentText: `<task_output status="succeeded">\n${taskOutputBody}\n</task_output>`,
-    });
-    tracker.finalizeOuterCall({
-      toolCallId: 'rc-trunc',
+    tracker.recordChild(
+      'rc-trunc',
+      classifyTaskOutputRead({
+        toolName: 'task_output',
+        args: { task_id: 'bg-trunc-1' },
+        details: { task_id: 'bg-trunc-1', status: 'succeeded' },
+        contentText: `<task_output status="succeeded">\n${taskOutputBody}\n</task_output>`,
+      }),
+    );
+    tracker.finalizeOuterCall('rc-trunc', {
       succeededUnreplaced: true,
-      returnTruncated:
+      returnCut:
         (capturedDetails as { ptc?: { return_truncated?: boolean } })?.ptc?.return_truncated === true,
-      visibleOuterText: capturedText,
+      visibleText: capturedText,
     });
     tracker.onHistoryCommitted([{ role: 'toolResult', toolCallId: 'rc-trunc', isError: false }]);
     expect([...tracker.deliveredTaskIds()]).toEqual([]);

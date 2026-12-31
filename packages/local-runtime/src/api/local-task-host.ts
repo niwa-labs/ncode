@@ -54,8 +54,8 @@ export interface LocalTaskRunnerHost extends SubagentTelemetryHost {
   readonly agentRoutes: {
     createSession(input: {
       agentName?: string;
-      /** Plugin-declared subagent backing this Task Session. */
-      taskPluginAgent?: import('@mavis/conversation-contract').ConversationTaskPluginAgent;
+      /** Trusted Plugin Agent of the Task; the Session is stored under the builtin owner. */
+      pluginAgentDefinition?: import('@mavis/conversation-contract').ConversationPluginAgentDefinition;
       workspaceDir: string;
       sessionType?: 'root' | 'branch';
       sessionKind?: 'task';

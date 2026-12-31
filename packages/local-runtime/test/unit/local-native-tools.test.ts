@@ -818,7 +818,7 @@ describe('local native turn tools', () => {
       expect(JSON.parse(sessionResult.text)).toMatchObject({
         ok: true,
         command: 'session messages',
-        response: { format: 'text', messages: [{ msg_id: 'message-1', role: 'user', msg_content: 'ok' }] },
+        response: { messages: [{ msg_id: 'message-1', role: 'user', msg_content: 'ok' }] },
       });
       expect(sessionCalls).toEqual([
         expect.objectContaining({ sessionId: 'session-current', limit: 20 }),

@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   parseBrowserConfig,
   resolveBrowserReadV2,
-  resolveBrowserScreenshotPtcAuto,
-  resolveCompactInspect,
+  resolveBrowserPtcAutoScreenshot,
+  resolveBrowserCompactInspect,
   resolveBetaFeature,
 } from '../src/index.js';
 
@@ -44,17 +44,17 @@ describe('browser config switches', () => {
   });
 
   it('resolves ARCHON_BROWSER_COMPACT_INSPECT defaulting to true', () => {
-    expect(resolveCompactInspect(undefined, {})).toBe(true);
-    expect(resolveCompactInspect(false, {})).toBe(false);
-    expect(resolveCompactInspect(false, { ARCHON_BROWSER_COMPACT_INSPECT: 'true' })).toBe(true);
-    expect(resolveCompactInspect(true, { ARCHON_BROWSER_COMPACT_INSPECT: '0' })).toBe(false);
+    expect(resolveBrowserCompactInspect(undefined, {})).toBe(true);
+    expect(resolveBrowserCompactInspect(false, {})).toBe(false);
+    expect(resolveBrowserCompactInspect(false, { ARCHON_BROWSER_COMPACT_INSPECT: 'true' })).toBe(true);
+    expect(resolveBrowserCompactInspect(true, { ARCHON_BROWSER_COMPACT_INSPECT: '0' })).toBe(false);
   });
 
   it('resolves browser.screenshot.ptcAuto defaulting to true', () => {
-    expect(resolveBrowserScreenshotPtcAuto(undefined)).toBe(true);
-    expect(resolveBrowserScreenshotPtcAuto({})).toBe(true);
-    expect(resolveBrowserScreenshotPtcAuto({ ptcAuto: false })).toBe(false);
-    expect(resolveBrowserScreenshotPtcAuto({ ptcAuto: true })).toBe(true);
+    expect(resolveBrowserPtcAutoScreenshot({})).toBe(true);
+    expect(resolveBrowserPtcAutoScreenshot({})).toBe(true);
+    expect(resolveBrowserPtcAutoScreenshot({ ptcAuto: false })).toBe(false);
+    expect(resolveBrowserPtcAutoScreenshot({ ptcAuto: true })).toBe(true);
   });
 
   it('defines beta.browserReadV2 default OFF and configurable online', () => {

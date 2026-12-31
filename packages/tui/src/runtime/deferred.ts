@@ -52,7 +52,7 @@ export function createDeferredTuiRuntime<TRuntime extends object = TuiRuntime>(
         return (sessionId: string) => {
           if (!resolvedRuntime) return undefined;
           const fn = Reflect.get(resolvedRuntime, 'runningGoalTurnId') as
-            ((id: string) => string | undefined) | undefined;
+            ((id: string) => Promise<string | undefined> | string | undefined) | undefined;
           return typeof fn === 'function' ? fn.call(resolvedRuntime, sessionId) : undefined;
         };
       }

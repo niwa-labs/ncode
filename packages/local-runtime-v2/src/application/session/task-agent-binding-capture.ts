@@ -12,7 +12,6 @@ import {
   type ConversationModelSelection,
   type ConversationTaskModelSelection,
   type ConversationPluginAgentDefinition,
-  type ConversationTaskPluginAgent,
   type ConversationTaskToolEntry,
 } from '@mavis/conversation-contract';
 import { COMPUTER_USE_TOOL_NAMES } from '../../service/computer-use/index.js';
@@ -87,7 +86,7 @@ export interface TaskAgentBindingCaptureCoordinator {
 interface TaskAgentBindingCaptureInput {
   readonly agentName: string;
   /** Plugin-declared delegate; the Session runs under the `worker` role. */
-  readonly pluginAgent?: ConversationPluginAgentDefinition | ConversationTaskPluginAgent;
+  readonly pluginAgent?: ConversationPluginAgentDefinition;
   /** The Session being frozen. V1 callers may provide only `parent`. */
   readonly session?: SessionRecord;
   readonly parent?: SessionRecord;
@@ -184,7 +183,7 @@ async function captureDefinition(
   const session = input.session ?? input.parent;
   if (!session) throw new Error('Session Agent definition capture requires a Session.');
   const config = options.config();
-  const pluginAgent = normalizePluginAgent(input.pluginAgent);
+  const { pluginAgent } = input;
   const profile = await renderCaptureProfile({
     options,
     config,
@@ -262,38 +261,6 @@ async function captureDefinition(
     ruleTrace,
     ...(await captureOwnerFields(options, profile, pluginAgent)),
   });
-}
-
-function normalizePluginAgent(
-  agent: ConversationPluginAgentDefinition | ConversationTaskPluginAgent | undefined,
-): ConversationPluginAgentDefinition | undefined {
-  if (!agent) return undefined;
-  if ('scopedName' in agent) return agent;
-  const rawFormat = Reflect.get(agent, 'sourceFormat');
-  const sourceFormat: ConversationPluginAgentDefinition['sourceFormat'] =
-    rawFormat === '\u0063\u006c\u0061\u0075\u0064\u0065'
-      ? '\u0063\u006c\u0061\u0075\u0064\u0065'
-      : 'minimax';
-  const rawOrigin = Reflect.get(agent, 'origin') ?? agent.sourceKind;
-  const origin: ConversationPluginAgentDefinition['origin'] =
-    rawOrigin === 'official' || rawOrigin === 'local' ? rawOrigin : undefined;
-  return {
-    scopedName: agent.name,
-    pluginName: agent.pluginName,
-    agentName: agent.agentName,
-    sourceFormat,
-    ...(origin ? { origin } : {}),
-    packageDigest: agent.packageDigest,
-    pluginRoot: agent.pluginRoot,
-    description: agent.description,
-    systemPrompt: agent.systemPrompt,
-    ...(agent.model ? { model: agent.model } : {}),
-    ...(agent.effort ? { effort: agent.effort } : {}),
-    ...(agent.tools ? { tools: agent.tools } : {}),
-    ...(agent.disallowedTools ? { disallowedTools: agent.disallowedTools } : {}),
-    ...(agent.mcpServers ? { mcpServers: agent.mcpServers } : {}),
-    ...(agent.skills ? { skills: agent.skills } : {}),
-  };
 }
 
 async function freezeCapturedCapabilities(
@@ -627,21 +594,6 @@ function buildAgentDefinition(input: {
       },
     },
   };
-}
-
-/**
- * Expand the plugin placeholder family (`${PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_ROOT}`,
- * `${<NAME>_PLUGIN_ROOT}` and the `_PLUGIN_DATA` variants) against this plugin's
- * resolved roots.
- */
-export function substitutePluginTokens(
-  prompt: string,
-  roots: { readonly pluginRoot: string; readonly pluginDataDir: string },
-): string {
-  return prompt.replace(
-    /\$\{(?:CLAUDE_)?(?:[A-Z0-9_]+_)?(PLUGIN_ROOT|PLUGIN_DATA)\}/gu,
-    (_, which: string) => (which === 'PLUGIN_ROOT' ? roots.pluginRoot : roots.pluginDataDir),
-  );
 }
 
 /** Frozen provenance for a model a rule chose; absent for every other source. */

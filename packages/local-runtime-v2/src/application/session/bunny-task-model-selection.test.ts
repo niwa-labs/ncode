@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { LocalRuntimeConfig } from '../../service/model-system/index.js';
-import {
-  bunnyTaskModel,
-  resolveBunnyTaskModelOverride,
-} from './bunny-task-model-selection.js';
+import { bunnyDispatchModelOverride, bunnyTaskModel } from './bunny-task-model-selection.js';
+import { listLocalRuntimeModels } from '../../service/model-system/index.js';
 
 function createConfig(): LocalRuntimeConfig {
   return {
@@ -75,87 +73,44 @@ describe('bunny-task-model-selection per-task model/effort overrides', () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  it('falls back cleanly to the saved task model when the requested override model is unavailable', async () => {
-    const config = createConfig();
-    const logger = createLogger();
-    const resolver = bunnyTaskModel(
-      {
-        taskModelState: vi.fn(async () => ({
-          stored: true,
-          model: { providerId: 'custom_provider:work', modelId: 'fast-model', effort: 'low' },
-        })),
-      },
-      { modelConfig: () => config },
+  function createOverride(
+    config: LocalRuntimeConfig,
+    logger: ReturnType<typeof createLogger>,
+    model = { providerId: 'custom_provider:work', modelId: 'fast-model' },
+  ) {
+    return bunnyDispatchModelOverride({
+      taskModel: bunnyTaskModel(
+        { taskModelState: vi.fn(async () => ({ stored: true, model })) },
+        { modelConfig: () => config },
+        logger,
+        () => undefined,
+      ),
+      listModels: async () => listLocalRuntimeModels(config, undefined),
+      modelConfig: () => config,
       logger,
-      () => undefined,
-    );
-
-    const selected = await resolver('bunny', {
-      providerId: 'custom_provider:work',
-      modelId: 'disabled-model',
     });
+  }
 
-    expect(selected).toEqual({
-      providerId: 'custom_provider:work',
-      modelId: 'fast-model',
-      thinking: { effort: 'low' },
-    });
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.objectContaining({
-        event: 'bunny_task_model_override_unavailable',
-        requested: 'custom_provider:work/disabled-model',
-      }),
-      expect.any(String),
-    );
+  it('refuses an unavailable override model instead of dispatching on another one', async () => {
+    const override = createOverride(createConfig(), createLogger());
+
+    await expect(
+      override('bunny', { model: 'custom_provider:work/disabled-model' }),
+    ).rejects.toThrow('disabled-model');
   });
 
-  it('drops an unsupported per-task effort override and keeps the validated model with default effort', () => {
-    const config = createConfig();
-    const logger = createLogger();
+  it('refuses an unsupported effort override and names the supported ones', async () => {
+    const override = createOverride(createConfig(), createLogger());
 
-    const override = resolveBunnyTaskModelOverride(
-      config,
-      {
-        providerId: 'custom_provider:work',
-        modelId: 'fast-model',
-        thinking: { effort: 'max' },
-      },
-      logger,
-    );
-
-    expect(override).toEqual({
-      providerId: 'custom_provider:work',
-      modelId: 'fast-model',
-    });
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.objectContaining({
-        event: 'bunny_task_effort_override_unsupported',
-        effort: 'max',
-      }),
-      expect.any(String),
-    );
+    await expect(
+      override('bunny', { model: 'custom_provider:work/fast-model', effort: 'max' }),
+    ).rejects.toThrow('low、medium、high');
   });
 
   it('applies an effort-only override onto the saved Bunny task model when supported', async () => {
-    const config = createConfig();
-    const logger = createLogger();
-    const resolver = bunnyTaskModel(
-      {
-        taskModelState: vi.fn(async () => ({
-          stored: true,
-          model: { providerId: 'custom_provider:work', modelId: 'fast-model' },
-        })),
-      },
-      { modelConfig: () => config },
-      logger,
-      () => undefined,
-    );
+    const override = createOverride(createConfig(), createLogger());
 
-    const selected = await resolver('bunny', {
-      thinking: { effort: 'low' },
-    });
-
-    expect(selected).toEqual({
+    await expect(override('bunny', { effort: 'low' })).resolves.toEqual({
       providerId: 'custom_provider:work',
       modelId: 'fast-model',
       thinking: { effort: 'low' },

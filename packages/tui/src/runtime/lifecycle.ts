@@ -600,14 +600,25 @@ export async function createTuiRuntime(
       }
     }
   }
+  const bunnyExplicitlyDisabledInConfig =
+    options.defaultAgentName === BUNNY_TUI_AGENT_NAME && getConfig().bunny?.enabled === false;
   const managementManifest = options.managementSurface
     ? readDaemonManifest(daemonTargets.controlRoot)
     : undefined;
-  const serverMode = options.managementSurface
+  let serverMode = options.managementSurface
     ? managementManifest && isPidAlive(managementManifest.pid)
       ? 'required'
       : 'off'
     : cliServerMode;
+  if (bunnyExplicitlyDisabledInConfig && serverMode === 'auto') {
+    // A shared daemon does not boot Bunny when config.yaml turns it off, so this --bunny run is
+    // embedded and enables Bunny in memory only.
+    log.info('bunny-auto-embedded-override', {
+      dataDir: options.dataDir,
+      reason: 'config_bunny_disabled',
+    });
+    serverMode = 'off';
+  }
   let mcodeToolsReadiness: McodeToolsReadiness = fallbackMcodeToolsReadiness(
     requestedMcodeTools,
     authScope.buildEnv,

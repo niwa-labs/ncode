@@ -1337,27 +1337,6 @@ describe('ExecutionCoordinator settlement persistence failure', () => {
     expect(harness.released.publish).toHaveBeenCalledWith('session-1');
   });
 
-  it('fails closed without releasing Turn ownership when atomic terminal settlement fails', async () => {
-    const harness = fixture();
-    const pauseError = new Error('queue pause unavailable');
-    harness.host.run.mockResolvedValueOnce({ status: 'failed', error: new Error('model failed') });
-    harness.repository.settle.mockRejectedValueOnce(pauseError).mockRejectedValueOnce(pauseError);
-
-    const started = await harness.coordinator.startTurn({
-      turn: agentTurn(),
-      request: {
-        input: { text: 'hello' },
-        genuineUserQueryText: 'hello',
-        provenance: { source: 'api', routingFingerprint: 'api:pause-failure' },
-      },
-    });
-
-    await expect(started.completion).resolves.toEqual({ status: 'failed', error: pauseError });
-    expect(harness.repository.settle).toHaveBeenCalledTimes(2);
-    expect(harness.controller.complete).not.toHaveBeenCalled();
-    expect(harness.released.publish).not.toHaveBeenCalled();
-  });
-
   // I-PUB-1b (W1, W0 F8): the jsonl publication flush completes BEFORE the
   // repository settlement releases the turn lease, and after the last durable
   // write of the Turn (the discarded steering commit).

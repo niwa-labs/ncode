@@ -921,11 +921,6 @@ export function resolveExistingPath(
   }
 }
 
-function isWithinRuntimeRoot(root: string, target: string): boolean {
-  const relative = path.relative(root, target);
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
-
 /**
  * Runtime state is private; only designated agent assets get implicit read access.
  * Mini App agent workspaces live in the active agent's `agents/<agentName>/miniapps`.
@@ -933,13 +928,15 @@ function isWithinRuntimeRoot(root: string, target: string): boolean {
  * Every non-whitelisted path at or below `dataDir` / `~/.minimax` (including
  * `config.yaml`, `mcp.json`, `hooks.json`, `v2/**`, `logs/**`, credential stores,
  * and bare-root scans) requires manual user confirmation (`classifierApprovable: false`).
+ *
+ * A search root that merely contains a private root is not a private read: the
+ * grep and glob tools prune private roots before ripgrep runs.
  */
 function isProtectedRuntimeRead(
   filePath: string,
   context: PathCheckContext,
   scope: RuntimeReadScope,
 ): boolean {
-  const resolvedPath = path.resolve(filePath);
   const canonicalPath = resolveExistingPath(filePath);
   const matchingRoots = scope
     .roots()
@@ -962,16 +959,8 @@ function isProtectedRuntimeRead(
       isPathWithin(canonicalPath, activeRoot.canonicalRoot));
   const rootsToEvaluate = inActiveRoot ? [activeRoot] : matchingRoots;
 
-  for (const { resolvedRoot, canonicalRoot, enclosingOnly } of rootsToEvaluate) {
-    // The Agent's search tools exclude nested private runtime data themselves, so only a path
-    // at or below a runtime root is a private read.
-    if (
-      enclosingOnly ||
-      (!isWithinRuntimeRoot(resolvedRoot, resolvedPath) &&
-        !isWithinRuntimeRoot(canonicalRoot, canonicalPath))
-    ) {
-      continue;
-    }
+  for (const { canonicalRoot, enclosingOnly } of rootsToEvaluate) {
+    if (enclosingOnly) return true;
     // Do not resolve the asset subdirectory itself: a skills/ symlink pointing
     // at credentials must not turn its destination into a trusted asset root.
     const readableAsset =

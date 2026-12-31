@@ -1,5 +1,3 @@
-import { homedir } from 'node:os';
-import path from 'node:path';
 
 import type { PiEventWriter } from '@mavis/agent-core/pi-turn-runner';
 import type { RuntimeTool } from '@mavis/agent-core/tools';
@@ -34,7 +32,6 @@ import {
   isBunnyVerdictGateEnabledInConfig,
   resolveAgentCapabilities,
   resolveCasRootForDataDir,
-  resolveNcodeHome,
   type AgentBuiltinMcpToolId,
   type AgentBuiltinSkillId,
   type ResolvedAgentCapabilities,
@@ -195,11 +192,6 @@ export function buildLocalNativeRuntimeTools(input: {
         ? { isLearnedIntranetHost: input.isLearnedIntranetHost }
         : {}),
     });
-  const privateRuntimeRoots = [
-    ...(input.dataDir ? [input.dataDir] : []),
-    resolveNcodeHome(),
-    path.join(homedir(), '.minimax'),
-  ];
   const webSearchAdapter =
     input.webSearchEnabled === true
       ? (input.webSearchAdapter ?? createManagedLocalWebSearchClient(input))

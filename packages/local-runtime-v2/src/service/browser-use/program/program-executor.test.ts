@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  parseBrowserProgramInput,
+  readBrowserProgramInput,
   type BrowserProgramOpOutcome,
 } from '@mavis/agent-tools/desktop';
 
@@ -9,16 +9,16 @@ import { BrowserProgramStateStore, createBrowserProgramExecutor } from './index.
 
 describe('browser-program-runner (quickjs-wasi worker)', () => {
   it('validates program input and rejects input.path and out-of-range timeouts', () => {
-    expect(parseBrowserProgramInput({ path: 'script.js' })).toEqual({
+    expect(readBrowserProgramInput({ path: 'script.js' })).toEqual({
       error: 'Browser programs take the program as input.code; path is not available.',
     });
-    expect(parseBrowserProgramInput({ code: '   ' })).toEqual({
+    expect(readBrowserProgramInput({ code: '   ' })).toEqual({
       error: 'run_script needs input.code: the program (an async function body).',
     });
-    expect(parseBrowserProgramInput({ code: 'return 1;', timeout: 500 })).toEqual({
+    expect(readBrowserProgramInput({ code: 'return 1;', timeout: 500 })).toEqual({
       error: 'input.timeout must be an integer from 1000 to 600000 ms.',
     });
-    expect(parseBrowserProgramInput({ code: 'return 1;' })).toEqual({
+    expect(readBrowserProgramInput({ code: 'return 1;' })).toEqual({
       code: 'return 1;',
       timeoutMs: 120_000,
     });
@@ -210,7 +210,8 @@ describe('browser-program-runner (quickjs-wasi worker)', () => {
     });
 
     expect(disabled.isError).toBe(true);
-    expect(disabled.text).toContain('BROWSER_CONTROL_DISABLED');
+    expect(disabled.text).toContain('The Browser program was stopped: Browser control disabled.');
+    expect(disabled.text).toContain('its state was not saved');
     expect(stateStore.read('sess-disabled').json).toBeUndefined();
     stateStore.clear();
   });

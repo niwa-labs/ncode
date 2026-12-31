@@ -784,6 +784,7 @@ function createTrustedEditSubmission(
 function createQueuedTurnControl(
   options: Pick<
     InitializeTurnSystemOptions,
+    | 'backgroundTasks'
     | 'logger'
     | 'nowMs'
     | 'onActiveTurnCountChanged'
@@ -801,6 +802,7 @@ function createQueuedTurnControl(
     ...(options.onActiveTurnCountChanged
       ? { onActiveTurnCountChanged: options.onActiveTurnCountChanged }
       : {}),
+    ...(options.backgroundTasks ? { backgroundTasks: options.backgroundTasks } : {}),
     onRegister: completions.beginExecution,
     onSteeringAdmitted: options.steeringObserver?.admitted,
     onSteeringDiscarded: (batch) => {

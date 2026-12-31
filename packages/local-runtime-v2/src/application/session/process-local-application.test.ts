@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { LocalRuntimeApplication } from './process-local-application-contract.js';
 import { createProcessLocalApplication } from './process-local-application.js';
 import { waitFor } from '../../../test/helpers/time-budget.js';
+import type { LocalRuntimeConfig } from '../../service/model-system/index.js';
+import { ModelProviderApplication } from './model-provider-application.js';
+import { createSessionModelRepair } from '../../service/turn-system/agent-host/preparation/session-model-selection.js';
 
 describe('createProcessLocalApplication account and usage', () => {
   it('uses the recovered model route for account login checks while preserving live token presence', async () => {

@@ -64,6 +64,8 @@ import { PtcSubcallScheduler } from '../execution/ptc/child/subcall-scheduler.js
 import {
   PTC_LIMITS,
   PTC_RESULT_TOO_LARGE,
+  PtcInputsSerializationError,
+  serializePtcInputs,
   type PtcExecutionResult,
   type PtcMediaDelivery,
   type PtcStoreCommit,
@@ -72,6 +74,7 @@ import {
 import { programWallClock } from '../execution/ptc/program-wall-clock.js';
 import type { PtcReturnArtifactWriter } from '../execution/ptc/return-spill.js';
 import {
+  longBodyAdviceParagraph,
   parentDescriptionOf,
   TIMEOUT_MS_EXAMPLE,
   WALL_CLOCK_HINT,
@@ -199,6 +202,13 @@ export function createPtcRunCodeTool(
     }),
   );
 
+  const inputsField = Type.Optional(
+    Type.Record(Type.String(), Type.Unknown(), {
+      description:
+        'JSON object the program reads as the global `inputs`. Put raw multi-line text here instead of escaping it inside code.',
+    }),
+  );
+
   const runCodeSchema = scriptRoots
     ? Type.Object(
         {
@@ -225,6 +235,7 @@ export function createPtcRunCodeTool(
               description: 'Short description of what this run_code call does.',
             }),
           ),
+          inputs: inputsField,
           timeout_ms: timeoutMsField,
         },
         { additionalProperties: false },
@@ -239,13 +250,14 @@ export function createPtcRunCodeTool(
               description: 'Short description of what this run_code call does.',
             }),
           ),
+          inputs: inputsField,
           timeout_ms: timeoutMsField,
         },
         { additionalProperties: false },
       );
 
   const prepareRunCodeArgs = (raw: unknown) => {
-    const withDesc = withDefaultRunCodeDescription(raw);
+    const withDesc = withDefaultRunCodeDescription(withoutEmptyInputs(raw));
     if (!scriptRoots) return withDesc;
     const expanded = expandRunCodeScriptArguments(withDesc);
     if (
@@ -274,6 +286,7 @@ export function createPtcRunCodeTool(
       prepareArguments: prepareRunCodeArgs as (args: unknown) => {
         code: string;
         description?: string;
+        inputs?: Record<string, unknown>;
         timeout_ms?: number;
       },
     },
@@ -285,6 +298,7 @@ export function createPtcRunCodeTool(
           description?: string;
           path?: string;
           args?: unknown;
+          inputs?: Record<string, unknown>;
           timeout_ms?: number;
         },
         signal?: AbortSignal,
@@ -295,9 +309,22 @@ export function createPtcRunCodeTool(
             ? (expandRunCodeScriptArguments(rawInput) as {
                 code: string;
                 description?: string;
+                inputs?: Record<string, unknown>;
                 timeout_ms?: number;
               })
-            : (rawInput as { code: string; description?: string; timeout_ms?: number });
+            : (rawInput as {
+                code: string;
+                description?: string;
+                inputs?: Record<string, unknown>;
+                timeout_ms?: number;
+              });
+        let programInputs: ReturnType<typeof serializePtcInputs>;
+        try {
+          programInputs = serializePtcInputs(preparedInput.inputs);
+        } catch (error) {
+          if (!(error instanceof PtcInputsSerializationError)) throw error;
+          return failedRunCode(error.code, error.message);
+        }
 
         const parentToolCallId = turnCtx.toolCallId ?? turnCtx.turnId;
         const executor = turnCtx.ptcExecutor;
@@ -799,6 +826,7 @@ export function createPtcRunCodeTool(
               description: tool.def.description,
               inputSchema: tool.def.schema,
               ...(tool.def.outputSchema ? { outputSchema: tool.def.outputSchema } : {}),
+              ...(returnsResultObject(tool.def.name) ? { returnsResultObject: true } : {}),
             })),
           invoker,
           sandboxMode: 'worker',
@@ -1010,8 +1038,8 @@ export function createPtcRunCodeTool(
                 wallClockMs: allowedMs,
                 admissionWaitMs,
                 programElapsedMs: Math.max(0, Date.now() - startedAtMs - admissionWaitMs),
-                inputsKeysCount: 0,
-                inputsBytes: 0,
+                inputsKeysCount: programInputs.keysCount,
+                inputsBytes: programInputs.bytes,
                 storeBytes: ptcStore ? ptcStore.sessionBytes(finalCtx.sessionId) : 0,
                 timing: timing.fields(),
               });
@@ -1041,7 +1069,7 @@ export function createPtcRunCodeTool(
           return await codemode.impl.execute(
             turnCtx,
             {
-              code: preparedInput.code,
+              code: bindProgramInputs(preparedInput.code, programInputs.inputsJson),
               ...(preparedInput.timeout_ms !== undefined
                 ? { timeout_ms: preparedInput.timeout_ms }
                 : {}),
@@ -1387,6 +1415,9 @@ function outcomeToToolResult(toolName: string, outcome: PtcToolExecutionOutcome)
     ...(includeStructuredContent
       ? { structuredContent: rawResult.structuredContent as ToolResult['structuredContent'] }
       : {}),
+    ...(outcome.programmatic && outcome.resultRewritten !== true
+      ? { programmatic: outcome.programmatic }
+      : {}),
     ...(outcome.isError ? { isError: true } : {}),
     ...(outcome.terminateAgent ? { terminate: true } : {}),
   };
@@ -1638,11 +1669,21 @@ export function buildPtcRunCodeDescription(
       ? 'No Node, file system, network, or timers. Variables do not persist between run_code calls; store(key, value, desc) keeps a JSON-serializable value for later run_code calls in this session, with an optional one-line desc of what it is for, and load(key) returns a copy, or undefined if missing. Values stored in a call are saved when it finishes, including when it throws; if it is stopped or times out they are discarded. Stored values last until the app restarts.'
       : 'No Node, file system, network, timers, or persistent state between launches.',
     ...(childTools.some((tool) => tool.def.name === 'bash') ? [WALL_CLOCK_HINT] : []),
+    ...longBodyAdviceParagraph(childTools),
   ];
   if (childTools.length > 0) {
     parts.push(renderPtcChildToolSdk(childTools));
   }
   return parts.join('\n\n');
+}
+
+/**
+ * Tools whose own instructions (the Browser Skill, the `mavis_*` description) document a result
+ * object instead of the output text: `r.isError`, `r.output` and structured `r.data`. A failed
+ * call returns that object too, so the program can read `r.data` before it decides.
+ */
+function returnsResultObject(toolName: string): boolean {
+  return toolName === 'browser' || toolName === 'mcp_browser' || toolName.startsWith('mavis_');
 }
 
 function hiddenToolsParagraph(childTools: readonly RuntimeTool[]): readonly string[] {
@@ -1672,16 +1713,19 @@ export function renderPtcChildToolSdk(tools: readonly RuntimeTool[]): string {
 }
 
 function toolSignature(name: string, schema: unknown): readonly string[] {
+  const result = returnsResultObject(name)
+    ? '{ isError: boolean; output: string; data?: any }'
+    : 'string';
   const members = topLevelMembers(schema);
   if (!members) {
-    return [`  ${JSON.stringify(name)}: (args: ${schemaType(schema)}) => Promise<string>;`];
+    return [`  ${JSON.stringify(name)}: (args: ${schemaType(schema)}) => Promise<${result}>;`];
   }
   return [
     `  ${JSON.stringify(name)}: (args: {`,
     ...members.map(
       ({ text, description }) => `    ${text}${description ? ` // ${description}` : ''}`,
     ),
-    '  }) => Promise<string>;',
+    `  }) => Promise<${result}>;`,
   ];
 }
 
@@ -1881,6 +1925,22 @@ export function withDefaultRunCodeDescription<T>(input: T): T {
   const reason = runCodeDescriptionDefaultReason(record.description);
   if (!reason) return input;
   return { ...record, description: RUN_CODE_DESCRIPTION_DEFAULTS[reason] } as T;
+}
+
+/** `inputs: null` is how a model writes "no inputs"; the schema would refuse the null. */
+function withoutEmptyInputs(input: unknown): unknown {
+  if (!isRecord(input) || !('inputs' in input)) return input;
+  const { inputs, ...rest } = input;
+  return inputs === null || inputs === undefined ? rest : input;
+}
+
+/**
+ * Binds `inputs` for the program. It is a global, so a program that declares its own `inputs`
+ * still compiles, and it shares the program's first line, so line numbers in errors stay right.
+ */
+function bindProgramInputs(code: string, inputsJson: string | undefined): string {
+  if (inputsJson === undefined && !/\binputs\b/u.test(code)) return code;
+  return `globalThis.inputs = Object.freeze(JSON.parse(${JSON.stringify(inputsJson ?? '{}')})); ${code}`;
 }
 
 export function buildRunCodeScriptProgram(scriptPath: string, argsJson: string): string {

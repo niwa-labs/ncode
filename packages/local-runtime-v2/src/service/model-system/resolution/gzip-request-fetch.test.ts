@@ -4,13 +4,11 @@ import { gunzipSync } from 'node:zlib';
 import { HttpRemoteTokenCounter } from '../../../../../harness/src/context-usage/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES,
-  isLlmRequestGzipEnabled,
-  resolveRequestGzipOption,
-  wrapGzipRequestFetch,
-} from './gzip-request-fetch.js';
 import { LocalModelResolver } from './local-model-resolver.js';
+import {
+  createManagedRequestGzipFetch,
+  MANAGED_REQUEST_GZIP_MIN_BYTES,
+} from './model-resolver-helpers.js';
 
 const MANAGED_URL = 'https://code.minimax.io/mavis/api/v1/llm/v1/messages';
 const BYOK_URL = 'https://api.example.invalid/v1/messages';
@@ -20,33 +18,78 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('isLlmRequestGzipEnabled', () => {
-  it('defaults to true and honors explicit false and env toggles', () => {
-    expect(isLlmRequestGzipEnabled(undefined, {})).toBe(true);
-    expect(isLlmRequestGzipEnabled(false, {})).toBe(false);
-    expect(isLlmRequestGzipEnabled(true, { NCODE_DISABLE_LLM_REQUEST_GZIP: '1' })).toBe(false);
-    expect(isLlmRequestGzipEnabled(true, { MCODE_DISABLE_LLM_REQUEST_GZIP: 'true' })).toBe(false);
-    expect(isLlmRequestGzipEnabled(undefined, { NCODE_LLM_REQUEST_GZIP: 'off' })).toBe(false);
-    expect(isLlmRequestGzipEnabled(undefined, { MCODE_LLM_REQUEST_GZIP: '0' })).toBe(false);
-    expect(isLlmRequestGzipEnabled(undefined, { MAVIS_LLM_REQUEST_GZIP: 'no' })).toBe(false);
-    expect(isLlmRequestGzipEnabled(undefined, { NCODE_LLM_REQUEST_GZIP: 'on' })).toBe(true);
+describe('managed request gzip switches', () => {
+  it.each([
+    [undefined, {}, true],
+    [false, {}, false],
+    [true, { NCODE_DISABLE_LLM_REQUEST_GZIP: '1' }, false],
+    [true, { MCODE_DISABLE_LLM_REQUEST_GZIP: 'true' }, false],
+    [undefined, { NCODE_LLM_REQUEST_GZIP: 'off' }, false],
+    [undefined, { MCODE_LLM_REQUEST_GZIP: '0' }, false],
+    [undefined, { MAVIS_LLM_REQUEST_GZIP: 'no' }, false],
+    [undefined, { NCODE_LLM_REQUEST_GZIP: 'on' }, true],
+  ])('option %s with env %o compresses: %s', async (enabled, env, compresses) => {
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    const baseFetch = vi.fn(async () => new Response('ok', { status: 200 }));
+    const wrapped = createManagedRequestGzipFetch({
+      fetchImpl: baseFetch as unknown as typeof fetch,
+      ...(enabled === undefined ? {} : { enabled }),
+    });
+    await wrapped(MANAGED_URL, {
+      method: 'POST',
+      body: 'a'.repeat(MANAGED_REQUEST_GZIP_MIN_BYTES + 1),
+    });
+    const [, init] = baseFetch.mock.calls[0] as unknown as [string, RequestInit | undefined];
+    expect(new Headers(init?.headers).get('content-encoding')).toBe(compresses ? 'gzip' : null);
   });
 
-  it('gives false precedence in resolveRequestGzipOption', () => {
-    expect(resolveRequestGzipOption(undefined, undefined)).toBeUndefined();
-    expect(resolveRequestGzipOption(false, { requestGzip: true })).toBe(false);
-    expect(resolveRequestGzipOption(true, { requestGzip: false })).toBe(false);
-    expect(resolveRequestGzipOption(true, undefined)).toBe(true);
-    expect(resolveRequestGzipOption(undefined, { requestGzip: true })).toBe(true);
-    expect(resolveRequestGzipOption(undefined, { requestGzip: false })).toBe(false);
+  it.each([
+    [undefined, undefined, true],
+    [false, true, false],
+    [true, false, false],
+    [true, undefined, true],
+    [undefined, true, true],
+    [undefined, false, false],
+  ])('resolver option %s and provider option %s compress: %s', async (option, provider, on) => {
+    const baseFetch = vi.fn(async () => new Response('ok', { status: 200 }));
+    const resolver = new LocalModelResolver({
+      providerConfig: {
+        minimax: {
+          options: {
+            authMode: 'managed-login' as const,
+            baseURL: 'https://code.minimax.io/mavis/api/v1/llm/v1',
+            apiKey: 'sk-xxx',
+            ...(provider === undefined ? {} : { requestGzip: provider }),
+          },
+          models: { 'MiniMax-M4': {} },
+        },
+      },
+      ...(option === undefined ? {} : { requestGzip: option }),
+      authContextGetter: () => ({ accessToken: 'tok-1', loginEpoch: 'epoch-1' }),
+      fetchImpl: baseFetch as unknown as typeof fetch,
+      env: {},
+    });
+    const resolved = await resolver.resolveModel({
+      sessionId: 's-1',
+      turnId: 't-1',
+      agentConfig: { model: { provider: 'minimax', model_id: 'MiniMax-M4' } },
+    });
+    await resolved.fetch!(MANAGED_URL, {
+      method: 'POST',
+      body: 'a'.repeat(MANAGED_REQUEST_GZIP_MIN_BYTES + 1),
+    });
+    const [, init] = baseFetch.mock.calls[0] as unknown as [string, RequestInit | undefined];
+    expect(new Headers(init?.headers).get('content-encoding')).toBe(on ? 'gzip' : null);
   });
 });
 
-describe('wrapGzipRequestFetch', () => {
+describe('createManagedRequestGzipFetch', () => {
   it('leaves payloads at or below the 32 KiB threshold uncompressed', async () => {
     const baseFetch = vi.fn(async () => new Response('ok', { status: 200 }));
-    const wrapped = wrapGzipRequestFetch(baseFetch as unknown as typeof fetch);
-    const body = 'a'.repeat(DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES);
+    const wrapped = createManagedRequestGzipFetch({
+      fetchImpl: baseFetch as unknown as typeof fetch,
+    });
+    const body = 'a'.repeat(MANAGED_REQUEST_GZIP_MIN_BYTES);
 
     await wrapped(MANAGED_URL, {
       method: 'POST',
@@ -64,9 +107,11 @@ describe('wrapGzipRequestFetch', () => {
 
   it('gzips compressible payloads above 32 KiB and strips Content-Length', async () => {
     const baseFetch = vi.fn(async () => new Response('ok', { status: 200 }));
-    const wrapped = wrapGzipRequestFetch(baseFetch as unknown as typeof fetch);
+    const wrapped = createManagedRequestGzipFetch({
+      fetchImpl: baseFetch as unknown as typeof fetch,
+    });
     const body = JSON.stringify({ text: 'hello world '.repeat(4_000) });
-    expect(Buffer.byteLength(body, 'utf8')).toBeGreaterThan(DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES);
+    expect(Buffer.byteLength(body, 'utf8')).toBeGreaterThan(MANAGED_REQUEST_GZIP_MIN_BYTES);
 
     await wrapped(MANAGED_URL, {
       method: 'POST',
@@ -85,8 +130,10 @@ describe('wrapGzipRequestFetch', () => {
 
   it('skips compression when Content-Encoding is already set', async () => {
     const baseFetch = vi.fn(async () => new Response('ok', { status: 200 }));
-    const wrapped = wrapGzipRequestFetch(baseFetch as unknown as typeof fetch);
-    const body = 'x'.repeat(DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES + 1024);
+    const wrapped = createManagedRequestGzipFetch({
+      fetchImpl: baseFetch as unknown as typeof fetch,
+    });
+    const body = 'x'.repeat(MANAGED_REQUEST_GZIP_MIN_BYTES + 1024);
 
     await wrapped(MANAGED_URL, {
       method: 'POST',
@@ -101,8 +148,10 @@ describe('wrapGzipRequestFetch', () => {
 
   it('skips compression when gzip output is not smaller than raw bytes', async () => {
     const baseFetch = vi.fn(async () => new Response('ok', { status: 200 }));
-    const wrapped = wrapGzipRequestFetch(baseFetch as unknown as typeof fetch);
-    const incompressible = randomBytes(DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES + 2048);
+    const wrapped = createManagedRequestGzipFetch({
+      fetchImpl: baseFetch as unknown as typeof fetch,
+    });
+    const incompressible = randomBytes(MANAGED_REQUEST_GZIP_MIN_BYTES + 2048);
 
     await wrapped(MANAGED_URL, { method: 'POST', body: incompressible });
 
@@ -118,8 +167,8 @@ describe('wrapGzipRequestFetch', () => {
       .mockResolvedValueOnce(new Response('ok-retry', { status: 200 }))
       .mockResolvedValueOnce(new Response('ok-next', { status: 200 }));
     const rejectedOrigins = new Set<string>();
-    const wrapped = wrapGzipRequestFetch(baseFetch, { rejectedOrigins });
-    const body = 'z'.repeat(DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES + 4096);
+    const wrapped = createManagedRequestGzipFetch({ fetchImpl: baseFetch, rejectedOrigins });
+    const body = 'z'.repeat(MANAGED_REQUEST_GZIP_MIN_BYTES + 4096);
 
     const first = await wrapped(MANAGED_URL, {
       method: 'POST',
@@ -181,7 +230,7 @@ describe('LocalModelResolver gzip integration', () => {
       agentConfig: { model: { provider: 'custom_provider:ext', model_id: 'gpt-test' } },
     });
 
-    const bigBody = JSON.stringify({ payload: 'm'.repeat(DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES + 4096) });
+    const bigBody = JSON.stringify({ payload: 'm'.repeat(MANAGED_REQUEST_GZIP_MIN_BYTES + 4096) });
     await managed.fetch!(MANAGED_URL, { method: 'POST', body: bigBody });
     await byok.fetch!(BYOK_URL, { method: 'POST', body: bigBody });
 
@@ -212,7 +261,7 @@ describe('LocalModelResolver gzip integration', () => {
       turnId: 't-1',
       agentConfig: { model: { provider: 'minimax', model_id: 'MiniMax-M4' } },
     });
-    const bigBody = 'q'.repeat(DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES + 2048);
+    const bigBody = 'q'.repeat(MANAGED_REQUEST_GZIP_MIN_BYTES + 2048);
     await resolved.fetch!(MANAGED_URL, { method: 'POST', body: bigBody });
 
     expect(new Headers(baseFetch.mock.calls[0]?.[1]?.headers).get('content-encoding')).toBeNull();
@@ -233,7 +282,7 @@ describe('LocalModelResolver gzip integration', () => {
       agentConfig: { model: { provider: 'minimax', model_id: 'MiniMax-M4' } },
     });
 
-    const bigBody = JSON.stringify({ payload: 'r'.repeat(DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES + 4096) });
+    const bigBody = JSON.stringify({ payload: 'r'.repeat(MANAGED_REQUEST_GZIP_MIN_BYTES + 4096) });
     const req = new Request(MANAGED_URL, {
       method: 'POST',
       headers: {
@@ -248,10 +297,8 @@ describe('LocalModelResolver gzip integration', () => {
       Request | string,
       RequestInit | undefined,
     ];
-    expect(sentInput instanceof Request ? sentInput.headers.has('content-length') : false).toBe(
-      false,
-    );
-    const merged = new Headers(sentInit?.headers);
+    // Headers passed in `init` replace those of the Request object on the wire.
+    const merged = new Request(sentInput, sentInit).headers;
     expect(merged.get('content-encoding')).toBe('gzip');
     expect(merged.has('content-length')).toBe(false);
     expect(gunzipSync(sentInit?.body as Uint8Array).toString('utf8')).toBe(bigBody);
@@ -282,7 +329,7 @@ describe('LocalModelResolver gzip integration', () => {
     const counter = new HttpRemoteTokenCounter({
       fetchFn: rawHostFetch as unknown as typeof fetch,
     });
-    const largePrompt = 'x'.repeat(DEFAULT_LLM_REQUEST_GZIP_MIN_BYTES + 4096);
+    const largePrompt = 'x'.repeat(MANAGED_REQUEST_GZIP_MIN_BYTES + 4096);
     const countResult = await counter.countContextTokens({
       model: resolved.model,
       apiKey: resolved.apiKey,

@@ -320,6 +320,7 @@ describe('SessionAuxiliaryUsageRegistry & SessionContentApplication.getSessionUs
         tree: vi.fn(),
         get: vi.fn(),
       } as never,
+      sideChats: { relation: () => undefined, list: () => [] } as never,
       readStatsBatch: vi.fn(async () =>
         new Map([
           [

@@ -799,9 +799,10 @@ export interface TuiGoalPort {
   recoverGoalOnSessionAttach?(sessionId: string): Promise<GlobalThreadGoal | undefined>;
   /**
    * The Goal Turn running in the Session: the one pausing or clearing its Goal
-   * stops. Undefined when the running Turn, if any, is not one.
+   * stops. Undefined when the running Turn, if any, is not one. The daemon
+   * answers with a roundtrip, so callers await it.
    */
-  runningGoalTurnId(sessionId: string): string | undefined;
+  runningGoalTurnId(sessionId: string): Promise<string | undefined> | string | undefined;
 }
 
 export interface TuiSessionTurnPort {

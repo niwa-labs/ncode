@@ -4,6 +4,11 @@ import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { readRequestPurpose } from '@mavis/agent-core/pi-turn-runner';
 import { resolveCheckpointSharedPrefix } from '@mavis/harness/compaction';
 
+import {
+  SEGMENT_LEDGER_BLOCK,
+  SEGMENT_MEDIA_BLOCK,
+  SEGMENT_SUMMARY_HEADINGS_EN,
+} from '../../../src/service/coordinator-text/index.js';
 import { requestSegmentCheckpoint } from '../../../src/service/turn-system/compaction/segment/checkpoint-request.js';
 import type { SegmentRecord, SegmentRecordFacts } from '../../../src/service/turn-system/compaction/segment/algorithm/contracts.js';
 
@@ -23,10 +28,11 @@ function makeModel(): Model<Api> {
 }
 
 const VALID_CHECKPOINT_TEXT = [
-  '## Work Summary',
-  '- Did work [M1]',
-  '## Active State',
-  '- Continuing',
+  ...SEGMENT_SUMMARY_HEADINGS_EN.map((heading) => `## ${heading}\n- Did work [M1]`),
+  `<${SEGMENT_LEDGER_BLOCK}>`,
+  `</${SEGMENT_LEDGER_BLOCK}>`,
+  `<${SEGMENT_MEDIA_BLOCK}>`,
+  `</${SEGMENT_MEDIA_BLOCK}>`,
 ].join('\n');
 
 function reply(model: Model<Api>, overrides: Partial<AssistantMessage> = {}): AssistantMessage {

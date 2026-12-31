@@ -59,7 +59,7 @@ async function setup() {
   services.push(service);
   // Pre-approve the workspace server so the test isolates MCODE_SESSION_MCP_ONLY
   // blocking an otherwise-approved `.mcp.json` server (and the control run connects it).
-  await service.approveProjectMcp({
+  await service.approveProjectMcpServer({
     workspaceRoot: workspace,
     serverName: "stray",
   });

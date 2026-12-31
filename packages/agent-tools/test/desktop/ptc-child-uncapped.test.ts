@@ -132,7 +132,7 @@ describe('read child calls', () => {
 
   it('returns the whole file without limit, reported complete', async () => {
     const { path, text, lines } = await bigFile();
-    const result = await new LocalReadTool(workspace).execute(CHILD, { path });
+    const result = await new LocalReadTool(workspace).execute(CHILD, { file_path: path });
 
     expect(result.text.split('\n')).toHaveLength(lines.length);
     expect(result.text).toContain(`  3000→line-3000-`);
@@ -151,7 +151,7 @@ describe('read child calls', () => {
   it('returns exactly offset/limit, past the 2000-line limit', async () => {
     const { path, lines } = await bigFile();
     const result = await new LocalReadTool(workspace).execute(CHILD, {
-      path,
+      file_path: path,
       offset: 11,
       limit: 2500,
     });
@@ -171,7 +171,7 @@ describe('read child calls', () => {
 
   it('keeps both caps for a direct read', async () => {
     const { path } = await bigFile();
-    const result = await new LocalReadTool(workspace).execute(DIRECT, { path });
+    const result = await new LocalReadTool(workspace).execute(DIRECT, { file_path: path });
 
     expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(DESKTOP_READ_TEXT_MAX_BYTES);
     expect(result.text).toContain('desktop read output truncated');
@@ -191,8 +191,8 @@ describe('read child calls', () => {
   it('takes the direct-call page over 8 MiB without limit, with the offset to continue', async () => {
     const path = await hugeFile();
     const tool = new LocalReadTool(workspace);
-    const child = await tool.execute(CHILD, { path });
-    const direct = await tool.execute(DIRECT, { path });
+    const child = await tool.execute(CHILD, { file_path: path });
+    const direct = await tool.execute(DIRECT, { file_path: path });
 
     expect(child).toEqual(direct);
     expect(Buffer.byteLength(direct.text)).toBeLessThanOrEqual(DESKTOP_READ_TEXT_MAX_BYTES);
@@ -210,7 +210,7 @@ describe('read child calls', () => {
   it('takes the direct-call page when a limit window is over 8 MiB', async () => {
     const path = await hugeFile();
     const tool = new LocalReadTool(workspace);
-    const input = { path, offset: 1, limit: 1_000_000 };
+    const input = { file_path: path, offset: 1, limit: 1_000_000 };
     const child = await tool.execute(CHILD, input);
 
     expect(child).toEqual(await tool.execute(DIRECT, input));
@@ -224,7 +224,7 @@ describe('read child calls', () => {
   it('still returns a small window of a file over 8 MiB in full', async () => {
     const path = await hugeFile();
     const result = await new LocalReadTool(workspace).execute(CHILD, {
-      path,
+      file_path: path,
       offset: 50_001,
       limit: 3000,
     });
@@ -241,7 +241,7 @@ describe('read child calls', () => {
     const path = join(workspace, 'small.txt');
     await writeFile(path, 'a\nb\nc', 'utf8');
     const tool = new LocalReadTool(workspace);
-    expect(await tool.execute(CHILD, { path })).toEqual(await tool.execute(DIRECT, { path }));
+    expect(await tool.execute(CHILD, { file_path: path })).toEqual(await tool.execute(DIRECT, { file_path: path }));
   });
 });
 

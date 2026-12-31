@@ -51,7 +51,7 @@ export interface TuiGoalFlowOptions {
    * stops its own running Turn (GOAL-04), so only another response keeps
    * running and gets the Esc hint, until it ends ({@link settleGoalLiveRunHint}).
    */
-  readonly liveRunIsGoalTurn?: () => boolean;
+  readonly liveRunIsGoalTurn?: () => boolean | Promise<boolean>;
 }
 
 /**
@@ -245,7 +245,7 @@ export class TuiGoalFlow {
         );
         return 'consumed';
       }
-      const keepsRunning = this.responseOutlivesGoalStop();
+      const keepsRunning = await this.responseOutlivesGoalStop();
       const updated = await this.options.runtime.patchGoal(sessionId, { status: 'paused' });
       if (this.canProjectOperation(sessionId, operationSequence)) {
         this.options.banner.setGoal(updated);
@@ -293,7 +293,7 @@ export class TuiGoalFlow {
               throw new Error('No active Goal to pause or resume.');
             }
             const nextStatus = current.status === 'active' ? 'paused' : 'active';
-            const keepsRunning = this.responseOutlivesGoalStop();
+            const keepsRunning = await this.responseOutlivesGoalStop();
             const updated = await this.options.runtime.patchGoal(sessionId, { status: nextStatus });
             if (this.canProjectOperation(sessionId, operationSequence)) {
               this.options.banner.setGoal(updated);
@@ -425,8 +425,8 @@ export class TuiGoalFlow {
    * Runtime answers, and a queued message that starts once it stops is new
    * work, not the response the user saw running.
    */
-  private responseOutlivesGoalStop(): boolean {
-    return Boolean(this.options.hasLiveRun?.()) && !this.options.liveRunIsGoalTurn?.();
+  private async responseOutlivesGoalStop(): Promise<boolean> {
+    return Boolean(this.options.hasLiveRun?.()) && !(await this.options.liveRunIsGoalTurn?.());
   }
 
   /**

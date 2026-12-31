@@ -176,12 +176,15 @@ export class LocalPermissionApprovalService {
   }
 
   listPending(): ReturnType<typeof serializePermissionRequest>[] {
-    return [...this.pendingPermissionRequests.values()].map((record) =>
-      serializePermissionRequest({
-        ...record,
-        ...this.resolveAttribution(record.sessionId, record),
-      }),
-    );
+    // A request whose reply is being settled is already answered, so it is not listed again.
+    return [...this.pendingPermissionRequests.values()]
+      .filter((record) => !this.pendingReplyOwners.has(record.requestId))
+      .map((record) =>
+        serializePermissionRequest({
+          ...record,
+          ...this.resolveAttribution(record.sessionId, record),
+        }),
+      );
   }
 
   private resolveAttribution(
@@ -357,7 +360,8 @@ export class LocalPermissionApprovalService {
 
   dismiss(requestId: string): boolean {
     const record = this.pendingPermissionRequests.get(requestId);
-    if (!record || !this.claim(record)) {
+    // An answer being settled wins over a late dismissal.
+    if (!record || this.pendingReplyOwners.has(requestId) || !this.claim(record)) {
       logger.info({ request_id: requestId, lifecycle: 'dismiss_skipped' }, 'permission.lifecycle');
       return false;
     }

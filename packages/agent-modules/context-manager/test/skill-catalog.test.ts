@@ -170,7 +170,7 @@ describe('skill-catalog logical-block splitting & greedy packing', () => {
 
     expect(rendered.descriptionCapTruncated).toBe(false);
     expect(rendered.catalog).toContain(longProtectedDesc.trim());
-    expect(skillCatalogDescription({ name: 'mcode-tools-master', description: longProtectedDesc })).toBe(
+    expect(skillCatalogDescription({ name: 'mcode-tools-master', description: longProtectedDesc, builtin: true })).toBe(
       longProtectedDesc.trim(),
     );
   });

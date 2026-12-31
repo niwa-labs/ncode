@@ -71,7 +71,7 @@ interface ScriptedTurnInput {
       };
     }[];
   };
-  readonly tryBeginClose?: () => Promise<
+  readonly tryBeginClose?: (context: object) => Promise<
     { readonly closed: true } | { readonly closed: false; readonly reason: string }
   >;
   readonly getSteeringMessages?: (context?: {
@@ -100,10 +100,10 @@ vi.mock('@mavis/agent-core/pi-turn-runner', async (importOriginal) => {
         });
         const script = harness.scripts[index];
         if (script) await script(input);
-        let close = await input.tryBeginClose?.();
+        let close = await input.tryBeginClose?.({});
         if (close && close.closed === false && close.reason === 'steer-pending') {
           await input.getSteeringMessages?.({ boundary: 'exit' });
-          close = await input.tryBeginClose?.();
+          close = await input.tryBeginClose?.({});
         }
         if (!input.signal?.aborted) {
           await input.eventWriter.pushRuntime(terminalEvent(input, RuntimeEventStatus.COMPLETED, 'completed'));

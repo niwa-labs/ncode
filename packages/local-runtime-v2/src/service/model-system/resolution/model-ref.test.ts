@@ -656,7 +656,7 @@ describe('BYOK provider-default effort protocol mapping', () => {
         },
       );
       expect(
-        resolveByokThinkingProtocol('anthropic-messages', effort, DEFAULT_THINKING_MODEL_IDS[0])
+        resolveByokThinkingProtocol('anthropic-messages', effort, LEGACY_FAMILY_IDS_AT_PIN[0])
           ?.requestPatch,
       ).toEqual({ thinking: undefined, output_config: undefined });
       expect(resolveByokThinkingProtocol('openai-completions', effort, 'MiniMax-M4')).toMatchObject(

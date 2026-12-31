@@ -147,6 +147,12 @@ function setup(input: {
 }
 
 /** The settlement log line of a consultation: the scope every call shares, plus `fields`. */
+/** pi folds the request's System Prompt into a leading system message. */
+function systemPromptOf(context: Context | undefined): string {
+  const content = context?.messages.find((message) => message.role === 'system')?.content;
+  return typeof content === 'string' ? content : '';
+}
+
 function expectSettledLog(
   logger: { info: ReturnType<typeof vi.fn> },
   fields: Record<string, unknown>,
@@ -202,9 +208,10 @@ describe('advisor tool execution', () => {
     const userMessages = request?.context.messages.filter((m) => m.role === 'user') ?? [];
     expect(systemPrompt).toContain('You are an advisor to a coding agent.');
     expect(request?.context.tools).toBeUndefined();
-    expect(userMessages).toHaveLength(1);
-    expect(userMessages[0]?.role).toBe('user');
-    expect(JSON.stringify(userMessages[0])).toContain('Refactor the parser');
+    // The fixed session anchor precedes the message that carries the transcript.
+    expect(userMessages).toHaveLength(2);
+    expect(userMessages[0]?.content).toBe('Consultation session: session-main');
+    expect(JSON.stringify(userMessages[1])).toContain('Refactor the parser');
     expect(request?.options).toMatchObject({ apiKey: 'advisor-key', reasoning: 'high' });
     // The consultation writes no usage row into the Session's table: the log line is its record.
     expectSettledLog(logger, {
@@ -298,7 +305,7 @@ describe('advisor tool execution', () => {
     expect(omitted).toBeLessThan(8);
     expect(result.details).toMatchObject({ outcome: 'advice', omittedMessages: omitted });
     const transcript = JSON.stringify(
-      provider.requests[0]?.context.messages.find((m) => m.role === 'user'),
+      provider.requests[0]?.context.messages.findLast((m) => m.role === 'user'),
     );
     expect(transcript).toContain('Refactor the parser');
     expect(transcript).toContain("[Earlier messages omitted to fit the advisor's context window]");
@@ -370,7 +377,7 @@ describe('advisor tool cache key, session anchor and media forwarding', () => {
     await tool.impl.execute(ctx, { question: '  Is </user> escaped?  ' });
 
     const [plain, blank, focused] = provider.requests.map(
-      ({ context }) => context.messages[2]?.content,
+      ({ context }) => context.messages.findLast((m) => m.role === 'user')?.content,
     );
     expect(blank).toEqual(plain);
     expect(focused?.slice(0, -1)).toEqual(plain?.slice(0, -1));
@@ -400,8 +407,9 @@ describe('advisor tool cache key, session anchor and media forwarding', () => {
     expect(options.headers?.['X-Mavis-Session-Id']).toBe('session-main:advisor');
     expect(options.headers?.['X-Trace']).toBe('trace-1');
     expect(options.cacheRetention).toBe('long');
-    const content = provider.requests[0]?.context.messages.find((m) => m.role === 'user')
+    const content = provider.requests[0]?.context.messages.findLast((m) => m.role === 'user')
       ?.content as { text: string }[];
+    const anchorUser = provider.requests[0]?.context.messages.find((m) => m.role === 'user');
     const payload = {
       messages: [
         { role: 'user', content: String(anchorUser?.content ?? '') },
@@ -443,7 +451,7 @@ describe('advisor tool cache key, session anchor and media forwarding', () => {
     await textOnly.tool.impl.execute(textOnly.ctx, {});
 
     const sent = (provider: ReturnType<typeof setup>['provider']) =>
-      provider.requests[0]?.context.messages.find((m) => m.role === 'user')?.content as {
+      provider.requests[0]?.context.messages.findLast((m) => m.role === 'user')?.content as {
         type: string;
       }[];
     // The closing lines are a block of their own (advisor-transcript.ts).
@@ -487,14 +495,15 @@ describe('advisor tool cache key, session anchor and media forwarding', () => {
     const preAssistant = (messages: readonly Message[] | undefined) => {
       const list = messages ?? [];
       const idx = list.findIndex((message) => message.role === 'assistant');
-      expect(idx).toBe(1);
+      expect(idx).toBe(2);
+      expect(list[0]?.role).toBe('system');
       return list.slice(0, idx + 1);
     };
     expect(preAssistant(shortCall.provider.requests[0]?.context.messages)).toEqual(
       preAssistant(truncatedCall.provider.requests[0]?.context.messages),
     );
-    expect(shortCall.provider.requests[0]?.context.messages[0]).not.toEqual(
-      otherSession.provider.requests[0]?.context.messages[0],
+    expect(shortCall.provider.requests[0]?.context.messages[1]).not.toEqual(
+      otherSession.provider.requests[0]?.context.messages[1],
     );
   });
 });
@@ -587,7 +596,7 @@ describe('advisor tool review, accounting and call limit', () => {
 
     await tool.impl.execute(ctx, {});
 
-    const systemPrompt = provider.requests[0]?.context.systemPrompt ?? '';
+    const systemPrompt = systemPromptOf(provider.requests[0]?.context);
     const rules = systemPrompt.slice(systemPrompt.indexOf('Rules:'));
     expect(rules).toContain(
       'When the deliverable is something the user looks at, judge the requirements against the images of it. When the transcript contains images of the result, study the most recent ones before you answer',
@@ -621,7 +630,7 @@ describe('advisor tool review, accounting and call limit', () => {
     await textMain.tool.impl.execute(textMain.ctx, {});
 
     for (const { provider } of [textAdvisor, textMain]) {
-      const systemPrompt = provider.requests[0]?.context.systemPrompt ?? '';
+      const systemPrompt = systemPromptOf(provider.requests[0]?.context);
       const rules = systemPrompt.slice(systemPrompt.indexOf('Rules:'));
       expect(rules).toContain(
         "Images do not reach you in this session; any you see mentioned were left out. Judge the result by the agent's files, outputs and test results, and do not ask it to capture or show images. When the deliverable is something the user looks at, say that you have not seen it.",

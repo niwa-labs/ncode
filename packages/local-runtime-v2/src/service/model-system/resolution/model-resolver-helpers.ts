@@ -26,7 +26,7 @@ const TURN_ID_HEADER = 'X-Mavis-Turn-Id';
 const TURN_PHASE_HEADER = 'X-Mavis-Turn-Phase';
 
 /** Minimum serialized UTF-8 byte size (> 32 KiB) before managed request-body gzip is considered. */
-const MANAGED_REQUEST_GZIP_MIN_BYTES = 32 * 1024;
+export const MANAGED_REQUEST_GZIP_MIN_BYTES = 32 * 1024;
 const MANAGED_REQUEST_GZIP_LEVEL = 3;
 const gzipAsync = promisify(gzipCallback);
 
@@ -215,8 +215,12 @@ function mergedRequestHeaders(request: Parameters<typeof fetch>[0], init?: Reque
 
 function isManagedRequestGzipEnabled(explicitSetting?: boolean): boolean {
   if (explicitSetting === false) return false;
-  if (isTruthyEnvFlag(process.env.MCODE_DISABLE_LLM_REQUEST_GZIP)) return false;
-  const envToggle = process.env.MCODE_LLM_REQUEST_GZIP ?? process.env.MAVIS_LLM_REQUEST_GZIP;
+  const { env } = process;
+  if (isTruthyEnvFlag(env.NCODE_DISABLE_LLM_REQUEST_GZIP ?? env.MCODE_DISABLE_LLM_REQUEST_GZIP)) {
+    return false;
+  }
+  const envToggle =
+    env.NCODE_LLM_REQUEST_GZIP ?? env.MCODE_LLM_REQUEST_GZIP ?? env.MAVIS_LLM_REQUEST_GZIP;
   if (isFalsyEnvFlag(envToggle)) return false;
   if (explicitSetting === true || isTruthyEnvFlag(envToggle)) return true;
   return true;

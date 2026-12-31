@@ -13,10 +13,16 @@ import {
 } from '../src/config.js';
 import { loadConfigFromFile } from '../src/file-loader.js';
 import { replaceLocalManagedMinimaxProvider } from '../src/local-model-provider-write.js';
+import { isLegacyManagedMinimaxProvider } from '../src/provider-auth-mode.js';
+import { resolveBuiltinProviderKind } from '../src/provider-auth-mode.js';
+import { resolveCustomProviderKind } from '../src/provider-auth-mode.js';
 
 const secret = 'synthetic-preset-sync-secret';
 const oldBaseURL = 'https://agent.minimax.io/mavis/api/v1/llm/v1';
 const currentProdBaseURL = 'https://code.minimax.io/mavis/api/v1/llm/v1';
+const prodRuntimeBaseURL = currentProdBaseURL;
+const cnProdRuntimeBaseURL = 'https://code.minimax.cn/mavis/api/v1/llm/v1';
+const cnProdPersistedBaseURL = 'https://agent.minimaxi.com/mavis/api/v1/llm/v1';
 const presetBaseURL = 'https://matrix-overseas-pre.example.invalid/mavis/api/v1/llm/v1';
 const original = yaml.dump({
   logLevel: 'debug',

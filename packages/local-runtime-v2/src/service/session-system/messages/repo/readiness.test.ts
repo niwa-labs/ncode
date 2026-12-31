@@ -16,7 +16,7 @@ import {
   messageRows,
 } from '../../../../infra/db/schema/messages.js';
 import { normalizeDisplayMessage } from './codec.js';
-import type { DisplayMessageRecord } from './contract.js';
+import type { DisplayMessageRecord, NormalizedDisplayMessage } from './contract.js';
 import { createMessageRepository } from './drizzle.js';
 import {
   DISPLAY_BACKFILL_FAST_PATH_MAX_RECORDS,
@@ -25,6 +25,7 @@ import {
   ensureMessageRowsReadyInTransaction,
   ensureMessageRowsReadyStaged,
   stepDisplayRowsBackfill,
+  type LegacyDisplayRowBackfillCallbacks,
   type LegacyDisplayWriteSink,
 } from './readiness.js';
 
@@ -46,6 +47,14 @@ const sink: LegacyDisplayWriteSink = (db, message, index, rowId) => {
     generatedIdDiscriminator: `legacy:${index}`,
     nowMs,
   });
+  writeRow(db, normalized, rowId);
+};
+
+function writeRow(
+  db: AppDb,
+  normalized: NormalizedDisplayMessage,
+  rowId: number | undefined,
+): void {
   const values = {
     ...(rowId === undefined ? {} : { id: rowId }),
     sessionId: SESSION,
@@ -71,6 +80,15 @@ const sink: LegacyDisplayWriteSink = (db, message, index, rowId) => {
       },
     })
     .run();
+}
+
+const callbacks: LegacyDisplayRowBackfillCallbacks = {
+  normalizeLegacy: (message, index) =>
+    normalizeDisplayMessage(message, { generatedIdDiscriminator: `legacy:${index}`, nowMs }),
+  writeNormalized: (db, _sessionId, normalized) => writeRow(db, normalized, undefined),
+  clearExistingRows: (db, sessionId) => {
+    db.delete(messageRows).where(eq(messageRows.sessionId, sessionId)).run();
+  },
 };
 
 function legacyRecord(index: number): DisplayMessageRecord {
@@ -121,11 +139,13 @@ function readBlob(db: AppDb): string | undefined {
     .get()?.json;
 }
 
+function oneShotInTransaction(tx: AppDb): void {
+  ensureMessageRowsReadyInTransaction(tx, SESSION, NOW_MS, callbacks);
+}
+
 function oneShotBackfill(db: AppDb, records?: readonly DisplayMessageRecord[]): void {
   db.transaction((tx) => {
-    ensureMessageRowsReadyInTransaction(tx, SESSION, NOW_MS, (message, index) =>
-      sink(tx, message, index, undefined),
-    );
+    ensureMessageRowsReadyInTransaction(tx, SESSION, NOW_MS, callbacks);
   });
 }
 
@@ -148,7 +168,7 @@ describe('message display readiness backfill', () => {
     seedLegacyBlob(stagedDb, legacyRecords(3));
 
     oneShotBackfill(oneShotDb);
-    ensureMessageRowsReadyStaged(stagedDb, SESSION, nowMs, sink);
+    ensureMessageRowsReadyStaged(stagedDb, SESSION, nowMs, sink, oneShotInTransaction);
 
     expectRowsEqual(oneShotDb, stagedDb);
     expect(readMarker(stagedDb)?.displayRowsBackfilledAtMs).toBe(NOW_MS);
@@ -165,7 +185,7 @@ describe('message display readiness backfill', () => {
     oneShotBackfill(oneShotDb);
 
     // Activation: only the newest tail is readable, no marker, blob intact.
-    ensureMessageRowsReadyStaged(stagedDb, SESSION, nowMs, sink);
+    ensureMessageRowsReadyStaged(stagedDb, SESSION, nowMs, sink, oneShotInTransaction);
     const activatedRows = readRows(stagedDb);
     expect(activatedRows).toHaveLength(DISPLAY_BACKFILL_TAIL_RECORDS);
     expect(readMarker(stagedDb)).toBeUndefined();
@@ -174,7 +194,7 @@ describe('message display readiness backfill', () => {
     expect(activatedRows[0]?.messageId).toBe(`legacy-${String(1_200 - DISPLAY_BACKFILL_TAIL_RECORDS)}`);
 
     // The activation gate is idempotent for subsequent reads.
-    ensureMessageRowsReadyStaged(stagedDb, SESSION, nowMs, sink);
+    ensureMessageRowsReadyStaged(stagedDb, SESSION, nowMs, sink, oneShotInTransaction);
     expect(readRows(stagedDb)).toHaveLength(DISPLAY_BACKFILL_TAIL_RECORDS);
 
     // Background portions converge on the exact one-shot result.
@@ -194,11 +214,11 @@ describe('message display readiness backfill', () => {
     const stagedDb = createDb();
     const records = legacyRecords(1_200);
     seedLegacyBlob(stagedDb, records);
-    ensureMessageRowsReadyStaged(stagedDb, SESSION, nowMs, sink);
+    ensureMessageRowsReadyStaged(stagedDb, SESSION, nowMs, sink, oneShotInTransaction);
     expect(readRows(stagedDb)).toHaveLength(DISPLAY_BACKFILL_TAIL_RECORDS);
 
     stagedDb.transaction((tx) => {
-      ensureMessageRowsReadyInOpenedTransaction(stagedDb, tx, SESSION, NOW_MS, sink);
+      ensureMessageRowsReadyInOpenedTransaction(stagedDb, tx, SESSION, NOW_MS, sink, callbacks);
     });
 
     expect(readRows(stagedDb)).toHaveLength(records.length);
@@ -259,7 +279,7 @@ describe('message display readiness backfill', () => {
       .insert(legacyMessages)
       .values({ sessionId: SESSION, displayMessagesJson: '{not-json', piHistoryJson: '[]' })
       .run();
-    expect(() => ensureMessageRowsReadyStaged(corruptedStaged, SESSION, nowMs, sink)).toThrowError(
+    expect(() => ensureMessageRowsReadyStaged(corruptedStaged, SESSION, nowMs, sink, oneShotInTransaction)).toThrowError(
       /corrupt/i,
     );
     expect(readMarker(corruptedStaged)).toBeUndefined();

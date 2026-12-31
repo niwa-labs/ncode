@@ -26,41 +26,6 @@ export interface BrowserConfig {
 
 export const BROWSER_CONFIG_DEFAULTS: BrowserConfig = {};
 
-function readEnvBoolean(env: NodeJS.ProcessEnv, name: string): boolean | undefined {
-  const raw = env[name]?.trim().toLowerCase();
-  if (raw === '1' || raw === 'true' || raw === 'on') return true;
-  if (raw === '0' || raw === 'false' || raw === 'off') return false;
-  return undefined;
-}
-
-export function resolveBrowserReadV2(
-  betaValue: boolean | undefined,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  return (
-    readEnvBoolean(env, 'NCODE_BETA_BROWSER_READ_V2') ??
-    readEnvBoolean(env, 'ARCHON_BETA_BROWSER_READ_V2') ??
-    betaValue === true
-  );
-}
-
-export function resolveBrowserScreenshotPtcAuto(
-  screenshot: BrowserScreenshotConfig | undefined,
-): boolean {
-  return screenshot?.ptcAuto ?? true;
-}
-
-export function resolveCompactInspect(
-  compactInspect: boolean | undefined,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  return (
-    readEnvBoolean(env, 'NCODE_BROWSER_COMPACT_INSPECT') ??
-    readEnvBoolean(env, 'ARCHON_BROWSER_COMPACT_INSPECT') ??
-    compactInspect !== false
-  );
-}
-
 export function parseBrowserConfig(raw: unknown): BrowserConfig {
   if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...BROWSER_CONFIG_DEFAULTS };

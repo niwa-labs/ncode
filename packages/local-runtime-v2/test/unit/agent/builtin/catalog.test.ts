@@ -16,6 +16,8 @@ import {
   renderBunnyHelperAgentSections,
   renderBunnyMemorySections,
 } from '../../../../src/service/agent/builtin/bunny-prompt.js';
+import type { PromptFileReader } from '../../../../src/service/prompt-config/index.js';
+import type { PromptReadContext } from '../../../../src/service/prompt-config/index.js';
 
 const fixtureDirectories: string[] = [];
 const markdownLinkPolicy =
@@ -1439,52 +1441,6 @@ describe('BuiltinAgentCatalog session surfaces', () => {
   });
 });
 
-describe('BuiltinAgentCatalog Desktop V2 prompt profile', () => {
-  it.each(['coding', 'work'] as const)(
-    'reads %s and child context from one remote version',
-    async (appMode) => {
-      const files = (version: string) => ({
-        '_v2/tui/SYSTEM.md.hbs': `${version} ${appMode} {{#if memory.enabled}}memory{{/if}}`,
-        '_v2/worker.md.hbs': `${version} worker`,
-        '_v2/AGENT_CONTEXT.md.hbs': `${version} shared context`,
-      });
-      const reader = promptReader({ a: files('a'), b: files('b') });
-      const catalog = new BuiltinAgentCatalog({ promptFileReader: reader });
-      const input = {
-        agentName: 'mavis',
-        surface: 'interactive' as const,
-        promptProfile: 'desktop' as const,
-        appMode,
-        locale: 'en',
-        promptChannel: 'online' as const,
-        capabilities: resolveAgentCapabilities(),
-        memoryEnabled: true,
-      };
-      const a = promptReadContext('a');
-      const b = promptReadContext('b');
-      const first = await catalog.render({ ...input, promptReadContext: a });
-      expect(first.corePrompt).toBe(`a ${appMode} memory`);
-      expect(first.promptSnapshot?.template).toBe(files('a')['_v2/tui/SYSTEM.md.hbs']);
-      expect((await catalog.render({ ...input, promptReadContext: b })).corePrompt).toBe(
-        `b ${appMode} memory`,
-      );
-      expect((await catalog.render({ ...input, promptReadContext: a })).corePrompt).toBe(
-        first.corePrompt,
-      );
-      const child = await catalog.render({
-        ...input,
-        agentName: 'worker',
-        surface: 'task-child',
-        promptReadContext: a,
-      });
-      expect(child.corePrompt).toContain('a worker');
-      expect(child.corePrompt).toContain('a shared context');
-      expect(child.surfacePrompt).toContain('a shared context');
-      expect(reader.read.mock.calls.every(([, key]) => key.startsWith('_v2/'))).toBe(true);
-    },
-  );
-});
-
 describe('BuiltinAgentCatalog TUI prompt profile', () => {
   it.each(['coding', 'work'] as const)(
     'uses the complete TUI template independently of the %s mode',
@@ -1643,10 +1599,10 @@ describe('BuiltinAgentCatalog persona assets', () => {
     });
 
     expect(corePrompt).toContain(
-      'When the goal is clear, move forward directly without repeated confirmations.',
+      'For reversible local actions that follow from the request, proceed directly without asking',
     );
     expect(corePrompt).toContain(
-      'When faced with ambiguity, resolve what you can discover from context, files, or tools, and decide execution details yourself.',
+      'genuine scope decisions only the user can make',
     );
     expect(corePrompt).toContain(
       'Report results faithfully: say what succeeded, what failed, what was skipped, and what remains unverified.',
@@ -1731,12 +1687,9 @@ describe('BuiltinAgentCatalog citation surfaces', () => {
         );
         expect(preambleSection).toContain('Speak at phase boundaries, not every step');
         expect(preambleSection).toContain('Keep routine retries and plumbing internal');
-        expect(preambleSection).toContain('Never repeat openings or prior conclusions');
+        expect(preambleSection).toContain('never repeat prior status');
         expect(preambleSection).not.toContain('Avoid (step-by-step or trial-and-error noise)');
         expect(preambleSection).not.toContain('8–12 words for quick updates');
-        expect(prompt).toContain(
-          'define scope, deliverable, and validation once for complex tasks before breaking down the work',
-        );
         expect(prompt).not.toContain('Task Routing');
       }
 
@@ -1848,34 +1801,6 @@ describe('BuiltinAgentCatalog prompt modes', () => {
     );
   });
 
-  it('freezes local prompt assets before first render, including initially disabled Memory and Workflow text', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'prompt-mode-frozen-'));
-    fixtureDirectories.push(root);
-    await cp(await new BuiltinAgentCatalog().resolveAssetsDir(), root, { recursive: true });
-    const catalog = new BuiltinAgentCatalog({ assetsDir: root, freezeLocalPrompts: true });
-    await catalog.render({
-      ...common,
-      capabilities: resolveAgentCapabilities(),
-    });
-    const source = (await catalog.frozenPromptSource())!;
-    const snapshot = await source.capture();
-    const workflowKey = 'workflow/plan-mode/agent-entry.md';
-    const workflow = await source.read(snapshot, workflowKey);
-    await writeFile(join(root, workflowKey), 'changed workflow');
-    expect(await source.read(await source.capture(), workflowKey)).toEqual(workflow);
-    await writeFile(join(root, '_v2/tui/SYSTEM.md.hbs'), 'Changed TUI prompt');
-    const input = {
-      ...common,
-      memoryEnabled: true,
-      capabilities: resolveAgentCapabilities(),
-    };
-    const frozen = await catalog.render(input);
-    expect(frozen.corePrompt).toContain('# Memory');
-    expect(frozen.corePrompt).not.toContain('Changed TUI prompt');
-    const fresh = await new BuiltinAgentCatalog({ assetsDir: root }).render(input);
-    expect(fresh.corePrompt).toBe('Changed TUI prompt');
-  });
-
   it('reads V2 without V1 feature files and rejects a missing canonical template', async () => {
     const root = await mkdtemp(join(tmpdir(), 'prompt-mode-required-'));
     fixtureDirectories.push(root);
@@ -1893,29 +1818,26 @@ describe('BuiltinAgentCatalog prompt modes', () => {
     await expect(catalog.render(input)).rejects.toThrow('_v2/tui/SYSTEM.md.hbs');
   });
 
-
-  it('freezes every mode before first render, including initially disabled Memory text', async () => {
+  it('freezes the template before first render, including initially disabled Memory text', async () => {
     const root = await mkdtemp(join(tmpdir(), 'prompt-mode-frozen-'));
     fixtureDirectories.push(root);
     await cp(await new BuiltinAgentCatalog().resolveAssetsDir(), root, { recursive: true });
     const catalog = new BuiltinAgentCatalog({ assetsDir: root, freezeLocalPrompts: true });
     await catalog.render({
       ...common,
-      promptMode: 'tui',
       capabilities: resolveAgentCapabilities(),
     });
-    await writeFile(join(root, '_v2/work/SYSTEM.md.hbs'), 'Changed Work prompt');
+    await writeFile(join(root, '_v2/tui/SYSTEM.md.hbs'), 'Changed TUI prompt');
     const input = {
       ...common,
-      promptMode: 'work' as const,
       memoryEnabled: true,
       capabilities: resolveAgentCapabilities(),
     };
     const frozen = await catalog.render(input);
     expect(frozen.corePrompt).toContain('# Memory');
-    expect(frozen.corePrompt).not.toContain('Changed Work prompt');
+    expect(frozen.corePrompt).not.toContain('Changed TUI prompt');
     const fresh = await new BuiltinAgentCatalog({ assetsDir: root }).render(input);
-    expect(fresh.corePrompt).toBe('Changed Work prompt');
+    expect(fresh.corePrompt).toBe('Changed TUI prompt');
   });
 });
 
@@ -1954,24 +1876,17 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
     },
   ];
 
-  it('lists only the enabled built-in tools and pins pure upstream PTC contract', async () => {
+  it('lists only the enabled built-in tools and keeps the string result contract of run_code', async () => {
     const catalog = new BuiltinAgentCatalog();
     expect(await catalog.renderPtcSection(tui)).toBe(
       [
         '# Tool calls in this turn (PTC)',
-        "Only `run_code` and the visible control tools are top-level in this turn. The tools listed at the start of `run_code`'s description are called only inside `run_code` as `await tools.<name>(args)`; calling them directly is rejected.",
-        '- `tools.grep` for file-content search, not `grep` or `rg` in `tools.bash`.',
-        '- `tools.glob` for file-name or path search, not `find` or `ls -R` in `tools.bash`.',
-        '- `tools.read` to read files, not `cat`, `head` or `sed -n` in `tools.bash`; the call returns the file text as a string.',
-        '- `tools.edit` for targeted changes.',
-        '- `tools.write` for new files or rewrites.',
-        '- `tools.bash` only for builds, tests, git and other shell work.',
-        '- Gather context in as few `run_code` calls as possible: put every independent read and search you already know you need into one `Promise.all`; reads and searches run at the same time. Shell commands run one at a time, so reads and searches through `tools.bash` do not run in parallel.',
-        '- A `run_code` program stops after 120 seconds by default. For a longer program, pass `timeout_ms` to `run_code` itself, next to `code` and `description`, e.g. `{ code, description, timeout_ms: 600000 }` for 10 minutes (at most 3,600,000). `tools.bash` has its own `timeout_ms` for one command. A `tools.bash` `timeout_ms` longer than the time left extends the program to fit it, within the same 3,600,000 ms limit. Or use `run_in_background: true`.',
-        '- Only the value your script returns reaches the model. A failed tool call throws; wrap calls whose failure is expected in `try`/`catch` so one miss does not discard the rest of the program.',
-        '- If the script itself throws, everything it produced before the throw is kept as partial output under "Script failed" — structure long programs so each gathered piece is returned or logged before the next.',
-        '- The combined output is capped (about 10k tokens); a truncated result says so. Do not print whole files inside `run_code` — return the lines that answer the question.',
-        '- Each launch is a fresh sandbox: no Node, no file system, no network of its own, and no state carried between launches. Permissions are checked per child call exactly as for direct calls; a refused child throws into your script.',
+        "Only `run_code` and the visible control tools are top-level in this turn; tools listed at the start of `run_code`'s description run only inside `run_code` as `await tools.<name>(args)`.",
+        '- Use `tools.read` (resolves to the file text as a string), `tools.grep`, `tools.glob`, `tools.edit`, and `tools.write` for file operations; reserve `tools.bash` for builds, tests, git, and shell processes.',
+        "- Inspect unknown context immediately, batch independent reads/searches in `Promise.all`, pass multi-line text via `run_code`'s `inputs` object. Follow `run_code`'s description for return shapes and `timeout_ms` rules.",
+        '- If the program throws, output produced before the throw is kept as partial output, so return or log each gathered piece in long programs.',
+        '- The combined output is capped (about 10k tokens): return the lines that answer the question, not whole files.',
+        '- Each launch is a fresh sandbox without Node, a file system or a network of its own. Permissions are checked per child call as for direct calls.',
       ].join('\n'),
     );
     // Without bash every half sentence that names tools.bash stays out.
@@ -1985,27 +1900,20 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
     ).toBe(
       [
         '# Tool calls in this turn (PTC)',
-        "Only `run_code` and the visible control tools are top-level in this turn. The tools listed at the start of `run_code`'s description are called only inside `run_code` as `await tools.<name>(args)`; calling them directly is rejected.",
-        '- `tools.grep` for file-content search.',
-        '- `tools.glob` for file-name or path search.',
-        '- `tools.read` to read files; the call returns the file text as a string.',
-        '- `tools.edit` for targeted changes.',
-        '- `tools.write` for new files or rewrites.',
-        '- Gather context in as few `run_code` calls as possible: put every independent read and search you already know you need into one `Promise.all`; reads and searches run at the same time.',
-        '- A `run_code` program stops after 120 seconds by default. For a longer program, pass `timeout_ms` to `run_code` itself, next to `code` and `description`, e.g. `{ code, description, timeout_ms: 600000 }` for 10 minutes (at most 3,600,000).',
-        '- Only the value your script returns reaches the model. A failed tool call throws; wrap calls whose failure is expected in `try`/`catch` so one miss does not discard the rest of the program.',
-        '- If the script itself throws, everything it produced before the throw is kept as partial output under "Script failed" — structure long programs so each gathered piece is returned or logged before the next.',
-        '- The combined output is capped (about 10k tokens); a truncated result says so. Do not print whole files inside `run_code` — return the lines that answer the question.',
-        '- Each launch is a fresh sandbox: no Node, no file system, no network of its own, and no state carried between launches. Permissions are checked per child call exactly as for direct calls; a refused child throws into your script.',
+        "Only `run_code` and the visible control tools are top-level in this turn; tools listed at the start of `run_code`'s description run only inside `run_code` as `await tools.<name>(args)`.",
+        '- Use `tools.read` (resolves to the file text as a string), `tools.grep`, `tools.glob`, `tools.edit`, and `tools.write` for file operations.',
+        "- Inspect unknown context immediately, batch independent reads/searches in `Promise.all`, pass multi-line text via `run_code`'s `inputs` object. Follow `run_code`'s description for return shapes and `timeout_ms` rules.",
+        '- If the program throws, output produced before the throw is kept as partial output, so return or log each gathered piece in long programs.',
+        '- The combined output is capped (about 10k tokens): return the lines that answer the question, not whole files.',
+        '- Each launch is a fresh sandbox without Node, a file system or a network of its own. Permissions are checked per child call as for direct calls.',
       ].join('\n'),
     );
     const readOnly = await catalog.renderPtcSection({
       ...tui,
       capabilities: resolveAgentCapabilities({ tools: ['read', 'grep'] }),
     });
-    expect(readOnly).toContain('- `tools.grep` for file-content search.');
     expect(readOnly).toContain(
-      '- `tools.read` to read files; the call returns the file text as a string.',
+      '- Use `tools.read` (resolves to the file text as a string) and `tools.grep` for file operations.',
     );
     for (const absent of [
       'tools.glob',
@@ -2013,16 +1921,15 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
       'tools.write',
       'tools.bash',
       'run_in_background',
-      'r.data.content',
-      'Every tool stays available as a normal top-level call',
     ])
       expect(readOnly).not.toContain(absent);
-    // The cap/sandbox contract lines carry no per-tool halves; they close the section.
-    expect(
-      readOnly.endsWith(
-        '- Each launch is a fresh sandbox: no Node, no file system, no network of its own, and no state carried between launches. Permissions are checked per child call exactly as for direct calls; a refused child throws into your script.',
-      ),
-    ).toBe(true);
+    // Nothing in a read-only Turn takes a body, so it gets no inputs clause.
+    expect(readOnly).not.toContain('inputs');
+    // `r.data` belongs to the result objects of Browser and `mavis_*` tools only.
+    expect(readOnly).not.toContain('r.data.content');
+    expect(readOnly).toContain(
+      "Follow `run_code`'s description for return shapes and `timeout_ms` rules.",
+    );
   });
 
   it('names store only when the runtime really has a store', async () => {
@@ -2032,11 +1939,9 @@ describe('BuiltinAgentCatalog run_code (PTC-context) section', () => {
     const off = await catalog.renderPtcSection(tui);
     const on = await catalog.renderPtcSection({ ...tui, ptcStoreRequested: true });
 
-    expect(on).toContain(storeLine);
-    expect(on).toContain(
-      'only values saved with `store(key, value, desc)` persist between launches in this session via `load(key)`',
-    );
-    expect(off).not.toContain(storeLine);
+    expect(on).toContain(storeClause);
+    expect(on).toContain('; only values saved with `store` persist between launches');
+    expect(off).not.toContain(storeClause);
     expect(off).not.toContain('store');
   });
 
@@ -2149,109 +2054,6 @@ describe('Bash prompt contract across product surfaces', () => {
 
 // The first-screen Execution Principles section shared by Desktop coding and work, verbatim,
 // plus Context management and the four generalized Final response delivery invariants.
-const DESKTOP_PRINCIPLES_HEADING = '# Execution Principles';
-const DESKTOP_PRINCIPLES_RULES = [
-  '- **Observe before designing**: When workspace files, codebase state, environment details, or runtime behavior are unknown and quick to check, inspect them with tools right away instead of branching over hypotheticals or drafting implementations ahead in thought; for standalone conceptual questions that need no local inspection, answer directly.',
-  '- **Execute early, iterate from evidence**: When you have enough information to act, act—do not re-derive facts already established in the conversation or narrate options you will not pursue. When implementing or debugging, test one concrete minimal change or check against the real toolchain rather than mentally simulating compilers, runtimes, or edge cases. If an observation contradicts your hypothesis, revise the hypothesis instead of patching around symptoms.',
-  '- **Keep work idiomatic and leave working state intact**: Match surrounding conventions, write code comments only for constraints the code itself cannot show, and add new tests only when the project already has tests or the user asks—otherwise do not create unrequested test, report, or scaffolding files. Before running commands that change system state—restarts, deletes, or configuration edits—confirm the evidence actually supports that action, and keep a working deliverable intact while exploring further improvements.',
-];
-const DESKTOP_PLANNING_RULE =
-  '- Once you have inspected the relevant context, define scope, deliverable, and validation once for complex tasks before breaking down the work; do not force planning onto simple tasks.';
-const REMOVED_PLANNING_TAIL = 'before inspecting the environment or writing an initial file';
-const DESKTOP_FINAL_RESPONSE_GATES = [
-  '**Verify real execution and prove defect fixes discriminate**',
-  '**Assert real state transitions, not just exit codes**',
-  '**Cross-check primary inputs and never quietly shrink blocked work**',
-  '**Re-read the request before finalizing**',
-];
-const REMOVED_DISCIPLINE_HEADING = '# Thinking & Execution Discipline';
-
-describe('BuiltinAgentCatalog Desktop execution principles', () => {
-  // Desktop coding renders _v2/coding/SYSTEM.md.hbs and Desktop work renders _v2/work/SYSTEM.md.hbs.
-  // The locale is passed explicitly so the render never depends on the host environment.
-  const desktopBase = {
-    agentName: 'mavis',
-    surface: 'interactive' as const,
-    promptProfile: 'desktop' as const,
-    locale: 'en',
-    promptChannel: 'online' as const,
-    capabilities: resolveAgentCapabilities(),
-  };
-
-  it.each(['coding', 'work'] as const)(
-    'puts the three rules on the %s first screen: after persona, before the PTC section and # Harness',
-    async (appMode) => {
-      const catalog = new BuiltinAgentCatalog();
-      const input = { ...desktopBase, appMode };
-      const section = await catalog.renderPtcSection(input);
-      const { corePrompt } = await catalog.render({ ...input, ptc: { section } });
-
-      for (const rule of DESKTOP_PRINCIPLES_RULES) {
-        expect(corePrompt).toContain(rule);
-        expect(corePrompt.split('\n').filter((line) => line === rule)).toHaveLength(1);
-      }
-      expect(corePrompt.match(/# Execution Principles/gu)).toHaveLength(1);
-      expect(corePrompt).not.toContain(REMOVED_DISCIPLINE_HEADING);
-      const principles = corePrompt.indexOf(DESKTOP_PRINCIPLES_HEADING);
-      expect(principles).toBeGreaterThan(corePrompt.indexOf('You run inside MiniMax Code'));
-      expect(principles).toBeLessThan(corePrompt.indexOf('# Tool calls in this turn (PTC)'));
-      expect(principles).toBeLessThan(corePrompt.indexOf('# Harness'));
-    },
-  );
-
-  it.each([
-    ['coding', false],
-    ['coding', true],
-    ['work', false],
-    ['work', true],
-  ] as const)(
-    'renders %s with persona off and PTC %s under Handlebars strict mode',
-    async (appMode, ptcOn) => {
-      const catalog = new BuiltinAgentCatalog();
-      const input = {
-        ...desktopBase,
-        appMode,
-        capabilities: resolveAgentCapabilities({ persona: { enabled: false } }),
-      };
-      const rendered = await catalog.render(
-        ptcOn ? { ...input, ptc: { section: await catalog.renderPtcSection(input) } } : input,
-      );
-
-      expect(rendered.corePrompt.startsWith(DESKTOP_PRINCIPLES_HEADING)).toBe(true);
-      for (const rule of DESKTOP_PRINCIPLES_RULES) expect(rendered.corePrompt).toContain(rule);
-      expect(rendered.corePrompt).not.toContain(REMOVED_DISCIPLINE_HEADING);
-      expect(rendered.corePrompt).not.toContain('You run inside MiniMax Code');
-      expect(rendered.corePrompt.includes('# Tool calls in this turn (PTC)')).toBe(ptcOn);
-    },
-  );
-
-  it.each(['coding', 'work'] as const)(
-    'keeps the shortened Core Judgment planning rule in %s and drops the duplicated tail',
-    async (appMode) => {
-      const catalog = new BuiltinAgentCatalog();
-      const { corePrompt } = await catalog.render({ ...desktopBase, appMode });
-
-      expect(corePrompt).toContain(DESKTOP_PLANNING_RULE);
-      expect(corePrompt).not.toContain(REMOVED_PLANNING_TAIL);
-    },
-  );
-
-  it.each(['coding', 'work'] as const)(
-    'includes Context management and the four generalized Final response gates in %s',
-    async (appMode) => {
-      const catalog = new BuiltinAgentCatalog();
-      const { corePrompt } = await catalog.render({ ...desktopBase, appMode });
-
-      expect(corePrompt).toContain('# Context management\n');
-      expect(corePrompt).toContain('you do not need to wrap up early or hand off mid-task');
-      expect(corePrompt).toContain('automatically resume the conversation on completion');
-      for (const gate of DESKTOP_FINAL_RESPONSE_GATES) {
-        expect(corePrompt).toContain(gate);
-      }
-    },
-  );
-});
-
 describe('BuiltinAgentCatalog preload skills', () => {
   async function workerDefinition(agentMd: string) {
     const root = await mkdtemp(join(tmpdir(), 'local-runtime-v2-agent-preload-skills-'));

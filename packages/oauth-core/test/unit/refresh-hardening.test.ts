@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,20 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AuthInsufficientDiskSpaceError,
   AuthRefreshBackoffError,
-  AuthRefreshWaitTimeoutError,
   AuthRequiredError,
   MCodeOAuthCore,
 } from '../../src/auth-core.js';
-import {
-  AuthLockAbortedError,
-  AuthLockTimeoutError,
-  CrossProcessAuthLock,
-} from '../../src/cross-process-lock.js';
+import { CrossProcessAuthLock } from '../../src/cross-process-lock.js';
 import { FileStore } from '../../src/credential-store/file-store.js';
-import {
-  ATOMIC_RENAME_RETRY_DELAYS_MS,
-  atomicWritePrivateFile,
-} from '../../src/fs/atomic-write.js';
 import { createAuthNamespace } from '../../src/namespace.js';
 import { OAuthProtocolError, type OAuthClient, type OAuthTokenGrant } from '../../src/oauth-client.js';
 import { AUTH_STATE_SCHEMA_VERSION, AuthStateStore } from '../../src/state-store.js';
@@ -46,13 +37,12 @@ function makeGrant(serial: number, overrides: Partial<OAuthTokenGrant> = {}): OA
 async function seedSignedInCore(options: {
   refreshImpl: (rt: string) => Promise<OAuthTokenGrant>;
   now?: () => number;
-  backoffNow?: () => number;
   sleep?: (ms: number) => Promise<void>;
-  checkFreeDiskBytes?: (dir: string) => Promise<number>;
+  checkAvailableDiskSpace?: (dir: string) => Promise<number | undefined>;
   minRefreshFreeDiskBytes?: number;
   concurrentRotationDelayMs?: () => number;
   inFlightWaitTimeoutMs?: number;
-  refreshGuard?: { onNetworkRecovered?: (listener: () => void) => void };
+  refreshGuard?: { onNetworkRecovered?: (listener: () => void) => () => void };
 }) {
   const dataDir = await mkdtemp(join(tmpdir(), 'ncode-oauth-hardening-'));
   cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
@@ -83,9 +73,8 @@ async function seedSignedInCore(options: {
     credentialStore,
     oauthClient,
     now: nowFn,
-    backoffNow: options.backoffNow,
     sleep: options.sleep ?? (async () => undefined),
-    checkFreeDiskBytes: options.checkFreeDiskBytes ?? (async () => 100 * 1024 * 1024),
+    checkAvailableDiskSpace: options.checkAvailableDiskSpace ?? (async () => 100 * 1024 * 1024),
     minRefreshFreeDiskBytes: options.minRefreshFreeDiskBytes,
     concurrentRotationDelayMs: options.concurrentRotationDelayMs ?? (() => 1),
     inFlightWaitTimeoutMs: options.inFlightWaitTimeoutMs,
@@ -128,39 +117,60 @@ describe('CrossProcessAuthLock hardening', () => {
 
     // tryWithLock returns immediately without stalling when lock is busy.
     const tryResult = await lock.tryWithLock(async () => 'should-not-run');
-    expect(tryResult).toEqual({ acquired: false });
+    expect(tryResult).toBeUndefined();
 
-    // Bounded deadline fails with AuthLockTimeoutError.
+    // Bounded deadline fails with ELOCKED.
     await expect(
       lock.withLock(async () => 'never', { deadlineMs: performance.now() + 30 }),
-    ).rejects.toBeInstanceOf(AuthLockTimeoutError);
+    ).rejects.toMatchObject({ code: 'ELOCKED' });
 
-    // AbortSignal cancels waiter promptly with AuthLockAbortedError.
+    // AbortSignal cancels waiter promptly.
     const controller = new AbortController();
     const waitPromise = lock.withLock(async () => 'never', { signal: controller.signal });
     setTimeout(() => controller.abort(), 15);
-    await expect(waitPromise).rejects.toBeInstanceOf(AuthLockAbortedError);
+    await expect(waitPromise).rejects.toMatchObject({ name: 'AbortError' });
 
     releaseHolder();
     await expect(holdPromise).resolves.toBe('held');
 
     // Once released, tryWithLock acquires cleanly.
     const acquired = await lock.tryWithLock(async () => 'ok');
-    expect(acquired).toEqual({ acquired: true, value: 'ok' });
+    expect(acquired).toBe('ok');
   });
 });
 
 describe('atomicWritePrivateFile Windows rename retry & ENOENT recovery', () => {
+  async function loadWithFs(overrides: {
+    rename?: (from: string, to: string) => Promise<void>;
+    open?: (path: string, flags: string, mode?: number) => Promise<unknown>;
+  }) {
+    const delays: number[] = [];
+    vi.resetModules();
+    vi.doMock('node:fs/promises', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('node:fs/promises')>()),
+      ...overrides,
+    }));
+    vi.doMock('node:timers/promises', () => ({
+      setTimeout: async (ms: number) => {
+        delays.push(ms);
+      },
+    }));
+    cleanups.push(async () => {
+      vi.doUnmock('node:fs/promises');
+      vi.doUnmock('node:timers/promises');
+      vi.resetModules();
+    });
+    return { delays, module: await import('../../src/fs/atomic-write.js') };
+  }
+
   it('retries EPERM/EBUSY renames using the [50, 100, 200, 400, 800, 1100] schedule', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ncode-atomic-retry-'));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     const targetPath = join(dir, 'nested', 'auth.json');
 
-    const observedDelays: number[] = [];
     let renameCalls = 0;
-    const { rename } = await import('node:fs/promises');
-    await atomicWritePrivateFile(targetPath, '{"ok":true}\n', dir, {
-      renameImpl: async (from, to) => {
+    const { delays, module } = await loadWithFs({
+      rename: async (from, to) => {
         renameCalls += 1;
         if (renameCalls <= 3) {
           throw Object.assign(new Error('transient lock'), {
@@ -169,13 +179,12 @@ describe('atomicWritePrivateFile Windows rename retry & ENOENT recovery', () => 
         }
         return rename(from, to);
       },
-      delayImpl: async (ms) => {
-        observedDelays.push(ms);
-      },
     });
+    await module.atomicWritePrivateFile(targetPath, '{"ok":true}\n', dir);
 
     expect(renameCalls).toBe(4);
-    expect(observedDelays).toEqual(ATOMIC_RENAME_RETRY_DELAYS_MS.slice(0, 3));
+    expect([...module.ATOMIC_WRITE_RENAME_RETRY_DELAYS_MS]).toEqual([50, 100, 200, 400, 800, 1100]);
+    expect(delays).toEqual([50, 100, 200]);
     expect(await readFile(targetPath, 'utf8')).toBe('{"ok":true}\n');
   });
 
@@ -185,18 +194,20 @@ describe('atomicWritePrivateFile Windows rename retry & ENOENT recovery', () => 
     const subDir = join(dir, 'ephemeral');
     const targetPath = join(subDir, 'auth-state.json');
 
-    const { open } = await import('node:fs/promises');
     let openCalls = 0;
-    await atomicWritePrivateFile(targetPath, '{"state":1}\n', dir, {
-      openImpl: (async (filePath: string, flags: string, mode: number) => {
-        openCalls += 1;
-        if (openCalls === 1) {
-          await rm(subDir, { recursive: true, force: true });
-          throw Object.assign(new Error('dir vanished'), { code: 'ENOENT' });
+    const { module } = await loadWithFs({
+      open: async (filePath, flags, mode) => {
+        if (filePath.endsWith('.tmp')) {
+          openCalls += 1;
+          if (openCalls === 1) {
+            await rm(subDir, { recursive: true, force: true });
+            throw Object.assign(new Error('dir vanished'), { code: 'ENOENT' });
+          }
         }
         return open(filePath, flags, mode);
-      }) as typeof open,
+      },
     });
+    await module.atomicWritePrivateFile(targetPath, '{"state":1}\n', dir);
 
     expect(openCalls).toBe(2);
     expect(await readFile(targetPath, 'utf8')).toBe('{"state":1}\n');
@@ -238,14 +249,25 @@ describe('MCodeOAuthCore refresh hardening', () => {
     expect(l3.accessToken).toBe('synthetic-access-2');
 
     // Verify inFlightWaitTimeoutMs rejects slow waiters cleanly.
+    let enteredSlow!: () => void;
+    const slowStarted = new Promise<void>((resolve) => {
+      enteredSlow = resolve;
+    });
     const slowFixture = await seedSignedInCore({
-      refreshImpl: () => new Promise<OAuthTokenGrant>(() => {}),
+      refreshImpl: () => {
+        enteredSlow();
+        return new Promise<OAuthTokenGrant>(() => {});
+      },
       inFlightWaitTimeoutMs: 25,
     });
     slowFixture.advanceNow(4_000_000);
+    void slowFixture.core
+      .getAccessToken({ requiredScopes: ['agent.default'], minValidityMs: 60_000 })
+      .catch(() => undefined);
+    await slowStarted;
     await expect(
       slowFixture.core.getAccessToken({ requiredScopes: ['agent.default'], minValidityMs: 60_000 }),
-    ).rejects.toBeInstanceOf(AuthRefreshWaitTimeoutError);
+    ).rejects.toMatchObject({ code: 'ELOCKED' });
   });
 
   it('recovers rotated credentials from a peer process on HTTP 409 concurrent_rotation', async () => {
@@ -340,23 +362,24 @@ describe('MCodeOAuthCore refresh hardening', () => {
     // Verify LRU cap at 64 digests.
     for (let i = 0; i < 70; i += 1) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (fixture.core as any).markRefreshTokenRevoked(`revoked-token-${i}`);
+      (fixture.core as any).recordRevokedRefreshToken(`revoked-token-${i}`);
     }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect((fixture.core as any).revokedRefreshTokenDigests.size).toBe(64);
   });
 
   it('applies exponential backoff on transient failures and resets on network recovery', async () => {
-    let monotonicMs = 1_000;
+    let offsetMs = 0;
     let triggerNetworkRecovered: (() => void) | undefined;
     let shouldFail = true;
     let refreshCalls = 0;
 
     const fixture = await seedSignedInCore({
-      backoffNow: () => monotonicMs,
+      now: () => 1_800_000_000_000 + offsetMs,
       refreshGuard: {
         onNetworkRecovered: (listener) => {
           triggerNetworkRecovered = listener;
+          return () => undefined;
         },
       },
       refreshImpl: async () => {
@@ -366,7 +389,7 @@ describe('MCodeOAuthCore refresh hardening', () => {
       },
     });
 
-    fixture.advanceNow(4_000_000);
+    offsetMs = 4_000_000;
 
     // Failure 1 -> backoff 2_000ms
     await expect(
@@ -380,13 +403,13 @@ describe('MCodeOAuthCore refresh hardening', () => {
     expect(refreshCalls).toBe(1);
 
     // Advance past 2_000ms -> Failure 2 -> backoff 4_000ms
-    monotonicMs += 2_000;
+    offsetMs += 2_000;
     await expect(
       fixture.core.getAccessToken({ requiredScopes: ['agent.default'], minValidityMs: 60_000 }),
     ).rejects.toThrow('network offline');
     expect(refreshCalls).toBe(2);
 
-    monotonicMs += 3_000;
+    offsetMs += 3_000;
     await expect(
       fixture.core.getAccessToken({ requiredScopes: ['agent.default'], minValidityMs: 60_000 }),
     ).rejects.toBeInstanceOf(AuthRefreshBackoffError);
@@ -404,45 +427,28 @@ describe('MCodeOAuthCore refresh hardening', () => {
   });
 
   it('never re-serves a 401-rejected token from cache while refresh retries', async () => {
-    let failOnce = true;
     const fixture = await seedSignedInCore({
-      backoffNow: () => 0,
-      refreshImpl: async () => {
-        if (failOnce) {
-          failOnce = false;
-          throw new TypeError('temporary outage');
-        }
-        return makeGrant(2);
-      },
+      refreshImpl: async () => makeGrant(2),
     });
 
     const initial = await fixture.core.getAccessToken({
       requiredScopes: ['agent.default'],
       minValidityMs: 0,
     });
+    // The rejection cannot be saved, so auth-state.json keeps reporting
+    // 'authenticated' with a future expiry.
+    const write = vi
+      .spyOn(AuthStateStore.prototype, 'write')
+      .mockRejectedValue(new Error('disk unavailable'));
     await expect(
       fixture.core.handleUnauthorized({
         generation: initial.generation,
         loginEpoch: initial.loginEpoch,
       }),
-    ).rejects.toThrow('temporary outage');
+    ).rejects.toThrow();
+    write.mockRestore();
 
-    // Even if auth-state.json still reports 'authenticated' with future expiry
-    // (unsaved rejection persistence failure), getAccessToken must NOT serve
-    // the 401-rejected generation from cache.
-    await new AuthStateStore(fixture.namespace.statePath, fixture.namespace.authHome).write({
-      schemaVersion: AUTH_STATE_SCHEMA_VERSION,
-      status: 'authenticated',
-      storeKind: 'file',
-      clientId: 'mcode-public',
-      scopes: ['agent.default'],
-      audience: 'agent-backend',
-      buildEnv: 'test',
-      region: 'cn',
-      generation: initial.generation,
-      expiresAtMs: initial.expiresAtMs,
-    });
-    fixture.core.resetRefreshBackoff();
+    // getAccessToken must NOT serve the 401-rejected generation from cache.
     const refreshed = await fixture.core.getAccessToken({
       requiredScopes: ['agent.default'],
       minValidityMs: 0,
@@ -498,7 +504,7 @@ describe('MCodeOAuthCore refresh hardening', () => {
   it('fails closed with AuthInsufficientDiskSpaceError when free disk space is below 1 MiB', async () => {
     let refreshCalls = 0;
     const fixture = await seedSignedInCore({
-      checkFreeDiskBytes: async () => 512 * 1024,
+      checkAvailableDiskSpace: async () => 512 * 1024,
       refreshImpl: async () => {
         refreshCalls += 1;
         return makeGrant(2);

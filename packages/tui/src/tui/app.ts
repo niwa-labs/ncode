@@ -401,11 +401,15 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
   // Goal Turns are Runtime Turns; a response this TUI sent is never one. Runtime
   // names the Goal Turn a pause or clear stops, however this TUI came to show
   // the live Turn (its start event, opening a running Session, a reconnect).
-  const liveRunIsGoalTurn = () => {
+  const liveRunIsGoalTurn = async () => {
     const sessionId = controller.snapshot().session?.sessionId;
-    return Boolean(
-      sessionId && !controller.hasInProcessRun() && options.runtime.runningGoalTurnId(sessionId),
-    );
+    if (!sessionId || controller.hasInProcessRun()) return false;
+    try {
+      return Boolean(await options.runtime.runningGoalTurnId(sessionId));
+    } catch {
+      // Only words the notice; a failed lookup must not block the pause itself.
+      return false;
+    }
   };
   const isTuiActive = (): boolean => started && !stopped && !suspended;
   let shouldResumeDraftAfterLogin = () => false;

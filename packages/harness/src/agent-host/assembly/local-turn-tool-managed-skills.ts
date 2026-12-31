@@ -386,8 +386,8 @@ function renderUnlockedTools(
         ...(inRunCode.length > 0
           ? [
               topLevel.length > 0
-                ? 'Call the rest inside run_code: `const r = await tools.<name>(args)`. Read results from `r.data`.'
-                : 'Call each one inside run_code: `const r = await tools.<name>(args)`. Read results from `r.data`.',
+                ? 'Call the rest inside run_code: `const r = await tools.<name>(args)`. `r` is the tool output (text, or an object when the tool declares structured output).'
+                : 'Call each one inside run_code: `const r = await tools.<name>(args)`. `r` is the tool output (text, or an object when the tool declares structured output).',
               'Do not put a write that needs user confirmation in the same program as the read that chose its targets. End the program, ask the user with ask_user, then run the write in a new program.',
               'After the user confirms, one program may run all confirmed writes and the read that checks them.',
             ]

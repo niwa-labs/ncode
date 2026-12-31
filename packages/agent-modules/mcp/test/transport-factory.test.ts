@@ -16,7 +16,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { _initFlightRecorderForTests } from '@mavis/logging';
 
 import { createBearerAuthProvider } from '../src/runtime/transport/auth.js';
@@ -98,14 +98,16 @@ describe('http transport facade', () => {
     expect(options.headers).toMatchObject({ 'X-Config': 'override', 'X-Call': 'call' });
   });
 
-  it('threads the host fetch through to the pi transport', () => {
-    const hostFetch = (async () => new Response(null, { status: 500 })) as typeof fetch;
+  it('threads the host fetch through to the pi transport', async () => {
+    const hostFetch = vi.fn(async () => new Response(null, { status: 500 }));
     const transport = createHttpTransport(
       { type: 'http', url: 'https://mcp.example.test/mcp' },
-      { fetchImpl: hostFetch },
+      { fetchImpl: hostFetch as unknown as typeof fetch },
     );
-    const options = (transport as unknown as { options: { fetch?: unknown } }).options;
-    expect(options.fetch).toBe(hostFetch);
+    const options = (transport as unknown as { options: { fetch: typeof fetch } }).options;
+    // The transport wraps it to bound the message size.
+    await options.fetch('https://mcp.example.test/mcp');
+    expect(hostFetch).toHaveBeenCalledOnce();
   });
 
   it('protects configured headers from cross-origin redirects', async () => {

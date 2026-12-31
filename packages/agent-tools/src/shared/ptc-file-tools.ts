@@ -10,7 +10,7 @@
  */
 export function formatPtcFileToolList(has: (toolName: string) => boolean): string {
   const names = [
-    ...(has('read') ? ['`tools.read` (`r.data.content` holds raw text)'] : []),
+    ...(has('read') ? ['`tools.read` (resolves to the file text as a string)'] : []),
     ...(has('grep') ? ['`tools.grep`'] : []),
     ...(has('glob') ? ['`tools.glob`'] : []),
     ...(has('edit') ? ['`tools.edit`'] : []),

@@ -474,16 +474,19 @@ describe('PluginSystemCloudTransport', () => {
         dataDir: root,
         database: {
           select: () => emptyQuery,
+          selectDistinct: () => emptyQuery,
           insert: () => emptyQuery,
           delete: () => emptyQuery,
           transaction: <T>(fn: (tx: unknown) => T) =>
             fn({
               select: () => emptyQuery,
+              selectDistinct: () => emptyQuery,
               insert: () => emptyQuery,
               delete: () => emptyQuery,
             }),
         } as never,
         logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        configGetter: () => ({}),
         authContextGetter: () => currentAuth,
         authContextInvalidator,
         fetchImpl,
@@ -948,6 +951,7 @@ const READ_REQUESTS = [
 ] as const;
 
 const HOLD_END_AT = Date.now() + 30 * 24 * 60 * 60 * 1000;
+const HOLD_START_AT = HOLD_END_AT - 30 * 24 * 60 * 60 * 1000;
 
 /** 服务端兜底时 archon_biz 的真实包体。 */
 const SERVER_HOLD_BODY = {
@@ -979,4 +983,3 @@ const WRITE_REQUEST = {
   body: {},
 };
 
-const HOLD_START_AT = HOLD_END_AT - 30 * 24 * 60 * 60 * 1000;

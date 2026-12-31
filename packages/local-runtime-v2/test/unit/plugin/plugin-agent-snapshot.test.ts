@@ -65,7 +65,7 @@ describe('plugin snapshot: declared agents', () => {
       isLocalEnabled: () => true,
       reservations: emptyReservations,
     });
-    expect(snapshot.turnCapabilities.agents?.map((agent) => agent.name)).toEqual([
+    expect(snapshot.turnCapabilities.agents?.map((agent) => agent.scopedName)).toEqual([
       'team-tools:reviewer',
       'team-tools:writer',
     ]);
@@ -77,7 +77,7 @@ describe('plugin snapshot: declared agents', () => {
       systemPrompt: 'Review carefully.',
       pluginRoot: '/tmp/plugins/team-tools',
       packageDigest: 'digest-1',
-      sourceKind: 'local',
+      origin: 'local',
     });
     expect(snapshot.agents).toHaveLength(2);
   });

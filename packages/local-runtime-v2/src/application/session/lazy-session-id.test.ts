@@ -106,21 +106,21 @@ describe('Reserved Session ID reservation and validation', () => {
 
   it('cancels background tasks when archiving a session and skips when unarchiving', async () => {
     const archiveSession = vi.fn(async () => ({ sessionId: 's1' }));
-    const stopBackgroundTasksForArchive = vi.fn(async () => undefined);
+    const stopArchivedSessionBackgroundTasks = vi.fn(async () => undefined);
     const app = new SessionLifecycleApplication({
       lifecycle: { archiveSession } as never,
       deletion: {} as never,
       resolveAgentWriteTarget: async (name) => name || 'default',
-      stopBackgroundTasksForArchive,
+      stopArchivedSessionBackgroundTasks,
     });
 
     await app.archiveSession({}, { id: 's1', archived: true });
-    expect(stopBackgroundTasksForArchive).toHaveBeenCalledTimes(1);
-    expect(stopBackgroundTasksForArchive).toHaveBeenCalledWith('s1');
+    expect(stopArchivedSessionBackgroundTasks).toHaveBeenCalledTimes(1);
+    expect(stopArchivedSessionBackgroundTasks).toHaveBeenCalledWith('s1');
     expect(archiveSession).toHaveBeenCalledWith('s1', true);
 
     await app.archiveSession({}, { id: 's1', archived: false });
-    expect(stopBackgroundTasksForArchive).toHaveBeenCalledTimes(1);
+    expect(stopArchivedSessionBackgroundTasks).toHaveBeenCalledTimes(1);
     expect(archiveSession).toHaveBeenCalledWith('s1', false);
   });
 });

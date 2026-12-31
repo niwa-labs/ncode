@@ -1199,7 +1199,9 @@ type RemoteReturn<M extends RemoteCliMethod> =
  *   translates an aborted signal into that cancel).
  * - `ret:newSessionId` / `ret:getPlanModeCapabilities` /
  *   `ret:getSessionCacheWarmingStatus` / `ret:isGoalEnabled` /
- *   `ret:getBunnyViewState` / `ret:reportBunnyViewState` — locally SYNC
+ *   `ret:getBunnyViewState` / `ret:reportBunnyViewState` /
+ *   `ret:getRunningGoalTurnId` / `ret:getSubagentConcurrencyLimit` /
+ *   `ret:setSubagentConcurrencyLimit` — locally SYNC (or optional)
  *   CliService methods, `Promise`s on the wire (a network roundtrip cannot be
  *   synchronous). Owned by the W4 port adapter since W4: the awaited ones ride
  *   async TUI accessors unchanged; `isGoalEnabled` is served as a cached
@@ -1226,6 +1228,9 @@ const EXPECTED_SURFACE_DELTAS = [
 	'ret:isGoalEnabled',
 	'ret:getBunnyViewState',
 	'ret:reportBunnyViewState',
+	'ret:getRunningGoalTurnId',
+	'ret:getSubagentConcurrencyLimit',
+	'ret:setSubagentConcurrencyLimit',
 ] as const satisfies readonly SurfaceDeltas[];
 type ExpectedDelta = (typeof EXPECTED_SURFACE_DELTAS)[number];
 /** Fails the compile when the real delta set outgrows the documented one. */
@@ -1729,6 +1734,46 @@ export class RemoteCliService implements RemoteCliSurface {
 		...params: RemoteCallParams<'createGoal'>
 	): Promise<Awaited<ReturnType<CliService['createGoal']>>> {
 		return this.invoke('createGoal', ...params);
+	}
+	resumeGoal(
+		...params: RemoteCallParams<'resumeGoal'>
+	): Promise<Awaited<ReturnType<CliService['resumeGoal']>>> {
+		return this.invoke('resumeGoal', ...params);
+	}
+	getRunningGoalTurnId(
+		...params: RemoteCallParams<'getRunningGoalTurnId'>
+	): Promise<Awaited<ReturnType<CliService['getRunningGoalTurnId']>>> {
+		return this.invoke('getRunningGoalTurnId', ...params);
+	}
+	getSubagentConcurrencyLimit(
+		...params: RemoteCallParams<'getSubagentConcurrencyLimit'>
+	): Promise<Awaited<ReturnType<CliService['getSubagentConcurrencyLimit']>>> {
+		return this.invoke('getSubagentConcurrencyLimit', ...params);
+	}
+	setSubagentConcurrencyLimit(
+		...params: RemoteCallParams<'setSubagentConcurrencyLimit'>
+	): Promise<Awaited<ReturnType<CliService['setSubagentConcurrencyLimit']>>> {
+		return this.invoke('setSubagentConcurrencyLimit', ...params);
+	}
+	listPluginMarketplaces(
+		...params: RemoteCallParams<'listPluginMarketplaces'>
+	): Promise<Awaited<ReturnType<CliService['listPluginMarketplaces']>>> {
+		return this.invoke('listPluginMarketplaces', ...params);
+	}
+	addPluginMarketplace(
+		...params: RemoteCallParams<'addPluginMarketplace'>
+	): Promise<Awaited<ReturnType<CliService['addPluginMarketplace']>>> {
+		return this.invoke('addPluginMarketplace', ...params);
+	}
+	refreshPluginMarketplaces(
+		...params: RemoteCallParams<'refreshPluginMarketplaces'>
+	): Promise<Awaited<ReturnType<CliService['refreshPluginMarketplaces']>>> {
+		return this.invoke('refreshPluginMarketplaces', ...params);
+	}
+	removePluginMarketplace(
+		...params: RemoteCallParams<'removePluginMarketplace'>
+	): Promise<Awaited<ReturnType<CliService['removePluginMarketplace']>>> {
+		return this.invoke('removePluginMarketplace', ...params);
 	}
 	patchGoal(
 		...params: RemoteCallParams<'patchGoal'>

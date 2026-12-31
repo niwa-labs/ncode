@@ -2,15 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RuntimeTool, ToolResult } from '@mavis/agent-core/tools';
 
 import type { HostCapabilityReferenceTarget } from './contracts.js';
-import {
-  getHostToolDiscoverySkills,
-  HostCapabilityRegistry,
-} from './registry.js';
-import {
-  createHostSkillContractsDedupHook,
-  HOST_SKILL_CONTRACTS_SYMBOL,
-  withHostSkillContracts,
-} from './skill-disclosure.js';
+import { HostCapabilityRegistry } from './registry.js';
+import { withHostSkillContractContext, withHostSkillContracts } from './skill-disclosure.js';
 
 function makeTool(name: string, execute?: RuntimeTool['impl']['execute']): RuntimeTool {
   return {
@@ -53,6 +46,7 @@ describe('HostCapabilityRegistry discoverySkills and skill-disclosure deduplicat
       {
         capability: { id: 'host.browser', version: 1 },
         selectTarget: (tools) => tools.find((tool) => tool.def.name === 'browser_open'),
+        discoverViaSkill: true,
       },
     ]);
 
@@ -78,10 +72,10 @@ describe('HostCapabilityRegistry discoverySkills and skill-disclosure deduplicat
     const exposed = prepared.publicTools.find((tool) => tool.def.name === 'browser_open');
     expect(exposed).toBeDefined();
     expect(exposed?.def.loading).toBe('on_demand');
-    expect(getHostToolDiscoverySkills(exposed!)).toEqual(['browser-control', 'web-nav']);
+    expect(exposed?.def.discoverySkills).toEqual(['browser-control', 'web-nav']);
   });
 
-  it('marks wrapped skill tool with Symbol(host-skill-contracts) and deduplicates already-disclosed contracts', async () => {
+  it('binds the contract observation to the wrapped skill tool and deduplicates already-disclosed contracts', async () => {
     const skillTool = makeTool('skill', async (_ctx, input) =>
       makeSkillResult((input as { name: string }).name),
     );
@@ -100,17 +94,16 @@ describe('HostCapabilityRegistry discoverySkills and skill-disclosure deduplicat
 
     const wrappedTools = withHostSkillContracts([skillTool], references, { ptc: true });
     const wrappedSkill = wrappedTools[0]!;
-    expect(
-      Object.getOwnPropertySymbols(wrappedSkill).includes(HOST_SKILL_CONTRACTS_SYMBOL),
-    ).toBe(true);
-
-    const hook = createHostSkillContractsDedupHook(wrappedTools);
+    const toolContext = { sessionId: 's1', turnId: 't1' };
+    const bound = withHostSkillContractContext({ tools: wrappedTools, toolContext });
+    const hook = bound.hooks?.onLlmCallPreparedHook?.[0];
     expect(hook).toBeDefined();
-    expect(createHostSkillContractsDedupHook([targetTool])).toBeUndefined();
+    const unbound = { tools: [targetTool], toolContext };
+    expect(withHostSkillContractContext(unbound)).toBe(unbound);
 
     // First load discloses ## Host tool contracts.
     const first = await wrappedSkill.impl.execute(
-      { sessionId: 's1', turnId: 't1' },
+      bound.toolContext,
       { name: 'browser-control' } as never,
     );
     expect(first.text).toContain('## Host tool contracts');
@@ -139,7 +132,7 @@ describe('HostCapabilityRegistry discoverySkills and skill-disclosure deduplicat
     });
 
     const second = await wrappedSkill.impl.execute(
-      { sessionId: 's1', turnId: 't1' },
+      bound.toolContext,
       { name: 'browser-control' } as never,
     );
     expect(second.text).not.toContain('## Host tool contracts');
@@ -165,7 +158,7 @@ describe('HostCapabilityRegistry discoverySkills and skill-disclosure deduplicat
     });
 
     const afterCompaction = await wrappedSkill.impl.execute(
-      { sessionId: 's1', turnId: 't1' },
+      bound.toolContext,
       { name: 'browser-control' } as never,
     );
     expect(afterCompaction.text).toContain('## Host tool contracts');
@@ -188,7 +181,11 @@ describe('HostCapabilityRegistry discoverySkills and skill-disclosure deduplicat
     ]);
 
     const wrappedTools = withHostSkillContracts([skillTool], references);
-    const hook = createHostSkillContractsDedupHook(wrappedTools)!;
+    const bound = withHostSkillContractContext({
+      tools: wrappedTools,
+      toolContext: { sessionId: 's1', turnId: 't1' },
+    });
+    const hook = bound.hooks!.onLlmCallPreparedHook![0]!;
 
     await hook({
       sessionId: 's1',
@@ -217,7 +214,7 @@ describe('HostCapabilityRegistry discoverySkills and skill-disclosure deduplicat
     });
 
     const res = await wrappedTools[0]!.impl.execute(
-      { sessionId: 's1', turnId: 't1' },
+      bound.toolContext,
       { name: 'browser-control' } as never,
     );
     expect(res.text).toContain('## Host tool contracts');

@@ -205,9 +205,9 @@ export function executionModelFields(
   if (session.sessionKind !== 'conversation') return { session, preparation };
   // The runtime provider can omit the source prefix used by the model picker.
   const configured = preparation.agentConfig.model as
-    | { provider?: string; model_id?: string }
+    | { provider?: string; provider_id?: string; model_id?: string }
     | undefined;
-  const provider = configured?.provider ?? preparation.llm.model.provider;
+  const provider = configured?.provider_id ?? configured?.provider ?? preparation.llm.model.provider;
   const id = configured?.model_id ?? preparation.llm.model.id;
   return {
     session,

@@ -7,6 +7,7 @@ type ProfileRequest = Parameters<LocalAgentService['renderFrozenProfile']>[0];
 type FrozenAgentDefinition = Parameters<LocalAgentService['renderFrozenProfile']>[1];
 
 const PLUGIN_ROOT_PLACEHOLDERS = new Set([
+  'NCODE_PLUGIN_ROOT',
   'MINIMAX_PLUGIN_ROOT',
   '\u0043LAUDE_PLUGIN_ROOT',
   'CODEX_PLUGIN_ROOT',

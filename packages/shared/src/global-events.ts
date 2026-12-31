@@ -102,7 +102,6 @@ export const GLOBAL_EVENT_TYPES = [
   'mcp.auth_updated',
   'mcp.auth_required',
   'mcp.project_updated',
-  'content.review.slow',
   'merge_request.updated',
   'channel.binding_updated',
 ] as const satisfies readonly (keyof GlobalEventPayloadMap)[];

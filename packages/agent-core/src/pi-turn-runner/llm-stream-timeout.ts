@@ -285,6 +285,7 @@ class StreamWatchdog {
       },
       result: async () => {
         if (this.timeoutMessage) return this.timeoutMessage;
+        if (this.abortedMessage) return this.abortedMessage;
         if (this.settled) return stream.result();
         if (!this.iteratorActive && this.receivedFirst && this.timer === undefined) {
           this.armBetweenEvents();
@@ -376,7 +377,18 @@ class StreamWatchdog {
       }
     } finally {
       this.iteratorActive = false;
-      this.settle();
+      if (!completed || this.terminalReceived || this.settled) {
+        this.settle();
+      } else {
+        // EOF without a terminal event does not guarantee stream.result() has
+        // settled: keep the watchdog armed until result() resolves or fires.
+        if (this.receivedFirst) this.armBetweenEvents();
+        else this.arm(this.timeouts.firstEventTimeoutMs, 'first');
+        void stream.result().then(
+          () => this.settle(),
+          () => this.settle(),
+        );
+      }
       if (!completed) releaseIterator(iterator);
     }
   }

@@ -3,7 +3,6 @@ import { createLocalSubagentTaskRow } from './subagent-task-row.js';
 import { persistLocalSubagentTaskTerminal } from '../delivery/terminal.js';
 import { taskTurnId } from './turn-id.js';
 import type {
-  LocalPluginAgentRoster,
   LocalRuntimeToolContext,
   LocalTaskBackgroundStartResult,
   LocalTaskToolInput,
@@ -79,7 +78,7 @@ async function prepareAdmittedTask(
     target = await resolveLocalTaskAgentTarget(
       input.host,
       taskInput.agent_name,
-      input.toolCtx.pluginAgents as unknown as LocalPluginAgentRoster | undefined,
+      input.toolCtx.pluginAgents,
     );
   } catch (error) {
     // Rejected before the task id exists, so no task row and no child Session.

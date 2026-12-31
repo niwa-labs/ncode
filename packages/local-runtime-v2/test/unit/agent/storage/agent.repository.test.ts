@@ -46,6 +46,8 @@ import { AgentFiles } from '../../../../src/service/agent/storage/agent-files.js
 import { DrizzleAgentRepository } from '../../../../src/service/agent/storage/agent.repository.js';
 import { encryptIdentityField } from '../../../../src/service/agent/storage/identity-codec.js';
 import type { AgentSystemFactCallbacks } from '../../../../src/service/agent/contracts.js';
+import type { CreateLocalRuntimeHostOptions } from '@mavis/local-runtime';
+import type { CreatedLocalRuntimeHost } from '@mavis/local-runtime';
 
 vi.mock('../../../../src/compat/v1/cron.js', () => ({
   createV1MavisCronAdapterBridge: () => ({ adapter: {}, bindHandleRequest: () => undefined }),
@@ -953,7 +955,7 @@ function registerBuiltinCanonicalPublicationTests(): void {
       },
     });
     expect(gated.corePrompt).toContain('# Tool calls in this turn');
-    expect(gated.corePrompt).toContain('- `tools.read` to read files');
+    expect(gated.corePrompt).toContain('Use `tools.read` (resolves to the file text as a string)');
     expect(gated.corePrompt).not.toContain('`tools.bash` only for builds');
   });
 
@@ -963,9 +965,10 @@ function registerBuiltinCanonicalPublicationTests(): void {
     const service = createTestAgentService({ repository, nowMs: () => 10 });
     await service.ensureBuiltinRows({ nowMs: 10 });
     const seeded = await readFile(mavisBuiltin, 'utf8');
-    expect(seeded).toContain('{{#if mode.coding}}');
-    expect(seeded).toContain('{{#if mode.work}}');
-    expect(seeded).toContain('{{#if mode.tui}}');
+    // Ncode ships one interactive profile, so the seeded body has no coding/work branches.
+    expect(seeded).not.toContain('{{#if mode.coding}}');
+    expect(seeded).not.toContain('{{#if mode.work}}');
+    expect(seeded).toContain('{{#if surface.interactive}}');
     expect(seeded).toContain('{{#if persona.enabled}}');
 
     const request = {
@@ -974,7 +977,7 @@ function registerBuiltinCanonicalPublicationTests(): void {
       appMode: 'coding' as const,
     };
     expect((await service.renderProfile(request)).agentSystemPrompt).toContain(
-      'You run inside MiniMax Code',
+      'You are a coding agent running in the MiniMax Code terminal',
     );
     const current = await repository.readCanonicalDocument('mavis', true);
     const frontmatterEnd = current.content.indexOf('\n---\n');
@@ -993,7 +996,7 @@ function registerBuiltinCanonicalPublicationTests(): void {
       builtin: true,
     });
     await expect(service.renderProfile(request)).resolves.toMatchObject({
-      agentSystemPrompt: expect.stringContaining('Editable coding body.'),
+      agentSystemPrompt: expect.stringContaining('Editable tui body.'),
     });
 
     // Restart reloads the bundled content and keeps only the model group.
@@ -1005,7 +1008,7 @@ function registerBuiltinCanonicalPublicationTests(): void {
     );
     expect(reloaded.config).toMatchObject({ model: 'minimax/MiniMax-M3', effort: 'high' });
     await expect(restarted.renderProfile(request)).resolves.toMatchObject({
-      agentSystemPrompt: expect.stringContaining('You run inside MiniMax Code'),
+      agentSystemPrompt: expect.stringContaining('You are a coding agent running in the MiniMax Code terminal'),
     });
 
     // A corrupted source no longer fails startup: its exact bytes are archived
@@ -1023,7 +1026,7 @@ function registerBuiltinCanonicalPublicationTests(): void {
     await expect(
       readFile(join(dataDir, 'agents', '.builtin', 'mavis', archiveFile), 'utf8'),
     ).resolves.toBe(invalid);
-    await expect(readFile(mavisBuiltin, 'utf8')).resolves.toContain('{{#if mode.coding}}');
+    await expect(readFile(mavisBuiltin, 'utf8')).resolves.toContain('{{#if surface.interactive}}');
     expect(report).toHaveBeenCalledWith({
       kind: 'archived',
       agentName: 'mavis',
@@ -1031,7 +1034,7 @@ function registerBuiltinCanonicalPublicationTests(): void {
       archiveFile,
     });
     await expect(repairing.renderProfile(request)).resolves.toMatchObject({
-      agentSystemPrompt: expect.stringContaining('You run inside MiniMax Code'),
+      agentSystemPrompt: expect.stringContaining('You are a coding agent running in the MiniMax Code terminal'),
     });
   });
 
@@ -1635,7 +1638,7 @@ describe('DrizzleAgentRepository Builtin use-time reseed', () => {
     await unlink(agentFile);
 
     await expect(service.renderProfile(request)).resolves.toMatchObject({
-      agentSystemPrompt: expect.stringContaining('You run inside MiniMax Code'),
+      agentSystemPrompt: expect.stringContaining('You are a coding agent running in the MiniMax Code terminal'),
       configSelection: { model: modelGroup.model, effort: modelGroup.effort },
     });
 
@@ -1675,7 +1678,7 @@ describe('DrizzleAgentRepository Builtin use-time reseed', () => {
 
     expect(misses).toBe(2);
     expect(first.agentSystemPrompt).toBe(second.agentSystemPrompt);
-    expect(first.agentSystemPrompt).toContain('You run inside MiniMax Code');
+    expect(first.agentSystemPrompt).toContain('You are a coding agent running in the MiniMax Code terminal');
     const outcomes = await Promise.all(write.mock.results.map((result) => result.value));
     expect(outcomes.sort()).toEqual(['already-exists', 'published']);
     expect((await readFile(agentFile)).equals(seeded)).toBe(true);
@@ -1823,7 +1826,7 @@ describe('DrizzleAgentRepository Builtin corrupted repair race', () => {
       ],
     ]);
     await expect(restarted.renderProfile(request)).resolves.toMatchObject({
-      agentSystemPrompt: expect.stringContaining('You run inside MiniMax Code'),
+      agentSystemPrompt: expect.stringContaining('You are a coding agent running in the MiniMax Code terminal'),
     });
     await expect(readdir(builtinDir)).resolves.toEqual(['agent.md']);
   });

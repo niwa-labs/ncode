@@ -1,3 +1,4 @@
+import { reconcileBackgroundTaskSteering } from './background-task-steering-dedup.js';
 import type {
   LLMModelConfig,
   PiBeforeLlmCallHookInput,
@@ -589,10 +590,11 @@ export function reconcileSteeringOption(
   lease: Pick<LocalTurnExecutionInput['lease'], 'sessionId' | 'turnId'>,
   contextTaskReads: ContextTaskReads,
 ): Pick<Parameters<typeof createContinuationControl>[3], 'reconcileSteering'> {
-  if (!reconcileSteering) return {};
+  // Without a host reconciler, completion notices of tasks this Turn already read are dropped here.
+  const reconcile = reconcileSteering ?? reconcileBackgroundTaskSteering;
   return {
     reconcileSteering: (message) =>
-      reconcileSteering({
+      reconcile({
         sessionId: lease.sessionId,
         turnId: lease.turnId,
         message,

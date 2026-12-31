@@ -46,14 +46,6 @@ export const TOOL_RUN_ON_UNITS = 16;
 export const TOOL_SINGLE_CHAR_RUN_ON_UNITS = 64;
 /** Most different words a run-on loop has. */
 const RUN_ON_DISTINCT = 8;
-/** Chunk length scanned for repeating tool-call arguments. */
-const TOOL_CALL_CHUNK_SIZE = UNIT_MOST;
-/** Max repetition period checked in tool-call arguments. */
-const TOOL_CALL_MAX_PERIOD = 64;
-/** 16 × 4 KiB = 64 KiB consecutive periodic chunks for multi-character tool-call loops. */
-const TOOL_CALL_MULTI_CHAR_CHUNKS = 16;
-/** 64 × 4 KiB = 256 KiB consecutive periodic chunks for single-character repetition (padding/spaces/zeros). */
-const TOOL_CALL_SINGLE_CHAR_CHUNKS = 64;
 
 /** Minimum block length before the opt-in zlib repetition breaker samples compression ratio. */
 export const ZLIB_BREAKER_MIN_CHARS = 4_000;
@@ -384,7 +376,7 @@ class ToolCallRun {
     while (this.cur.length >= UNIT_MOST) {
       const chunk = this.cur.slice(0, UNIT_MOST);
       this.cur = this.cur.slice(UNIT_MOST);
-      const match = periodicRunMatch(chunk);
+      const match = periodicRunMatch(chunk) ?? singleCharRunMatch(chunk);
       if (match) {
         this.runOn += 1;
         this.maxPeriod = Math.max(this.maxPeriod, match.period);
@@ -499,6 +491,14 @@ class UnitRun {
       runOn: false,
     };
   }
+}
+
+/** One character repeated, blank padding and digits included; bounded by the 256 KiB threshold. */
+function singleCharRunMatch(
+  s: string,
+): { readonly units: string[]; readonly period: number } | undefined {
+  for (let i = 1; i < s.length; i += 1) if (s[i] !== s[0]) return undefined;
+  return { units: [s.slice(0, 3)], period: 1 };
 }
 
 function periodicRunMatch(

@@ -16,6 +16,8 @@ import {
   type AdvisorSwitchConfigView,
 } from '../src/advisor-config.js';
 import { withEffectiveAdvisor } from '../src/advisor-switch.js';
+import { parseDefaultAdvisorConfig } from '../src/advisor-config.js';
+import { resolveAdvisorMaxContextWindow } from '../src/advisor-config.js';
 
 const PRESET = 'cn-prod';
 const OFFICIAL = {
@@ -440,7 +442,10 @@ describe('resolveAdvisorJoin', () => {
     });
     expect(resolveAdvisorJoin({ mode: 'guarded' }, remote)).toEqual({
       mode: 'verify',
+      reviewSchedule: 'time',
       reviewEverySteps: 4,
+      reviewIntervalMs: 180_000,
+      timeoutMs: 480_000,
     });
   });
 

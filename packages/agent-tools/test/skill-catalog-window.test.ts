@@ -252,7 +252,7 @@ describe('skill-catalog-window consistency with logical packing, titles, and gro
     expect(turn3.notice).toBeUndefined();
   });
 
-  it('restores legacy v1 session records lacking title/source/pluginName without failing or firing false deltas', async () => {
+  it('restores session records lacking title/source/pluginName without failing or firing false deltas', async () => {
     const sessionId = nextSession('legacy-restore');
     const legacyEntry = {
       name: 'plain-skill',
@@ -261,7 +261,7 @@ describe('skill-catalog-window consistency with logical packing, titles, and gro
     };
 
     const legacyRecord = {
-      version: 1,
+      version: 2,
       window: {
         entries: [legacyEntry],
         usage: [],
@@ -291,6 +291,8 @@ describe('skill-catalog-window consistency with logical packing, titles, and gro
       },
     };
 
+    // Version 1 windows were rendered without XML escaping, so they start over.
+    expect(restoreSkillCatalogSession(sessionId, { ...legacyRecord, version: 1 })).toBe(false);
     expect(restoreSkillCatalogSession(sessionId, legacyRecord)).toBe(true);
 
     const next = await planSkillCatalogWindow({

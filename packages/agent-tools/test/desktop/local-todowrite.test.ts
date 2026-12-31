@@ -8,7 +8,6 @@ import {
   isTodoWriteNoopLatchArmed,
   seedLocalSessionTodos,
 } from '../../src/desktop/local-todowrite.js';
-import { _resetTodoStateForTests, getTodoState } from '@mavis/system-reminder';
 import type { LocalRuntimeToolContext, LocalTodoEventSink } from '../../src/desktop/types.js';
 
 const TODOWRITE = 'todowrite';
@@ -31,7 +30,6 @@ function sink(): LocalTodoEventSink & { emitTodoUpdated: ReturnType<typeof vi.fn
 
 beforeEach(() => {
   _resetLocalTodoWriteStateForTests();
-  _resetTodoStateForTests();
 });
 
 describe('LocalTodoWriteTool no-op detection (M3.1 dupe wave)', () => {
@@ -65,8 +63,6 @@ describe('LocalTodoWriteTool no-op detection (M3.1 dupe wave)', () => {
       completeness: { truncated: false },
     });
     expect(eventSink.emitTodoUpdated).toHaveBeenCalledTimes(1);
-    // The reminder state still holds the record from the real write only.
-    expect(getTodoState('ses_todowrite_1')).toBeDefined();
   });
 
   it('treats reordered JSON keys as an identical snapshot', async () => {

@@ -11,6 +11,7 @@ import type {
   LocalRuntimeConfig,
 } from './contracts.js';
 import { CodexLoginCallbacks, CodexOAuthManager, CodexOAuthError } from './codex-oauth.js';
+import { waitFor } from '../../../test/helpers/time-budget.js';
 
 function createConfig(enabled: boolean): LocalRuntimeConfig {
   return {

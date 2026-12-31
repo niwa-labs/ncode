@@ -337,10 +337,13 @@ export function pluginSkillGrantSource(input: {
 }): SessionReadableGrantSource {
   return {
     kind: 'plugin-skills',
-    resolve: async ({ sessionId }) =>
-      input
-        .capturedSkills(sessionId)
-        .flatMap(({ location }) => (location ? [path.dirname(location)] : [])),
+    resolve: async ({ lineage }) =>
+      lineage.flatMap((id) =>
+        input.capturedSkills(id).flatMap(({ location }) => {
+          const trimmed = location.trim();
+          return trimmed ? [path.dirname(trimmed)] : [];
+        }),
+      ),
   };
 }
 

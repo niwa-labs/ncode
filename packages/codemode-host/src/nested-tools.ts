@@ -65,6 +65,8 @@ export interface CallableToolDeclaration {
   description?: string;
   inputSchema?: CodemodeJsonSchema;
   outputSchema?: CodemodeJsonSchema;
+  /** The script receives `{ isError, output, data }`, also for a failed call, instead of text. */
+  returnsResultObject?: boolean;
 }
 
 export function truncateText(text: string, maxChars: number): string {
@@ -144,6 +146,10 @@ export class ToolCallError extends Error {
  */
 export function toScriptValue(tool: CallableToolDeclaration, result: ToolResult, isError: boolean): unknown {
   const text = textOf(result);
+  if (tool.returnsResultObject) {
+    const data = result.programmatic?.data;
+    return { isError, output: text, ...(data === undefined ? {} : { data }) };
+  }
   if (isError) throw new ToolCallError(tool.name, text || `Tool "${tool.name}" failed`);
   const hasOutputSchema = tool.outputSchema !== undefined && tool.outputSchema !== false;
   if (hasOutputSchema && result.structuredContent !== undefined) return result.structuredContent;

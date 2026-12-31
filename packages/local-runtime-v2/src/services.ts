@@ -1560,6 +1560,15 @@ async function initializeRuntimeTurnSystem(
         discarded: (batch) => input.bunnyTurnTiming?.steeringDiscarded?.(batch),
       },
       userStop: input.options.compatibility.backgroundTasks.userStop,
+      ...(input.options.compatibility.backgroundTasks.activeCount &&
+      input.options.compatibility.backgroundTasks.closeAdmission
+        ? {
+            backgroundTasks: {
+              activeCount: () => input.options.compatibility.backgroundTasks.activeCount!(),
+              closeAdmission: () => input.options.compatibility.backgroundTasks.closeAdmission!(),
+            },
+          }
+        : {}),
       sessionPermissionModes: input.sessionPermissionModes,
       contextReset: contextResetSessions(input.sessionSystem),
       harnessHistory: {
@@ -2095,6 +2104,15 @@ async function initializeSessionApplications(
     resolveAgentWriteTarget: input.agentSessionPorts.resolveWriteTarget,
     requireExactAgentKey: input.agentSessionPorts.requireExactAgentKey,
     ...createRuntimePluginSessionLifecycle(turnSystem, plugin),
+    ...(input.options.compatibility.backgroundTasks.stopForArchive
+      ? {
+          stopArchivedSessionBackgroundTasks: (sessionId: string) => {
+            void input.options.compatibility.backgroundTasks.stopForArchive!(sessionId).catch(
+              () => undefined,
+            );
+          },
+        }
+      : {}),
     turn: turnSystem.turns,
     assertSessionDeletionAllowed: async (sessionId) => {
       if (isSessionOwnedByScheduledTask(sessionId)) {

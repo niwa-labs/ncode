@@ -92,6 +92,8 @@ export interface LocalRuntimeToolContext extends ToolExecutionContext {
    * stripped by the daemon at attach time and again at spawn.
    */
   readonly toolEnv?: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>> };
+  /** Set only by the current-session history facade: `session messages` returns conversation text only. */
+  readonly sessionHistoryTextOnly?: boolean;
   /** Frozen from the final Turn catalog; false keeps ordinary Bash synchronous. */
   readonly allowBashAutoPromotion?: boolean;
   /**
@@ -220,7 +222,7 @@ export interface LocalRuntimeToolContext extends ToolExecutionContext {
    * Absent when no enabled local plugin declares agents or the surface has
    * no task tool.
    */
-  readonly pluginAgents?: PluginAgentsRegistry;
+  readonly pluginAgents?: LocalPluginAgentRoster;
   /** Parent-turn Plugin Hook generation inherited by a user-visible child Agent. */
   readonly pluginSubagentLifecycle?: {
     start(
@@ -236,34 +238,6 @@ export interface LocalRuntimeToolContext extends ToolExecutionContext {
     ): Promise<string | undefined>;
     cancel(childSessionId: string): void;
   };
-}
-
-/** Plugin-declared subagent definition carried through turn capabilities. */
-export interface PluginAgentRuntimeDefinition {
-  readonly pluginName: string;
-  /** Plugin-scoped delegate name: "<plugin>:<agent>". */
-  readonly name: string;
-  readonly agentName: string;
-  readonly description: string;
-  readonly systemPrompt: string;
-  readonly model?: string;
-  readonly effort?: string;
-  readonly tools?: readonly string[];
-  readonly disallowedTools?: readonly string[];
-  readonly mcpServers?: readonly string[];
-  readonly skills?: readonly string[];
-  readonly pluginRoot: string;
-  readonly packageDigest: string;
-  readonly sourceKind: 'local';
-}
-
-/** Immutable lookup of the turn's plugin-declared subagents. */
-export interface PluginAgentsRegistry {
-  list(): readonly PluginAgentRuntimeDefinition[];
-  /** Exact scoped-name lookup ("<plugin>:<agent>", normalization-insensitive). */
-  resolve(name: string): PluginAgentRuntimeDefinition | undefined;
-  /** Bare-name lookup; defined only when exactly one declaration matches. */
-  resolveByBareName(name: string): PluginAgentRuntimeDefinition | undefined;
 }
 
 export interface LocalBrowserAsset {

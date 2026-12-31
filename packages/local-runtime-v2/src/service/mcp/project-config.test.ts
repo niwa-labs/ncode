@@ -221,8 +221,8 @@ it('parses and validates per-server defer and disclosure options', async () => {
     badDefer: { command: 'node', defer: 'yes' },
     badDisclosure: { command: 'node', disclosure: 'lazy' },
   });
-  expect(doc.entries[0]?.config).toMatchObject({ defer: true });
-  expect(doc.entries[1]?.config).toMatchObject({ disclosure: 'inline' });
+  expect(doc.entries[0]?.template).toMatchObject({ defer: true });
+  expect(doc.entries[1]?.template).toMatchObject({ disclosure: 'inline' });
   expect(doc.entries[2]?.error).toContain('defer');
   expect(doc.entries[3]?.error).toContain('disclosure');
 });

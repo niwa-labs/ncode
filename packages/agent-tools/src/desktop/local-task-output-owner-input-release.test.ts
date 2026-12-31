@@ -114,7 +114,7 @@ describe('LocalTaskOutputTool batch wait & PTC no-progress batch guard', () => {
     expect(result.text).toBe(
       '<task_error>Provide task_id to read one task output, or task_ids to wait on multiple tasks.</task_error>',
     );
-    expect(result.details).toMatchObject({ ok: false, errorCode: 'INVALID_ARGUMENT' });
+    expect(result.details).toMatchObject({ is_error: true, errorCode: 'INVALID_ARGUMENT' });
   });
 
   it('merges task_id with task_ids, trims and deduplicates preserving order, and rejects >32 ids', async () => {
@@ -165,7 +165,7 @@ describe('LocalTaskOutputTool batch wait & PTC no-progress batch guard', () => {
     const tooMany = Array.from({ length: 33 }, (_, i) => `task-${i}`);
     const rejected = await tool.execute(context, { task_ids: tooMany });
     expect(rejected.isError).toBe(true);
-    expect(rejected.details).toMatchObject({ ok: false, errorCode: 'INVALID_ARGUMENT' });
+    expect(rejected.details).toMatchObject({ is_error: true, errorCode: 'INVALID_ARGUMENT' });
   });
 
   it('clamps wait_ms > 30000 and emits a clamp hint on batch timeout', async () => {
@@ -258,11 +258,11 @@ describe('LocalTaskOutputTool batch wait & PTC no-progress batch guard', () => {
 
     const first = await tool.execute(ptcCtx, { task_ids: ['b', 'a'], wait_ms: 10_000 });
     expect(first.isError).not.toBe(true);
-    expect(first.text).not.toContain('None of the requested tasks changed');
+    expect(first.text).not.toContain('Batch task statuses are unchanged');
 
     const second = await tool.execute(ptcCtx, { task_ids: ['a', 'b'], wait_ms: 10_000 });
     expect(second.isError).not.toBe(true);
-    expect(second.text).toContain('None of the requested tasks changed status or output');
+    expect(second.text).toContain('Batch task statuses are unchanged since the previous check');
 
     const third = await tool.execute(ptcCtx, { task_ids: ['a', 'b'], wait_ms: 10_000 });
     expect(third.isError).toBe(true);

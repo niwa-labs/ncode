@@ -157,7 +157,7 @@ function run(messages: AgentMessage[]): ReturnType<typeof hook> {
   return hook(hookInput(messages));
 }
 
-function expectReminder(decision: ReturnType<typeof run>): AgentMessage {
+function expectReminder(decision: Awaited<ReturnType<typeof run>>): AgentMessage {
   if (decision?.type !== 'appendMessage') throw new Error('Expected an append decision');
   const marker = decision.message;
   expect(marker).toMatchObject({
@@ -175,9 +175,9 @@ function expectReminder(decision: ReturnType<typeof run>): AgentMessage {
 }
 
 describe('Todo cadence reminder novelty gate (opus В2, вариант а)', () => {
-  it('fires once after TODO_REMINDER_INTERVAL iterations on a fresh snapshot', () => {
-    expect(run(turnWithSnapshot(TODO_REMINDER_INTERVAL - 1))).toBeUndefined();
-    const marker = expectReminder(run(turnWithSnapshot(TODO_REMINDER_INTERVAL)));
+  it('fires once after TODO_REMINDER_INTERVAL iterations on a fresh snapshot', async () => {
+    expect(await run(turnWithSnapshot(TODO_REMINDER_INTERVAL - 1))).toBeUndefined();
+    const marker = expectReminder(await run(turnWithSnapshot(TODO_REMINDER_INTERVAL)));
     expect(marker.details.cadence).toEqual({
       assistantIterationsSinceTodoWrite: TODO_REMINDER_INTERVAL,
       assistantIterationsSinceReminder: TODO_CADENCE_INTERVAL,
@@ -190,22 +190,22 @@ describe('Todo cadence reminder novelty gate (opus В2, вариант а)', () 
     ]);
   });
 
-  it('stays silent at later intervals while the todo snapshot is unchanged', () => {
+  it('stays silent at later intervals while the todo snapshot is unchanged', async () => {
     const history = turnWithSnapshot(TODO_REMINDER_INTERVAL);
-    const marker = expectReminder(run(history));
+    const marker = expectReminder(await run(history));
 
     const atNext = [...history, marker, ...iterations(TODO_REMINDER_INTERVAL, 100)];
-    expect(run(atNext)).toBeUndefined();
+    expect(await run(atNext)).toBeUndefined();
 
     const atLater = [...atNext, ...iterations(TODO_REMINDER_INTERVAL, 200)];
-    expect(run(atLater)).toBeUndefined();
+    expect(await run(atLater)).toBeUndefined();
   });
 
-  it('fires again only after a new TodoWrite plus TODO_REMINDER_INTERVAL iterations', () => {
+  it('fires again only after a new TodoWrite plus TODO_REMINDER_INTERVAL iterations', async () => {
     const history = turnWithSnapshot(TODO_REMINDER_INTERVAL);
-    const firstMarker = expectReminder(run(history));
+    const firstMarker = expectReminder(await run(history));
     const atNext = [...history, firstMarker, ...iterations(TODO_REMINDER_INTERVAL, 100)];
-    expect(run(atNext)).toBeUndefined();
+    expect(await run(atNext)).toBeUndefined();
 
     // A re-arm needs a real change: an identical rewrite is a no-op and must
     // leave the novelty gate armed (victim-loop regression, M3.1 dupe wave).
@@ -217,15 +217,15 @@ describe('Todo cadence reminder novelty gate (opus В2, вариант а)', () 
       ...todoWritePair(300, changedSnapshot),
       ...iterations(TODO_REMINDER_INTERVAL, 310),
     ];
-    const secondMarker = expectReminder(run(rewritten));
+    const secondMarker = expectReminder(await run(rewritten));
     expect(
-      run([...rewritten, secondMarker, ...iterations(TODO_REMINDER_INTERVAL, 400)]),
+      await run([...rewritten, secondMarker, ...iterations(TODO_REMINDER_INTERVAL, 400)]),
     ).toBeUndefined();
   });
 
-  it('preserves reminder scheduling across compaction and resume outside summary prose', () => {
+  it('preserves reminder scheduling across compaction and resume outside summary prose', async () => {
     const history = turnWithSnapshot(TODO_REMINDER_INTERVAL);
-    const preCompactionMarker = expectReminder(run(history));
+    const preCompactionMarker = expectReminder(await run(history));
     const compacted = [...history, preCompactionMarker, ...iterations(TODO_CADENCE_INTERVAL, 100)];
 
     const checkpoint = buildCheckpointMessage(compacted, '## Goal\nKeep going', 100, {
@@ -241,13 +241,13 @@ describe('Todo cadence reminder novelty gate (opus В2, вариант а)', () 
     expect(resumedProjection.reminderSinceTodoWrite).toBe(true);
 
     const resumed = [checkpoint, user(1000), ...iterations(TODO_CADENCE_INTERVAL, 1010)];
-    expect(run(resumed)).toBeUndefined();
-    expect(run([checkpoint, ...iterations(TODO_CADENCE_INTERVAL * 3, 1100)])).toBeUndefined();
+    expect(await run(resumed)).toBeUndefined();
+    expect(await run([checkpoint, ...iterations(TODO_CADENCE_INTERVAL * 3, 1100)])).toBeUndefined();
   });
 });
 
 describe('Todo reminder user-message threshold (userMessagesSinceTodoWrite)', () => {
-  it('fires when fewer than 3 genuine user messages follow the last TodoWrite and suppresses at 3+', () => {
+  it('fires when fewer than 3 genuine user messages follow the last TodoWrite and suppresses at 3+', async () => {
     const twoUsers = [
       user(1, 'first'),
       ...todoWritePair(2),
@@ -256,7 +256,7 @@ describe('Todo reminder user-message threshold (userMessagesSinceTodoWrite)', ()
       ...iterations(TODO_REMINDER_INTERVAL, 20),
     ];
     expect(projectTodoHistory(twoUsers).userMessagesSinceTodoWrite).toBe(2);
-    expectReminder(run(twoUsers));
+    expectReminder(await run(twoUsers));
 
     const threeUsers = [
       user(1, 'first'),
@@ -269,10 +269,10 @@ describe('Todo reminder user-message threshold (userMessagesSinceTodoWrite)', ()
     expect(projectTodoHistory(threeUsers).userMessagesSinceTodoWrite).toBe(
       TODO_REMINDER_STALE_USER_MESSAGES,
     );
-    expect(run(threeUsers)).toBeUndefined();
+    expect(await run(threeUsers)).toBeUndefined();
   });
 
-  it('ignores non-genuine user messages when counting userMessagesSinceTodoWrite', () => {
+  it('ignores non-genuine user messages when counting userMessagesSinceTodoWrite', async () => {
     const withSynthetic = [
       user(1, 'first'),
       ...todoWritePair(2),
@@ -284,10 +284,10 @@ describe('Todo reminder user-message threshold (userMessagesSinceTodoWrite)', ()
       ...iterations(TODO_REMINDER_INTERVAL, 20),
     ];
     expect(projectTodoHistory(withSynthetic).userMessagesSinceTodoWrite).toBe(1);
-    expectReminder(run(withSynthetic));
+    expectReminder(await run(withSynthetic));
   });
 
-  it('resets userMessagesSinceTodoWrite on a real TodoWrite but not on a no-op write', () => {
+  it('resets userMessagesSinceTodoWrite on a real TodoWrite but not on a no-op write', async () => {
     const afterThree = [
       user(1, 'first'),
       ...todoWritePair(2),
@@ -303,7 +303,7 @@ describe('Todo reminder user-message threshold (userMessagesSinceTodoWrite)', ()
       ...iterations(TODO_REMINDER_INTERVAL, 30),
     ];
     expect(projectTodoHistory(afterNoOp).userMessagesSinceTodoWrite).toBe(3);
-    expect(run(afterNoOp)).toBeUndefined();
+    expect(await run(afterNoOp)).toBeUndefined();
 
     const changed = TODO_SNAPSHOT.map((todo, index) =>
       index === 1 ? { ...todo, status: 'completed' } : todo,
@@ -314,10 +314,10 @@ describe('Todo reminder user-message threshold (userMessagesSinceTodoWrite)', ()
       ...iterations(TODO_REMINDER_INTERVAL, 30),
     ];
     expect(projectTodoHistory(afterRealWrite).userMessagesSinceTodoWrite).toBe(0);
-    expectReminder(run(afterRealWrite));
+    expectReminder(await run(afterRealWrite));
   });
 
-  it('persists userMessagesSinceTodoWrite in v6 compaction appendix and ContextDomainState', () => {
+  it('persists userMessagesSinceTodoWrite in v6 compaction appendix and ContextDomainState', async () => {
     const history = [
       user(1, 'first'),
       ...todoWritePair(2),
@@ -341,12 +341,12 @@ describe('Todo reminder user-message threshold (userMessagesSinceTodoWrite)', ()
       ...iterations(TODO_REMINDER_INTERVAL, 1010),
     ];
     expect(projectTodoHistory(resumedBlocked).userMessagesSinceTodoWrite).toBe(3);
-    expect(run(resumedBlocked)).toBeUndefined();
+    expect(await run(resumedBlocked)).toBeUndefined();
 
     // Resumed without another user message stays at 2 (< 3) and can remind.
     const resumedAllowed = [checkpoint, ...iterations(TODO_REMINDER_INTERVAL, 1010)];
     expect(projectTodoHistory(resumedAllowed).userMessagesSinceTodoWrite).toBe(2);
-    expectReminder(run(resumedAllowed));
+    expectReminder(await run(resumedAllowed));
 
     // Appendix-only checkpoint (without contextState) also restores todoUserMessagesSinceWrite.
     const appendixOnly = message({
@@ -364,10 +364,10 @@ describe('Todo reminder user-message threshold (userMessagesSinceTodoWrite)', ()
       timestamp: 999,
     });
     expect(projectTodoHistory([appendixOnly]).userMessagesSinceTodoWrite).toBe(3);
-    expect(run([appendixOnly, ...iterations(TODO_REMINDER_INTERVAL, 1010)])).toBeUndefined();
+    expect(await run([appendixOnly, ...iterations(TODO_REMINDER_INTERVAL, 1010)])).toBeUndefined();
   });
 
-  it('continues to parse v5 compaction appendices without userMessagesSinceTodoWrite', () => {
+  it('continues to parse v5 compaction appendices without userMessagesSinceTodoWrite', async () => {
     const v5Summary = [
       'Summary',
       '',
@@ -396,7 +396,7 @@ describe('Todo reminder user-message threshold (userMessagesSinceTodoWrite)', ()
     expect(compat?.todoUserMessagesSinceWrite).toBeUndefined();
   });
 
-  it('validates both v1 todo_cadence_reminder and v2 todo_reminder and rejects mismatched versions', () => {
+  it('validates both v1 todo_cadence_reminder and v2 todo_reminder and rejects mismatched versions', async () => {
     const v1Details = {
       version: 1 as const,
       summary: { total: 2, active: 2, completed: 0, cancelled: 0 },
@@ -449,27 +449,27 @@ describe('Todo reminder user-message threshold (userMessagesSinceTodoWrite)', ()
 });
 
 describe('No-op TodoWrite keeps the cadence gate armed (M3.1 dupe wave)', () => {
-  it('does not re-issue the reminder after the victim loop: cadence №1 → no-op → cadence №2', () => {
+  it('does not re-issue the reminder after the victim loop: cadence №1 → no-op → cadence №2', async () => {
     // Real victim loop shape (01-session-forensics): a cadence reminder, then
     // the model rewrites the identical snapshot, then enough iterations for a
     // second reminder. The second one must not fire anymore.
     const history = turnWithSnapshot(TODO_CADENCE_INTERVAL);
-    const firstMarker = expectReminder(run(history));
+    const firstMarker = expectReminder(await run(history));
     const loop = [
       ...history,
       firstMarker,
       ...noOpTodoWritePair(90),
       ...iterations(TODO_CADENCE_INTERVAL, 100),
     ];
-    expect(run(loop)).toBeUndefined();
+    expect(await run(loop)).toBeUndefined();
 
     const longer = [...loop, ...noOpTodoWritePair(200), ...iterations(TODO_CADENCE_INTERVAL, 210)];
-    expect(run(longer)).toBeUndefined();
+    expect(await run(longer)).toBeUndefined();
   });
 
-  it('detects no-op records written before the fix (no unchanged flag) via the comparator', () => {
+  it('detects no-op records written before the fix (no unchanged flag) via the comparator', async () => {
     const history = turnWithSnapshot(TODO_CADENCE_INTERVAL);
-    const firstMarker = expectReminder(run(history));
+    const firstMarker = expectReminder(await run(history));
     // Legacy record: identical snapshot, plain success text, no details.unchanged.
     const [call, result] = noOpTodoWritePair(90);
     const legacyResult = { ...(result as object), details: { todos: TODO_SNAPSHOT } };
@@ -480,14 +480,14 @@ describe('No-op TodoWrite keeps the cadence gate armed (M3.1 dupe wave)', () => 
       legacyResult as AgentMessage,
       ...iterations(TODO_CADENCE_INTERVAL, 100),
     ];
-    expect(run(loop)).toBeUndefined();
+    expect(await run(loop)).toBeUndefined();
   });
 
-  it('still resets the counters on a real change after a no-op series', () => {
+  it('still resets the counters on a real change after a no-op series', async () => {
     const history = turnWithSnapshot(TODO_CADENCE_INTERVAL);
-    const firstMarker = expectReminder(run(history));
+    const firstMarker = expectReminder(await run(history));
     const withNoOp = [...history, firstMarker, ...noOpTodoWritePair(90), ...iterations(3, 95)];
-    expect(run(withNoOp)).toBeUndefined();
+    expect(await run(withNoOp)).toBeUndefined();
 
     const changed = TODO_SNAPSHOT.map((todo, index) =>
       index === 1 ? { ...todo, status: 'completed' } : todo,
@@ -501,7 +501,7 @@ describe('No-op TodoWrite keeps the cadence gate armed (M3.1 dupe wave)', () => 
     expect(projection.todoCadence?.assistantIterationsSinceTodoWrite).toBe(TODO_CADENCE_INTERVAL);
   });
 
-  it('keeps cadence counters across a no-op series without checkpoint format changes', () => {
+  it('keeps cadence counters across a no-op series without checkpoint format changes', async () => {
     const base = [user(1), ...todoWritePair(2), ...iterations(3, 10)];
     const withNoOp = [...base, ...noOpTodoWritePair(20), ...iterations(4, 30)];
     const projection = projectTodoHistory(withNoOp);
@@ -690,7 +690,7 @@ describe('Nested todowrite inside run_code with v2 todo_reminder and userMessage
     ];
   }
 
-  it('resets userMessagesSinceTodoWrite on a real nested todowrite inside run_code and fires v2 todo_reminder via isPtcTodoSession', () => {
+  it('resets userMessagesSinceTodoWrite on a real nested todowrite inside run_code and fires v2 todo_reminder via isPtcTodoSession', async () => {
     const changed = TODO_SNAPSHOT.map((todo, index) =>
       index === 1 ? { ...todo, status: 'completed' } : todo,
     );
@@ -718,7 +718,7 @@ describe('Nested todowrite inside run_code with v2 todo_reminder and userMessage
       new ContextUsageAnchorState(),
       (sessionId) => sessionId === 'ses_ptc_only',
     );
-    const decision = ptcHook({
+    const decision = await ptcHook({
       sessionId: 'ses_ptc_only',
       turnId: 'turn-ptc',
       phase: 'iteration',

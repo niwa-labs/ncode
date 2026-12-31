@@ -73,7 +73,8 @@ export function createTodoCadenceReminderHook(
 /**
  * Due when active Todos went untouched, and unreminded, for the interval. A
  * list that three user messages passed by belongs to work the user moved on
- * from, so it is left alone until the model writes the list again.
+ * from, so it is left alone until the model writes the list again. One reminder
+ * per snapshot: repeating it on saturated counters only feeds a polling loop.
  */
 function isTodoReminderDue(
   active: number,
@@ -82,6 +83,7 @@ function isTodoReminderDue(
 ): boolean {
   return (
     active > 0 &&
+    !projection.reminderSinceTodoWrite &&
     (projection.userMessagesSinceTodoWrite ?? 0) < TODO_REMINDER_STALE_USER_MESSAGES &&
     cadence.assistantIterationsSinceTodoWrite >= TODO_REMINDER_INTERVAL &&
     cadence.assistantIterationsSinceReminder >= TODO_REMINDER_INTERVAL

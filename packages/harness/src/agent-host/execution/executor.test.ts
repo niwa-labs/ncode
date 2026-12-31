@@ -110,6 +110,9 @@ import {
   resolveProviderContextMode,
 } from './prompt.js';
 import { waitFor } from '../../../test/helpers/time-budget.js';
+import { classifyTaskOutputRead, createContextTaskReads } from './task-output-read.js';
+import { reconcileBackgroundTaskSteering } from './background-task-steering-dedup.js';
+import { executionModelFields } from '../local-agent-host-helpers.js';
 
 // Every test runs as `session-1`; the Tool Search prefix window a catalog build
 // leaves is process-wide and must not leak into the next test.
@@ -6464,9 +6467,9 @@ describe('LocalRuntimeTurnExecutor beforeLlmCall compaction hooks', () => {
       };
       const executorOptions = {
         ...options(async (runInput) => {
-          const capture = runInput.hooks?.onLlmCallPreparedHook?.at(-1);
-          if (!capture) throw new Error('LLM call evidence hook missing');
-          await capture({
+          const captures = runInput.hooks?.onLlmCallPreparedHook;
+          if (!captures?.length) throw new Error('LLM call evidence hook missing');
+          const prepared: Parameters<(typeof captures)[number]>[0] = {
             sessionId: runInput.sessionId,
             turnId: runInput.turnId,
             phase: 'initial',
@@ -6480,7 +6483,8 @@ describe('LocalRuntimeTurnExecutor beforeLlmCall compaction hooks', () => {
             systemPrompt: runInput.systemPrompt ?? '',
             tools: [{ name: 'read', description: 'read files', parameters: { type: 'object' } }],
             thinkingLevel: 'medium',
-          });
+          };
+          for (const capture of captures) await capture(prepared);
           await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
         }),
         outputTokenCap: { resolveOutputTokenCap: () => 512 },
@@ -9375,84 +9379,102 @@ describe('prompt section change diff-gated delta notices', () => {
 
 describe('background-task completion deduplication & PTC visibility', () => {
   it('distinguishes delivered vs notified reads across single, truncated, batch, and PTC child calls', () => {
-    const tracker = createContextTaskReadsTracker();
+    const tracker = createContextTaskReads();
+    const read = (
+      args: Record<string, unknown>,
+      details: Record<string, unknown>,
+      contentText?: string,
+    ) =>
+      classifyTaskOutputRead({
+        toolName: 'task_output',
+        args,
+        details,
+        ...(contentText === undefined ? {} : { contentText }),
+      });
+    // The envelope and host lines are stripped; the empty-output placeholder has no body.
     expect(
-      stripTaskOutputXmlWrapper(
+      read(
+        { task_id: 't-body' },
+        { task_id: 't-body', status: 'succeeded' },
         '<task_output status="succeeded">\n<task_output_cursor next_offset="5" />\n<bash_status>exit 0</bash_status>\nhello\n</task_output>',
-      ),
+      ).outputText,
     ).toBe('hello');
     expect(
-      stripTaskOutputXmlWrapper(
+      read(
+        { task_id: 't-body' },
+        { task_id: 't-body', status: 'succeeded' },
         '<task_output status="succeeded">\n(no output yet)\n</task_output>',
-      ),
+      ).outputText,
     ).toBe('');
 
     // Single full terminal read -> delivered after history commit.
-    tracker.recordCall({
-      toolCallId: 'c1',
-      toolName: 'task_output',
-      args: { task_id: 't-full' },
-      details: { task_id: 't-full', status: 'succeeded' },
-      contentText: '<task_output status="succeeded">\nresult-body\n</task_output>',
-    });
+    tracker.recordTopLevel(
+      'c1',
+      read(
+        { task_id: 't-full' },
+        { task_id: 't-full', status: 'succeeded' },
+        '<task_output status="succeeded">\nresult-body\n</task_output>',
+      ),
+    );
     // Truncated read -> notified only.
-    tracker.recordCall({
-      toolCallId: 'c2',
-      toolName: 'task_output',
-      args: { task_id: 't-trunc' },
-      details: { task_id: 't-trunc', status: 'succeeded', truncated: true },
-      contentText: '<task_output status="succeeded">\npartial\n</task_output>',
-    });
+    tracker.recordTopLevel(
+      'c2',
+      read(
+        { task_id: 't-trunc' },
+        { task_id: 't-trunc', status: 'succeeded', truncated: true },
+        '<task_output status="succeeded">\npartial\n</task_output>',
+      ),
+    );
     // Batch read -> terminal items notified only.
-    tracker.recordCall({
-      toolCallId: 'c3',
-      toolName: 'task_output',
-      args: { task_ids: ['t-batch-done', 't-batch-run'] },
-      details: {
-        tasks: [
-          { task_id: 't-batch-done', status: 'failed' },
-          { task_id: 't-batch-run', status: 'running' },
-        ],
-      },
-    });
+    tracker.recordTopLevel(
+      'c3',
+      read(
+        { task_ids: ['t-batch-done', 't-batch-run'] },
+        {
+          tasks: [
+            { task_id: 't-batch-done', status: 'failed' },
+            { task_id: 't-batch-run', status: 'running' },
+          ],
+        },
+      ),
+    );
     // PTC child read whose body IS echoed in non-truncated outer run_code output -> delivered.
-    tracker.recordCall({
-      toolCallId: 'rc1/1',
-      parentToolCallId: 'rc1',
-      toolName: 'task_output',
-      args: { task_id: 't-ptc-echo' },
-      details: { task_id: 't-ptc-echo', status: 'succeeded' },
-      contentText: '<task_output status="succeeded">\nechoed-value\n</task_output>',
-    });
-    tracker.finalizeOuterCall({
-      toolCallId: 'rc1',
+    tracker.recordChild(
+      'rc1',
+      read(
+        { task_id: 't-ptc-echo' },
+        { task_id: 't-ptc-echo', status: 'succeeded' },
+        '<task_output status="succeeded">\nechoed-value\n</task_output>',
+      ),
+    );
+    tracker.finalizeOuterCall('rc1', {
       succeededUnreplaced: true,
-      returnTruncated: false,
-      visibleOuterText: '{"out":"echoed-value"}',
+      returnCut: false,
+      visibleText: '{"out":"echoed-value"}',
     });
     // PTC child read NOT echoed in outer run_code output -> downgraded to notified.
-    tracker.recordCall({
-      toolCallId: 'rc2/1',
-      parentToolCallId: 'rc2',
-      toolName: 'task_output',
-      args: { task_id: 't-ptc-hidden' },
-      details: { task_id: 't-ptc-hidden', status: 'succeeded' },
-      contentText: '<task_output status="succeeded">\nsecret-body\n</task_output>',
-    });
-    tracker.finalizeOuterCall({
-      toolCallId: 'rc2',
+    tracker.recordChild(
+      'rc2',
+      read(
+        { task_id: 't-ptc-hidden' },
+        { task_id: 't-ptc-hidden', status: 'succeeded' },
+        '<task_output status="succeeded">\nsecret-body\n</task_output>',
+      ),
+    );
+    tracker.finalizeOuterCall('rc2', {
       succeededUnreplaced: true,
-      returnTruncated: false,
-      visibleOuterText: '{"ok":true}',
+      returnCut: false,
+      visibleText: '{"ok":true}',
     });
     // Errored toolResult in history must NOT latch.
-    tracker.recordCall({
-      toolCallId: 'c-err',
-      toolName: 'task_output',
-      args: { task_id: 't-err-commit' },
-      details: { task_id: 't-err-commit', status: 'succeeded' },
-      contentText: '<task_output status="succeeded">\nboom\n</task_output>',
-    });
+    tracker.recordTopLevel(
+      'c-err',
+      read(
+        { task_id: 't-err-commit' },
+        { task_id: 't-err-commit', status: 'succeeded' },
+        '<task_output status="succeeded">\nboom\n</task_output>',
+      ),
+    );
 
     // Nothing committed yet.
     expect([...tracker.seenTaskIds()]).toEqual([]);
@@ -9464,7 +9486,7 @@ describe('background-task completion deduplication & PTC visibility', () => {
       { role: 'toolResult', toolCallId: 'rc1', isError: false },
       { role: 'toolResult', toolCallId: 'rc2', isError: false },
       { role: 'toolResult', toolCallId: 'c-err', isError: true },
-    ]);
+    ] as never);
 
     expect([...tracker.deliveredTaskIds()].sort()).toEqual(['t-full', 't-ptc-echo']);
     expect([...tracker.seenTaskIds()].sort()).toEqual([
@@ -9594,6 +9616,15 @@ describe('background-task completion deduplication & PTC visibility', () => {
 });
 
 describe('post-switch in-flight steer uses new model', () => {
+  // The Agent Host adds the model comparison to every conversation Turn this way.
+  function modelFields(
+    base: ReturnType<typeof executionInput>,
+    preparation: ReturnType<typeof executionInput>['preparation'] = base.preparation,
+  ) {
+    const session = { ...base.session, sessionKind: 'conversation' as const };
+    return executionModelFields({ get: async () => session } as never, { session, preparation });
+  }
+
   it('restores mid-turn user steering and sets stopAfterSteering when session effectiveModel changed', async () => {
     const restoreSteering = vi.fn(async () => undefined);
     const ackSteering = vi.fn(async () => undefined);
@@ -9606,21 +9637,24 @@ describe('post-switch in-flight steer uses new model', () => {
     };
     let polledMessages: unknown[] = [];
     let stopFlag = false;
-    const executorOptions = {
-      ...options(async (runInput) => {
-        polledMessages = (await runInput.getSteeringMessages?.({ boundary: 'mid-turn' })) ?? [];
-        stopFlag = runInput.shouldStopAfterSteering?.() ?? false;
-        await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
-      }),
-      resolveSessionEffectiveModel: vi.fn(async () => 'anthropic/claude-sonnet-4'),
-    };
+    const executorOptions = options(async (runInput) => {
+      polledMessages = (await runInput.getSteeringMessages?.({ boundary: 'mid-turn' })) ?? [];
+      stopFlag = runInput.shouldStopAfterSteering?.() ?? false;
+      await runInput.eventWriter.pushRuntime(terminalEvent(RuntimeEventStatus.COMPLETED));
+    });
     const baseInput = executionInput();
+    const session = {
+      ...baseInput.session,
+      sessionKind: 'conversation' as const,
+      effectiveModel: 'openai/gpt-4o',
+    };
     const input = executionInput({
-      session: {
-        ...baseInput.session,
-        sessionKind: 'conversation',
-        effectiveModel: 'openai/gpt-4o',
-      },
+      ...executionModelFields(
+        {
+          get: vi.fn(async () => ({ ...session, effectiveModel: 'anthropic/claude-sonnet-4' })),
+        } as never,
+        { session, preparation: baseInput.preparation },
+      ),
       control: {
         ...baseInput.control,
         drainSteering: vi.fn(async () => [userSteer as never]),
@@ -9660,7 +9694,7 @@ describe('post-switch in-flight steer uses new model', () => {
     const baseInput = executionInput();
     await new LocalRuntimeTurnExecutor(executorOptions).execute(
       executionInput({
-        session: { ...baseInput.session, sessionKind: 'conversation' },
+        ...modelFields(baseInput),
         control: {
           ...baseInput.control,
           drainSteering: vi.fn(async () => [miniappSteer as never]),
@@ -9704,14 +9738,13 @@ describe('post-switch in-flight steer uses new model', () => {
     const baseInput = executionInput();
     const withSnakeConfig = (steerItem: unknown) =>
       executionInput({
-        session: { ...baseInput.session, sessionKind: 'conversation' },
-        preparation: {
+        ...modelFields(baseInput, {
           ...baseInput.preparation,
           agentConfig: {
             ...baseInput.preparation.agentConfig,
             model: { provider_id: 'snake-provider', model_id: 'snake-model' },
           },
-        },
+        }),
         control: {
           ...baseInput.control,
           drainSteering: vi.fn(async () => [steerItem as never]),

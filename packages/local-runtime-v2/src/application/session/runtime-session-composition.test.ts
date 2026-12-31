@@ -1,11 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { SAFETY_SCENE } from '../../service/content-safety/index.js';
 import type { LocalRuntimeConfig } from '../../service/model-system/index.js';
-import {
-  createConfigFieldSafetyReviewPort,
-  isUnmanagedDefaultModel,
-} from './runtime-session-composition.js';
+import { initializeBunnySpaceReview } from '../../service/write-review/index.js';
+import { createByokSessionChecker, isUnmanagedModelSelection } from './session-title-policy.js';
 
 function makeConfig(overrides: Partial<LocalRuntimeConfig> = {}): LocalRuntimeConfig {
   return {
@@ -15,10 +12,10 @@ function makeConfig(overrides: Partial<LocalRuntimeConfig> = {}): LocalRuntimeCo
   };
 }
 
-describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => {
+describe('BYOK model detection and Bunny write review', () => {
   it('treats minimax_api, minimax_api_key, and enabled third-party custom_provider as unmanaged', () => {
     expect(
-      isUnmanagedDefaultModel(
+      isUnmanagedModelSelection(
         makeConfig({
           defaultModel: 'minimax_api/MiniMax-M2.7',
         }),
@@ -26,7 +23,7 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
     ).toBe(true);
 
     expect(
-      isUnmanagedDefaultModel(
+      isUnmanagedModelSelection(
         makeConfig({
           defaultModel: 'minimax/MiniMax-M3',
           minimaxModelSource: 'minimax_api_key',
@@ -41,7 +38,7 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
     ).toBe(true);
 
     expect(
-      isUnmanagedDefaultModel(
+      isUnmanagedModelSelection(
         makeConfig({
           defaultModel: 'custom_provider:work/claude-sonnet',
           custom_provider: {
@@ -55,7 +52,7 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
     ).toBe(true);
 
     expect(
-      isUnmanagedDefaultModel(
+      isUnmanagedModelSelection(
         makeConfig({
           defaultModel: 'custom_provider:minimax-legacy-2/proxy-model',
           custom_provider: {
@@ -70,10 +67,10 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
   });
 
   it('retains managed review for managed minimax login, managed legacy aliases, disabled custom providers, and missing defaults', () => {
-    expect(isUnmanagedDefaultModel(makeConfig())).toBe(false);
+    expect(isUnmanagedModelSelection(makeConfig())).toBe(false);
 
     expect(
-      isUnmanagedDefaultModel(
+      isUnmanagedModelSelection(
         makeConfig({
           defaultModel: 'minimax/MiniMax-M3',
           provider: {
@@ -90,7 +87,7 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
     ).toBe(false);
 
     expect(
-      isUnmanagedDefaultModel(
+      isUnmanagedModelSelection(
         makeConfig({
           defaultModel: 'custom_provider:minimax-legacy/MiniMax-M2.7',
           custom_provider: {
@@ -104,7 +101,7 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
     ).toBe(false);
 
     expect(
-      isUnmanagedDefaultModel(
+      isUnmanagedModelSelection(
         makeConfig({
           defaultModel: 'minimax-legacy/MiniMax-M2.7',
         }),
@@ -112,7 +109,7 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
     ).toBe(false);
 
     expect(
-      isUnmanagedDefaultModel(
+      isUnmanagedModelSelection(
         makeConfig({
           defaultModel: 'custom_provider:work/claude-sonnet',
           custom_provider: {
@@ -127,7 +124,7 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
     ).toBe(false);
   });
 
-  it('skips downstream safety review when active default model is unmanaged and delegates when managed', async () => {
+  it('skips the Bunny write review of a Session on an unmanaged model and reviews a managed one', async () => {
     let activeConfig = makeConfig({
       defaultModel: 'custom_provider:byok/model-a',
       custom_provider: {
@@ -137,13 +134,14 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
         },
       },
     });
-    const review = vi.fn(async () => ({ pass: false as const, errorKind: 'rejected' as const }));
-    const port = createConfigFieldSafetyReviewPort(() => activeConfig, { review });
-
-    await expect(port.review('custom text', SAFETY_SCENE.BunnyItemName)).resolves.toEqual({
-      pass: true,
+    const isByokSession = createByokSessionChecker({
+      config: () => activeConfig,
+      getSession: async (sessionId) => ({ id: sessionId }) as never,
+      readDefinition: async () => undefined,
     });
-    expect(review).not.toHaveBeenCalled();
+    await expect(isByokSession('session-1')).resolves.toBe(true);
+    // Without a caller Session the check fails closed onto the normal review.
+    await expect(isByokSession()).resolves.toBe(false);
 
     activeConfig = makeConfig({
       defaultModel: 'minimax/MiniMax-M3',
@@ -154,12 +152,10 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
         },
       },
     });
+    await expect(isByokSession('session-1')).resolves.toBe(false);
 
-    await expect(port.review('managed text', SAFETY_SCENE.BunnyItemName)).resolves.toEqual({
-      pass: false,
-      errorKind: 'rejected',
-    });
-    expect(review).toHaveBeenCalledTimes(1);
-    expect(review).toHaveBeenCalledWith('managed text', SAFETY_SCENE.BunnyItemName);
+    const review = vi.fn(async () => ({ pass: false as const, errorKind: 'rejected' as const }));
+    const gates = initializeBunnySpaceReview({ review: { review } as never, isByokSession });
+    expect(gates.isByokSession).toBe(isByokSession);
   });
 });

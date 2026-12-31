@@ -176,7 +176,14 @@ function createConversationHarness(
 
   const prepareForUserActivation = vi.fn(async () => undefined);
   const directSend = new DirectSendDeliveryService({
-    turns: { submit, steer },
+    turns: {
+      submit,
+      steer,
+      deliverSideMessage: async (request) => ({
+        status: "delivered" as const,
+        result: (await steer(request as never)) as never,
+      }),
+    },
     queue: {
       snapshot: vi.fn(async () => ({ items: [] }) as never),
       continueQueue: vi.fn(async () => undefined),

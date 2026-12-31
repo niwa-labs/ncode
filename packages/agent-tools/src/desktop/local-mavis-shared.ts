@@ -43,7 +43,8 @@ export interface LocalMavisCommandContext {
   /** The Turn running this tool call; trusted runtime context, never a model argument. */
   currentTurnId?: string;
   currentModel?: string;
-  isPtcChild?: boolean;
+  /** The current-session history facade asked for conversation text only. */
+  historyTextOnly?: boolean;
 }
 
 export type LocalMavisCommandHandler<T extends z.ZodTypeAny = z.ZodTypeAny> = (

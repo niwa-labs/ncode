@@ -1,5 +1,4 @@
 import type {
-  LocalPluginAgentRoster,
   LocalRuntimeToolContext,
   LocalTaskAdapter,
   LocalTaskRunResult,
@@ -60,7 +59,7 @@ export async function runForegroundLocalTask(input: {
     target = await resolveLocalTaskAgentTarget(
       input.host,
       taskInput.agent_name,
-      input.toolCtx.pluginAgents as unknown as LocalPluginAgentRoster | undefined,
+      input.toolCtx.pluginAgents,
     );
   } catch (error) {
     // Rejected before admission, so no task row and no child Session exist.

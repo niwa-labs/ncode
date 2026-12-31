@@ -63,6 +63,7 @@ import type {
   UndeliveredSideMessageRecorder,
 } from './execution/steering/side-message/contracts.js';
 import type {
+  BackgroundTaskDrainPort,
   TurnProcessLifecycle,
   TurnSteeringObserver,
 } from './execution/turn-controller/contracts.js';
@@ -890,6 +891,8 @@ export interface InitializeTurnSystemOptions {
   ) => void;
   /** Observes the number of in-process Turns; must not change Turn behavior. */
   readonly onActiveTurnCountChanged?: (count: number) => void;
+  /** Background tasks that keep the process busy; admission closes with the drain. */
+  readonly backgroundTasks?: BackgroundTaskDrainPort;
   readonly db: AppDb;
   readonly steeringObserver?: TurnSteeringObserver;
   /** 不消费插话的执行方在当前轮结束后再从队列读取消息。 */

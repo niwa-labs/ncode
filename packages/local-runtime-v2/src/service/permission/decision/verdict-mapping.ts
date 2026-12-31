@@ -110,7 +110,7 @@ export async function isCardFreeWebFetch(
 
 function isWebFetchReadMethod(method: unknown): boolean {
   if (method === undefined) return true;
-  return typeof method === 'string' && WEB_FETCH_READ_METHODS.has(method.toUpperCase());
+  return typeof method === 'string' && WEB_FETCH_READ_METHODS.has(method.trim().toUpperCase());
 }
 
 /**

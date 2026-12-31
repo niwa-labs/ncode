@@ -177,7 +177,9 @@ export function formatGoalSummary(goal: GlobalThreadGoal): string {
   } else if (goal.verifyTimeoutSeconds != null) {
     lines.push(`Verify timeout: ${formatGoalVerifyTimeout(goal.verifyTimeoutSeconds)}`);
   }
-  lines.push(`LLM verifier: ${formatGoalVerificationMode(goal.verificationMode)}`);
+  if (goal.verificationMode) {
+    lines.push(`LLM verifier: ${formatGoalVerificationMode(goal.verificationMode)}`);
+  }
   const verification = latestVerificationSummary(goal.lastVerification);
   if (verification) lines.push(verification);
   const excerpt = goal.lastVerification?.commandCheck?.outputExcerpt;

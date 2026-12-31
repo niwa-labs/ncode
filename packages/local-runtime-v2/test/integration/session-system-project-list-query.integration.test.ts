@@ -183,7 +183,7 @@ describe('Project list and sidebar SQL aggregation plans', () => {
     );
     expect(existenceProbe).toBeDefined();
     assertNoUnindexedCorrelatedSessionScan(existenceProbe!);
-    expect(existenceProbe?.sql).toContain('exists (select "session_id" from "local_runtime_sessions"');
+    expect(existenceProbe?.sql).toContain('exists (select 1 from "local_runtime_sessions"');
     expect(existenceProbe?.sql).toContain('"local_runtime_projects"."project_id" = ?');
     expect(existenceProbe?.sql.toLowerCase()).toContain('limit ?');
     assertNoUnindexedCorrelatedSessionScan(existenceProbe!);

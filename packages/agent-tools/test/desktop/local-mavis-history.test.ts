@@ -15,7 +15,13 @@ function fixture() {
     { sessionId: 'session-current', agentName: 'mavis', turnId: 'history-read' },
     { command: 'session messages', args }, signal,
   );
-  return { listMessages, run };
+  // The current-session facade narrows the same tool to conversation text.
+  const scoped = restrictMavisToSessionHistory(toRuntimeTool(tool));
+  const runScoped = (args: Record<string, unknown>) => scoped.impl.execute(
+    { sessionId: 'session-current', agentName: 'mavis', turnId: 'history-read' },
+    { command: 'session messages', args },
+  );
+  return { listMessages, run, runScoped };
 }
 
 describe('mavis session messages contract', () => {
@@ -87,14 +93,14 @@ describe('mavis session messages contract', () => {
     expect(result.text).toContain('Session not found');
   });
   it('returns only conversation text and preserves paging across a tool-only page', async () => {
-    const { run, listMessages } = fixture();
+    const { runScoped, listMessages } = fixture();
     listMessages.mockResolvedValueOnce({
       messages: [{ msg_id: 'message-2', role: 'assistant', msg_content: 'Decision',
         thinking_content: 'THINKING_PRIVATE', tool_calls: [{ tool_call_args: 'RAW_ARGS_PRIVATE', tool_call_result_data: 'RAW_RESULT_PRIVATE' }],
         attachments: [{ data: 'BASE64_PRIVATE' }] }],
       hasMore: true, nextCursor: 'message-2',
     } as never);
-    const result = await run({ session_id: 'me' });
+    const result = await runScoped({ session_id: 'me' });
     expect(listMessages).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'session-current', limit: 20 }),
       undefined,
@@ -104,15 +110,15 @@ describe('mavis session messages contract', () => {
       { msg_id: 'message-2', role: 'assistant', msg_content: 'Decision' },
     ] } });
     listMessages.mockResolvedValueOnce({ messages: [{ msg_id: 'tool-only', role: 'assistant', tool_calls: [] }], hasMore: true, nextCursor: 'tool-only' } as never);
-    expect(JSON.parse((await run({ session_id: 'me', limit: 1 })).text)).toMatchObject({ response: { messages: [], hasMore: true, nextCursor: 'tool-only' } });
+    expect(JSON.parse((await runScoped({ session_id: 'me', limit: 1 })).text)).toMatchObject({ response: { messages: [], hasMore: true, nextCursor: 'tool-only' } });
   });
 
   it('keeps large Unicode pages valid JSON with honest text truncation and a usable cursor', async () => {
-    const { run, listMessages } = fixture();
+    const { runScoped, listMessages } = fixture();
     listMessages.mockResolvedValueOnce({ messages: Array.from({ length: 100 }, (_, index) => ({
       msg_id: 'message-' + index, role: 'user', msg_content: '🌸漢'.repeat(10000),
     })), hasMore: true, nextCursor: 'message-0' } as never);
-    const result = await run({ session_id: 'me', limit: 100 });
+    const result = await runScoped({ session_id: 'me', limit: 100 });
     expect(result.isError).not.toBe(true);
     const output = JSON.parse(result.text);
     expect(output.response.nextCursor).toBe('message-0');
@@ -166,7 +172,7 @@ describe('mavis session messages contract', () => {
     const taskDesc = (
       LocalTaskToolDef.schema.properties as { description: { description?: string } }
     ).description.description;
-    expect(taskDesc).toContain("Write it in the user's language, matching your replies");
+    expect(taskDesc).toContain("Write it in the user's language.");
   });
 
 });

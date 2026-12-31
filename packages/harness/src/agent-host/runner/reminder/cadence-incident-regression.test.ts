@@ -141,7 +141,7 @@ describe('incident mvs_fd066dbd regression: cadence injections per turn', () => 
         history.push(backgroundDecision.message);
         injections += 1;
       }
-      const todoDecision = todoHook(hookInput(history, 'iteration'));
+      const todoDecision = await todoHook(hookInput(history, 'iteration'));
       if (todoDecision?.type === 'appendMessage') {
         history.push(todoDecision.message);
         injections += 1;

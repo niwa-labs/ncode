@@ -77,7 +77,7 @@ describe('createV1CompatibleTurnSubmission background delivery origin', () => {
 });
 
 describe('V1ConversationCompatibilityService session creation', () => {
-  it('forwards pluginAgentDefinition alongside taskPluginAgent', async () => {
+  it('forwards the trusted pluginAgentDefinition', async () => {
     const createInternalSession = vi.fn(async (input) => ({
       sessionId: 'sess-branch-1',
       agentName: input.agentName,
@@ -100,27 +100,17 @@ describe('V1ConversationCompatibilityService session creation', () => {
       description: 'Reviews diffs',
       content: 'Review carefully.',
     };
-    const taskPluginAgent = {
-      pluginName: 'code-tools',
-      agentName: 'legacy',
-      scopedName: 'code-tools:legacy',
-      description: 'Legacy',
-      content: 'Legacy.',
-    };
-
     await service.lifecycle.createSession({
       agentName: 'worker',
       sessionType: 'branch',
       workspaceDir: '/workspace',
       pluginAgentDefinition,
-      taskPluginAgent,
     });
 
     expect(createInternalSession).toHaveBeenCalledWith(
       expect.objectContaining({
         pluginAgentDefinition,
-        taskPluginAgent,
-      }),
+        }),
     );
   });
 

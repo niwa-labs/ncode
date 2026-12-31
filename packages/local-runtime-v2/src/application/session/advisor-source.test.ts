@@ -396,6 +396,7 @@ describe('Advisor per-session overrides & standard modes (tool / verify / proact
         outputRevisionInstruction: '',
       })),
       ptcStoreRequested: () => true,
+      readRuntimeConfig: () => ({}),
     };
     const modelResolver = {
       resolveModel: vi.fn(async () => ({

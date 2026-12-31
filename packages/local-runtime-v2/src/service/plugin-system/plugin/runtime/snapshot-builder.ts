@@ -1025,8 +1025,6 @@ function turnPluginAgent(
   const { plugin, pluginId } = input;
   const icon = optionalPluginIcon(plugin);
   return freeze({
-    name: agent.scopedName,
-    sourceKind: input.sourceKind,
     scopedName: agent.scopedName,
     pluginName: plugin.name,
     ...(pluginId ? { pluginMarketplace: pluginId.marketplace } : {}),

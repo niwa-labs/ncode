@@ -495,7 +495,7 @@ export class LocalMavisTool implements ToolImpl<
         currentSessionId: ctx.sessionId,
         currentTurnId: ctx.turnId,
         currentModel: currentLocalCronModel(ctx),
-        isPtcChild,
+        ...(ctx.sessionHistoryTextOnly === true ? { historyTextOnly: true } : {}),
       },
       input.command,
       input.args,
@@ -1616,14 +1616,7 @@ async function handleSessionMessages(
     signal,
   );
   if (signal?.aborted) return failure(ctx.command, 'local_runtime', 'Operation aborted');
-  if (
-    !ctx.isPtcChild &&
-    !ctx.currentCoordinator &&
-    !args.include_tool_outputs &&
-    !args.include_thinking &&
-    args.max_output_chars === undefined &&
-    args.offset === undefined
-  ) {
+  if (ctx.historyTextOnly) {
     return success(ctx.command, {
       ...page,
       format: 'text',
@@ -2406,7 +2399,12 @@ export function restrictMavisToSessionHistory(tool: LocalRuntimeTool): LocalRunt
         const text = JSON.stringify(output);
         return { tool_name: 'mavis', isError: true, text, content: [{ type: 'text', text }] };
       }
-      return tool.impl.execute(ctx, { ...request, args: { ...args, session_id: id ?? 'me' } }, signal, onUpdate);
+      return tool.impl.execute(
+        { ...ctx, sessionHistoryTextOnly: true },
+        { ...request, args: { ...args, session_id: id ?? 'me' } },
+        signal,
+        onUpdate,
+      );
     },
   };
   SESSION_HISTORY_IMPLEMENTATIONS.add(impl);

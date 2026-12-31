@@ -8,7 +8,6 @@ import type {
   ConversationPluginAgentDefinition,
   ConversationSessionKind,
   ConversationTaskModelSelection,
-  ConversationTaskPluginAgent,
   RuntimeConversation,
 } from "@mavis/conversation-contract";
 import type { GlobalEventInput } from "@mavis/shared/global-events";
@@ -690,7 +689,6 @@ export class LocalApiAgentRoutes {
 
   async createSession(input: {
     agentName?: string;
-    taskPluginAgent?: ConversationTaskPluginAgent;
     workspaceDir?: string;
     sessionType?: "root" | "branch";
     sessionKind?: ConversationSessionKind;

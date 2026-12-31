@@ -24,7 +24,7 @@ interface TuiGoalCompositionOptions {
   readonly chrome: () => TuiChromeFlow | undefined;
   readonly isStopped: () => boolean;
   readonly hasLiveRun?: () => boolean;
-  readonly liveRunIsGoalTurn?: () => boolean;
+  readonly liveRunIsGoalTurn?: () => boolean | Promise<boolean>;
   readonly updateChrome: () => void;
   readonly onEditorChanged?: () => void;
   readonly requestRender: () => void;

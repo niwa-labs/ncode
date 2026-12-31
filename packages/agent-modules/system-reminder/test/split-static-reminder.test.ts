@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import {
   AgentFrameworkType,
@@ -6,7 +6,6 @@ import {
   Role,
   SessionType,
   SystemReminderService,
-  _resetMediaOutputStateForTests,
   agentContextProvider,
   buildAgentContextBlock,
   buildDynamicAgentContextBlock,
@@ -65,10 +64,6 @@ const noopLogger: Logger = {
 };
 
 describe('system-reminder splitStatic prompt-cache split', () => {
-  beforeEach(() => {
-    _resetMediaOutputStateForTests();
-  });
-
   it('keeps static turn-1 context byte-identical across volatile date and browserBridge changes', async () => {
     const createService = (env: AgentEnv) => {
       const collector: DataCollector = {
@@ -98,8 +93,6 @@ describe('system-reminder splitStatic prompt-cache split', () => {
       makeEnv({ date: '2026-12-09', browserBridge: { profile: 'default', claimedTabs: 2 } }),
     ).buildReminder(makeSession('sess-a'), makeMessage(), { splitStatic: true });
 
-    _resetMediaOutputStateForTests();
-
     const second = await createService(
       makeEnv({ date: '2026-12-10', browserBridge: undefined }),
     ).buildReminder(makeSession('sess-a'), makeMessage(), { splitStatic: true });
@@ -107,9 +100,10 @@ describe('system-reminder splitStatic prompt-cache split', () => {
     expect(first.staticText).toBeDefined();
     expect(first.staticText).toBe(second.staticText);
     expect(first.staticText).toContain('<agent-context>');
-    expect(first.staticText).toContain('sessionId: sess-static-1');
+    expect(first.staticText).toContain('workspaceDir: /workspace/demo');
     expect(first.staticText).toContain('<media-output-reminder>');
-    expect(first.staticText).toContain('<available_memory_topics>');
+    // Topic lists belong to one Session, so they stay out of the cross-session bytes.
+    expect(first.staticText).not.toContain('<available_memory_topics>');
     expect(first.staticText).not.toContain('date:');
     expect(first.staticText).not.toContain('browserBridge:');
     expect(first.staticText).not.toContain('<handoff>dynamic-note</handoff>');
@@ -119,7 +113,7 @@ describe('system-reminder splitStatic prompt-cache split', () => {
     expect(first.text).toContain('<handoff>dynamic-note</handoff>');
     expect(first.text).not.toContain('workspaceDir:');
     expect(first.text).not.toContain('<media-output-reminder>');
-    expect(first.text).not.toContain('<available_memory_topics>');
+    expect(first.text).toContain('<available_memory_topics>');
 
     expect(second.text).toContain('date: 2026-12-10');
     expect(second.text).not.toContain('browserBridge:');
@@ -155,11 +149,12 @@ describe('system-reminder splitStatic prompt-cache split', () => {
     expect(splitTurn1.text).toContain(buildDynamicAgentContextBlock(env));
     expect(splitTurn1.text).not.toContain('<media-output-reminder>');
 
-    // Turn 2 should not re-emit staticText or media-output-reminder (backoff interval is 10 turns).
+    // The static part is stable, so every turn returns the same bytes and the
+    // request-window hook sends them once; the dynamic part never repeats them.
     const splitTurn2 = await service.buildReminder(makeSession('sess-split'), makeMessage(), {
       splitStatic: true,
     });
-    expect(splitTurn2.staticText).toBeUndefined();
+    expect(splitTurn2.staticText).toBe(splitTurn1.staticText);
     expect(splitTurn2.text).not.toContain('<media-output-reminder>');
   });
 

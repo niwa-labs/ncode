@@ -19,7 +19,7 @@ import {
   type LocalTaskRunnerHostWithSessionLookup,
 } from './local-task-host.js';
 import { normalizeLocalTaskInput, taskModelSelectionFor } from './local-task-input.js';
-import { resolveLocalTaskAgentTarget } from './local-task-subagents.js';
+import { resolveLocalTaskAgentTarget, taskSessionOwner } from './local-task-subagents.js';
 
 export type PrepareLocalTaskExecutionResult =
   | {
@@ -146,10 +146,7 @@ export async function createLocalTaskChildSession(input: {
     });
   }
   const childSession = await input.host.agentRoutes.createSession({
-    // Upstream runs plugin-declared delegates under the builtin `worker`
-    // role; the declaration itself rides into the binding capture.
-    agentName: input.target.pluginAgent ? 'worker' : input.target.resolvedAgentName,
-    ...(input.target.pluginAgent ? { taskPluginAgent: input.target.pluginAgent } : {}),
+    ...taskSessionOwner(input.target),
     workspaceDir: input.parentSession.workspaceDir || input.host.resolveDefaultWorkspaceDir(),
     sessionType: 'branch',
     sessionKind: 'task',
