@@ -112,7 +112,7 @@ export function withinCoordinatorAccess(
  * Turn yet, so the model saved with the conversation decides until the next one.
  */
 export function createCoordinatorAccess(input: {
-  readonly config: () => Pick<LocalRuntimeConfig, 'defaultModel' | 'minimaxServices'>;
+  readonly config: () => Parameters<typeof coordinatorMayUseMinimaxAccount>[0];
   readonly mainSessionId: () => string | undefined;
   readonly savedModel: (sessionId: string) => Promise<string | null | undefined>;
 }): () => Promise<boolean> {
