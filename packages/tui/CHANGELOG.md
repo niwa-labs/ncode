@@ -1,5 +1,12 @@
 # Ncode changelog
 
+## 0.5.17 · 2026-12-31
+
+- **Fix false "The turn window closed" errors after long answers**: an answer of more than about 2,000 streamed chunks, reasoning included, could end with "The turn window closed before the turn ended" although it had completed and was saved. The view now keeps its place while such an answer finishes.
+- **Reliable end of turn after reconnecting**: a view that reconnects to a turn that has already ended now receives its real result, including failures, instead of reporting an unconfirmed turn or waiting indefinitely.
+- **No irrelevant 5-hour quota on M Plan**: the status line, `/status` and `/usage` hide the 5-hour window when it cannot limit you: on the Scale tier, and for M4, DeepSeek V4.1 Flash, image and video models on Go, Explore and Build. An unlimited 5-hour window is hidden too. Legacy Token Plan accounts keep it.
+- Based on MCode 0.8.5 (synced through `787f87af`, with selected 0.8.6–0.9.1 features and fixes, and embedded `mcode-tools` 0.0.8) and Pi 1.9.0 (with Pi `5262a58d` / 1.10.0 TUI engine adaptations).
+
 ## 0.5.16 · 2026-12-31
 
 - **Reasoning effort for custom providers**: declare the levels a custom model accepts with `ncode provider add --effort-levels low,medium,high --default-effort high`, or edit **Effort levels** and **Default effort** for an existing connection in `/provider`. The levels are then available to `--effort`, `/model` and ACP clients, and `provider list --json` shows them. `--use` tests every declared level before saving.

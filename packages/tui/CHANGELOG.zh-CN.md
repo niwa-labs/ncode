@@ -1,5 +1,12 @@
 # Ncode 更新日志
 
+## 0.5.17 · 2026-12-31
+
+- **修复长回答结束后误报 “The turn window closed” 的问题**：当一次回答（含推理内容）超过约 2,000 个流式片段时，即使回答已完成并保存，也可能显示 “The turn window closed before the turn ended”。现在，界面会在此类回答收尾时保持读取位置。
+- **重新连接后可靠获知回合结果**：界面重新连接到已结束的回合时，现在会收到真实结果（包括失败），不再误报回合状态未确认，也不会无限等待。
+- **M Plan 不再显示无关的 5 小时额度**：当 5 小时窗口不会限制你时，状态栏、`/status` 和 `/usage` 会将其隐藏：包括 Scale 档位，以及 Go、Explore、Build 档位下的 M4、DeepSeek V4.1 Flash、图像和视频模型。不限量的 5 小时窗口也会隐藏。旧版 Token Plan 账户仍保留该窗口。
+- 基于 MCode 0.8.5（已同步至 `787f87af`，含精选的 0.8.6–0.9.1 功能与修复，内置 `mcode-tools` 0.0.8），内置 Pi 1.9.0（含 Pi `5262a58d` / 1.10.0 TUI 引擎适配）。
+
 ## 0.5.16 · 2026-12-31
 
 - **自定义提供商支持推理强度**：可通过 `ncode provider add --effort-levels low,medium,high --default-effort high` 声明自定义模型支持的推理强度档位，也可在 `/provider` 中为已有连接编辑 **Effort levels** 和 **Default effort**。声明后，`--effort`、`/model` 和 ACP 客户端均可选择这些档位，`provider list --json` 也会显示它们。使用 `--use` 时，保存前会逐一测试所有已声明的档位。
