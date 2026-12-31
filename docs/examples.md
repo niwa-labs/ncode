@@ -142,8 +142,13 @@ The override defaults to `false`, so a provider that ignores these headers is un
 
 ## 3. Search and image input
 
-For a custom BYOK model, declare image input support explicitly when adding the
-provider. Use this only if the selected provider endpoint and model accept images:
+When a custom BYOK endpoint lists the input modalities of a model in `/models`,
+Ncode saves them with the model: on import, when you add the model by ID, and for
+a saved model without its own declaration after a successful `provider test`. Your
+own settings always win.
+
+If the endpoint does not list them, declare image input support explicitly when
+adding the provider. Use this only if the endpoint and model accept images:
 
 ```bash
 pnpm ncode provider add --name my-vision-provider --base-url https://example.com/v1 \
@@ -152,8 +157,8 @@ pnpm ncode provider add --name my-vision-provider --base-url https://example.com
 ```
 
 `--support-image` applies to every repeated `--model` and saves
-`capabilities.support_image: true`. Without it, adding an unknown custom model
-does not infer image support from its name. `--use` and `provider test` check
+`capabilities.support_image: true`. Image support is never inferred from the name
+of a model. `--use` and `provider test` check
 connectivity with a text request; they do not verify vision support.
 
 For an existing provider, close Ncode and add the capability to the matching model
