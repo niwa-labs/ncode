@@ -314,6 +314,32 @@ describe('saved provider model refresh', () => {
     expect(port.saveUserModelProviderCandidate).not.toHaveBeenCalled();
   });
 
+  it('keeps what the server lists about an added model', async () => {
+    const port = createPort();
+    port.discoverUserModelsCandidate.mockResolvedValue([
+      { modelId: 'new-model', input: ['text', 'image'], contextWindow: 64_000, maxOutputTokens: 8_000, reasoningEfforts: ['low'] },
+    ]);
+    await expect(new McodeProviderApplication(port).refreshModels(provider)).resolves.toBe(1);
+    expect(port.saveUserModelProviderCandidate.mock.calls[0]?.[0].models?.[1]).toEqual({
+      modelId: 'new-model', configurationSource: 'discovered', modalities: { input: ['text', 'image'] },
+      limit: { context: 64_000, output: 8_000 }, effortOptions: ['low'],
+    });
+  });
+
+  it('saves again only for a model that never declared its inputs', async () => {
+    const port = createPort();
+    port.discoverUserModelsCandidate.mockResolvedValue([{ modelId: 'old-model', input: ['text', 'image'] }]);
+    const application = new McodeProviderApplication(port);
+    await expect(application.refreshModels(provider)).resolves.toBe(0);
+    expect(port.saveUserModelProviderCandidate).toHaveBeenCalledWith(expect.objectContaining({
+      models: [{ modelId: 'old-model' }], modelId: 'old-model', skipConnectionTest: true, saveAndUse: false,
+    }));
+    port.saveUserModelProviderCandidate.mockClear();
+    const declared = { ...provider, models: [{ modelId: 'old-model', selected: true, modalities: { input: ['text'] } }] };
+    await expect(application.refreshModels(declared)).resolves.toBe(0);
+    expect(port.saveUserModelProviderCandidate).not.toHaveBeenCalled();
+  });
+
   it('keeps the saved configuration when discovery fails', async () => {
     const port = createPort();
     port.discoverUserModelsCandidate.mockRejectedValue(new Error('Authentication failed'));

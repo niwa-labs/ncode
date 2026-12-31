@@ -1280,3 +1280,189 @@ describe('custom provider import admission', () => {
     expect(view?.models[0]?.status?.state).toBe('available');
   });
 });
+
+describe('what the server lists about a model', () => {
+  const BASE_URL = 'https://models.example/v1';
+  const listed = {
+    modelId: 'vision-1',
+    contextWindow: 64_000,
+    maxOutputTokens: 8_000,
+    input: ['text', 'image'],
+    reasoningEfforts: ['low', 'high'],
+  };
+  const discovery = (...models: object[]) => ({ ok: true, models }) as ModelDiscoveryResult;
+  const savedModel = (h: Harness, modelId = 'vision-1') =>
+    Object.values(h.config.custom_provider ?? {})[0]?.models?.[modelId];
+  const withSaved = (model: object) =>
+    makeHarness({
+      custom_provider: {
+        work: {
+          enabled: true,
+          api: 'openai-completions',
+          options: { baseURL: BASE_URL, apiKey: CUSTOM_KEY },
+          models: { 'vision-1': model },
+        },
+      },
+    } as Partial<LocalRuntimeConfig>);
+  const create = (h: Harness, model: object = {}) =>
+    h.service.createUserProvider({
+      name: 'Work',
+      baseUrl: BASE_URL,
+      apiKey: CUSTOM_KEY,
+      apiFormat: 'openai-completions',
+      models: [{ modelId: 'vision-1', ...model }],
+    });
+  const save = (h: Harness, model: object = {}, skipConnectionTest = false) =>
+    h.service.saveUserModelProviderCandidate({
+      candidate: {
+        name: 'Work',
+        baseUrl: BASE_URL,
+        apiKey: CUSTOM_KEY,
+        apiFormat: 'openai-completions',
+        models: [{ modelId: 'vision-1', ...model }],
+      },
+      modelId: 'vision-1',
+      skipConnectionTest,
+    });
+
+  it.each([
+    ['provider add', create],
+    ['a typed ID', save],
+  ])('is kept for %s', async (_name, add) => {
+    const h = makeHarness();
+    h.setDiscoverResult(discovery(listed));
+    await add(h);
+    expect(h.discoverCalls[0]).toMatchObject({ apiKey: CUSTOM_KEY });
+    expect(savedModel(h)).toMatchObject({
+      modalities: { input: ['text', 'image'] },
+      limit: { context: 64_000, output: 8_000 },
+      thinking: { effortOptions: ['low', 'high'] },
+    });
+  });
+
+  it.each([
+    ['provider add', create],
+    ['a typed ID', save],
+  ])('never replaces explicit settings for %s', async (_name, add) => {
+    const h = makeHarness();
+    h.setDiscoverResult(discovery(listed));
+    await add(h, {
+      capabilities: { support_image: false },
+      limit: { context: 32_000 },
+      effortOptions: ['medium'],
+    });
+    const model = savedModel(h);
+    expect(model?.modalities?.input).toBeUndefined();
+    expect(model?.capabilities?.support_image).toBe(false);
+    expect(model?.limit?.context).toBe(32_000);
+    expect(JSON.stringify(model)).toContain('"medium"');
+    expect(JSON.stringify(model)).not.toContain('"high"');
+  });
+
+  it.each<[string, ModelDiscoveryResult]>([
+    ['lists only the ID', discovery({ modelId: 'vision-1' })],
+    ['does not list the model', discovery({ ...listed, modelId: 'other' })],
+    ['has no model list', { ok: false, errorCode: 'http_404', errorMessage: 'Not found' }],
+  ])('changes nothing when the server %s', async (_name, result) => {
+    const silent = makeHarness();
+    silent.setDiscoverResult(discovery());
+    await create(silent);
+    const h = makeHarness();
+    h.setDiscoverResult(result);
+    await create(h);
+    expect(savedModel(h)).toEqual(savedModel(silent));
+    expect(savedModel(h)?.modalities).toBeUndefined();
+  });
+
+  it('saves without a model list that never answers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const h = makeHarness();
+      h.setDiscoverResult(new Promise(() => {}) as never);
+      const created = create(h);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await created;
+      expect(savedModel(h)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('saves a model that only works without the listed efforts and limits', async () => {
+    const h = makeHarness();
+    h.setDiscoverResult(discovery(listed));
+    h.setTestHandler(async (_key, target) =>
+      JSON.stringify(target).includes('"high"')
+        ? { ok: false, errorCode: 'http_400', errorMessage: 'Unknown effort' }
+        : { ok: true },
+    );
+    await expect(save(h)).resolves.toMatchObject({ ok: true });
+    expect(savedModel(h)?.modalities?.input).toEqual(['text', 'image']);
+    expect(JSON.stringify(savedModel(h))).not.toContain('"high"');
+  });
+
+  it('does not test again with parameters removed when the key is refused', async () => {
+    const h = makeHarness();
+    h.setDiscoverResult(discovery({ ...listed, reasoningEfforts: undefined }));
+    h.setTestResult({ ok: false, errorCode: 'unauthorized', errorMessage: 'Refused' });
+    await expect(save(h)).resolves.toMatchObject({ ok: false });
+    expect(h.testCalls).toHaveLength(1);
+  });
+
+  it.each([
+    ['model', (h: Harness) => h.service.testModel('custom_provider:work', 'vision-1')],
+    ['provider', (h: Harness) => h.service.testProvider('custom_provider:work')],
+  ])('teaches a saved model its inputs after a %s test', async (_name, runTest) => {
+    const h = withSaved({ name: 'Mine' });
+    h.setDiscoverResult(discovery(listed));
+    await expect(runTest(h)).resolves.toMatchObject({ ok: true });
+    expect(savedModel(h)).toEqual({ name: 'Mine', modalities: { input: ['text', 'image'] } });
+    const [view] = h.service.listUserProviders().filter(({ kind }) => kind === 'custom');
+    expect(view?.models[0]?.status?.state).toBe('available');
+  });
+
+  it.each([
+    { modalities: { input: ['text'] } },
+    { capabilities: { support_image: false } },
+  ])('leaves the saved declaration %j alone', async (declaration) => {
+    const h = withSaved(declaration);
+    h.setDiscoverResult(discovery(listed));
+    await h.service.testModel('custom_provider:work', 'vision-1');
+    expect(savedModel(h)).toEqual(declaration);
+    expect(h.discoverCalls).toHaveLength(0);
+  });
+
+  it('keeps a passed test passed when learning cannot be saved', async () => {
+    const h = withSaved({ name: 'Mine' });
+    h.setDiscoverResult(discovery(listed));
+    h.failNextConfigWrite(new Error('disk full'));
+    await expect(
+      h.service.testModel('custom_provider:work', 'vision-1'),
+    ).resolves.toMatchObject({ ok: true });
+    expect(savedModel(h)).toEqual({ name: 'Mine' });
+  });
+
+  it('teaches a saved model when the provider is saved again', async () => {
+    const h = withSaved({ name: 'Mine', limit: { context: 10_000 } });
+    h.setDiscoverResult(discovery(listed));
+    const provider = h.service
+      .listUserProviders()
+      .find(({ providerId }) => providerId === 'custom_provider:work');
+    await h.service.saveUserModelProviderCandidate({
+      candidate: {
+        providerId: 'custom_provider:work',
+        expectedRevision: provider!.configRevision,
+        baseUrl: BASE_URL,
+        models: [{ modelId: 'vision-1' }],
+      },
+      modelId: 'vision-1',
+      skipConnectionTest: true,
+    });
+    expect(savedModel(h)).toMatchObject({
+      name: 'Mine',
+      limit: { context: 10_000 },
+      modalities: { input: ['text', 'image'] },
+    });
+    expect(savedModel(h)?.limit?.output).toBeUndefined();
+  });
+});

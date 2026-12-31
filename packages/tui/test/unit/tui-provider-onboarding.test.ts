@@ -606,7 +606,14 @@ describe("custom provider model import", () => {
   it("discovers with credentials before requiring a model and saves all unique models after selection", async () => {
     const onDiscover = vi.fn(async () => [
       { modelId: " model-a ", displayName: "Model A" },
-      { modelId: "model-b", displayName: "Model B" },
+      {
+        modelId: "model-b",
+        displayName: "Model B",
+        input: ["text", "image"],
+        contextWindow: 64_000,
+        maxOutputTokens: 8_000,
+        reasoningEfforts: ["low", "high"],
+      },
       { modelId: "model-a" },
       { modelId: " " },
     ]);
@@ -643,7 +650,14 @@ describe("custom provider model import", () => {
         saveAndUse: true,
         models: [
           { modelId: "model-a", displayName: "Model A", configurationSource: "discovered" },
-          { modelId: "model-b", displayName: "Model B", configurationSource: "discovered" },
+          {
+            modelId: "model-b",
+            displayName: "Model B",
+            configurationSource: "discovered",
+            modalities: { input: ["text", "image"] },
+            limit: { context: 64_000, output: 8_000 },
+            effortOptions: ["low", "high"],
+          },
         ],
       }),
     );

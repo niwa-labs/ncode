@@ -1,12 +1,13 @@
-import type {
-  McodeProviderApiFormat,
-  McodeDiscoverProviderModelsInput,
-  McodeProviderModel,
-  McodeProviderModelInput,
-  McodeProviderView,
-  McodeProviderTemplate,
-  McodeSaveProviderCandidateInput,
-  McodeSaveProviderCandidateResult,
+import {
+  discoveredModelInput,
+  type McodeDiscoveredModel,
+  type McodeProviderApiFormat,
+  type McodeDiscoverProviderModelsInput,
+  type McodeProviderModelInput,
+  type McodeProviderView,
+  type McodeProviderTemplate,
+  type McodeSaveProviderCandidateInput,
+  type McodeSaveProviderCandidateResult,
 } from '../../../provider/contract.js';
 import { additiveProviderModels, matchesProviderTemplate } from './connections.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
@@ -66,7 +67,7 @@ export interface TuiProviderOnboardingOptions {
   readonly catalogWarning?: string;
   readonly onDiscover?: (
     input: McodeDiscoverProviderModelsInput,
-  ) => Promise<readonly McodeProviderModel[]>;
+  ) => Promise<readonly McodeDiscoveredModel[]>;
   readonly onSave: (
     input: McodeSaveProviderCandidateInput,
   ) => Promise<McodeSaveProviderCandidateResult>;
@@ -474,17 +475,10 @@ export class TuiProviderOnboarding implements Component, Focusable {
         apiFormat: this.customApiFormat,
       });
       const ids = new Set<string>();
-      this.discoveredModels = models.flatMap(({ modelId, displayName }) => {
-        const id = modelId.trim();
-        if (!id || ids.has(id)) return [];
-        ids.add(id);
-        return [
-          {
-            modelId: id,
-            ...(displayName ? { displayName } : {}),
-            configurationSource: 'discovered' as const,
-          },
-        ];
+      this.discoveredModels = models.map(discoveredModelInput).filter(({ modelId }) => {
+        if (!modelId || ids.has(modelId)) return false;
+        ids.add(modelId);
+        return true;
       });
       if (!this.discoveredModels.length) {
         this.status = 'No models returned. Retry or enter a model ID manually.';

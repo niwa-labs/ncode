@@ -2533,6 +2533,7 @@
     "packages/local-runtime-v2/src/service/model-system/index.ts",
     "packages/local-runtime-v2/src/service/model-system/initialize.ts",
     "packages/local-runtime-v2/src/service/model-system/management/api-keys.test.ts",
+    "packages/local-runtime-v2/src/service/model-system/management/discovered-model-facts.ts",
     "packages/local-runtime-v2/src/service/model-system/management/provider-key.ts",
     "packages/local-runtime-v2/src/service/model-system/management/service-candidate-operations.ts",
     "packages/local-runtime-v2/src/service/model-system/management/service-connection-operations.ts",

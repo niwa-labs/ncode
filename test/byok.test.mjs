@@ -52,6 +52,11 @@ test(
     const server = createServer(async (req, res) => {
       let raw = "";
       for await (const chunk of req) raw += chunk;
+      if (req.method === "GET") {
+        // Adding a provider may ask for the model list; this server has none.
+        res.writeHead(404).end();
+        return;
+      }
       const body = JSON.parse(raw);
       requests.push({ url: req.url, auth: req.headers.authorization, body });
       if (!req.url?.endsWith("/chat/completions")) {

@@ -8,6 +8,7 @@ import {
   type ModelProviderTestOutcome,
 } from '../contracts.js';
 import { enqueueProviderMutation, requireCacheStatusView } from './service-helpers.js';
+import { learnSavedModelInputs } from './discovered-model-facts.js';
 import { savedProviderKeyLabel } from '../byok-keys/operations.js';
 
 export async function testProvider(
@@ -34,6 +35,9 @@ async function testProviderNow(
   const result = await context.testResolvedTarget(target);
   const entry = context.toCacheEntry(result, target.fingerprint);
   await context.deps.cache.setProviderStatus(target.cacheKey, entry);
+  if (result.ok && parseProviderId(providerId)?.source !== 'minimax_api') {
+    await learnSavedModelInputs(context, providerId);
+  }
   const keyLabel = opts?.apiKeyOverride ? undefined : savedProviderKeyLabel(context, providerId);
   return {
     ok: result.ok,
@@ -64,6 +68,9 @@ async function testModelNow(
   const result = await context.testResolvedTarget(target);
   const entry = context.toCacheEntry(result, target.fingerprint);
   await context.deps.cache.setModelStatus(target.cacheKey, entry);
+  if (result.ok && parseProviderId(providerId)?.source !== 'minimax_api') {
+    await learnSavedModelInputs(context, providerId);
+  }
   const keyLabel = savedProviderKeyLabel(context, providerId);
   return {
     ok: result.ok,
