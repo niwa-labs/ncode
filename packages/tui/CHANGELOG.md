@@ -1,5 +1,11 @@
 # Ncode changelog
 
+## 0.5.16 · 2026-12-31
+
+- **Reasoning effort for custom providers**: declare the levels a custom model accepts with `ncode provider add --effort-levels low,medium,high --default-effort high`, or edit **Effort levels** and **Default effort** for an existing connection in `/provider`. The levels are then available to `--effort`, `/model` and ACP clients, and `provider list --json` shows them. `--use` tests every declared level before saving.
+- **Clearer effort errors and clearing**: when a custom model has no declared levels, the `--effort` error now explains how to add them. Saving an empty level list clears the stored levels instead of keeping them.
+- Based on MCode 0.8.5 (synced through `787f87af`, with selected 0.8.6–0.9.1 features and fixes, and embedded `mcode-tools` 0.0.8) and Pi 1.9.0 (with Pi `5262a58d` / 1.10.0 TUI engine adaptations).
+
 ## 0.5.15 · 2026-12-25
 
 - **Fix turn assembly crash on frozen plugin MCP tools**: replace in-place `Object.defineProperty` server provenance stamping (`attachRuntimeToolMcpServer`) with a pure shallow-copy helper (`withRuntimeToolMcpServer`) applied once before catalog filtering, preventing `Cannot define property Symbol(mcpServerProvenance), object is not extensible` failures whenever plugins such as `mcode-browser` expose frozen MCP tools while preserving shared plugin snapshots, `def`/`impl` owner identity, and selector summary counts.

@@ -1,5 +1,11 @@
 # Ncode 更新日志
 
+## 0.5.16 · 2026-12-31
+
+- **自定义提供商支持推理强度**：可通过 `ncode provider add --effort-levels low,medium,high --default-effort high` 声明自定义模型支持的推理强度档位，也可在 `/provider` 中为已有连接编辑 **Effort levels** 和 **Default effort**。声明后，`--effort`、`/model` 和 ACP 客户端均可选择这些档位，`provider list --json` 也会显示它们。使用 `--use` 时，保存前会逐一测试所有已声明的档位。
+- **更清晰的错误提示与清除行为**：自定义模型未声明档位时，`--effort` 的错误信息会说明如何添加。保存空的档位列表现在会清除已存储的档位，而不再保留旧值。
+- 基于 MCode 0.8.5（已同步至 `787f87af`，含精选的 0.8.6–0.9.1 功能与修复，内置 `mcode-tools` 0.0.8），内置 Pi 1.9.0（含 Pi `5262a58d` / 1.10.0 TUI 引擎适配）。
+
 ## 0.5.15 · 2026-12-25
 
 - **修复冻结插件 MCP 工具导致回合装配崩溃的问题**：将原地 `Object.defineProperty` 写入 MCP 服务器来源标记（`attachRuntimeToolMcpServer`）替换为纯浅拷贝辅助函数（`withRuntimeToolMcpServer`），并在目录过滤前统一完成标记，避免在 `mcode-browser` 等插件暴露不可扩展的冻结 MCP 工具时抛出 `Cannot define property Symbol(mcpServerProvenance), object is not extensible`，同时保持共享插件快照不可变、`def`/`impl` 归属引用一致以及选择器统计计数准确。
