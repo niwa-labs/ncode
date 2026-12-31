@@ -1407,7 +1407,7 @@ describe('what the server lists about a model', () => {
     ['an import', (h: Harness) => save(h, {
       configurationSource: 'discovered',
       modalities: { input: ['text', 'image'] },
-      limit: { context: 8_000, output: 16_000 },
+      limit: { context: 40_000, output: 80_000 },
       effortOptions: ['', 'no such level!'],
     })],
   ])('survives odd server values in %s', async (_name, add) => {
@@ -1415,8 +1415,8 @@ describe('what the server lists about a model', () => {
     h.setDiscoverResult(
       discovery({
         ...listed,
-        contextWindow: 8_000,
-        maxOutputTokens: 16_000,
+        contextWindow: 40_000,
+        maxOutputTokens: 80_000,
         reasoningEfforts: ['', 'no such level!'],
       }),
     );
