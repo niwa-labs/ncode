@@ -12,10 +12,7 @@ import type {
   AgentPromptSurface,
   AgentSurfaceFlags,
 } from '../contracts.js';
-import type { PromptReadScope } from '@mavis/agent-runtime';
-import type { PromptReadContext } from '../../prompt-config/index.js';
-
-export type BuiltinPromptReadScope = PromptReadContext | PromptReadScope;
+import { resolveRuntimeProcessLocale } from '@mavis/shared/runtime-i18n';
 
 export interface BuiltinRenderInput {
   readonly agentName: string;
@@ -43,11 +40,11 @@ export interface BuiltinRenderInput {
   readonly bunnyMemory?: boolean;
   /** Bunny only: render the review-dispatch paragraphs for async review (verdict). */
   readonly bunnyVerdictGate?: boolean;
+  /** Bunny only: render non-Chinese locale blocks (pure English examples, zero Han characters). */
+  readonly bunnyNonZhLocale?: boolean;
   /** Only a local Desktop conversation gets the inline terminal and model action protocol. */
   readonly inlineActions?: boolean;
   readonly dataDirToken?: string;
-  /** One immutable Prompt directory selected before the enclosing model call starts. */
-  readonly promptReadContext?: BuiltinPromptReadScope;
   /** Present only when PTC is really on for this Turn (isPtcTurnEnabled). */
   readonly ptc?: BuiltinPtcRender;
   /** True when `beta.ptcStore` is enabled for this PTC Turn (legacy alias). */
@@ -110,8 +107,6 @@ export interface BuiltinSurfaceRenderInput {
   readonly cronEnabled?: boolean;
   readonly dataDirToken?: string;
   readonly agentConfigDir?: string;
-  /** One immutable Prompt directory selected before the enclosing model call starts. */
-  readonly promptReadContext?: BuiltinPromptReadScope;
   readonly ptc?: BuiltinPtcRender;
 }
 
@@ -147,7 +142,7 @@ export const FEATURE_FILES = {
 } as const;
 /**
  * Local-only V2 section rendered for a PTC Turn and inserted before
- * `# Harness` via the `ptc.section` context field (prompt-exemptions.json).
+ * `# Harness` via the `ptc.section` context field.
  */
 export const PTC_SECTION_FILE = '_v2/PTC_TOOL_CALLS.md.hbs';
 
@@ -194,15 +189,12 @@ export function toSurfaceRenderInput(input: BuiltinSurfaceRenderInput): BuiltinR
       : { memoryWriteEnabled: input.memoryWriteEnabled }),
     cronEnabled: input.cronEnabled,
     dataDirToken: input.dataDirToken,
-    ...(input.promptReadContext === undefined
-      ? {}
-      : { promptReadContext: input.promptReadContext }),
     ...(input.ptc === undefined ? {} : { ptc: input.ptc }),
   };
 }
 
 export function defaultLocale(): string {
-  return Intl.DateTimeFormat().resolvedOptions().locale || 'en';
+  return resolveRuntimeProcessLocale();
 }
 
 export function canonicalBuiltinName(name: string): string {

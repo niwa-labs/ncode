@@ -2,7 +2,6 @@ import { dirname, join } from 'node:path';
 
 import { BUNNY_AGENT_NAME } from '@mavis/shared/agent-avatar';
 import { toAgentRequestRef } from '@mavis/agent-tools/desktop/subagent-roles';
-import type { PromptReadScope } from '@mavis/agent-runtime';
 import { resolveAdmittedPromptToolNames } from '@mavis/harness';
 
 import {
@@ -41,11 +40,6 @@ import {
 } from '../contracts.js';
 import { AgentConfigError, type CanonicalAgentConfig } from '../storage/canonical-agent-config.js';
 import { isPerAgentReadAccessError } from '../storage/canonical-agent-patch.js';
-import {
-  isPromptSnapshotInvalidError,
-  type PromptConfigService,
-  type PromptReadContext,
-} from '../../prompt-config/index.js';
 
 const NO_AGENT_MEMORY = Object.freeze([]) as readonly string[];
 
@@ -66,51 +60,30 @@ export interface AgentProfileRendererDependencies {
   readonly reseedMissingBuiltinConfig?: (name: string) => Promise<void>;
 }
 
-export async function buildAgentGreetingReminder(
-  input: {
-    readonly readView: () => Promise<AgentView>;
-    readonly renderProfile: (
-      promptReadContext?: PromptReadContext | PromptReadScope,
-    ) => Promise<AgentExecutionProfile>;
-    readonly catalog: BuiltinAgentCatalog;
-    readonly promptConfig?: Pick<PromptConfigService, 'capture' | 'captureBuiltin'>;
-  },
-  promptRead?: PromptReadScope,
-): Promise<string> {
+export async function buildAgentGreetingReminder(input: {
+  readonly readView: () => Promise<AgentView>;
+  readonly renderProfile: () => Promise<AgentExecutionProfile>;
+  readonly catalog: BuiltinAgentCatalog;
+}): Promise<string> {
   const view = await input.readView();
-  const render = async (
-    promptReadContext?: PromptReadContext | PromptReadScope,
-  ): Promise<string> => {
-    const profile = await input.renderProfile(promptReadContext);
-    const template = await input.catalog.readGreetingTemplate(
-      profile.provenance.locale,
-      promptReadContext,
-    );
-    const facts = [
-      `agent_name: ${view.exactOwnerName}`,
-      view.displayName ? `display_name: ${view.displayName}` : undefined,
-      view.description ? `description: ${view.description}` : undefined,
-      `persona_present: ${profile.persona?.trim() ? 'true' : 'false'}`,
-    ].filter((value): value is string => Boolean(value));
-    return [
-      '<system-reminder>',
-      'Reply in the user interface language when it is clear from context.',
-      '',
-      "## What's already set on you",
-      ...facts,
-      '',
-      template,
-      '</system-reminder>',
-    ].join('\n');
-  };
-  if (promptRead) return render(promptRead);
-  if (!input.promptConfig) return render();
-  try {
-    return await render(await input.promptConfig.capture());
-  } catch (error) {
-    if (!isPromptSnapshotInvalidError(error)) throw error;
-    return render(await input.promptConfig.captureBuiltin());
-  }
+  const profile = await input.renderProfile();
+  const template = await input.catalog.readGreetingTemplate(profile.provenance.locale);
+  const facts = [
+    `agent_name: ${view.exactOwnerName}`,
+    view.displayName ? `display_name: ${view.displayName}` : undefined,
+    view.description ? `description: ${view.description}` : undefined,
+    `persona_present: ${profile.persona?.trim() ? 'true' : 'false'}`,
+  ].filter((value): value is string => Boolean(value));
+  return [
+    '<system-reminder>',
+    'Reply in the user interface language when it is clear from context.',
+    '',
+    "## What's already set on you",
+    ...facts,
+    '',
+    template,
+    '</system-reminder>',
+  ].join('\n');
 }
 
 export async function resolveAgentProfileRenderContext(
@@ -165,8 +138,8 @@ export async function resolveAgentProfileRenderContext(
   };
 }
 
-/** The read-only sub-agents Bunny's main conversation gets when `bunny.helperAgents` is on. */
-const BUNNY_HELPER_AGENTS = Object.freeze(['explore', 'verifier']) as readonly string[];
+/** The read-only sub-agent Bunny's main conversation gets when `bunny.helperAgents` is on. */
+const BUNNY_HELPER_AGENTS = Object.freeze(['verifier']) as readonly string[];
 
 /**
  * Coordination is a bundled built-in declaration; every other owner renders without it.
@@ -196,27 +169,14 @@ async function withPtcSection(
 ): Promise<ReturnType<typeof toBuiltinRenderInput>> {
   if (input.ptcRequested !== true) return renderInput;
   const ptcRenderInput =
-    input.ptcStoreRequested === true
-      ? { ...renderInput, ptcStoreRequested: true }
-      : renderInput;
+    input.ptcStoreRequested === true ? { ...renderInput, ptcStoreRequested: true } : renderInput;
   return { ...renderInput, ptc: { section: await catalog.renderPtcSection(ptcRenderInput) } };
 }
 
 export async function renderAgentProfile(
   dependencies: AgentProfileRendererDependencies,
   input: AgentProfileRequest,
-  promptConfig?: Pick<PromptConfigService, 'capture' | 'captureBuiltin'>,
 ): Promise<AgentExecutionProfile> {
-  if (input.promptProfile === 'desktop' && !input.promptReadContext && promptConfig) {
-    const render = (promptReadContext: PromptReadContext) =>
-      renderAgentProfile(dependencies, { ...input, promptReadContext });
-    try {
-      return await render(await promptConfig.capture());
-    } catch (error) {
-      if (!isPromptSnapshotInvalidError(error)) throw error;
-      return render(await promptConfig.captureBuiltin());
-    }
-  }
   const context = await dependencies.resolveContext(input);
   return context.canonicalBuiltin
     ? renderBuiltinProfile(dependencies, context)
@@ -244,10 +204,16 @@ export async function renderFrozenAgentProfile(
   const renderInput = await withPtcSection(
     dependencies.catalog,
     input,
-    frozenProfileRenderInput(input, canonicalViewName, surface, capabilities, {
-      configSelection,
-      ...(builtin ? { builtin } : {}),
-    }),
+    frozenProfileRenderInput(
+      input,
+      {
+        canonicalViewName,
+        surface,
+        capabilities,
+        hasAgentMemoryScope: frozenMemoryReadAgentNames(builtin).length > 0,
+      },
+      { configSelection, ...(builtin ? { builtin } : {}) },
+    ),
   );
   const [surfacePrompt, sharedBase, renderedDefinition] = await Promise.all([
     // Agent-private surface overrides were never part of the saved definition.
@@ -298,14 +264,18 @@ async function frozenBuiltinDefinition(
 
 function frozenProfileRenderInput(
   input: AgentProfileRequest,
-  canonicalViewName: string,
-  surface: AgentExecutionProfile['surface'],
-  capabilities: ReturnType<typeof resolveCanonicalCapabilities>,
+  resolved: {
+    readonly canonicalViewName: string;
+    readonly surface: AgentExecutionProfile['surface'];
+    readonly capabilities: ReturnType<typeof resolveCanonicalCapabilities>;
+    readonly hasAgentMemoryScope: boolean;
+  },
   facts: {
     readonly configSelection: AgentConfigurationSelection;
     readonly builtin?: BuiltinAgentDefinition;
   },
 ): ReturnType<typeof toBuiltinRenderInput> {
+  const { canonicalViewName, surface, capabilities, hasAgentMemoryScope } = resolved;
   const admittedToolNames =
     input.admittedToolNames ??
     resolveAdmittedPromptToolNames({
@@ -336,33 +306,33 @@ function frozenProfileRenderInput(
         : { memoryWriteEnabled: input.memoryWriteEnabled }),
       memoryReadAgentNames: frozenMemoryReadAgentNames(facts.builtin),
     });
-  return withPromptReadContext(
-    {
-      agentName: canonicalViewName,
-      surface,
-      ...(input.interactiveSurface === undefined
-        ? {}
-        : { interactiveSurface: input.interactiveSurface }),
-      ...(input.promptProfile === undefined ? {} : { promptProfile: input.promptProfile }),
-      promptVersion: input.promptVersion,
-      appMode: input.appMode ?? 'coding',
-      locale: input.locale ?? resolveLocale(),
-      promptChannel: input.promptChannel ?? 'online',
-      capabilities,
-      admittedToolNames,
-      ...(input.isForkedTask === true ? { isForkedTask: true } : {}),
-      memoryEnabled: input.memoryEnabled,
-      ...(input.memoryReadEnabled === undefined
-        ? {}
-        : { memoryReadEnabled: input.memoryReadEnabled }),
-      ...(input.memoryWriteEnabled === undefined
-        ? {}
-        : { memoryWriteEnabled: input.memoryWriteEnabled }),
-      cronEnabled: input.cronEnabled,
-      ...(input.dataDirToken === undefined ? {} : { dataDirToken: input.dataDirToken }),
-    },
-    input,
-  );
+  return {
+    agentName: canonicalViewName,
+    surface,
+    ...(input.interactiveSurface === undefined
+      ? {}
+      : { interactiveSurface: input.interactiveSurface }),
+    ...(input.promptProfile === undefined ? {} : { promptProfile: input.promptProfile }),
+    promptVersion: input.promptVersion,
+    appMode: input.appMode ?? 'coding',
+    locale: input.locale ?? resolveLocale(),
+    promptChannel: input.promptChannel ?? 'online',
+    capabilities,
+    admittedToolNames,
+    ...(input.isForkedTask === true ? { isForkedTask: true } : {}),
+    memoryEnabled:
+      hasAgentMemoryScope &&
+      (surface !== 'task-child' || input.isForkedTask === true) &&
+      input.memoryEnabled === true,
+    ...(input.memoryReadEnabled === undefined
+      ? {}
+      : { memoryReadEnabled: input.memoryReadEnabled }),
+    ...(input.memoryWriteEnabled === undefined
+      ? {}
+      : { memoryWriteEnabled: input.memoryWriteEnabled }),
+    cronEnabled: input.cronEnabled,
+    ...(input.dataDirToken === undefined ? {} : { dataDirToken: input.dataDirToken }),
+  };
 }
 
 function toFrozenAgentExecutionProfile(input: {
@@ -508,10 +478,7 @@ async function renderBuiltinProfile(
   const renderInput = await withPtcSection(
     dependencies.catalog,
     context.input,
-    withPromptReadContext(
-      toBuiltinRenderInput(context, resolveLocale, { configSelection: selected }),
-      context.input,
-    ),
+    toBuiltinRenderInput(context, resolveLocale, { configSelection: selected }),
   );
   // Bunny's rules are application-owned, never the seeded data-directory copy.
   const rendered = await dependencies.catalog.render(
@@ -627,10 +594,7 @@ async function renderCustomProfile(
   const renderInput = await withPtcSection(
     dependencies.catalog,
     context.input,
-    withPromptReadContext(
-      toBuiltinRenderInput(context, resolveLocale, { configSelection: selected }),
-      context.input,
-    ),
+    toBuiltinRenderInput(context, resolveLocale, { configSelection: selected }),
   );
   const [surfacePrompt, sharedBasePrompt] = await Promise.all([
     dependencies.catalog.renderSurfacePrompt({
@@ -651,7 +615,7 @@ async function renderCustomProfile(
         ? {}
         : { admittedToolNames: renderInput.admittedToolNames }),
       ...(renderInput.isForkedTask === true ? { isForkedTask: true } : {}),
-      memoryEnabled: context.input.memoryEnabled,
+      memoryEnabled: renderInput.memoryEnabled,
       ...(context.input.memoryReadEnabled === undefined
         ? {}
         : { memoryReadEnabled: context.input.memoryReadEnabled }),
@@ -661,9 +625,6 @@ async function renderCustomProfile(
       cronEnabled: context.input.cronEnabled,
       dataDirToken: context.input.dataDirToken,
       agentConfigDir: dependencies.repository.getAgentDir(context.exactOwnerName),
-      ...(context.input.promptReadContext === undefined
-        ? {}
-        : { promptReadContext: context.input.promptReadContext }),
       ...(renderInput.ptc === undefined ? {} : { ptc: renderInput.ptc }),
     }),
     dependencies.catalog.renderSharedBasePrompt(renderInput, context.executionMeta.agentRole),
@@ -695,15 +656,6 @@ async function renderCustomProfile(
       locale: context.input.locale ?? resolveLocale(),
     },
   };
-}
-
-function withPromptReadContext(
-  input: ReturnType<typeof toBuiltinRenderInput>,
-  request: AgentProfileRequest,
-): ReturnType<typeof toBuiltinRenderInput> {
-  return request.promptReadContext === undefined
-    ? input
-    : { ...input, promptReadContext: request.promptReadContext };
 }
 
 export async function readCanonicalAgentConfig(
@@ -745,6 +697,7 @@ function toConfigSelection(config: CanonicalAgentConfig): AgentConfigurationSele
   return {
     ...(config.model ? { model: config.model } : {}),
     ...(config.effort ? { effort: config.effort } : {}),
+    ...(config.modelMode ? { modelMode: config.modelMode } : {}),
     ...(config.xMavis?.contextWindow === undefined
       ? {}
       : { contextWindow: config.xMavis.contextWindow }),

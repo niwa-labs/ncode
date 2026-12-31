@@ -1,46 +1,50 @@
-import { createHash } from 'node:crypto';
+import { scryptSync } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { stripRuntimeBoundaryKeysFrom } from '@mavis/shared/runtime-boundary-env';
 import type { LocalMcpOAuthConfig, LocalMcpServerConfig } from './contracts.js';
-import { normalizeServerName, readRecord } from './runtime/config.js';
 import { assertOAuthHeaderExclusive, parseMcpOAuthConfig } from './auth/oauth-config.js';
+import { normalizeServerName, readRecord } from './runtime/config.js';
 
-export type ProjectMcpTransportType = 'stdio' | 'http' | 'streamable-http' | 'sse';
+const ENV_TEMPLATE_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/gu;
+
+const INTERNAL_RUNTIME_VAR_RE =
+  /^(?:__MAVIS_|__MINIMAX_|__MCODE_|__NCODE_|MAVIS_|NCODE_|AGENTARCHON_|AGENT_ARCHON_|MINIMAX_CODE_)/iu;
+const INTERNAL_MCODE_CREDENTIAL_VAR_RE =
+  /^(?:MCODE|NCODE)_(?:.*(?:TOKEN|SECRET|KEY|AUTH|PASSWORD|COOKIE|SESSION)|TUI_RESULT_PATH|DATA_DIR)/iu;
 
 interface ProjectMcpCommonTemplate {
-  enabled: boolean;
-  timeout?: number;
-  defer?: boolean;
-  disclosure?: 'inline' | 'deferred';
+  readonly enabled: boolean;
+  readonly timeout?: number;
+  readonly defer?: boolean;
+  readonly disclosure?: 'inline' | 'deferred';
 }
 
-export type ProjectMcpServerTemplate = ProjectMcpCommonTemplate &
-  (
-    | {
-        type: 'stdio';
-        command: string;
-        args: string[];
-        env: Record<string, string>;
-      }
-    | {
-        type: 'http' | 'streamable-http' | 'sse';
-        url: string;
-        headers: Record<string, string>;
-        oauth?: LocalMcpOAuthConfig;
-      }
-  );
+export type ProjectMcpServerTemplate =
+  | (ProjectMcpCommonTemplate & {
+      readonly type: 'stdio';
+      readonly command: string;
+      readonly args: readonly string[];
+      readonly env: Readonly<Record<string, string>>;
+    })
+  | (ProjectMcpCommonTemplate & {
+      readonly type: 'http' | 'streamable-http' | 'sse';
+      readonly url: string;
+      readonly headers: Readonly<Record<string, string>>;
+      readonly oauth?: Readonly<LocalMcpOAuthConfig>;
+    });
 
 export interface ProjectMcpEntry {
-  name: string;
-  transport: ProjectMcpTransportType | 'none';
-  target: string;
-  referencedEnvVars: string[];
-  /** SHA-256 hex digest of the canonical pre-expansion template (excludes `enabled` & `timeout`). */
-  entryDigest?: string;
-  template?: ProjectMcpServerTemplate;
-  error?: string;
+  readonly name: string;
+  readonly template?: ProjectMcpServerTemplate;
+  /** Digest of the normalized unexpanded server entry used to bind local approval. */
+  readonly entryDigest?: string;
+  /** Unique host environment variable names referenced via `${VAR}` / `${VAR:-default}`. */
+  readonly referencedEnvVars: readonly string[];
+  /** Target summary (stdio command or remote origin/placeholder) safe before env expansion. */
+  readonly previewTarget: string;
+  readonly error?: string;
 }
 
 export interface ProjectMcpDocument {
@@ -51,62 +55,41 @@ export interface ProjectMcpDocument {
   error?: string;
 }
 
-const MAX_PROJECT_MCP_BYTES = 1024 * 1024;
-const BLOCKED_INTERNAL_PREFIX_RE =
-  /^(__MAVIS_|__MINIMAX_|__MCODE_|__NCODE_|MAVIS_|NCODE_|AGENTARCHON_|AGENT_ARCHON_|MINIMAX_CODE_)/i;
-const BLOCKED_CODE_ENV_RE =
-  /^(MCODE|NCODE)_(.*(TOKEN|SECRET|KEY|AUTH|PASSWORD|COOKIE|SESSION)|TUI_RESULT_PATH|DATA_DIR)/i;
-
 export function projectMcpDigest(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
+  return scryptSync(value, 'mcode-project-mcp-v1', 32, { N: 1024 }).toString('hex');
 }
 
-export function isBlockedProjectEnvVar(name: string): boolean {
-  if (name.toUpperCase() === 'E2E_AUTH_TOKEN') return true;
-  if (BLOCKED_INTERNAL_PREFIX_RE.test(name)) return true;
-  if (BLOCKED_CODE_ENV_RE.test(name)) return true;
-  return stripRuntimeBoundaryKeysFrom({ [name]: '1' }, 'agent-runtime').length > 0;
-}
-
-/** Read-only: validates pre-expansion templates and computes entry digests without reading `process.env`. */
-export async function readProjectMcpConfig(workspaceRoot: string): Promise<ProjectMcpDocument> {
-  let root = resolve(workspaceRoot);
-  let path = resolve(root, '.mcp.json');
+export async function resolveProjectWorkspaceRoot(workspaceRoot: string): Promise<string> {
+  const fallback = resolve(workspaceRoot);
   try {
-    root = await realpath(root);
-    path = resolve(root, '.mcp.json');
+    return await realpath(fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Static, read-only parse of `<workspaceRoot>/.mcp.json`.
+ * Never reads or expands `process.env`, never runs profile migration, and never rewrites the file.
+ */
+export async function readProjectMcpConfig(workspaceRoot: string): Promise<ProjectMcpDocument> {
+  const root = await resolveProjectWorkspaceRoot(workspaceRoot);
+  const path = resolve(root, '.mcp.json');
+  try {
     const target = await realpath(path);
     const child = relative(root, target);
     if (isAbsolute(child) || child === '..' || child.startsWith(`..${sep}`)) {
       throw new Error('Project MCP configuration must remain inside the workspace.');
     }
-    const openFlags =
-      constants.O_RDONLY |
-      constants.O_NONBLOCK |
-      (process.platform !== 'win32' && typeof constants.O_NOFOLLOW === 'number'
-        ? constants.O_NOFOLLOW
-        : 0);
-    const file = await open(target, openFlags);
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     let text: string;
     try {
       const stat = await file.stat();
-      if (!stat.isFile() || stat.size > MAX_PROJECT_MCP_BYTES) {
-        throw new Error('Invalid MCP file.');
-      }
-      const buffer = Buffer.alloc(MAX_PROJECT_MCP_BYTES + 1);
-      let totalRead = 0;
-      while (totalRead < buffer.length) {
-        const { bytesRead } = await file.read(
-          buffer,
-          totalRead,
-          buffer.length - totalRead,
-          totalRead,
-        );
-        if (bytesRead === 0) break;
-        totalRead += bytesRead;
-      }
-      if (totalRead > MAX_PROJECT_MCP_BYTES) throw new Error('MCP file is too large.');
-      text = buffer.subarray(0, totalRead).toString('utf8');
+      if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('Invalid MCP file.');
+      const buffer = Buffer.alloc(1024 * 1024 + 1);
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+      if (bytesRead > 1024 * 1024) throw new Error('MCP file is too large.');
+      text = buffer.subarray(0, bytesRead).toString('utf8');
     } finally {
       await file.close();
     }
@@ -120,18 +103,17 @@ export async function readProjectMcpConfig(workspaceRoot: string): Promise<Proje
       path,
       digest: 'unreadable',
       entries: [],
-      error:
-        'Cannot read .mcp.json safely. Check JSON syntax, file size and workspace-local path.',
+      error: 'Cannot read .mcp.json safely. Check JSON syntax, file size and workspace-local path.',
     };
   }
 }
 
-export function parseProjectMcpConfig(root: string, path: string, text: string): ProjectMcpDocument {
+function parseProjectMcpConfig(root: string, path: string, text: string): ProjectMcpDocument {
   const document = readRecord(JSON.parse(text));
   const servers = readRecord(document?.['mcpServers']);
   if (!document || !servers) throw new Error('mcpServers must be an object.');
   const names = new Set<string>();
-  const entries = Object.entries(servers).map(([rawName, value]): ProjectMcpEntry => {
+  const entries: ProjectMcpEntry[] = Object.entries(servers).map(([rawName, value]) => {
     const name = normalizeServerName(rawName);
     if (names.has(name)) throw new Error('MCP names collide after normalization.');
     names.add(name);
@@ -139,30 +121,35 @@ export function parseProjectMcpConfig(root: string, path: string, text: string):
       if (isReservedProjectMcpName(name)) {
         throw new Error('This MCP server name is reserved.');
       }
-      return parseEntryTemplate(name, value);
+      const parsed = parseServerTemplate(value);
+      return {
+        name,
+        template: parsed.template,
+        entryDigest: computeProjectMcpEntryDigest(parsed.template),
+        referencedEnvVars: parsed.referencedEnvVars,
+        previewTarget: parsed.previewTarget,
+      };
     } catch (error) {
       return {
         name,
-        transport: 'none',
-        target: '',
         referencedEnvVars: [],
+        previewTarget: '',
         error: error instanceof Error ? error.message : 'Invalid MCP server.',
       };
     }
   });
-  return { root, path, entries, digest: projectMcpDigest(JSON.stringify([text, entries])) };
+  return { root, path, entries, digest: projectMcpDigest(text) };
 }
 
 /**
- * Expands a validated, ALREADY-APPROVED project MCP template against `env`.
- * Never called before the user approves the exact `entryDigest`.
+ * Expands `${VAR}` / `${VAR:-default}` for an approved project MCP server entry against `env`.
+ * Callers must only invoke this after verifying local approval of `entry.entryDigest`.
  */
-export function expandProjectMcpEntry(
+export function expandProjectMcpServerTemplate(
   template: ProjectMcpServerTemplate,
   env: NodeJS.ProcessEnv = process.env,
 ): LocalMcpServerConfig {
-  const common: LocalMcpServerConfig = {
-    type: template.type,
+  const common = {
     enabled: template.enabled,
     configured: true,
     builtin: false,
@@ -173,23 +160,26 @@ export function expandProjectMcpEntry(
   if (template.type === 'stdio') {
     return {
       ...common,
+      type: 'stdio',
       command: template.command,
-      args: template.args.map((arg) => expandTemplate(arg, env)),
-      env: expandTemplateRecord(template.env, env),
+      args: template.args.map((arg) => expandString(arg, env)),
+      env: expandStringRecord(template.env, env),
     };
   }
-  const url = validateRemoteUrl(expandTemplate(template.url, env));
-  const headers = expandTemplateRecord(template.headers, env);
+  const url = expandString(template.url, env);
+  assertValidHttpUrl(url);
+  const headers = expandStringRecord(template.headers, env);
   assertOAuthHeaderExclusive(template.oauth, headers);
   return {
     ...common,
+    type: template.type,
     url,
     headers,
     ...(template.oauth ? { oauth: { ...template.oauth } } : {}),
   };
 }
 
-export function computeProjectMcpEntryDigest(template: ProjectMcpServerTemplate): string {
+function computeProjectMcpEntryDigest(template: ProjectMcpServerTemplate): string {
   const disclosure = {
     ...(template.defer !== undefined ? { defer: template.defer } : {}),
     ...(template.disclosure !== undefined ? { disclosure: template.disclosure } : {}),
@@ -205,6 +195,7 @@ export function computeProjectMcpEntryDigest(template: ProjectMcpServerTemplate)
       }),
     );
   }
+  // Stored approvals are bound to this exact shape; changing it asks every user again.
   return projectMcpDigest(
     JSON.stringify({
       type: template.type,
@@ -222,18 +213,26 @@ export function computeProjectMcpEntryDigest(template: ProjectMcpServerTemplate)
   );
 }
 
-function sortedEntries(record: Readonly<Record<string, string>>): Array<[string, string]> {
-  return Object.entries(record).sort((a, b) => a[0].localeCompare(b[0], 'en-US'));
+function isBlockedInternalProjectEnvVar(name: string): boolean {
+  const upper = name.toUpperCase();
+  if (
+    upper === 'E2E_AUTH_TOKEN' ||
+    INTERNAL_RUNTIME_VAR_RE.test(name) ||
+    INTERNAL_MCODE_CREDENTIAL_VAR_RE.test(name)
+  ) {
+    return true;
+  }
+  return stripRuntimeBoundaryKeysFrom({ [name]: '1' }, 'agent-runtime').length > 0;
 }
 
-function parseEntryTemplate(name: string, value: unknown): ProjectMcpEntry {
+function parseServerTemplate(value: unknown): {
+  template: ProjectMcpServerTemplate;
+  referencedEnvVars: string[];
+  previewTarget: string;
+} {
   const raw = readRecord(value);
   if (!raw) throw new Error('MCP server must be an object.');
-  const rawType = raw['type'] ?? (raw['command'] !== undefined ? 'stdio' : 'http');
-  if (!['stdio', 'http', 'streamable-http', 'sse'].includes(String(rawType))) {
-    throw new Error('Unsupported MCP transport.');
-  }
-  const type = rawType as ProjectMcpTransportType;
+  const type = inferServerType(raw);
   const common: ProjectMcpCommonTemplate = {
     enabled: raw['enabled'] !== false,
     ...(raw['timeout'] === undefined ? {} : { timeout: positiveTimeout(raw['timeout']) }),
@@ -242,136 +241,139 @@ function parseEntryTemplate(name: string, value: unknown): ProjectMcpEntry {
       ? {}
       : { disclosure: parseDisclosureMode(raw['disclosure']) }),
   };
+  if (type === 'stdio') return parseStdioServerTemplate(raw, common);
+  return parseRemoteServerTemplate(raw, type, common);
+}
 
-  const envVars = new Set<string>();
-  if (type === 'stdio') {
-    if (raw['oauth'] !== undefined) {
-      throw new Error('Only remote HTTP and SSE servers support OAuth.');
-    }
-    const command = readTemplateString(raw['command']);
-    if (!command.trim()) throw new Error('MCP command must not be empty.');
-    if (command.includes('${')) {
-      throw new Error('MCP command must not use environment variable interpolation.');
-    }
-    const rawArgs = raw['args'] ?? [];
-    if (!Array.isArray(rawArgs)) throw new Error('MCP args must be a string array.');
-    const args = rawArgs.map((arg) => {
-      const text = readTemplateString(arg);
-      collectEnvVars(text, envVars);
-      return text;
-    });
-    const env = readTemplateRecord(raw['env'], envVars);
-    const template: ProjectMcpServerTemplate = { ...common, type: 'stdio', command, args, env };
-    return {
-      name,
-      transport: 'stdio',
-      target: command,
-      referencedEnvVars: [...envVars].sort((a, b) => a.localeCompare(b, 'en-US')),
-      entryDigest: computeProjectMcpEntryDigest(template),
-      template,
-    };
+function inferServerType(
+  raw: Record<string, unknown>,
+): 'stdio' | 'http' | 'streamable-http' | 'sse' {
+  const type = String(raw['type'] ?? (raw['command'] !== undefined ? 'stdio' : 'http'));
+  if (type === 'stdio' || type === 'http' || type === 'streamable-http' || type === 'sse') {
+    return type;
   }
+  throw new Error('Unsupported MCP transport.');
+}
 
-  const url = readTemplateString(raw['url']);
-  if (!url.trim()) throw new Error('MCP URL must be HTTP or HTTPS.');
-  collectEnvVars(url, envVars);
-  if (!url.includes('${')) validateRemoteUrl(url);
-  const headers = readTemplateRecord(raw['headers'], envVars);
+function parseStdioServerTemplate(
+  raw: Record<string, unknown>,
+  common: ProjectMcpCommonTemplate,
+): {
+  template: ProjectMcpServerTemplate;
+  referencedEnvVars: string[];
+  previewTarget: string;
+} {
+  const referenced = new Set<string>();
+  if (raw['oauth'] !== undefined) {
+    throw new Error('Only remote HTTP and SSE servers support OAuth.');
+  }
+  const command = validateStaticCommand(raw['command']);
+  const rawArgs = raw['args'] ?? [];
+  if (!Array.isArray(rawArgs)) throw new Error('MCP args must be a string array.');
+  const args = rawArgs.map((arg) => collectTemplateVars(arg, referenced));
+  const env = collectRecordTemplateVars(raw['env'], referenced);
+  return {
+    template: {
+      ...common,
+      type: 'stdio',
+      command,
+      args,
+      env,
+    },
+    referencedEnvVars: [...referenced],
+    previewTarget: command,
+  };
+}
+
+function parseRemoteServerTemplate(
+  raw: Record<string, unknown>,
+  remoteType: 'http' | 'streamable-http' | 'sse',
+  common: ProjectMcpCommonTemplate,
+): {
+  template: ProjectMcpServerTemplate;
+  referencedEnvVars: string[];
+  previewTarget: string;
+} {
+  const referenced = new Set<string>();
+  const url = collectTemplateVars(raw['url'], referenced);
+  validateUrlTemplate(url);
+  const headers = collectRecordTemplateVars(raw['headers'], referenced);
+  // Repository-owned config may only pin the callback port (plan §6.1, §8).
   const oauth =
     raw['oauth'] === undefined ? undefined : parseMcpOAuthConfig(raw['oauth'], 'project');
   assertOAuthHeaderExclusive(oauth, headers);
-  const template: ProjectMcpServerTemplate = {
-    ...common,
-    type,
-    url,
-    headers,
-    ...(oauth ? { oauth: { ...oauth } } : {}),
-  };
   return {
-    name,
-    transport: type,
-    target: remotePreviewTarget(url),
-    referencedEnvVars: [...envVars].sort((a, b) => a.localeCompare(b, 'en-US')),
-    entryDigest: computeProjectMcpEntryDigest(template),
-    template,
+    template: {
+      ...common,
+      type: remoteType,
+      url,
+      headers,
+      ...(oauth ? { oauth: { ...oauth } } : {}),
+    },
+    referencedEnvVars: [...referenced],
+    previewTarget: staticRemotePreviewTarget(url),
   };
 }
 
-function readTemplateString(value: unknown): string {
+function validateStaticCommand(value: unknown): string {
   if (typeof value !== 'string') throw new Error('MCP configuration values must be strings.');
+  if (!value.trim()) throw new Error('MCP command must not be empty.');
+  if (value.includes('${')) {
+    throw new Error('MCP command must not use environment variable interpolation.');
+  }
   return value;
 }
 
-function readTemplateRecord(value: unknown, envVars: Set<string>): Record<string, string> {
-  if (value === undefined) return Object.create(null);
+function collectTemplateVars(value: unknown, referenced: Set<string>): string {
+  if (typeof value !== 'string') throw new Error('MCP configuration values must be strings.');
+  const stripped = value.replace(ENV_TEMPLATE_RE, (_match, name: string, fallback?: string) => {
+    if (isBlockedInternalProjectEnvVar(name)) {
+      throw new Error(
+        `Project MCP configuration cannot reference internal runtime variable: ${name}.`,
+      );
+    }
+    if (fallback?.includes('${')) {
+      throw new Error('Invalid environment variable reference in MCP configuration.');
+    }
+    referenced.add(name);
+    return '';
+  });
+  if (stripped.includes('${')) {
+    throw new Error('Invalid environment variable reference in MCP configuration.');
+  }
+  return value;
+}
+
+function collectRecordTemplateVars(
+  value: unknown,
+  referenced: Set<string>,
+): Record<string, string> {
+  if (value === undefined) return {};
   const record = readRecord(value);
   if (!record) throw new Error('MCP env and headers must be string maps.');
-  const out: Record<string, string> = Object.create(null);
-  for (const [key, item] of Object.entries(record)) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
-      throw new Error(`Reserved key "${key}" is not allowed in MCP env or headers.`);
-    }
-    const text = readTemplateString(item);
-    collectEnvVars(text, envVars);
-    out[key] = text;
-  }
-  return out;
+  return Object.fromEntries(
+    Object.entries(record).map(([key, item]) => [key, collectTemplateVars(item, referenced)]),
+  );
 }
 
-/**
- * Validates `${VAR}` / `${VAR:-default}` syntax, blocks nested/malformed `${` and
- * internal runtime env vars, and records referenced variable names.
- */
-function collectEnvVars(value: string, envVars: Set<string>): void {
-  let index = 0;
-  while (index < value.length) {
-    const start = value.indexOf('${', index);
-    if (start === -1) break;
-    const end = value.indexOf('}', start + 2);
-    if (end === -1) {
-      throw new Error('Malformed environment variable interpolation in MCP configuration.');
-    }
-    const inner = value.slice(start + 2, end);
-    if (inner.includes('${')) {
-      throw new Error('Nested environment variable interpolation is not supported.');
-    }
-    const match = /^([A-Za-z_][A-Za-z0-9_]*)(?::-([\s\S]*))?$/u.exec(inner);
-    if (!match) {
-      throw new Error('Malformed environment variable interpolation in MCP configuration.');
-    }
-    const name = match[1]!;
-    if (isBlockedProjectEnvVar(name)) {
-      throw new Error(`Environment variable "${name}" is blocked for project MCP configuration.`);
-    }
-    envVars.add(name);
-    index = end + 1;
-  }
-}
-
-function expandTemplate(value: string, env: NodeJS.ProcessEnv): string {
-  return value.replace(
-    /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/gu,
-    (_match, name: string, fallback?: string) => {
-      if (isBlockedProjectEnvVar(name)) {
-        throw new Error(`Environment variable "${name}" is blocked for project MCP configuration.`);
+function validateUrlTemplate(rawUrl: string): void {
+  const probe = rawUrl.replace(
+    ENV_TEMPLATE_RE,
+    (match, _name: string, fallback: string | undefined, offset: number) => {
+      if (fallback !== undefined) return fallback;
+      if (offset === 0) return 'https://placeholder.invalid';
+      const prefix = rawUrl.slice(0, offset);
+      const suffix = rawUrl.slice(offset + match.length);
+      if (/^https?:\/\/[^/?#]*:$/iu.test(prefix) && /^(?:$|[/?#])/u.test(suffix)) {
+        return '8080';
       }
-      const resolved = env[name] ?? fallback;
-      if (resolved === undefined) throw new Error(`Missing environment variable: ${name}.`);
-      return resolved;
+      return prefix.endsWith('://') ? 'placeholder.invalid' : 'placeholder';
     },
   );
+  assertValidHttpUrl(probe);
 }
 
-function expandTemplateRecord(
-  record: Readonly<Record<string, string>>,
-  env: NodeJS.ProcessEnv,
-): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(record).map(([key, item]) => [key, expandTemplate(item, env)]),
-  );
-}
-
-function validateRemoteUrl(url: string): string {
+function assertValidHttpUrl(url: string): URL {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -381,21 +383,54 @@ function validateRemoteUrl(url: string): string {
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
     throw new Error('MCP URL must be HTTP or HTTPS without embedded credentials.');
   }
-  return url;
+  return parsed;
 }
 
-function remotePreviewTarget(url: string): string {
-  if (!url) return '';
-  if (!url.includes('${')) {
-    try {
-      return new URL(url).origin;
-    } catch {
-      return '';
-    }
+function staticRemotePreviewTarget(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    // URL uses `${VAR}` in scheme/host; substitute fallbacks if present, or show sanitized authority.
   }
-  // Never expose query strings or credentials in pre-expansion templates.
-  const withoutQuery = url.split('?')[0]?.split('#')[0] ?? '';
-  return withoutQuery.replace(/\/\/[^/@]+@/u, '//');
+  const withFallbacks = rawUrl.replace(
+    ENV_TEMPLATE_RE,
+    (_match, name: string, fallback?: string) => fallback ?? `\${${name}}`,
+  );
+  try {
+    return new URL(withFallbacks).origin;
+  } catch {
+    const withoutQuery = withFallbacks.split(/[?#]/u)[0] ?? '';
+    const schemeMatch = /^(https?:\/\/[^/]+)/iu.exec(withoutQuery);
+    if (schemeMatch?.[1]) return schemeMatch[1];
+    const leadingVarMatch = /^(\$\{[A-Za-z_][A-Za-z0-9_]*\})/u.exec(withoutQuery);
+    return leadingVarMatch?.[1] ?? '';
+  }
+}
+
+function expandString(value: string, env: NodeJS.ProcessEnv): string {
+  return value.replace(ENV_TEMPLATE_RE, (_match, name: string, fallback?: string) => {
+    if (isBlockedInternalProjectEnvVar(name)) {
+      throw new Error(
+        `Project MCP configuration cannot reference internal runtime variable: ${name}.`,
+      );
+    }
+    const resolved = env[name] ?? fallback;
+    if (resolved === undefined) throw new Error(`Missing environment variable: ${name}.`);
+    return resolved;
+  });
+}
+
+function expandStringRecord(
+  record: Readonly<Record<string, string>>,
+  env: NodeJS.ProcessEnv,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(record).map(([key, item]) => [key, expandString(item, env)]),
+  );
+}
+
+function sortedEntries(record: Readonly<Record<string, string>>): Array<[string, string]> {
+  return Object.entries(record).sort(([left], [right]) => left.localeCompare(right, 'en-US'));
 }
 
 function positiveTimeout(value: unknown): number {

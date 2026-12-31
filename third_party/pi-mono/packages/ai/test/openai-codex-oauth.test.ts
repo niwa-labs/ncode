@@ -556,4 +556,31 @@ describe("OpenAI Codex OAuth", () => {
 			blocker.close();
 		}
 	});
+
+	it("fails before opening the browser when requireLocalCallback is set and port 1455 is in use", async () => {
+		const blocker = createServer();
+		await new Promise<void>((resolve) => {
+			blocker.once("error", () => resolve());
+			blocker.listen(1455, "127.0.0.1", () => resolve());
+		});
+		const notify = vi.fn();
+		try {
+			await expect(
+				openaiCodexOAuth.login(
+					{
+						signal: neverAbortedSignal,
+						notify,
+						prompt: async (prompt) => {
+							if (prompt.type === "select") return "browser";
+							throw new Error(`Unexpected prompt: ${prompt.type}`);
+						},
+					},
+					{ requireLocalCallback: true },
+				),
+			).rejects.toMatchObject({ code: "EADDRINUSE" });
+			expect(notify).not.toHaveBeenCalled();
+		} finally {
+			blocker.close();
+		}
+	});
 });

@@ -80,7 +80,7 @@ export function buildThreadGoalKickoffMessage(
 ): LocalMessageInput {
   return {
     content,
-    attachments: [...attachments, ...(goal.objectiveResources ?? [])],
+    attachments: [...attachments, ...(goal.objectiveResources ?? [])] as any,
     source: 'thread-goal',
     origin: {
       type: THREAD_GOAL_KICKOFF_ORIGIN_TYPE,

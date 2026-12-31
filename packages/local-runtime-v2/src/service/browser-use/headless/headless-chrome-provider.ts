@@ -987,7 +987,8 @@ export class HeadlessChromeBrowserProvider implements LocalBrowserAdapter {
         },
         previousTabId: current.tabId,
         controlledTabId: tabId,
-        notice: 'The page opened a new tab; it is now the controlled tab. Inspect it before acting.',
+        notice:
+          'The page opened a new tab; it is now the controlled tab. Inspect it before acting.',
         ...(jsDialog ? { jsDialog } : {}),
       };
     } catch (error) {
@@ -1136,7 +1137,10 @@ export class HeadlessChromeBrowserProvider implements LocalBrowserAdapter {
     }
     const checkLocked = this.options.isProfileLocked ?? isChromeProfileLocked;
     try {
-      if (binding.kind === 'persistent' && (await checkLocked(resolvePersistentProfileDir(this.options)))) {
+      if (
+        binding.kind === 'persistent' &&
+        (await checkLocked(resolvePersistentProfileDir(this.options)))
+      ) {
         if (existing) {
           throw new Error(
             "This session's browser profile is in use by another Chrome process; close that process and retry. The session will not switch profiles.",
@@ -1389,7 +1393,12 @@ async function readTabInfo(
   };
   let frameTreeResult: unknown;
   try {
-    frameTreeResult = await session.transport.send('Page.getFrameTree', undefined, undefined, options);
+    frameTreeResult = await session.transport.send(
+      'Page.getFrameTree',
+      undefined,
+      undefined,
+      options,
+    );
   } catch (error) {
     if (signal?.aborted) throw error;
     return isRecord(error) && error.code === 'BROWSER_OPERATION_TIMEOUT'

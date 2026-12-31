@@ -74,8 +74,11 @@ export function renderQuestionnaireFrame(
 
 export function fitWithRightMeta(content: string, meta: string, width: number): string {
   if (!meta) return truncateToWidth(content, width, '');
-  const gap = width - visibleWidth(content) - visibleWidth(meta);
+  const metaWidth = visibleWidth(meta);
+  if (metaWidth >= width) return truncateToWidth(meta, width, '…');
+  const gap = width - visibleWidth(content) - metaWidth;
   if (gap >= 2) return `${content}${' '.repeat(gap)}${meta}`;
-  const contentWidth = Math.max(0, width - visibleWidth(meta) - 2);
+  const contentWidth = Math.max(0, width - metaWidth - 2);
+  if (contentWidth === 0) return truncateToWidth(meta, width, '…');
   return `${truncateToWidth(content, contentWidth, '')}  ${meta}`;
 }

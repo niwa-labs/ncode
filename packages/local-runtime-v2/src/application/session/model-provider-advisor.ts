@@ -10,6 +10,7 @@ import {
   type LocalDefaultAdvisorConfig,
   type LocalRuntimeConfig,
 } from '../../service/model-system/index.js';
+import { isAdvisorContextWindow } from '@mavis/config';
 import type { SessionAdvisorView } from '@mavis/protocol/local';
 
 import type { AdvisorSelectionView, SelectAdvisorInput } from './model-provider-contracts.js';
@@ -47,14 +48,21 @@ export function nextAdvisorSelection(
  * means no effort, the same as an empty one.
  */
 function normalizedAdvisorInput(input: SelectAdvisorInput): SelectAdvisorInput {
+  if (input.contextLimit !== undefined && !isAdvisorContextWindow(input.contextLimit)) {
+    throw new LocalModelProviderError(
+      400,
+      'context_limit must be a positive integer no larger than 2147483647',
+      'VALIDATION_ERROR',
+    );
+  }
   const effort = input.thinking?.effort.trim();
   if (!input.thinking || effort === input.thinking.effort) return input;
   return { ...input, thinking: effort ? { effort } : null };
 }
 
 /**
- * The thinking a write keeps: the request's, else the same model's stored one.
- * Context window is intentionally omitted: the advisor always uses the model's maximum window.
+ * The thinking parameter a write keeps: the request's, else the same model's stored one.
+ * Context window is resolved automatically from the model's maximum declared window.
  */
 function advisorParameters(
   kept: AdvisorModelSelectionInput | undefined,
@@ -77,7 +85,7 @@ export function advisorWriteNeedsValidation(
   return Boolean(selection.model) && selection.enabled;
 }
 
-/** Config stores only the effort of the thinking selection, like the main default; contextWindow is omitted. */
+/** Config stores only the effort of the thinking selection, like the main default. */
 export function toDefaultAdvisorConfig(
   selection: AdvisorModelSelectionInput,
 ): LocalDefaultAdvisorConfig {
@@ -163,6 +171,7 @@ export function advisorViewToInput(
     ...(view.thinking !== undefined
       ? { thinking: view.thinking?.effort ? { effort: view.thinking.effort } : null }
       : {}),
+    ...(view.contextLimit != null ? { contextLimit: Number(view.contextLimit) } : {}),
   };
 }
 
@@ -180,7 +189,7 @@ export function toAdvisorSelectionError(error: unknown): unknown {
 }
 
 function needsAdvisorModel(input: SelectAdvisorInput): boolean {
-  return input.enabled || input.thinking != null;
+  return input.enabled || input.thinking != null || input.contextLimit !== undefined;
 }
 
 function requestedAdvisorModel(input: SelectAdvisorInput): string | undefined {

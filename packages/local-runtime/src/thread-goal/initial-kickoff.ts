@@ -91,7 +91,7 @@ export class GoalInitialKickoffCoordinator {
         buildThreadGoalKickoffMessage(
           goal,
           prompt.content,
-          goal.kickoffAttachments.map((attachment) => ({ ...attachment })),
+          goal.kickoffAttachments.map((attachment) => ({ ...attachment })) as any,
         ),
         clientRequestId,
         prompt.internalPromptRead,

@@ -11,9 +11,21 @@ import {
   type DesktopPtcTruncationVerdict,
 } from '@mavis/agent-tools/ptc';
 
-import { reportPtcStoreMetrics } from '../observability/ptc-store-metrics.js';
+import {
+  reportPtcInputsMetric,
+  reportPtcLintRejectMetric,
+  reportPtcSlowNoticeMetric,
+  reportPtcStoreMetrics,
+  reportPtcSyntaxErrorMetric,
+  type PtcLintRuleLabel,
+  type PtcSyntaxHintLabel,
+} from '../observability/ptc-store-metrics.js';
 
-import { ptcScriptInvocation, type PtcExecutionResult } from '../../execution/ptc/contracts.js';
+import {
+  ptcScriptInvocation,
+  type PtcChildCallLifecycle,
+  type PtcExecutionResult,
+} from '../../execution/ptc/contracts.js';
 import type { PtcReturnShortenReport } from '../../execution/ptc/structured-return.js';
 
 /**
@@ -44,13 +56,7 @@ export interface PtcMetrics {
 export type PtcSurface = 'desktop' | 'tui' | 'other';
 
 export type PtcChildCallStatus =
-  | 'ok'
-  | 'error'
-  | 'rejected'
-  | 'denied'
-  | 'limit_exceeded'
-  | 'cancelled'
-  | 'blocked';
+  'ok' | 'error' | 'rejected' | 'denied' | 'limit_exceeded' | 'cancelled' | 'blocked';
 
 export type PtcChildStatusOutcome = Pick<
   PtcToolExecutionOutcome,
@@ -181,6 +187,8 @@ interface PtcProgramOutcome {
   readonly storeLoads?: number;
   /** `path` when the model ran a saved script, `inline` when it wrote the program. */
   readonly source: PtcRunCodeSource;
+  /** The call carried a non-empty top-level `inputs` object, accepted or refused. */
+  readonly hasInputs?: boolean;
 }
 
 type PtcRunCodeSource = 'inline' | 'path';
@@ -190,6 +198,7 @@ function ptcProgramOutcome(
   result: PtcExecutionResult,
   durationMs: number,
   source: PtcRunCodeSource = 'inline',
+  hasInputs = false,
 ): PtcProgramOutcome {
   const completed = result.status === 'completed';
   return {
@@ -200,6 +209,7 @@ function ptcProgramOutcome(
     storeWrites: result.storeWrites?.keys.length ?? 0,
     storeLoads: result.storeLoads ?? 0,
     source,
+    hasInputs,
   };
 }
 
@@ -224,11 +234,17 @@ export function reportPtcProgramFinished(
   observer: PtcTurnObserver | undefined,
   result: PtcExecutionResult,
   durationMs: number,
-  /** From `ptcRunCodeSource`; the caller knows whether scripts are on. */
-  source: PtcRunCodeSource,
+  options: {
+    /** From `ptcRunCodeSource`; the caller knows whether scripts are on. */
+    readonly source: PtcRunCodeSource;
+    /** Whether the call carried a non-empty top-level `inputs` object. */
+    readonly hasInputs?: boolean;
+  },
 ): void {
   for (const load of result.scriptLoads ?? []) observer?.scriptLoaded(load.scope, load.status);
-  observer?.programFinished(ptcProgramOutcome(result, durationMs, source));
+  observer?.programFinished(
+    ptcProgramOutcome(result, durationMs, options.source, options.hasInputs === true),
+  );
 }
 
 /**
@@ -236,7 +252,7 @@ export function reportPtcProgramFinished(
  *
  * @internal Exported for tests; run_code logs it through logRunCodeRejected.
  */
-export function ptcRejectedProgram(errorCode: string): PtcProgramOutcome {
+export function ptcRejectedProgram(errorCode: string, hasInputs = false): PtcProgramOutcome {
   return {
     status: 'error',
     errorCode,
@@ -245,6 +261,7 @@ export function ptcRejectedProgram(errorCode: string): PtcProgramOutcome {
     storeWrites: 0,
     storeLoads: 0,
     source: 'inline',
+    hasInputs,
   };
 }
 
@@ -259,6 +276,8 @@ const PROGRAM_ERROR_LABELS: ReadonlySet<string> = new Set([
   'invalid_code',
   'invalid_tool_call',
   'invalid_tool_result',
+  // `inputs` admission refusals (run-code-tool.ts admitRunCodeInputs).
+  'invalid_inputs',
   'bridge_limit_exceeded',
   'tool_call_limit_exceeded',
   'tool_result_delivery_failed',
@@ -291,6 +310,7 @@ const BUILTIN_TOOL_LABELS: ReadonlySet<string> = new Set([
   'web_fetch',
   'web_search',
   'website_deploy',
+  'sendDesktopNotification',
   'task',
   'task_append',
   'task_query',
@@ -386,10 +406,14 @@ export interface PtcTurnObserver {
   scriptLoaded(scope: PtcScriptScopeLabel, status: PtcScriptLoadStatus): void;
   /** One `save_run_code_script` call; `exists` is a refused overwrite. */
   scriptSaved(scope: PtcScriptScopeLabel, status: PtcScriptSaveStatus): void;
-  directCallResolved(toolCallId: string, valid: boolean): void;
-  directCallSettled(toolName: string, toolCallId: string, appended: boolean): void;
-  /** Immediate refusal of a direct top-level call to a tool hidden inside run_code. */
-  directCallRefused?(toolName: string): void;
+  /** One top-level call of a run_code child, which the Host answered without running it. */
+  directCallRefused(toolName: string): void;
+  /** One pre-execution lint refusal; `rule` is the registry label of the rule that refused it. */
+  lintRejected(rule: PtcLintRuleLabel): void;
+  /** One finished program whose outer result carried the slow-program elapsed-time line. */
+  slowNoticeShown(): void;
+  /** One program QuickJS could not compile, with the hint its outer error carried. */
+  compileSyntaxError(hint: PtcSyntaxHintLabel): void;
   /** Idempotent; the runner calls it once the Turn's model loop ended. */
   finishTurn(): void;
 }
@@ -428,7 +452,6 @@ export function createPtcTurnObserver(options: {
     child_failures: 0,
     child_denied: 0,
     direct_calls: 0,
-    direct_sr_appended: 0,
     store_writes: 0,
     store_loads: 0,
     wall_clock_exceeded: 0,
@@ -436,8 +459,11 @@ export function createPtcTurnObserver(options: {
     script_loads: 0,
     script_load_failures: 0,
     script_saves: 0,
+    inputs_programs: 0,
+    lint_rejects: 0,
+    slow_notices: 0,
+    syntax_errors: 0,
   };
-  const directCallValid = new Map<string, boolean>();
   let finished = false;
   return {
     programFinished(outcome) {
@@ -449,6 +475,7 @@ export function createPtcTurnObserver(options: {
       summary.store_writes += outcome.storeWrites ?? 0;
       summary.store_loads += outcome.storeLoads ?? 0;
       summary.program_ms_total += durationMs;
+      if (outcome.hasInputs === true) summary.inputs_programs += 1;
       // Failure rate and causes, run time and children per program.
       report(() => {
         const status = outcome.status;
@@ -470,6 +497,9 @@ export function createPtcTurnObserver(options: {
           { writes: outcome.storeWrites ?? 0, loads: outcome.storeLoads ?? 0 },
           surface,
         );
+        if (outcome.hasInputs === true) {
+          reportPtcInputsMetric(metrics, outcome.status, surface, modelLabels);
+        }
       });
     },
     childCallSettled(toolName, status) {
@@ -497,26 +527,9 @@ export function createPtcTurnObserver(options: {
         metrics?.counter('ptc_script_save_total', 1, { scope, status, caller: scriptCaller }),
       );
     },
-    directCallResolved(toolCallId, valid) {
-      summary.direct_calls += 1;
-      directCallValid.set(toolCallId, valid);
-    },
-    directCallSettled(toolName, toolCallId, appended) {
-      if (appended) summary.direct_sr_appended += 1;
-      const valid = directCallValid.get(toolCallId) !== false;
-      directCallValid.delete(toolCallId);
-      // How often the model still calls hidden tools directly, and the reminder it gets.
-      report(() =>
-        metrics?.counter('ptc_direct_call_total', 1, {
-          tool: labelTool(toolName),
-          sr: appended ? 'appended' : 'not_appended',
-          validation: valid ? 'ok' : 'failed',
-          ...modelLabels,
-        }),
-      );
-    },
     directCallRefused(toolName) {
       summary.direct_calls += 1;
+      // How often the model still calls a hidden tool at the top level; every one is refused.
       report(() =>
         metrics?.counter('ptc_direct_call_total', 1, {
           tool: labelTool(toolName),
@@ -524,6 +537,21 @@ export function createPtcTurnObserver(options: {
           ...modelLabels,
         }),
       );
+    },
+    lintRejected(rule) {
+      summary.lint_rejects += 1;
+      // Which deterministic rule refused a program before any Worker started.
+      report(() => reportPtcLintRejectMetric(metrics, rule, surface, modelLabels));
+    },
+    slowNoticeShown() {
+      summary.slow_notices += 1;
+      // How often a finished program ran long enough that the model was told.
+      report(() => reportPtcSlowNoticeMetric(metrics, surface, modelLabels));
+    },
+    compileSyntaxError(hint) {
+      summary.syntax_errors += 1;
+      // Which hint a program QuickJS could not compile got.
+      report(() => reportPtcSyntaxErrorMetric(metrics, hint, surface, modelLabels));
     },
     finishTurn() {
       if (finished) return;
@@ -657,18 +685,18 @@ function ptcTimeoutLogFields(wallClock: PtcWallClock, wallClockMs?: number) {
 }
 
 /** Failure code or the incomplete flag; never guest messages, which may echo code. */
-function ptcProgramOutcomeFields(
-  result: PtcExecutionResult,
-): Readonly<Record<string, unknown>> {
+function ptcProgramOutcomeFields(result: PtcExecutionResult): Readonly<Record<string, unknown>> {
   if (result.status !== 'completed') return { error_code: result.error.code };
   return result.incomplete ? { incomplete: true } : {};
 }
 
 interface PtcProgramTiming {
   /** The guest asked for the child; it may still wait for a scheduler slot. */
-  queued(requestId: string): void;
+  queued(requestId: string, childToolCallId?: string): void;
   /** Runs the child once the scheduler started it; behaves exactly like `task()`. */
   run<T>(requestId: string, task: () => Promise<T>): Promise<T>;
+  /** Monotonic execution start/completion order per `childToolCallId`. */
+  lifecycleByChild(): ReadonlyMap<string, PtcChildCallLifecycle>;
   fields(): {
     readonly child_ms_max: number;
     readonly child_ms_total: number;
@@ -684,14 +712,18 @@ interface PtcProgramTiming {
  */
 export function createPtcProgramTiming(now: () => number = Date.now): PtcProgramTiming {
   const queuedAt = new Map<string, number>();
+  const childIdByRequest = new Map<string, string>();
+  const lifecycle = new Map<string, PtcChildCallLifecycle>();
+  let lifecycleSeq = 0;
   let inFlight = 0;
   let maxConcurrency = 0;
   let childMsMax = 0;
   let childMsTotal = 0;
   let queueWaitMsMax = 0;
   return {
-    queued(requestId) {
+    queued(requestId, childToolCallId) {
       queuedAt.set(requestId, now());
+      if (childToolCallId) childIdByRequest.set(requestId, childToolCallId);
     },
     async run(requestId, task) {
       const startedAt = now();
@@ -699,16 +731,23 @@ export function createPtcProgramTiming(now: () => number = Date.now): PtcProgram
       queuedAt.delete(requestId);
       if (enqueuedAt !== undefined)
         queueWaitMsMax = Math.max(queueWaitMsMax, nonNegativeMs(startedAt - enqueuedAt));
+      const childId = childIdByRequest.get(requestId);
+      const startedSeq = ++lifecycleSeq;
+      if (childId) lifecycle.set(childId, { startedSeq });
       inFlight += 1;
       maxConcurrency = Math.max(maxConcurrency, inFlight);
       try {
         return await task();
       } finally {
+        if (childId) lifecycle.set(childId, { startedSeq, completedSeq: ++lifecycleSeq });
         inFlight -= 1;
         const childMs = nonNegativeMs(now() - startedAt);
         childMsMax = Math.max(childMsMax, childMs);
         childMsTotal += childMs;
       }
+    },
+    lifecycleByChild() {
+      return lifecycle;
     },
     fields() {
       return {
@@ -808,7 +847,10 @@ function nonNegativeMs(value: number): number {
 interface RunCodeLogContext {
   readonly sessionId: string;
   readonly turnId: string;
-  readonly ptcObserver?: Pick<PtcTurnObserver, 'programFinished'>;
+  readonly ptcObserver?: Pick<
+    PtcTurnObserver,
+    'programFinished' | 'lintRejected' | 'slowNoticeShown' | 'compileSyntaxError'
+  >;
   readonly ptcLogger?: Pick<PiTurnRunnerLogger, 'info'>;
   readonly ptcChildDisplayStats?: (parentToolCallId: string) => PtcChildDisplayStats;
 }
@@ -823,17 +865,28 @@ interface RunCodeLogChild {
 export function logRunCodeRejected(
   context: RunCodeLogContext,
   parentToolCallId: string | undefined,
-  code: string,
-  wallClock: PtcWallClock,
+  refusal: {
+    readonly code: string;
+    readonly wallClock: PtcWallClock;
+    /** The call carried a non-empty top-level `inputs` object. */
+    readonly hasInputs?: boolean;
+    /** Which pre-execution lint rule refused the program; never the code itself. */
+    readonly lintRule?: PtcLintRuleLabel;
+  },
 ): void {
   writeRunCodeLog(context, {
     parent_tool_call_id: parentToolCallId ?? null,
     program_status: 'rejected',
-    error_code: code,
+    error_code: refusal.code,
     child_calls: 0,
-    ...ptcTimeoutLogFields(wallClock),
+    ...(refusal.lintRule === undefined ? {} : { lint_rule: refusal.lintRule }),
+    ...ptcTimeoutLogFields(refusal.wallClock),
   });
-  context.ptcObserver?.programFinished(ptcRejectedProgram(code));
+  // Only a lint refusal counts as a lint reject; the other admission refusals never do.
+  if (refusal.lintRule !== undefined) context.ptcObserver?.lintRejected(refusal.lintRule);
+  context.ptcObserver?.programFinished(
+    ptcRejectedProgram(refusal.code, refusal.hasInputs === true),
+  );
 }
 
 /**
@@ -857,10 +910,26 @@ export function logRunCodeFinished(
     readonly wallClockMs: number;
     /** Child admission time (hooks, approvals) during this program; not part of `wallClockMs`. */
     readonly admissionWaitMs: number;
+    /**
+     * The program's own time: what the call took minus `admissionWaitMs`, the
+     * same value the slow-program notice is decided from.
+     */
+    readonly programElapsedMs: number;
+    /**
+     * What a compile-time SyntaxError's outer text was built from
+     * (outer-result-text.ts); only read for a program QuickJS could not compile.
+     */
+    readonly syntax?: { readonly frameShown: boolean; readonly hint: PtcSyntaxHintLabel };
     /** Bytes the Session's PTC store file holds after this program. */
     readonly storeBytes: number;
     /** child_ms_max / child_ms_total / queue_wait_ms_max / max_concurrency. */
     readonly timing: Readonly<Record<string, number>>;
+    /** Top-level keys of the call's `inputs`; 0 when it carried none. Never the names. */
+    readonly inputsKeysCount: number;
+    /** UTF-8 bytes of the serialized `inputs`; 0 when it carried none. */
+    readonly inputsBytes: number;
+    /** Whether the outer result carried the slow-program elapsed-time line. */
+    readonly slowNoticeShown?: boolean;
   },
 ): void {
   const { verdicts, failures, returnTruncated, wallClock, wallClockMs, admissionWaitMs } = children;
@@ -912,8 +981,54 @@ export function logRunCodeFinished(
     ...ptcChildDisplayFields(context.ptcChildDisplayStats, parentToolCallId),
     ...ptcTimeoutLogFields(wallClock, wallClockMs),
     admission_wait_ms: Math.round(admissionWaitMs),
+    // The program's own time, on the same basis as the slow-program notice.
+    program_elapsed_ms: Math.max(0, Math.round(children.programElapsedMs)),
     ...children.timing,
+    inputs_keys_count: children.inputsKeysCount,
+    inputs_bytes: children.inputsBytes,
+    slow_notice_shown: children.slowNoticeShown === true,
+    ...ptcSyntaxLogFields(result, children.syntax),
   });
+  reportOuterDiagnostics(context.ptcObserver, result, children);
+}
+
+/** A program QuickJS could not compile: the only failure whose outer text carries a source frame. */
+function isCompileSyntaxError(result: PtcExecutionResult): boolean {
+  return (
+    result.status !== 'completed' &&
+    result.error.code === 'guest_error' &&
+    result.error.syntaxError === true
+  );
+}
+
+/**
+ * `syntax_frame_shown` / `syntax_hint` of the `ptc run_code finished` line.
+ * Only a program QuickJS could not compile writes them, so a SyntaxError the
+ * program threw while it ran writes neither key.
+ */
+function ptcSyntaxLogFields(
+  result: PtcExecutionResult,
+  syntax: { readonly frameShown: boolean; readonly hint: PtcSyntaxHintLabel } | undefined,
+): Readonly<Record<string, unknown>> {
+  if (!isCompileSyntaxError(result)) return {};
+  return { syntax_frame_shown: syntax?.frameShown === true, syntax_hint: syntax?.hint ?? 'none' };
+}
+
+/**
+ * Tells the Turn observer what the outer result of this program showed, so the
+ * `ptc turn summary` counters and the registered metrics follow the same
+ * definition as the log line.
+ */
+function reportOuterDiagnostics(
+  observer: RunCodeLogContext['ptcObserver'],
+  result: PtcExecutionResult,
+  children: {
+    readonly slowNoticeShown?: boolean;
+    readonly syntax?: { readonly hint: PtcSyntaxHintLabel };
+  },
+): void {
+  if (children.slowNoticeShown === true) observer?.slowNoticeShown();
+  if (isCompileSyntaxError(result)) observer?.compileSyntaxError(children.syntax?.hint ?? 'none');
 }
 
 function writeRunCodeLog(
@@ -958,4 +1073,6 @@ export interface ChildFailureNote {
   readonly code: string;
   /** The tool's own final error text, present only when Agent Core marked it quotable. */
   readonly message?: string;
+  /** Trusted host-authored `<system-reminder>...` blocks explicitly attached by a service adapter. */
+  readonly trustedReminders?: readonly string[];
 }

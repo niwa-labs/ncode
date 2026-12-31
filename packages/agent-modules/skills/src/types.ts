@@ -124,10 +124,22 @@ export interface SkillRegistryWatchOptions {
 }
 
 export interface SkillRegistryOptions {
-  /** Skill names that no non-builtin root may override or claim. */
+  /**
+   * Canonical builtin skill names (matched case- and NFKC-insensitively) that are
+   * globally reserved for `builtin` roots: no non-builtin source may override or
+   * claim them, even when no `builtin` root currently provides an entry for them.
+   */
   lockedBuiltinNames?: Iterable<string>;
-  /** Builtin skill names reserved from project/workspace roots even if absent on disk. */
+  /**
+   * Shipped builtin skill names reserved against untrusted repository sources
+   * (`project` and `workspace`), even when the corresponding `builtin` root is not
+   * mounted in the current scope (e.g. non-primary subagent or region filter).
+   */
   reservedBuiltinNames?: Iterable<string>;
-  /** Block project/workspace roots from overriding or claiming builtin/reserved names. Defaults to true. */
+  /**
+   * Prevent untrusted repository sources (`project` and `workspace`) from
+   * overriding any skill name present in a `builtin` root or `reservedBuiltinNames`.
+   * Defaults to `true`.
+   */
   disallowWorkspaceBuiltinOverride?: boolean;
 }

@@ -2,11 +2,6 @@ import type { TuiSession } from '../../runtime/port.js';
 import type { TuiMessage, TuiStreamEvent } from '../../runtime/stream-events.js';
 import { TuiRunCoordinator } from '../../application/run-coordinator.js';
 import { executeTuiInteractiveTurn } from '../../application/interactive-turn-delivery.js';
-import {
-  extractAccountHoldEndAt,
-  formatAccountHoldNotice,
-  isAccountOnHoldFailure,
-} from '../../account/matrix-account-client.js';
 import { requireTuiInteractiveAgentAccess } from '../../application/login-gate.js';
 import {
   formatTuiSubmission,
@@ -134,7 +129,8 @@ export class TuiChatController {
         const advisor = options.readSelectedAdvisor?.();
         const modelId = advisor?.enabled ? advisor.modelId?.trim() || undefined : undefined;
         const usedTokens = this.state.contextSnapshot?.contextUsage?.usedTokens;
-        const hasTokens = typeof usedTokens === 'number' && Number.isFinite(usedTokens) && usedTokens > 0;
+        const hasTokens =
+          typeof usedTokens === 'number' && Number.isFinite(usedTokens) && usedTokens > 0;
         if (!modelId && !hasTokens) return undefined;
         return {
           ...(modelId ? { modelId } : {}),
@@ -590,16 +586,15 @@ export class TuiChatController {
                 },
               }
             : {}),
-          ...(this.writeAutomationResult ? { policy: { requireAnswer: true } } : {}),
+          ...(this.writeAutomationResult
+            ? { allowAmbientExecutionDeadline: true, policy: { requireAnswer: true } }
+            : {}),
         },
         coordinator: this.runCoordinator,
         isActive: () => this.activeTurn === activeTurn && !activeTurn.cancelling,
         onSessionEvent: (event) => {
           const failure = this.applyRuntimeTurnEvent(turnId, event);
           if (failure) {
-            if (isAccountOnHoldFailure(failure)) {
-              this.reportAccountHoldFromFailure(failure);
-            }
             this.failTurnState(failure, isTuiStreamFailureRetryable(event), turnId);
           }
         },
@@ -717,17 +712,10 @@ export class TuiChatController {
         return 'queue-required';
       }
       if (this.activeTurn === activeTurn) {
-        const numericCode = numericTuiRunErrorCode(result.outcome.error?.code);
-        if (
-          isAccountOnHoldFailure(result.error, numericCode) ||
-          isAccountOnHoldFailure(result.outcome.error, numericCode)
-        ) {
-          this.reportAccountHoldFromFailure(result.outcome.error ?? result.error);
-        }
         const failure = resolveTuiRuntimeFailure(
           result.error ?? 'Run failed.',
-          numericCode,
-          { retryable: result.outcome.error?.retryable },
+          numericTuiRunErrorCode(result.outcome.error?.code),
+          { retryable: result.outcome.error?.retryable, code: result.outcome.error?.code },
         );
         this.failTurn(turnId, failure.content, failure.retryable);
       }
@@ -1024,10 +1012,7 @@ export class TuiChatController {
     this.updateState({ contextSnapshot });
   }
 
-  applyCompactionBuffer(
-    sessionId: string,
-    buffer: TuiChatSnapshot['compactionBuffer'],
-  ): void {
+  applyCompactionBuffer(sessionId: string, buffer: TuiChatSnapshot['compactionBuffer']): void {
     if (this.state.session?.sessionId !== sessionId) return;
     const normalized = buffer && buffer.status !== 'idle' ? buffer : undefined;
     this.updateState({ compactionBuffer: normalized });
@@ -1061,25 +1046,6 @@ export class TuiChatController {
     await requireTuiInteractiveAgentAccess(this.runtime, this.state.session?.sessionId, (account) =>
       this.updateState({ account }),
     );
-  }
-
-  private reportAccountHoldFromFailure(source: unknown): void {
-    const currentAccount = this.state.account;
-    if (currentAccount?.modelSource === 'byok') return;
-    if (currentAccount?.authMode && currentAccount.authMode !== 'managed-login') return;
-    const reported = this.runtime.reportAccountHold?.(extractAccountHoldEndAt(source));
-    if (!reported || !currentAccount) return;
-    const notice = formatAccountHoldNotice(reported);
-    this.updateState({
-      account: {
-        ...currentAccount,
-        status: currentAccount.status === 'ready' ? 'warning' : currentAccount.status,
-        accountHold: reported,
-        warnings: currentAccount.warnings.includes(notice)
-          ? currentAccount.warnings
-          : [...currentAccount.warnings, notice],
-      },
-    });
   }
 
   private assertNoActiveTurn(action: string): void {

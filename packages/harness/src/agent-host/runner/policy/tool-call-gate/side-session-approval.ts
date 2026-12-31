@@ -1,3 +1,5 @@
+import type { LocalTurnPermissionDecision } from '../../permission-decision-contract.js';
+
 /**
  * Side-Session tool policy for Desktop Peek Sessions and `/btw` (`peek_btw_session`).
  *
@@ -63,4 +65,21 @@ export function btwSideSessionDeniesTool(input: {
   readonly toolSource: string;
 }): boolean {
   return sideSessionRequiresApproval(input);
+}
+/**
+ * Reapplies the mandatory side-session user confirmation whenever policy
+ * evaluation (initial check or post-rewrite recheck) resolves to `allow`.
+ * Hook auto-approval eligibility is deliberately omitted.
+ */
+export function applySideSessionApprovalRequirement(
+  decision: LocalTurnPermissionDecision,
+  sideApprovalRequired: boolean,
+): LocalTurnPermissionDecision {
+  if (!sideApprovalRequired || decision.behavior !== 'allow') return decision;
+  return {
+    behavior: 'ask',
+    reason: SIDE_SESSION_APPROVAL_REASON,
+    askSource: 'side_session',
+    ...(decision.executionPlan ? { executionPlan: decision.executionPlan } : {}),
+  };
 }

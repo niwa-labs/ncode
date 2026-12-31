@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { TuiSkillList } from '../../src/runtime/port.js';
 import { TuiFeatureFlow } from '../../src/tui/controller/product/feature-flow.js';
-import { TuiSkillsManagerPanel } from '../../src/tui/features/inspection/skills-manager-panel.js';
+import { TuiSkillsManager } from '../../src/tui/features/skill/manager.js';
 import { stripAnsi } from '../../src/tui/rendering/text.js';
 import { TranscriptStore } from '../../src/tui/transcript/store.js';
 
@@ -15,11 +15,11 @@ const ENTER = '\r';
 const CTRL_R = '\u0012';
 const ESC = '\u001b';
 
-function renderPanel(panel: TuiSkillsManagerPanel, width = 96): string {
+function renderPanel(panel: TuiSkillsManager, width = 96): string {
   return stripAnsi(panel.render(width).join('\n'));
 }
 
-describe('TuiSkillsManagerPanel', () => {
+describe('TuiSkillsManager', () => {
   it('supports keyboard navigation, toggles standalone skills, guards in-flight calls, and reloads', async () => {
     let skillsState: TuiSkillList = {
       skills: [
@@ -64,17 +64,18 @@ describe('TuiSkillsManagerPanel', () => {
           resolve();
         };
       });
+      return { enabled, list: skillsState };
     });
     const onReload = vi.fn(async () => skillsState);
-    const onCancel = vi.fn();
+    const onClose = vi.fn();
     const requestRender = vi.fn();
 
-    const panel = new TuiSkillsManagerPanel({
+    const panel = new TuiSkillsManager({
       result: skillsState,
       filter: '',
       onSetEnabled,
       onReload,
-      onCancel,
+      onClose,
       requestRender,
       maxRows: () => 24,
     });
@@ -83,7 +84,7 @@ describe('TuiSkillsManagerPanel', () => {
     expect(initial).toContain('Skills');
     expect(initial).toContain('Built-in · 1');
     expect(initial).toContain('User · 1');
-    expect(initial).toContain('Other · 1');
+    expect(initial).toContain('Plugin · 1');
     expect(initial).toContain('● available · builtin');
     expect(initial).toContain('○ disabled · user');
 
@@ -99,7 +100,6 @@ describe('TuiSkillsManagerPanel', () => {
     );
 
     finishToggle?.();
-    await vi.waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(renderPanel(panel)).toContain('Deploy: enabled'));
 
     // Navigate down to plugin-managed skill and press Enter: blocked with /plugins warning.
@@ -115,11 +115,11 @@ describe('TuiSkillsManagerPanel', () => {
     panel.handleInput(PAGE_DOWN);
     panel.handleInput(PAGE_UP);
     panel.handleInput(CTRL_R);
-    await vi.waitFor(() => expect(onReload).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
 
     // Esc closes the panel.
     panel.handleInput(ESC);
-    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });
 
@@ -209,7 +209,7 @@ describe('TuiFeatureFlow /skills command scope sync', () => {
     expect(flow.skillCommands().map((cmd) => cmd.name)).toEqual(['repo-a-skill']);
 
     // Toggle repo-a-skill off inside the panel -> immediately disappears from / commands.
-    const panel = shown[0] as TuiSkillsManagerPanel;
+    const panel = shown[0] as TuiSkillsManager;
     panel.handleInput(SPACE);
     await vi.waitFor(() => expect(setSkillEnabled).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(flow.skillCommands()).toEqual([]));

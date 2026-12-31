@@ -2,7 +2,11 @@ import type { ToolDefinition, ToolResult } from '@mavis/agent-core/tools';
 import { isCoordinatorAgent } from '@mavis/shared/agent-coordination';
 
 import type { BunnyMavisCommandName } from './local-mavis-bunny.js';
-import { BUNNY_MAVIS_COMMAND_SCHEMAS, SPACE_CONTEXT_SUMMARY_MAX } from './local-mavis-bunny.js';
+import {
+  BUNNY_MAVIS_COMMAND_SCHEMAS,
+  bunnyCommandCallerRefusal,
+  SPACE_CONTEXT_SUMMARY_MAX,
+} from './local-mavis-bunny.js';
 import { BUNNY_MAVIS_COMMAND_DOCS, mavisRecoveryInstruction } from './local-mavis-commands.js';
 import { describeProperties } from './local-mavis-schema-docs.js';
 import { zodToJsonSchema } from './local-mavis-ptc.js';
@@ -53,7 +57,8 @@ const SPACE_ID = 'Space ID returned by bunny_task_space_list.';
 const GOAL = 'Space goal, also written to <goal> in context.md.';
 const PROJECTS = 'Associated projects from project_list.';
 /** How a space is named: the same rule the system prompt's <naming> spells out. */
-const NAMING = 'Use a noun phrase naming the subject and, if needed, the kind of work. See <naming>.';
+const NAMING =
+  'Use a noun phrase naming the subject and, if needed, the kind of work. See <naming>.';
 
 /** Every coordinator operation, in the order the coordinator reads them. */
 export const BUNNY_SPACE_TOOL_SPECS: readonly BunnySpaceToolSpec[] = [
@@ -67,7 +72,80 @@ export const BUNNY_SPACE_TOOL_SPECS: readonly BunnySpaceToolSpec[] = [
   {
     name: 'bunny_task_space_update',
     command: 'space update',
-    fields: { space_id: SPACE_ID, name: `Space name after renaming. ${NAMING}`, goal: GOAL, projects: PROJECTS },
+    fields: {
+      space_id: SPACE_ID,
+      name: `Space name after renaming. ${NAMING}`,
+      goal: GOAL,
+      projects: PROJECTS,
+    },
+  },
+  {
+    name: 'bunny_task_space_delete',
+    command: 'space delete',
+    fields: {
+      space_id:
+        'Active space ID to archive in place. Use only when explicitly instructed by the user.',
+    },
+  },
+  {
+    name: 'bunny_task_space_merge',
+    command: 'space merge',
+    fields: {
+      source_space_ids: 'One or more active source space IDs to merge and archive.',
+      target_space_id:
+        'Active target space ID that receives all migrated tasks, linked chats, materials and schedules.',
+      name: `Optional new space name for the target space. ${NAMING}`,
+      goal: 'Optional updated goal for the target space.',
+      projects:
+        'Optional explicit projects override; omit to take the deduplicated union of target and source projects.',
+    },
+  },
+  {
+    name: 'bunny_task_space_split',
+    command: 'space split',
+    fields: {
+      source_space_id: 'Active source space ID to split from.',
+      targets: `One or more new target spaces to create, each naming its own name (${NAMING}) and optional goal, projects, session_ids and import_ids.`,
+      source_name: `Optional updated Space name when retaining the source space. ${NAMING}`,
+      source_goal: 'Optional updated goal when retaining the source space.',
+      delete_source:
+        'When true, archives the source space after migrating allocated items (refused if unfinished tasks remain unallocated). Defaults to false.',
+    },
+  },
+  {
+    name: 'bunny_task_space_move_task',
+    command: 'space move task',
+    fields: {
+      target_space_id: 'Active target space ID to move the dispatched tasks into.',
+      session_ids:
+        'One or more dispatched task session IDs (mvs_...). For ordinary conversations use bunny_task_space_link_session.',
+    },
+  },
+  {
+    name: 'bunny_task_space_link_session',
+    command: 'space link session',
+    fields: {
+      space_id: 'Active target space ID to link or rebind the ordinary conversation to.',
+      session_id: 'Local visible ordinary conversation session ID (mvs_...).',
+    },
+  },
+  {
+    name: 'bunny_task_space_unlink_session',
+    command: 'space unlink session',
+    fields: {
+      session_id: 'Linked ordinary conversation session ID (mvs_...) to unlink.',
+      space_id: 'Optional active space ID to assert current ownership before unlinking.',
+    },
+  },
+  {
+    name: 'bunny_task_space_ledger_read',
+    command: 'space ledger read',
+    fields: {
+      space_id: SPACE_ID,
+      limit: 'Maximum number of ledger entries per page (1-100, default 20).',
+      cursor:
+        'Pagination cursor returned as nextCursor by a previous bunny_task_space_ledger_read call.',
+    },
   },
   {
     name: 'bunny_task_space_context_read',
@@ -90,10 +168,7 @@ export const BUNNY_SPACE_TOOL_SPECS: readonly BunnySpaceToolSpec[] = [
   {
     name: 'bunny_task_model_set',
     command: 'task model set',
-    fields: {
-      model: 'Pass the model name the user selected or entered verbatim.',
-      effort: 'Optional reasoning effort override for tasks (for example: low, medium, high, max).',
-    },
+    fields: { model: 'Pass the model name the user selected or entered verbatim.' },
   },
 ];
 
@@ -101,6 +176,15 @@ export const BUNNY_SPACE_TOOL_SPECS: readonly BunnySpaceToolSpec[] = [
 export const BUNNY_SPACE_TOOL_NAMES: readonly string[] = BUNNY_SPACE_TOOL_SPECS.map(
   (spec) => spec.name,
 );
+
+const NON_COORDINATOR_REFUSAL_BY_TOOL: ReadonlyMap<string, string> = new Map(
+  BUNNY_SPACE_TOOL_SPECS.map((spec) => [spec.name, bunnyCommandCallerRefusal(spec.command)]),
+);
+
+/** Coordinator permission refusal for a Bunny tool, mapped by its command; undefined for non-Bunny tools. */
+export function nonCoordinatorBunnyToolRefusal(toolName: string): string | undefined {
+  return NON_COORDINATOR_REFUSAL_BY_TOOL.get(toolName);
+}
 
 /** The tool that replaced a coordinator operation; undefined for any other command. */
 export function bunnySpaceToolForCommand(command: unknown): BunnySpaceToolSpec | undefined {
@@ -129,26 +213,19 @@ export function buildLocalBunnySpaceTools(
       impl: {
         execute: async (ctx, input, signal): Promise<ToolResult> => {
           const args = isRecord(input) ? input : {};
-          const output =
-            spec.command === 'task model set' &&
-            typeof args.effort === 'string' &&
-            args.effort.trim().length > 0 &&
-            typeof args.model === 'string' &&
-            args.model.trim().length > 0
-              ? await executeTaskModelSetWithEffort(ctx, sessionAdapter, args.model.trim(), args.effort.trim())
-              : await dispatchBunnyCommand(
-                  {
-                    agentAdapter,
-                    sessionAdapter,
-                    ...(ctx.agentName ? { currentAgentName: ctx.agentName } : {}),
-                    ...(isCoordinatorAgent(ctx.coordination) ? { currentCoordinator: true } : {}),
-                    ...(ctx.sessionId ? { currentSessionId: ctx.sessionId } : {}),
-                    ...(ctx.turnId ? { currentTurnId: ctx.turnId } : {}),
-                  },
-                  spec.command,
-                  args,
-                  signal,
-                );
+          const output = await dispatchBunnyCommand(
+            {
+              agentAdapter,
+              sessionAdapter,
+              ...(ctx.agentName ? { currentAgentName: ctx.agentName } : {}),
+              ...(isCoordinatorAgent(ctx.coordination) ? { currentCoordinator: true } : {}),
+              ...(ctx.sessionId ? { currentSessionId: ctx.sessionId } : {}),
+              ...(ctx.turnId ? { currentTurnId: ctx.turnId } : {}),
+            },
+            spec.command,
+            args,
+            signal,
+          );
           const text = JSON.stringify(output, null, 2);
           // The same cap the mavis executor applies, so a space listing with
           // thousands of open tasks cannot fill the model's context.
@@ -190,86 +267,16 @@ let cachedSchemas: ReadonlyMap<string, ToolDefinition['schema']> | undefined;
 /** The operation's zod schema as JSON Schema, with one line per argument. */
 function toolSchema(spec: BunnySpaceToolSpec): ToolDefinition['schema'] {
   cachedSchemas ??= new Map(
-    BUNNY_SPACE_TOOL_SPECS.map((entry) => {
-      const baseSchema = zodToJsonSchema(BUNNY_MAVIS_COMMAND_SCHEMAS[entry.command]) as Record<
-        string,
-        unknown
-      >;
-      if (entry.name === 'bunny_task_model_set' && isRecord(baseSchema.properties)) {
-        baseSchema.properties = {
-          ...baseSchema.properties,
-          effort: { type: 'string' },
-        };
-      }
-      return [
+    BUNNY_SPACE_TOOL_SPECS.map((entry) => [
+      entry.name,
+      describeProperties(
+        zodToJsonSchema(BUNNY_MAVIS_COMMAND_SCHEMAS[entry.command]),
         entry.name,
-        describeProperties(baseSchema, entry.name, entry.fields) as ToolDefinition['schema'],
-      ];
-    }),
+        entry.fields,
+      ) as ToolDefinition['schema'],
+    ]),
   );
   return cachedSchemas.get(spec.name)!;
-}
-
-async function executeTaskModelSetWithEffort(
-  ctx: {
-    readonly coordination?: unknown;
-    readonly sessionId?: string;
-  },
-  sessionAdapter: LocalMavisSessionAdapter,
-  model: string,
-  effort: string,
-): Promise<Awaited<ReturnType<typeof dispatchBunnyCommand>>> {
-  if (!isCoordinatorAgent(ctx.coordination as never) || !ctx.sessionId) {
-    return {
-      ok: false,
-      command: 'task model set',
-      error: {
-        kind: 'validation',
-        code: 'VALIDATION_ERROR',
-        message: 'Only bunny sessions can update the task model',
-      },
-    };
-  }
-  const handler = sessionAdapter.setTaskModel as
-    | ((req: { callerSessionId: string; model: string; effort?: string }) => Promise<unknown>)
-    | undefined;
-  if (!handler) {
-    return {
-      ok: false,
-      command: 'task model set',
-      error: {
-        kind: 'local_runtime',
-        code: 'UNAVAILABLE',
-        message: 'Task model update is unavailable',
-      },
-    };
-  }
-  try {
-    const response = await handler({
-      callerSessionId: ctx.sessionId,
-      model,
-      effort,
-    });
-    return {
-      ok: true,
-      command: 'task model set',
-      response,
-    };
-  } catch (error) {
-    const code =
-      error instanceof Error && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-        ? (error as { code: string }).code
-        : 'TASK_MODEL_SET_FAILED';
-    return {
-      ok: false,
-      command: 'task model set',
-      error: {
-        kind: 'local_runtime',
-        code,
-        message: error instanceof Error ? error.message : String(error),
-      },
-    };
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -13,6 +13,7 @@ export {
 	createLocalBashOperations,
 } from "./bash.ts";
 export { type OutputAccumulatorOptions, OutputAccumulator } from "./output-accumulator.ts";
+export { prewarmWindowsJobHost } from "../../utils/windows-job-object.ts";
 export {
 	createEditTool,
 	createEditToolDefinition,

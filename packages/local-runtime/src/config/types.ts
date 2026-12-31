@@ -107,7 +107,7 @@ export interface LocalRuntimeConfig {
   /** Read-only projection. Sandbox writes use the dedicated transaction endpoint. */
   sandbox?: Config['sandbox'];
   askUser?: Config['askUser'];
-  promptConfig?: Config['promptConfig'];
+  promptConfig?: { autoUpdate: boolean };
   runawayGuard?: Config['runawayGuard'];
   promptSuggestion?: Config['promptSuggestion'];
   toolResultCompaction?: Config['toolResultCompaction'];

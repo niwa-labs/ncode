@@ -1,10 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { getPermissionCheckApiUrl } from '../../../src/classifier/cloud-classify-client.js';
-import {
-  configurePermissionHost,
-  resetPermissionHostForTesting,
-} from '../../../src/host-utils.js';
+import { configurePermissionHost, resetPermissionHostForTesting } from '../../../src/host-utils.js';
 
 describe('getPermissionCheckApiUrl', () => {
   afterEach(() => {

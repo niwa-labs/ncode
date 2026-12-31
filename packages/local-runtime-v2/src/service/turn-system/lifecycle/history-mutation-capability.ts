@@ -20,7 +20,6 @@ import {
   inspectCanonicalHistorySequence,
   locateOpenToolRound,
   createSideChatModeMessage,
-  isSideChatModeMessage,
   type CanonicalHistoryEnvelope,
   type CanonicalHistoryRecordEntry,
   type SessionHistoryMutationCapability,
@@ -141,7 +140,7 @@ async function prepareSideChat<T>(
   });
   const mode = createSideChatModeMessage(0);
   const active = [
-    ...frozen.active.filter(({ message }) => !isSideChatModeMessage(message)),
+    ...frozen.active,
     boundary,
     createHiddenContextBoundaryRecord(`sidechat:${input.target.sessionId}`, {
       kind: mode.customType,
@@ -338,8 +337,16 @@ async function selectForkPrefix(
     boundary,
     input.beforeUserMessageId,
   );
-  const located = findBoundaryArtifact(source, boundary, Boolean(input.throughMessageId));
-  if (!located) boundaryNotFound(boundary);
+  const located =
+    input.targetGeneration !== undefined
+      ? findGenerationArtifact(source, input.targetGeneration)
+      : findBoundaryArtifact(source, boundary, true);
+  if (!located) {
+    boundaryNotFound(
+      boundary ??
+        (input.targetGeneration !== undefined ? `generation:${input.targetGeneration}` : undefined),
+    );
+  }
   const sourceArtifact = await loadArtifact(options, input.sourceSessionId, source, located);
   const index = boundary
     ? sourceArtifact.records.findIndex((envelope) => envelope.message_id === boundary)
@@ -915,6 +922,15 @@ function sameStringArray(left: readonly string[], right: readonly string[]): boo
 type BoundaryArtifact =
   | { readonly generation: number; readonly snapshot?: undefined }
   | { readonly generation: number; readonly snapshot: SessionHistorySnapshot };
+
+function findGenerationArtifact(
+  source: Awaited<ReturnType<typeof readBoundarySource>>,
+  generation: number,
+): BoundaryArtifact | undefined {
+  if (generation === source.activeGeneration) return { generation };
+  const snapshot = source.snapshots.find((entry) => entry.generation === generation);
+  return snapshot ? { generation: snapshot.generation, snapshot } : undefined;
+}
 
 /** Locates the generation holding a message by record entries, without loading any snapshot. */
 function findBoundaryArtifact(

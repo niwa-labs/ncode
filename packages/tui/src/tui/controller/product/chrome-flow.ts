@@ -31,6 +31,7 @@ import {
   type TuiCommand,
 } from '../../commands/catalog.js';
 import { resolveTuiComposerInputIntent } from '../../commands/input-intent.js';
+import { settleGoalLiveRunHint } from './goal-flow.js';
 import { formatTuiTerminalTitle } from '../../platform/terminal-title.js';
 import type { TuiProgramStatus } from '../../platform/terminal-program-status.js';
 
@@ -86,10 +87,10 @@ export class TuiChromeFlow {
       readonly activeMode?: () => string | undefined;
       readonly ptcEnabled?: () => boolean | undefined;
       readonly pendingAdvisorMode?: () =>
-        | import('@mavis/protocol/local').AdvisorSessionMode
-        | undefined;
+        import('@mavis/protocol/local').AdvisorSessionMode | undefined;
       readonly pendingAdvisorEverySteps?: () => number | undefined;
       readonly autoCompactSettings?: () => TuiAutoCompactSettings | undefined;
+      readonly advisorTimeoutMs?: () => number | undefined;
       readonly permissionMode: () => TuiPermissionModeSnapshot | undefined;
       readonly planMode?: () => TuiPlanModeSnapshot;
       /** W4 (§4.6): the daemon connection state getter (server mode only). */
@@ -183,15 +184,17 @@ export class TuiChromeFlow {
     if (this.options.isStopped()) return;
     const sessionId = snapshot.session?.sessionId;
     if (this.llmRetry && this.llmRetry.sessionId !== sessionId) this.llmRetry = undefined;
+    const noRunLive =
+      !snapshot.cancelling && !snapshot.retiringTurnId && !this.options.liveRunId(snapshot);
     if (
-      !snapshot.cancelling &&
-      !snapshot.retiringTurnId &&
-      !this.options.liveRunId(snapshot) &&
+      noRunLive &&
       (this.transientHint === 'Stopping the current response. Your draft is preserved.' ||
         this.transientHint === 'Runtime is still stopping; your draft is preserved.')
     ) {
       this.setHint(undefined);
     }
+    const settledGoalHint = noRunLive ? settleGoalLiveRunHint(this.transientHint) : undefined;
+    if (settledGoalHint) this.transientHint = settledGoalHint;
     const currentLiveRunId = this.options.liveRunId(snapshot);
     const promptSuggestion = this.options.promptSuggestion?.candidate(snapshot.session?.sessionId);
     const runtimeProjection = this.options.runProjection();
@@ -264,6 +267,9 @@ export class TuiChromeFlow {
       })(),
       ...(this.options.turnStartedAtMs ? { turnStartedAtMs: this.options.turnStartedAtMs } : {}),
       ...(promptSuggestion ? { promptSuggestion: promptSuggestion.text } : {}),
+      ...(this.options.advisorTimeoutMs
+        ? { advisorTimeoutMs: this.options.advisorTimeoutMs() }
+        : {}),
     });
     const agentCounts = this.options.agentCounts?.();
     const backgroundTasks = this.options.backgroundTaskCount?.();

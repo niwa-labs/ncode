@@ -1,3 +1,4 @@
+import { parseBunnyAssignmentPurpose } from '@mavis/shared/bunny-assignment-purpose';
 import {
   contextModeFromSessionPurpose,
   type McodeContextMode,
@@ -41,6 +42,16 @@ export function captureAgentHostSession(
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && Boolean(value.trim());
+}
+
+export function readBunnyAssignmentOwner(session: SessionContext): string | undefined {
+  try {
+    if (session.sessionKind !== 'conversation' || session.parentSessionId) return undefined;
+    return parseBunnyAssignmentPurpose(session.purpose);
+  } catch {
+    // An unreadable owner must not enable assignment preemption or block the Turn.
+    return undefined;
+  }
 }
 
 export function rootSessionContextMode(session: SessionContext): McodeContextMode {

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "forkState": "pi_canonical_with_recorded_local_changes",
-  "baselineAdaptedTreeDigest": "41191a70133d56f5df00a466bbdaf97b33eb620ad5431e65e9fc44f01d69478d",
+  "baselineAdaptedTreeDigest": "cbb21b2274fd6db041016a038de8fc40e2382201bfce076041ce116ff3ec26fc",
   "typescriptContract": {
     "config": "packages/tui/tsconfig.json",
     "target": "ES2022",
@@ -25,26 +25,28 @@
     },
     {
       "path": "components/editor.ts",
-      "currentSha256": "a260bec0540a53ef32603843af34fa269eafca360d748c3b1ae15578d07d7216",
+      "currentSha256": "090a86b74534f72412b276c3c33a880fc3807acb843e86eb9b604d00e9de6fc0",
       "changeIds": [
         "L009",
         "L022",
         "L030",
         "L032",
         "L042",
-        "L053"
+        "L053",
+        "L062"
       ],
-      "reason": "Add generic Editor state snapshot/range/paste/telemetry/undo hooks (L009), display-only placeholder and per-frame override (L022), completion trigger/Enter policies (L030), command-phase continuation (L032), history text decode and draft extension (L042), and submitOnEnter (L053) on the 5262a58d target.",
-      "behaviorImpact": "Product Draft, attachment and submission-intent semantics use the target Editor while retaining serializable state, paste, telemetry, history decoding, placeholder and completion policy hooks."
+      "reason": "Add generic Editor state snapshot/range/paste/telemetry/undo hooks (L009), display-only placeholder and per-frame override (L022), completion trigger/Enter policies (L030), command-phase continuation (L032), history text decode and draft extension (L042), and submitOnEnter (L053) on the 5262a58d target. Bound pastes, wrap single wide graphemes safely, clamp rendered lines and expose pasteText (L062).",
+      "behaviorImpact": "Product Draft, attachment and submission-intent semantics use the target Editor while retaining serializable state, paste, telemetry, history decoding, placeholder and completion policy hooks. Wide characters in a one-column terminal and oversized pastes no longer crash or leak input."
     },
     {
       "path": "components/input.ts",
-      "currentSha256": "c9b02f040c7a0af5d39b0e1a912c538d67da90dfe55e3c6cde1196357d40a9bb",
+      "currentSha256": "576dafe107e15444f2dcc171c2b2ce0aa9c8e767e33c9bf232c3e0e4961bbff6",
       "changeIds": [
-        "L008"
+        "L008",
+        "L062"
       ],
-      "reason": "Keep product prompt, transformPaste, mask and moveCursorToEnd hooks plus the unfocused legacy cursor display (L008) on the target Input; the target display-only placeholder option stays.",
-      "behaviorImpact": "Search and secret inputs retain product presentation while using the target placeholder and editing behavior."
+      "reason": "Keep product prompt, transformPaste, mask and moveCursorToEnd hooks plus the unfocused legacy cursor display (L008) on the target Input; the target display-only placeholder option stays. Reuse the bounded bracketed paste state machine (L062).",
+      "behaviorImpact": "Search and secret inputs retain product presentation while using the target placeholder and editing behavior. Oversized pastes drain without inserting their tail as keys."
     },
     {
       "path": "components/markdown.ts",
@@ -107,13 +109,14 @@
     },
     {
       "path": "latex.ts",
-      "currentSha256": "b4b4982ad3a5f10d05cecd4966c35032f2b5efedb4dc8cf7f819ceb614606d4c",
+      "currentSha256": "b833c24c8025263bb5f9accb155cce595d2d086cac1ff894d94c9847e8ab604e",
       "changeIds": [
         "L005",
-        "L058"
+        "L058",
+        "L062"
       ],
-      "reason": "Keep the strict parser-loop non-null assertion (L005) and the earlier local LaTeX symbol/layout behavior (L058): target mappings bowtie, Join, ltimes, rtimes, leftouterjoin, rightouterjoin, fullouterjoin, display-script layout, font-switch commands and cases layout are intentionally not adopted per #76.",
-      "behaviorImpact": "Local LaTeX rendering remains at the pre-5262a58d feature set; W12 does not change LaTeX behavior."
+      "reason": "Keep the strict parser-loop non-null assertion (L005) and the earlier local LaTeX symbol/layout behavior (L058): target mappings bowtie, Join, ltimes, rtimes, leftouterjoin, rightouterjoin, fullouterjoin, display-script layout, font-switch commands and cases layout are intentionally not adopted per #76. Limit nesting to 64 levels (L062).",
+      "behaviorImpact": "Local LaTeX rendering remains at the pre-5262a58d feature set; W12 does not change LaTeX behavior. Deeper LaTeX falls back to its source text."
     },
     {
       "path": "layout.ts",
@@ -147,14 +150,15 @@
     },
     {
       "path": "stdin-buffer.ts",
-      "currentSha256": "1576ef0c98f6fa5a57448fc061056768ea2cd3c2218625f37e87b5c388b43014",
+      "currentSha256": "abca7aaa2735ef3f542de36caa1b316aeb37e2d096c3d935b58bb2b342c04f04",
       "changeIds": [
         "L005",
         "L036",
-        "L054"
+        "L054",
+        "L062"
       ],
-      "reason": "Keep the strict non-null guard (L005), unframed multiline paste fallback (L036) and queued-stdin timeout split (L054) on the 5262a58d target.",
-      "behaviorImpact": "Plain-text chunks with internal line endings use the paste path; split SGR mouse reports are read before the timeout fires without changing genuine late input."
+      "reason": "Keep the strict non-null guard (L005), unframed multiline paste fallback (L036) and queued-stdin timeout split (L054) on the 5262a58d target. Provide the shared bounded bracketed paste state machine (L062).",
+      "behaviorImpact": "Plain-text chunks with internal line endings use the paste path; split SGR mouse reports are read before the timeout fires without changing genuine late input. Unclosed or oversized pastes drain safely and never leak keypresses."
     },
     {
       "path": "terminal-colors.ts",

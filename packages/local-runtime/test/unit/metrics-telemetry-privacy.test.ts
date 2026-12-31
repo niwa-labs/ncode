@@ -30,26 +30,34 @@ function fixture(metrics?: boolean) {
 }
 
 describe('automatic runtime metrics consent', () => {
-  it.each([undefined, false])('does not send production metrics without an explicit opt-in (%s)', async (enabled) => {
-    const client = fixture(enabled);
-    client.counter('started_total', 1);
-    await client.flush();
-    expect(fetchRequest).not.toHaveBeenCalled();
-  });
+  it.each([undefined, false])(
+    'does not send production metrics without an explicit opt-in (%s)',
+    async (enabled) => {
+      const client = fixture(enabled);
+      client.counter('started_total', 1);
+      await client.flush();
+      expect(fetchRequest).not.toHaveBeenCalled();
+    },
+  );
 
   it('sends metrics only after the metrics opt-in', async () => {
     const client = fixture(true);
     client.counter('started_total', 1);
     await client.flush();
     expect(fetchRequest).toHaveBeenCalledOnce();
-    expect(String(fetchRequest.mock.calls[0]![0])).toBe('https://code.minimax.io/matrix/api/v1/metrics/batch');
+    expect(String(fetchRequest.mock.calls[0]![0])).toBe(
+      'https://code.minimax.io/matrix/api/v1/metrics/batch',
+    );
   });
 
-  it.each(['MCODE_DISABLE_TELEMETRY', 'DO_NOT_TRACK'])('%s overrides the metrics opt-in', async (key) => {
-    vi.stubEnv(key, '1');
-    const client = fixture(true);
-    client.counter('started_total', 1);
-    await client.flush();
-    expect(fetchRequest).not.toHaveBeenCalled();
-  });
+  it.each(['MCODE_DISABLE_TELEMETRY', 'DO_NOT_TRACK'])(
+    '%s overrides the metrics opt-in',
+    async (key) => {
+      vi.stubEnv(key, '1');
+      const client = fixture(true);
+      client.counter('started_total', 1);
+      await client.flush();
+      expect(fetchRequest).not.toHaveBeenCalled();
+    },
+  );
 });

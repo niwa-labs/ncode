@@ -25,6 +25,8 @@ export interface TranscriptProjectionSource {
   readonly revision?: number;
   /** Only return a revision for cells owned by this source, including their nested data. */
   cellRevision(cell: TranscriptCell): number | undefined;
+  /** Optional hook to release large offscreen payloads before a trimmed append-only anchor. */
+  evictSettledPayloadsBefore?(anchorId: string): number;
   readonly turnCount: number;
   cellAt(index: number): TranscriptCell | undefined;
   locateCell(id: string): TranscriptCellLocation | undefined;

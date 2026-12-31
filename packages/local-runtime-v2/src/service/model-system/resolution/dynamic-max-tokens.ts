@@ -14,7 +14,10 @@ import {
   type TranscriptContext,
 } from '@earendil-works/pi-ai/compat';
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
-import { LLM_RETRY_CALL_IDENTITY } from '@mavis/agent-core/pi-turn-runner';
+import {
+  LLM_RETRY_CALL_IDENTITY,
+  withStreamSimpleBodyAdmission,
+} from '@mavis/agent-core/pi-turn-runner';
 import {
   countMessagesWithVisualPricing,
   createDefaultTokenEstimator,
@@ -136,8 +139,15 @@ export function resolveProviderInputLimit(input: {
  * compaction trigger. The wrapper is synchronous, so it uses the current
  * complete Pi context and the bounded shared estimator.
  */
-export function withLocalDynamicMaxTokens(inner?: StreamFn): StreamFn {
-  const base: StreamFn = inner ?? streamSimple;
+export function withLocalDynamicMaxTokens(
+  inner?: StreamFn,
+  admission?: { readonly maxRequestBodyBytes?: number },
+): StreamFn {
+  const base: StreamFn =
+    inner ??
+    (admission?.maxRequestBodyBytes === undefined
+      ? streamSimple
+      : withStreamSimpleBodyAdmission(admission.maxRequestBodyBytes));
   const retryBudgets = new WeakMap<object, DynamicBudget>();
   return (model, context, options) => {
     const contextWindow = positive(model.contextWindow);

@@ -5,12 +5,12 @@ import type {
 } from '../../turn-system/index.js';
 import { AgentToolMode } from '@mavis/protocol';
 
-import {
-  ConnectorCloudClient,
-  type CallConnectorToolResult,
-  type ConnectedConnectorTool,
-  type ConnectedConnectorToolsResult,
-} from './cloud-client.js';
+import type { ConnectorCloudClient } from './cloud-client.js';
+import type {
+  CallConnectorToolResult,
+  ConnectedConnectorTool,
+  ConnectedConnectorToolsResult,
+} from './cloud-client-response.js';
 
 type DesktopRuntimeTool = DesktopTurnCapabilityView['runtimeTools'][number];
 

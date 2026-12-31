@@ -1415,6 +1415,7 @@ describe('MCode update install-source commands', () => {
 
       const prefixInstall = resolveMcodeNpmPrefixInstall(entryFile, process.platform);
       expect(prefixInstall).toEqual({
+        distTag: 'latest',
         executable: npmExecutable,
         packageName: '@minimax-ai/code',
         prefix: realpathSync(temporaryRoot),
@@ -1472,6 +1473,7 @@ describe('MCode update install-source commands', () => {
       );
 
       expect(resolveMcodeNpmPrefixInstall(entryFile, process.platform)).toEqual({
+        distTag: 'latest',
         executable: npmExecutable,
         packageName: '@minimax-ai/code',
         prefix: realpathSync(prefix),

@@ -2,6 +2,12 @@ import { getKeybindings } from "../keybindings.js";
 import { decodePrintableKey } from "../keys.js";
 import { KillRing } from "../kill-ring.js";
 import {
+	BRACKETED_PASTE_START,
+	BracketedPasteAccumulator,
+	type BracketedPasteConsumeResult,
+	dispatchBracketedPasteResult,
+} from "../stdin-buffer.js";
+import {
 	type Component,
 	CURSOR_MARKER,
 	type Focusable,
@@ -50,8 +56,7 @@ export class Input implements Component, Focusable {
 	focused: boolean = false;
 
 	// Bracketed paste mode buffering
-	private pasteBuffer: string = "";
-	private isInPaste: boolean = false;
+	private readonly paste = new BracketedPasteAccumulator();
 
 	// Kill ring for Emacs-style kill/yank operations
 	private killRing = new KillRing();
@@ -88,41 +93,30 @@ export class Input implements Component, Focusable {
 		this.cursor = this.value.length;
 	}
 
+	private consumePasteResult(result: BracketedPasteConsumeResult): void {
+		dispatchBracketedPasteResult(
+			result,
+			(content) => this.handlePaste(content),
+			(sequence) => this.handleInput(sequence),
+			(remaining) => this.handleInput(remaining),
+		);
+	}
+
 	handleInput(data: string): void {
 		// Handle bracketed paste mode
 		// Start of paste: \x1b[200~
 		// End of paste: \x1b[201~
-
-		// Check if we're starting a bracketed paste
-		if (data.includes("\x1b[200~")) {
-			this.isInPaste = true;
-			this.pasteBuffer = "";
-			data = data.replace("\x1b[200~", "");
+		if (this.paste.isActive()) {
+			this.consumePasteResult(this.paste.append(data));
+			return;
 		}
 
-		// If we're in a paste, buffer the data
-		if (this.isInPaste) {
-			// Check if this chunk contains the end marker
-			this.pasteBuffer += data;
-
-			const endIndex = this.pasteBuffer.indexOf("\x1b[201~");
-			if (endIndex !== -1) {
-				// Extract the pasted content
-				const pasteContent = this.pasteBuffer.substring(0, endIndex);
-
-				// Process the complete paste
-				this.handlePaste(pasteContent);
-
-				// Reset paste state
-				this.isInPaste = false;
-
-				// Handle any remaining input after the paste marker
-				const remaining = this.pasteBuffer.substring(endIndex + 6); // 6 = length of \x1b[201~
-				this.pasteBuffer = "";
-				if (remaining) {
-					this.handleInput(remaining);
-				}
+		const pasteStart = data.indexOf(BRACKETED_PASTE_START);
+		if (pasteStart !== -1) {
+			if (pasteStart > 0) {
+				this.handleInput(data.slice(0, pasteStart));
 			}
+			this.consumePasteResult(this.paste.start(data.slice(pasteStart + BRACKETED_PASTE_START.length)));
 			return;
 		}
 

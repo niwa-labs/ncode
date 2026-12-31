@@ -6,7 +6,6 @@ export type {
   AgentHostTurnProvenance,
   AgentHostTurnOutcome,
   AgentHostUserInput,
-  BackgroundTaskDrainPort,
   ConversationEditAdmissionInput,
   ConversationEditAdmissionResult,
   ContinueTurnInput,
@@ -24,8 +23,6 @@ export type {
   InitializeTurnSystemOptions,
   InspectTurnContinuationResult,
   RequestCompactionResult,
-  RuntimeIdleDrainAttempt,
-  RuntimeProcessDrain,
   QueueDispatchDisposition,
   QueueSubmissionRejectionDelivery,
   QueueSteerConsumeOutcome,
@@ -59,15 +56,13 @@ export type { TurnOutputContract } from '@mavis/harness';
 export { isPreemptingUserSteering, isUserSteeringProducer } from '@mavis/harness';
 export { steeringReceiptId } from './steering-identity.js';
 export { digestTurnInput } from './execution/turn-input-identity.js';
-/** W4 (§4.4/R5): the per-session toolEnv provider seam (daemon installs it). */
-export {
-  clearSessionToolEnvProvider,
-  readSessionToolEnv,
-  setSessionToolEnvProvider,
-} from './session-tool-env.js';
-export type { SessionToolEnvSnapshot } from './session-tool-env.js';
 export { THREAD_GOAL_PAUSED_ABORT_REASON } from './execution/queue-pause-on-abort.js';
 export { BUNNY_CONTEXT_RESET_REASON } from './execution/context-reset/requests.js';
+export {
+  createSystemResumeDetector,
+  type SystemResumeDetector,
+  type SystemResumeDetectorOptions,
+} from './network-recovery/system-resume-detector.js';
 export { BunnyContextResetError } from '@mavis/harness';
 export { contextResetSessions } from './runtime/emergency/context-reset.js';
 export { agentHostModelFromQueue, queueModelFromAgentHost } from './agent-host/index.js';
@@ -107,6 +102,7 @@ export {
   type TurnStatePrefixFacts,
 } from '@mavis/harness';
 export { createSideMessageFallbackLog } from './execution/steering/side-message/fallback-log.js';
+export * from '../memory-system/index.js';
 export * from './persistence/global-instructions.js';
 export {
   createLocalStaticPromptReader,
@@ -135,9 +131,7 @@ export { DEFAULT_RETRY_CONTINUATION_PROMPT } from '@mavis/harness';
 export { createProductionSessionTitleModel } from './execution/model-text-completion.js';
 export {
   HistoryMutationError,
-  planOpenToolRoundFork,
   type HistoryMutationErrorCode,
-  type PlannedOpenToolRoundFork,
 } from './lifecycle/history-mutation-capability.js';
 export { createPtcStoreDecision } from './lifecycle/ptc-session-store-composition.js';
 export { combineAgentEventObservers } from '@mavis/harness';
@@ -157,6 +151,13 @@ export type {
   ProductionAgentProductCapabilities,
   ProductionSessionTitleProductCapabilities,
 } from './production-composition.js';
+export {
+  createLocalNetworkRecovery,
+  NETWORK_OFFLINE_WAIT_LIMIT_MS,
+  type LocalNetworkRecovery,
+  type OfflineCheck,
+  type OfflineWaitObserver,
+} from './network-recovery/local-network-recovery.js';
 export type { ToolResultCompactionConfig } from '@mavis/harness/compaction';
 export type { LocalAgentHostComposition } from './agent-host/local-agent-host-binding.js';
 export type {
@@ -186,12 +187,6 @@ export { createEmergencyArtifacts } from './runtime/emergency/emergency-state.re
 export type { SegmentSpaceHighlightView } from './compaction/segment/algorithm/contracts.js';
 export { defaultSegmentRecordFacts } from './compaction/segment/algorithm/transcript.js';
 export {
-  createSessionCacheWarming,
-  MCODE_CACHE_WARMING_ENV,
-  resolveCacheWarmingMode,
-} from './agent-host/cache-warming/session-cache-warming.js';
-export type { SessionCacheWarming } from './agent-host/cache-warming/session-cache-warming.js';
-export {
   ModelRouteAvailabilityError,
   createSessionModelRepair,
   queuedTurnPinsSessionModel,
@@ -202,19 +197,18 @@ export {
 export {
   AgentHostTurnCapabilityLifecycle,
   createPluginAgentRoster,
-  type AgentHostTurnPluginAgent,
   pluginMcpRuleSubject,
   type ActivationIdentity,
   type PluginMcpRuleSubject,
   type AgentHostTurnCapabilityProvider,
   type AgentHostTurnCapabilityView,
+  type AgentHostTurnPluginAgent,
   type AgentHostTurnPublicationPort,
   type AgentHostTurnRuntimeToolBinding,
   type AgentHostTurnToolMode,
 } from '@mavis/harness';
 export {
   ADVISOR_TOOL_NAME,
-  EXPAND_EVIDENCE_TOOL_NAME,
   createLocalAgentCapabilitySelector,
   filterLocalTurnCapabilityInventory,
   isAgentSelectorMcpToolName,
@@ -247,6 +241,11 @@ export type {
 export type { LocalAgentProfileSource } from './agent-host/index.js';
 export { resolveAgentPromptSurface } from '@mavis/harness';
 export {
+  supportsInlineActions,
+  supportsInteractiveInlineActions,
+  type InlineActionSessionFacts,
+} from './product-tools/host-turn-tools.js';
+export {
   readAdvisorBinding,
   readAdvisorToolBinding,
   readSessionAgentExecutionSnapshot,
@@ -255,6 +254,112 @@ export type { ProductRequestHooks, ProductRequestTurn } from '@mavis/harness';
 export { escapeQuotedTags, isFinalResponse } from '@mavis/harness';
 export type { SystemPromptOverrides } from './agent-host/preparation/index.js';
 export type { HarnessPluginHookConfig, HarnessPluginHookLifecycle } from '@mavis/harness';
+export {
+  WAKE_LINE_CUSTOM_TYPE,
+  isSilentTurn,
+  isUserSourcedWakeReason,
+  renderWakeLine,
+  resolveInputWakeReason,
+  resolveTurnWakeReasons,
+  wakeReasonsAllowSilence,
+  type TurnWakeReason,
+} from '@mavis/harness';
+export { sendToUserCalls, type SendToUserCallFact } from '@mavis/harness';
+export {
+  assistantReplyProgress,
+  hasVisibleAssistantText,
+  type AssistantReplyProgress,
+  type AgentHostTurnTimingPort,
+} from '@mavis/harness';
+export { buildLocalRequestPayloadTransform, buildLocalTurnPayloadTransform } from '@mavis/harness';
+export { createFileApiRuntime } from './persistence/file-api-upload.repository.js';
+export type { PtcScriptCatalogInjection, PtcScriptCatalogLoader } from '@mavis/harness';
+export { report } from '@mavis/harness';
+/**
+ * The loader's own specifier rule, so the host can ask "would the loader
+ * always refuse this?" without repeating it. The save tool's pre-write check
+ * is its only caller.
+ */
+export { normalizePtcScriptSpecifier } from '@mavis/harness';
+
+export { toQueueInput } from './turn-submission.service.js';
+
+export { normalizeModelSelection, type UserModelSelection } from '@mavis/harness';
+export type { MemoryModelCallObserver } from '../memory-system/index.js';
+
+export { LocalTurnDiffCapability } from './file-changes/diff-capability.js';
+export { LocalTurnDiffRewindCapability } from './file-changes/diff-rewind.js';
+export type { LocalRuntimeTurnOutcome } from './runtime/host.js';
+export { LocalTurnFileChangeCaptureService } from './file-changes/file-changes.js';
+export { buildLocalTurnToolSourcesForHost } from './product-tools/host-turn-tools.js';
+export {
+  memoryToolsRegistered,
+  namespacedToolGates,
+  type NamespacedToolAvailability,
+} from './product-tools/local-native-tools.js';
+export type { BuildOwnerTurnToolSourcesInput } from './product-tools/host-turn-tools.js';
+export type { OwnerTurnToolSources } from './product-tools/host-turn-tools.js';
+export { applyLocalRunLocation } from './runtime/run-location.js';
+export { LocalRunLocationError } from './runtime/run-location.js';
+export { readLocalRunLocationInput } from './runtime/run-location.js';
+export type { LocalRuntimeRetractionVariant } from './runtime/host.js';
+export type { LocalActiveTurnTimingReader } from '../../infra/observability/turn-timing-contracts.js';
+export type { LocalActiveTurnTiming } from '../../infra/observability/turn-timing-contracts.js';
+export type { AgentHostTurnHostBinding } from '@mavis/harness';
+export type { RemoteTokenCounter } from '@mavis/harness';
+export { messagesContainImageData } from '@mavis/harness';
+export { estimateMessagesTokens } from '@mavis/harness';
+export { estimateSystemPromptAndToolTokens } from '@mavis/harness';
+export { PI_TURN_RUNNER_LOGGER } from './runtime/reporting/pi-turn-observability.js';
+export { HttpRemoteTokenCounter } from '@mavis/harness';
+export { createContextUsageCapabilities } from '@mavis/harness';
+export type { DesktopTurnCapabilityView } from './product-tools/desktop-turn-capabilities.js';
+export { LocalRuntimeHost } from './runtime/host.js';
+export type { LocalRuntimeTurnInput } from './runtime/host.js';
+export type { LocalRuntimeTurnOutput } from './runtime/host.js';
+export type { LocalToolContext } from './runtime/host.js';
+export type { ContextUsageToolCalibration } from '@mavis/harness';
+export { deriveLocalRuntimeTurnOutcome } from './runtime/host.js';
+
+export { loadCliSunsetCandidates, type CliSunsetNoticeEvaluator } from '../memory-system/index.js';
+export {
+  createPromptSuggestionService,
+  type PromptSuggestionReadResult,
+  type PromptSuggestionReadStatus,
+  type PromptSuggestionResult,
+  type PromptSuggestionTurnPort,
+} from '@mavis/harness';
+export {
+  evaluatePromptSuggestionPolicy,
+  PROMPT_SUGGESTION_VERSION,
+  promptSuggestionInstruction,
+  type PromptSuggestionPolicy,
+  type PromptSuggestionPolicyDecision,
+  type PromptSuggestionPolicyRefusal,
+} from '@mavis/harness';
+export { createMiniAppIdeasCompletion } from './agent-host/miniapp-ideas-completion.js';
+export { createProductionModelTextCompletion } from './execution/model-text-completion.js';
+export { PtcSessionStore } from '@mavis/harness';
+export type { PtcSessionStoreLogger } from '@mavis/harness';
+
+export { createMiniAppQualityReviewer, type MiniAppQualityReviewPort } from '@mavis/harness';
+export {
+  clearSessionToolEnvProvider,
+  readSessionToolEnv,
+  setSessionToolEnvProvider,
+  type SessionToolEnvSnapshot,
+} from './session-tool-env.js';
+export {
+  planOpenToolRoundFork,
+  type PlannedOpenToolRoundFork,
+} from './lifecycle/history-mutation-capability.js';
+export {
+  createSessionCacheWarming,
+  MCODE_CACHE_WARMING_ENV,
+  resolveCacheWarmingMode,
+  type SessionCacheWarming,
+} from './agent-host/cache-warming/session-cache-warming.js';
+export { EXPAND_EVIDENCE_TOOL_NAME } from '@mavis/harness';
 export {
   VALID_EFFORTS,
   isAsciiDigitsOnly,
@@ -427,46 +532,6 @@ export {
   type StructuralStallEvent,
 } from './structural-guards.js';
 export {
-  WAKE_LINE_CUSTOM_TYPE,
-  isSilentTurn,
-  isUserSourcedWakeReason,
-  renderWakeLine,
-  resolveInputWakeReason,
-  resolveTurnWakeReasons,
-  wakeReasonsAllowSilence,
-  type TurnWakeReason,
-} from '@mavis/harness';
-export {
-  assistantReplyProgress,
-  hasVisibleAssistantText,
-  type AssistantReplyProgress,
-  type AgentHostTurnTimingPort,
-} from '@mavis/harness';
-export { buildLocalRequestPayloadTransform, buildLocalTurnPayloadTransform } from '@mavis/harness';
-export { createFileApiRuntime } from './persistence/file-api-upload.repository.js';
-export type { PtcScriptCatalogInjection, PtcScriptCatalogLoader } from '@mavis/harness';
-export { report } from '@mavis/harness';
-/**
- * The loader's own specifier rule, so the host can ask "would the loader
- * always refuse this?" without repeating it. The save tool's pre-write check
- * is its only caller.
- */
-export { normalizePtcScriptSpecifier } from '@mavis/harness';
-
-export { toQueueInput } from './turn-submission.service.js';
-
-export { normalizeModelSelection, type UserModelSelection } from '@mavis/harness';
-
-export type { AgentHostTurnHostBinding } from '@mavis/harness';
-export type { RemoteTokenCounter } from '@mavis/harness';
-export { messagesContainImageData } from '@mavis/harness';
-export { estimateMessagesTokens } from '@mavis/harness';
-export { estimateSystemPromptAndToolTokens } from '@mavis/harness';
-export { HttpRemoteTokenCounter } from '@mavis/harness';
-export { createContextUsageCapabilities } from '@mavis/harness';
-export type { ContextUsageToolCalibration } from '@mavis/harness';
-
-export {
   createSessionPtcModeFileStore,
   createSessionPtcModeRegistry,
   isRunCodeEnabled,
@@ -474,35 +539,12 @@ export {
   type SessionPtcModeRegistry,
   type SessionPtcModeStore,
 } from './agent-host/codemode-gate.js';
-export {
-  createPromptSuggestionService,
-  type PromptSuggestionReadResult,
-  type PromptSuggestionReadStatus,
-  type PromptSuggestionResult,
-  type PromptSuggestionTurnPort,
-} from '@mavis/harness';
-export {
-  evaluatePromptSuggestionPolicy,
-  PROMPT_SUGGESTION_VERSION,
-  promptSuggestionInstruction,
-  type PromptSuggestionPolicy,
-  type PromptSuggestionPolicyDecision,
-  type PromptSuggestionPolicyRefusal,
-} from '@mavis/harness';
-export { createProductionModelTextCompletion } from './execution/model-text-completion.js';
-export { PtcSessionStore } from '@mavis/harness';
-export type { PtcSessionStoreLogger } from '@mavis/harness';
-
-export { createMiniAppQualityReviewer, type MiniAppQualityReviewPort } from '@mavis/harness';
-
-export {
-  type SessionContextStrategyEntry,
-  type SessionContextStrategyRegistry,
+export type {
+  SessionContextStrategyEntry,
+  SessionContextStrategyRegistry,
 } from './session-strategy.js';
 export {
   createRuntimeContextCompressorRegistry,
   createWireBarrierCompressorAdapter,
   resolveSessionCompressionPolicy,
 } from './compaction/compressor-registry.js';
-
-export * from './persistence/cli-sunset-notice.js';

@@ -24,11 +24,16 @@ import {
 } from '../../../application/sandbox-mode.js';
 import {
   TuiSettingsPicker,
+  type TuiSettingsNumber,
   type TuiSettingsSwitch,
   type TuiSettingsSwitchState,
 } from '../../features/settings/picker.js';
 import { TuiHotkeysPicker } from '../../features/settings/hotkeys-picker.js';
-import { submittedEditorContent, submittedEditorTransport, type Editor } from '../../widgets/editor/editor.js';
+import {
+  submittedEditorContent,
+  submittedEditorTransport,
+  type Editor,
+} from '../../widgets/editor/editor.js';
 import type { TuiInteractionSurface } from '../../shell/interaction-surface.js';
 import type { TuiSurfaceHost } from '../../shell/surface-host.js';
 import type { TuiRunProjection } from '../../state/run-projection.js';
@@ -57,11 +62,7 @@ import {
   createTuiExternalTargetOpener,
   type TuiExternalTargetOpener,
 } from '../../../host/open-external.js';
-import { formatAccountHoldNotice } from '../../../account/matrix-account-client.js';
-import {
-  AccountOnHoldError,
-  TuiLoginRequiredError,
-} from '../../../application/login-gate.js';
+import { TuiLoginRequiredError } from '../../../application/login-gate.js';
 import { TuiFailure } from '../../../failure.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
 import {
@@ -88,8 +89,13 @@ import {
 
 export interface TuiCommandFlowOptions {
   readonly bashFlow?: TuiBashFlow;
+  /**
+   * Present only when Bunny is the default Agent: adds `/new-bunny`, and turns `/new` and
+   * `/clear` into a hint because Bunny's one main conversation is never replaced.
+   */
   readonly bunnyContextReset?: TuiBunnyContextResetPort;
   readonly workspaceDir: string;
+  readonly region?: MavisRegion | (() => MavisRegion | undefined);
   readonly contributions?: readonly TuiCommandContribution[];
   readonly controller: TuiChatController;
   readonly activeRunFlow: TuiActiveRunFlow;
@@ -108,7 +114,7 @@ export interface TuiCommandFlowOptions {
     | 'settleEditResubmit'
   >;
   readonly updateFlow: TuiUpdateFlow;
-  readonly goalFlow?: Pick<TuiGoalFlow, 'execute' | 'resumeBlocked'>;
+  readonly goalFlow?: Pick<TuiGoalFlow, 'execute' | 'resumeForRetry' | 'canResumeForRetry'>;
   readonly planModeFlow?: TuiPlanModeFlow;
   readonly permissionModeFlow?: TuiPermissionModeFlow;
   readonly sandboxPolicyFlow?: TuiSandboxPolicyFlow;
@@ -121,16 +127,29 @@ export interface TuiCommandFlowOptions {
     write(enabled: boolean): Promise<boolean | undefined>;
   };
   /**
-   * Programmatic Tool Calling switch (`beta.ptc`, shared with Desktop); absent,
-   * or resolving undefined, when the Runtime cannot read or persist it.
+   * Global advisor switch (`advisor.enabled`, shared with Desktop); absent, or
+   * resolving undefined, when the Runtime cannot read or persist it.
    */
   readonly advisorSetting?: {
     read(): Promise<boolean | undefined>;
     write(enabled: boolean): Promise<boolean | undefined>;
   };
+  /**
+   * Programmatic Tool Calling switch (`beta.ptc`, shared with Desktop); absent,
+   * or resolving undefined, when the Runtime cannot read or persist it.
+   */
   readonly ptcSetting?: {
     read(): Promise<TuiPtcSetting | undefined>;
     write(enabled: boolean): Promise<TuiPtcSetting | undefined>;
+  };
+  /**
+   * Per-Session subagent concurrency limit (`subagent.maxConcurrentPerSession`,
+   * shared with Desktop); absent, or resolving undefined, when the Runtime
+   * cannot read or persist it.
+   */
+  readonly subagentConcurrencySetting?: {
+    read(): Promise<number | undefined>;
+    write(limit: number): Promise<number | undefined>;
   };
   readonly auth?: McodeAuthPort;
   readonly openExternalTarget?: TuiExternalTargetOpener;
@@ -165,9 +184,9 @@ export interface TuiCommandFlowOptions {
     overrides: Readonly<Record<string, TuiKeybindingOverride>>,
   ) => Promise<void> | void;
   readonly reloadTui?: () => Promise<void>;
-  readonly getPtcMode?: (sessionId?: string) => Promise<
-    { readonly enabled: boolean; readonly launchOverride: boolean } | undefined
-  >;
+  readonly getPtcMode?: (
+    sessionId?: string,
+  ) => Promise<{ readonly enabled: boolean; readonly launchOverride: boolean } | undefined>;
   readonly setPtcMode?: (enabled: boolean, sessionId?: string) => Promise<boolean | undefined>;
   readonly notifyAuthContextChanged?: (
     authState: 'authenticated' | 'logged_out',
@@ -305,14 +324,21 @@ export class TuiCommandFlow {
     // Hidden context may be rebuilt for an edited session-mutation message.
     // Other opaque transport (including /review) belongs to the old text and
     // must not override the user's correction.
-    const pluginTransport = recoverable?.transportContent && parsePluginMentions(recoverable.transportContent).length > 0
-      ? rebuildSessionMutationTransport(recoverable.transportContent, submittedEditorTransport(editor) ?? visibleContent)
-      : undefined;
-    const transportContent = pluginTransport ?? (recoverable?.transportContent &&
+    const pluginTransport =
+      recoverable?.transportContent && parsePluginMentions(recoverable.transportContent).length > 0
+        ? rebuildSessionMutationTransport(
+            recoverable.transportContent,
+            submittedEditorTransport(editor) ?? visibleContent,
+          )
+        : undefined;
+    const transportContent =
+      pluginTransport ??
+      (recoverable?.transportContent &&
       parsePluginMentions(recoverable.transportContent).length === 0 &&
-      (unchangedText || rebuildSessionMutationTransport(recoverable.transportContent, visibleContent))
-      ? recoverable.transportContent
-      : undefined);
+      (unchangedText ||
+        rebuildSessionMutationTransport(recoverable.transportContent, visibleContent))
+        ? recoverable.transportContent
+        : undefined);
     const transportAttachments = recoverable?.transportAttachments
       ? reconcileRecoveredTransportAttachments(recoverable, resources.attachments)
       : undefined;
@@ -321,11 +347,12 @@ export class TuiCommandFlow {
       editor,
       resources,
       ...(transportContent ? { transportContent } : {}),
-      ...(transportAttachments
-        ? { transportAttachments }
-        : {}),
+      ...(transportAttachments ? { transportAttachments } : {}),
       ...(unchangedText && recoverable?.clientIntent
         ? { clientIntent: recoverable.clientIntent }
+        : {}),
+      ...(unchangedText && recoverable?.computerUse
+        ? { computerUse: { ...recoverable.computerUse } }
         : {}),
       ...(unchangedText && recoverable?.reviewRequest
         ? { reviewRequest: recoverable.reviewRequest }
@@ -356,7 +383,10 @@ export class TuiCommandFlow {
           requireRuntimeAcceptance: true,
           transportContent:
             options.transportContent ??
-            rebuildSessionMutationTransport(recoveryTransport, seed ? submittedEditorTransport(seed.editor) ?? input : input) ??
+            rebuildSessionMutationTransport(
+              recoveryTransport,
+              seed ? (submittedEditorTransport(seed.editor) ?? input) : input,
+            ) ??
             recoveryTransport,
           ...(seed?.reviewRequest && !options.reviewRequest
             ? { reviewRequest: seed.reviewRequest }
@@ -541,6 +571,7 @@ export class TuiCommandFlow {
       !options.forceMessage &&
       this.catalog.resolve(command)?.name === 'new'
     ) {
+      // Idle or running alike: the screen and the running Turn stay as they are.
       this.restoreSeedResources(seed);
       this.options.append(bunnyContextResetText('newHint'), 'warning');
       this.options.onChanged();
@@ -623,6 +654,7 @@ export class TuiCommandFlow {
           ...(seed?.transportAttachments
             ? { transportAttachments: seed.transportAttachments }
             : {}),
+          ...(seed?.computerUse ? { computerUse: seed.computerUse } : {}),
           ...(transportContent ? { transportContent } : {}),
           clientIntent:
             seed?.clientIntent ?? this.options.planModeFlow?.reserveClientIntent(submissionId),
@@ -847,6 +879,7 @@ export class TuiCommandFlow {
               ? { optimisticRequestId: activeOptimisticRequestId }
               : {}),
             ...(submission.clientIntent ? { clientIntent: submission.clientIntent } : {}),
+            ...(submission.computerUse ? { computerUse: submission.computerUse } : {}),
             ...(submission.reviewRequest ? { reviewRequest: submission.reviewRequest } : {}),
             onTurnStarted: (turnId) => {
               // Retain the original submission for this turn so an early
@@ -1215,6 +1248,7 @@ export class TuiCommandFlow {
       ...(seed.transportContent ? { transportContent: seed.transportContent } : {}),
       ...(seed.transportAttachments ? { transportAttachments: seed.transportAttachments } : {}),
       clientIntent: seed.clientIntent,
+      computerUse: seed.computerUse,
       reviewRequest: seed.reviewRequest,
     });
     return this.restoreSubmission(submission);
@@ -1459,7 +1493,7 @@ export class TuiCommandFlow {
         );
       },
       parent: async () => this.options.sessionFlow.activateParentSession(),
-      btw: async (invocation) => {
+      side: async (invocation) => {
         const side = await this.options.sessionFlow.startSideSession({
           workspaceDir: this.options.workspaceDir,
         });
@@ -1738,7 +1772,8 @@ export class TuiCommandFlow {
           this.options.append(
             formatTuiActionFailure(error, {
               summary: "Couldn't reload TUI configuration.",
-              nextStep: 'Resolve the reported configuration or plugin refresh error, then retry /reload.',
+              nextStep:
+                'Resolve the reported configuration or plugin refresh error, then retry /reload.',
             }),
             'warning',
           );
@@ -1869,7 +1904,11 @@ export class TuiCommandFlow {
       hasLiveRun: this.hasLiveRun(),
       hasPendingInteraction: this.options.interactionFlow.hasPending(),
       queuedCount: this.options.runProjection.snapshot().queuedCount,
-      canRetry: this.isSessionRetryable(session) && !this.options.isLlmRetrying?.(),
+      // A stopped Goal makes /retry a resume of that Goal, even after a
+      // failure that is not itself retryable (a usage limit).
+      canRetry:
+        (this.isSessionRetryable(session) || this.options.goalFlow?.canResumeForRetry() === true) &&
+        !this.options.isLlmRetrying?.(),
       sideMode: this.options.sessionFlow.isSideModeActive?.() === true,
       advisorAvailable: this.options.advisorAvailable !== false,
       contextAdvisorActive,
@@ -1887,8 +1926,10 @@ export class TuiCommandFlow {
       this.options.onChanged();
       return 'consumed';
     }
-    const goalRetry = await this.options.goalFlow?.resumeBlocked();
-    if (goalRetry && goalRetry !== 'not-blocked') {
+    // A stopped Goal owns /retry: it resumes that Goal, never an unbound
+    // continuation (spec §13).
+    const goalRetry = await this.options.goalFlow?.resumeForRetry();
+    if (goalRetry && goalRetry !== 'not-applicable') {
       if (goalRetry === 'resumed') {
         const sessionId = this.options.controller.snapshot().session?.sessionId;
         if (sessionId) this.clearSessionRetry(sessionId);
@@ -2181,12 +2222,33 @@ export class TuiCommandFlow {
       },
       {
         switches: this.settingsSwitches(),
+        numbers: this.settingsNumbers(),
         onChanged: () => this.options.onChanged(),
         onClosedFailure: (message) => this.options.append(message, 'warning'),
       },
     );
     this.settingsPicker = picker;
     this.options.surface.show(picker);
+  }
+
+  /** Positive-integer preferences owned by the Runtime; a host without one leaves its row out. */
+  private settingsNumbers(): TuiSettingsNumber[] {
+    const numbers: TuiSettingsNumber[] = [];
+    const subagentConcurrency = this.options.subagentConcurrencySetting;
+    if (subagentConcurrency) {
+      const project = (value: number | undefined) => (value === undefined ? undefined : { value });
+      numbers.push({
+        id: 'subagent-concurrency',
+        label: 'Subagent concurrency limit',
+        description: 'Maximum subagents running at once per Session. Shared with Desktop.',
+        min: 1,
+        read: async () => project(await subagentConcurrency.read()),
+        write: async (limit) => project(await subagentConcurrency.write(limit)),
+        describeFailure: (action) =>
+          `Couldn't ${action === 'read' ? 'read' : 'save'} subagent.maxConcurrentPerSession. Check config.yaml, then retry.`,
+      });
+    }
+    return numbers;
   }
 
   /** On/off preferences owned by the Runtime; a host without one leaves its row out. */
@@ -2301,11 +2363,6 @@ export class TuiCommandFlow {
           : await this.options.auth.logout();
       this.options.append(result.message);
       if (operation === 'login') {
-        let reportedAccountHold = false;
-        if (result.accountHold?.onHold) {
-          this.options.append(formatAccountHoldNotice(result.accountHold), 'warning');
-          reportedAccountHold = true;
-        }
         if (result.restartRequired) {
           const initialPrompt =
             this.pendingLoginContinuation === 'checkin' ? '/checkin' : undefined;
@@ -2321,23 +2378,12 @@ export class TuiCommandFlow {
         try {
           await this.options.controller.requireLoginForAgentAction();
         } catch (error) {
-          if (error instanceof AccountOnHoldError) {
-            if (!reportedAccountHold) {
-              this.options.append(error.message, 'warning');
-              reportedAccountHold = true;
-            }
-            this.options.controller.refreshAccountStatusNow();
-          } else if (error instanceof TuiLoginRequiredError) {
-            this.options.controller.refreshAccountStatusNow();
-          } else {
-            throw error;
-          }
+          if (!(error instanceof TuiLoginRequiredError)) throw error;
+          this.options.controller.refreshAccountStatusNow();
         }
         if (this.pendingLoginContinuation === 'checkin') {
           this.pendingLoginContinuation = undefined;
-          if (!reportedAccountHold) {
-            await this.options.featureFlow.runDailyCheckin();
-          }
+          await this.options.featureFlow.runDailyCheckin();
         }
       } else {
         if (result.logoutUrl) void this.openLogoutPage(result.logoutUrl);
@@ -2396,7 +2442,12 @@ export class TuiCommandFlow {
     }
   }
 
-
+  /**
+   * `/new-bunny [message]`: the runtime stops a running Turn and restarts the context in place.
+   * A trigger while a reset is in flight joins it. The message, if any, is then sent as an
+   * ordinary submission, so it lands after messages already queued. On failure the command
+   * stays in the composer and nothing is sent.
+   */
   private async resetBunnyContext(args: string): Promise<TuiCommandExecutionDisposition> {
     const port = this.options.bunnyContextReset;
     const sessionId = this.options.controller.snapshot().session?.sessionId;
@@ -2418,6 +2469,7 @@ export class TuiCommandFlow {
       }
     })();
     if (!(await this.bunnyContextReset)) return 'retained';
+    // The divider is a durable row: re-read the history (deferred until a stopping Turn ends).
     void this.options.controller.reconcileOwnerHistory().catch(() => undefined);
     const message = args.trim();
     if (message) {
@@ -2432,22 +2484,22 @@ export class TuiCommandFlow {
   }
 
   private appendProtectedActionError(error: unknown, message?: string): void {
-    const isAccessNotice =
-      error instanceof TuiLoginRequiredError || error instanceof AccountOnHoldError;
     this.options.append(
-      isAccessNotice
+      error instanceof TuiLoginRequiredError
         ? error.message
         : (message ??
             formatTuiActionFailure(error, {
               summary: "Couldn't complete this action.",
               nextStep: 'Retry.',
             })),
-      isAccessNotice ? 'warning' : 'error',
+      error instanceof TuiLoginRequiredError ? 'warning' : 'error',
     );
   }
 }
 
 function captureEditorDraft(editor: Editor, content: string) {
+  // Startup/restart prompts carry durable links without an editor submission seed.
+  // Bind the submitted text itself, not an empty or unrelated interactive draft.
   const decoded = decodePluginMentions(content);
   if (decoded.mentions.length > 0) {
     return {
@@ -2495,19 +2547,15 @@ function reconcileRecoveredTransportAttachments(
   const originalLocalPaths = new Set(submission.attachments.map((item) => item.filePath));
   const currentPaths = new Set(currentAttachments.map((item) => item.filePath));
   const retained = (submission.transportAttachments ?? []).filter(
-    (item) => !item.filePath || !originalLocalPaths.has(item.filePath) || currentPaths.has(item.filePath),
+    (item) =>
+      !item.filePath || !originalLocalPaths.has(item.filePath) || currentPaths.has(item.filePath),
   );
-  const retainedPaths = new Set(retained.flatMap((item) => item.filePath ? [item.filePath] : []));
-  return [
-    ...retained,
-    ...currentAttachments.filter((item) => !retainedPaths.has(item.filePath)),
-  ];
+  const retainedPaths = new Set(retained.flatMap((item) => (item.filePath ? [item.filePath] : [])));
+  return [...retained, ...currentAttachments.filter((item) => !retainedPaths.has(item.filePath))];
 }
 
 function prepareSubmissionFailureMessage(error: unknown): string {
-  if (error instanceof TuiLoginRequiredError || error instanceof AccountOnHoldError) {
-    return error.message;
-  }
+  if (error instanceof TuiLoginRequiredError) return error.message;
   return formatTuiActionFailure(error, {
     summary: "Couldn't prepare this message.",
     nextStep: 'Remove unavailable attachments, then retry.',
@@ -2516,9 +2564,7 @@ function prepareSubmissionFailureMessage(error: unknown): string {
 }
 
 function submitFailureMessage(error: unknown): string {
-  if (error instanceof TuiLoginRequiredError || error instanceof AccountOnHoldError) {
-    return error.message;
-  }
+  if (error instanceof TuiLoginRequiredError) return error.message;
   if (error instanceof TuiFailure && error.category === 'config') {
     return "Couldn't send this message with the current configuration. Run /doctor, then retry. Your draft is preserved.";
   }
@@ -2530,9 +2576,6 @@ function submitFailureMessage(error: unknown): string {
 }
 
 function queueSubmissionFailureMessage(error: unknown): string {
-  if (error instanceof TuiLoginRequiredError || error instanceof AccountOnHoldError) {
-    return error.message;
-  }
   return formatTuiActionFailure(error, {
     summary: "Couldn't add this message to the Queue.",
     nextStep: 'Retry after the current response finishes.',
@@ -2597,10 +2640,9 @@ function isAvailableWhileStopping(input: string, catalog: TuiCommandCatalog): bo
 function formatDeleteGuardStatus(enabled: boolean | undefined): string {
   if (enabled === undefined) return 'Delete guard is managed by host.';
   const label = formatTuiDeleteGuardLabel(enabled);
-  const detail =
-    enabled
-      ? 'Deletes move to trash and can be restored.'
-      : 'Deletes are permanent and cannot be undone.';
+  const detail = enabled
+    ? 'Deletes move to trash and can be restored.'
+    : 'Deletes are permanent and cannot be undone.';
   return `Delete guard: ${label}. ${detail}`;
 }
 
@@ -2644,7 +2686,7 @@ export function projectPtcSwitch(
   setting: TuiPtcSetting | undefined,
 ): TuiSettingsSwitchState | undefined {
   if (!setting) return undefined;
-  // The switch shows and flips the saved choice; --ptc only adds a note.
+  // The switch shows and flips the saved choice; --ptc / --no-ptc only adds a note.
   return {
     enabled: setting.saved,
     note: projectPtcSwitchNote(setting),

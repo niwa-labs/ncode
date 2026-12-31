@@ -1,7 +1,10 @@
-import { ProjectMcpApprovalStore } from '../project-approvals.js';
 import { ProjectMcpRuntime } from '../project-mcp.service.js';
 import { SessionMcpServers } from './session-servers.js';
-import { projectNativeTools, reserveConfiguredServerNames } from './native-tool-projection.js';
+import {
+  buildRuntimeToolsFromNative,
+  projectNativeTools,
+  reserveConfiguredServerNames,
+} from './native-tool-projection.js';
 import { noBuiltinToolsFromEnv, sessionMcpOnlyFromEnv } from '@mavis/config';
 import {
   isMcpAuthRequiredError,
@@ -10,23 +13,21 @@ import {
   type McpRequestAuthorizer,
 } from '@mavis/mcp';
 import { repairRuntimeToolInput } from '@mavis/agent-core/tools';
-import type { RuntimeTool, ToolResult } from '@mavis/agent-core/tools';
-import { readFile } from 'node:fs/promises';
+import type { RuntimeTool } from '@mavis/agent-core/tools';
 import { join } from 'node:path';
 import { LocalMavisMcpServiceAdapter } from '../tools/local-mavis-adapter.js';
-import {
-  localMcpCallFailureResult,
-  mapMcpContent,
-  normalizeCallResult,
-} from '../tools/result-mapping.js';
+import { localMcpCallFailureResult, normalizeCallResult } from '../tools/result-mapping.js';
 import { authorizerToAuthProvider } from '../oauth/authorizer.js';
 import { callLocalMcpToolUnfolded, type LocalMcpUnfoldedCall } from '../tools/miniapp-call.js';
 import { listMcpRuntimeToolEntriesForTurn } from '../tools/runtime-tools.js';
 import { readConfiguredMcpServerNames } from './config-file.js';
 import {
+  normalizeRawMcpServers,
   readLocalMcpFile,
+  readLocalMcpRawDocument,
   writeLocalMcpFile,
   writeLocalMcpRawDocument,
+  type LocalMcpFile,
 } from './configuration.repository.js';
 import {
   configuredConnectionFailure,
@@ -39,7 +40,6 @@ import {
   requireConfiguredInput,
   requireUserConfiguredServer,
   storedConfigFromInput,
-  toTypeSchema,
   toManagedServerSummary,
   validateConfiguredServerName,
   withValidatedOAuth,
@@ -85,22 +85,14 @@ import type {
   LocalMcpServiceOptions,
   LocalMcpSessionServer,
   LocalMcpToolInfo,
-  ProjectMcpApproveInput,
-  ProjectMcpRevokeInput,
+  ProjectMcpApprovalInput,
+  ProjectMcpRevokeResult,
+  ProjectMcpServerPreview,
 } from '../contracts.js';
 import { LocalMcpSettingsError } from '../errors.js';
 
-interface LocalMcpFile extends Record<string, unknown> {
-  mcpServers: Record<string, LocalMcpServerConfig>;
-}
-
 const CONNECTION_TIMEOUT_ERROR =
   'MCP server connection timed out. Retry or check its configuration.';
-
-interface LocalMcpRawDocument {
-  document: Record<string, unknown>;
-  servers: Record<string, unknown>;
-}
 
 export class LocalMcpService {
   private closed = false;
@@ -136,17 +128,16 @@ export class LocalMcpService {
     private options: LocalMcpServiceOptions = {},
   ) {
     this.sessionServers = new SessionMcpServers(options.connectionPool);
-    const approvals = new ProjectMcpApprovalStore(dataDir, {
+    this.projectMcp = new ProjectMcpRuntime(dataDir, options.connectionPool, {
       ...(options.nowMs ? { nowMs: options.nowMs } : {}),
       ...(options.logger ? { logger: options.logger } : {}),
-    });
-    this.projectMcp = new ProjectMcpRuntime({
-      ...(options.connectionPool ? { pool: options.connectionPool } : {}),
-      approvals,
-      onApprovalInvalidated: async ({ realRoot, serverName }) => {
-        await options.oauth?.deleteProjectServerCredentials?.(realRoot, serverName);
-      },
-      ...(options.publishGlobalEvent ? { publishUpdated: options.publishGlobalEvent } : {}),
+      ...(options.publishGlobalEvent ? { publishGlobalEvent: options.publishGlobalEvent } : {}),
+      onApprovalInvalidated: ({ realRoot, serverName }) =>
+        options.oauth?.cancelAttempts?.({
+          namespace: `project:${realRoot}`,
+          serverName,
+          onlyUnauthorized: true,
+        }),
     });
     this.serverAuth = new McpServerAuth({
       runtime: options,
@@ -192,22 +183,32 @@ export class LocalMcpService {
     return this.enqueueMutation(() => project.inspect(context));
   }
 
-  async inspectProjectMcpByWorkspace(workspaceRoot: string) {
+  async approveProjectMcpServer(input: ProjectMcpApprovalInput): Promise<ProjectMcpServerPreview> {
     this.assertOpen();
-    return this.projectMcp.inspectWorkspace(workspaceRoot);
-  }
-
-  async approveProjectMcp(input: ProjectMcpApproveInput) {
-    this.assertOpen();
-    const result = await this.enqueueMutation(() => this.projectMcp.approve(input));
+    const updated = await this.enqueueMutation(() => this.projectMcp.approve(input));
+    this.serverAuth.gate.forgetTarget({
+      kind: 'project',
+      serverName: updated.name,
+      sessionId: input.sessionId ?? '',
+      workspaceRoot: input.workspaceRoot,
+    });
     this.notifyServerChangeListeners();
-    return result;
+    this.projectMcp.publishUpdated(input, updated.name, 'approved');
+    return updated;
   }
 
-  async revokeProjectMcp(input: ProjectMcpRevokeInput) {
+  async revokeProjectMcpServer(input: ProjectMcpApprovalInput): Promise<ProjectMcpRevokeResult> {
     this.assertOpen();
+    const normalized = normalizeServerName(input.serverName);
     const result = await this.enqueueMutation(() => this.projectMcp.revoke(input));
+    this.serverAuth.gate.forgetTarget({
+      kind: 'project',
+      serverName: normalized,
+      sessionId: input.sessionId ?? '',
+      workspaceRoot: input.workspaceRoot,
+    });
     this.notifyServerChangeListeners();
+    if (result.revoked) this.projectMcp.publishUpdated(input, normalized, 'revoked');
     return result;
   }
 
@@ -263,7 +264,9 @@ export class LocalMcpService {
     sessionCwd?: string,
   ): Promise<void> {
     this.assertOpen();
-    return this.enqueueMutation(() => this.sessionServers.configure(sessionId, servers, sessionCwd));
+    return this.enqueueMutation(() =>
+      this.sessionServers.configure(sessionId, servers, sessionCwd),
+    );
   }
 
   async clearSessionServers(sessionId: string): Promise<void> {
@@ -742,52 +745,9 @@ export class LocalMcpService {
     context?: LocalMcpRuntimeContext,
   ): RuntimeTool[] {
     this.assertOpen();
-    return nativeTools.map((tool) => {
-      const def = {
-        name: tool.nativeName,
-        description:
-          tool.description ?? `Call MCP tool ${tool.toolName} on local MCP server ${tool.server}.`,
-        schema: toTypeSchema(tool.inputSchema),
-      };
-      return {
-        def,
-        impl: {
-          execute: async (_ctx, input, signal): Promise<ToolResult> => {
-            if (signal?.aborted) {
-              throw new Error(`MCP tool aborted: ${tool.server}/${tool.toolName}`);
-            }
-            // Forward the pi turn signal into the pool so abort during a
-            // long-running remote MCP call (e.g. built-in matrix generation
-            // tools) unblocks the tool immediately instead of waiting for the
-            // per-server timeout to fire.
-            // Silent lossless coercion before dispatch ("42" → 42 against a
-            // declared type), like pi's own agent-loop coercion. No model-
-            // facing note: every studied harness (pi/deepseek/MiMo/QwenPaw/
-            // grok) keeps this quiet (owner decision 2026-11-17).
-            const coerced = repairRuntimeToolInput(def.schema, input).value;
-            const result = await this.call(
-              tool.server,
-              tool.toolName,
-              readRecord(coerced) ?? {},
-              {
-                context,
-                signal,
-              },
-            );
-            const mapped = mapMcpContent(result);
-            return {
-              tool_name: def.name,
-              text: mapped.text,
-              content: mapped.content,
-              ...(result.isError !== undefined ? { isError: result.isError } : {}),
-              details: { mcp: result, server: tool.server, tool: tool.toolName },
-              output: { mcp: result },
-            };
-          },
-        },
-        source: tool.source,
-      };
-    });
+    return buildRuntimeToolsFromNative(nativeTools, context, (server, toolName, args, options) =>
+      this.call(server, toolName, args, options),
+    );
   }
 
   async listRuntimeTools(context?: LocalMcpRuntimeContext): Promise<RuntimeTool[]> {
@@ -884,17 +844,20 @@ export class LocalMcpService {
     this.assertOpen();
     const config = await this.getServerConfig(server, context);
     if (!config || config.enabled === false) {
-      const pendingApproval = config ? this.projectMcp.isPendingApproval(config) : false;
+      if (this.projectMcp.isPendingApproval(config)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Project MCP server "${server}" requires approval before connecting.`,
+            },
+          ],
+        };
+      }
       return {
         isError: true,
-        content: [
-          {
-            type: 'text',
-            text: pendingApproval
-              ? `Project MCP server "${server}" requires approval before connecting.`
-              : `MCP server "${server}" is not enabled.`,
-          },
-        ],
+        content: [{ type: 'text', text: `MCP server "${server}" is not enabled.` }],
       };
     }
     const configuredTool = readConfiguredTools(config).find((item) => item.name === toolName);
@@ -1112,7 +1075,9 @@ export class LocalMcpService {
       return { mcpServers: session ?? {} };
     }
     const configured = await this.readFile();
-    const base = noBuiltinToolsFromEnv(process.env) ? configured : this.withBuiltinServers(configured, context);
+    const base = noBuiltinToolsFromEnv(process.env)
+      ? configured
+      : this.withBuiltinServers(configured, context);
     const project = await this.enqueueMutation(() => this.projectMcp.resolve(context));
     const session = context?.sessionId ? this.sessionServers.get(context.sessionId) : undefined;
     return { mcpServers: { ...base.mcpServers, ...project, ...session } };
@@ -1122,37 +1087,12 @@ export class LocalMcpService {
     return join(this.dataDir(), 'mcp.json');
   }
 
-  private async readRawDocument(): Promise<LocalMcpRawDocument> {
-    try {
-      const parsed = JSON.parse(await readFile(this.filePath(), 'utf8')) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { document: {}, servers: {} };
-      }
-      const document = parsed as Record<string, unknown>;
-      const rawServers = readRecord(document['mcpServers']) ?? {};
-      return { document, servers: rawServers };
-    } catch {
-      return { document: {}, servers: {} };
-    }
+  private readRawDocument() {
+    return readLocalMcpRawDocument(this.filePath());
   }
 
   private normalizeRawServers(servers: Readonly<Record<string, unknown>>): LocalMcpFile {
-    const normalized: Record<string, LocalMcpServerConfig> = {};
-    for (const [name, rawConfig] of Object.entries(servers)) {
-      const rawConfigObject = readRecord(rawConfig);
-      if (!rawConfigObject) continue;
-      const serverName = normalizeServerName(name);
-      const config = normalizeServerConfig(rawConfigObject);
-      if (
-        !isRetiredLegacyMatrixMcpServerConfig(serverName, config) &&
-        !(isBuiltinMatrixConfig(serverName, config) && !this.isBuiltinMatrixEnabled()) &&
-        !isRetiredLegacyCuMcpServerConfig(serverName, config) &&
-        !(serverName === 'nd' && config.builtin === true)
-      ) {
-        normalized[serverName] = config;
-      }
-    }
-    return { mcpServers: normalized };
+    return normalizeRawMcpServers(servers, this.isBuiltinMatrixEnabled());
   }
 
   private readFile(failClosed = false): Promise<LocalMcpFile> {
@@ -1207,7 +1147,8 @@ export class LocalMcpService {
     context?: LocalMcpRuntimeContext,
     config?: LocalMcpServerConfig,
   ): void {
-    if ((config && this.sessionServers.signal(config)) || this.isSessionServer(serverName, context)) return;
+    if ((config && this.sessionServers.signal(config)) || this.isSessionServer(serverName, context))
+      return;
     if (this.projectMcp.record(config)) return;
     const normalized = normalizeServerName(serverName);
     this.publicRuntimeErrors.delete(normalized);
@@ -1220,7 +1161,8 @@ export class LocalMcpService {
     error: string,
     config?: LocalMcpServerConfig,
   ): void {
-    if ((config && this.sessionServers.signal(config)) || this.isSessionServer(serverName, context)) return;
+    if ((config && this.sessionServers.signal(config)) || this.isSessionServer(serverName, context))
+      return;
     if (this.projectMcp.record(config, error)) return;
     const normalized = normalizeServerName(serverName);
     this.publiclyAvailableServers.delete(normalized);

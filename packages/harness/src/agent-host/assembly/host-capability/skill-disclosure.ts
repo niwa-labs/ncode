@@ -1,22 +1,78 @@
-import type { PiOnLlmCallPreparedHook } from '@mavis/agent-core/pi-turn-runner';
-import type { RuntimeTool } from '@mavis/agent-core/tools';
+import type { RuntimeTool, ToolExecutionContext } from '@mavis/agent-core/tools';
+import type { PiOnLlmCallPreparedHook, PiTurnHooks } from '@mavis/agent-core/pi-turn-runner';
 
 import type { HostCapabilityReferenceTarget } from './contracts.js';
 
-const HOST_TOOL_CONTRACTS_HEADING = '## Host tool contracts';
+const HOST_SKILL_CONTRACTS = Symbol('host-skill-contracts');
 
-/** Marker attached to the wrapped `skill` tool so the executor can sync disclosed contracts. */
-export const HOST_SKILL_CONTRACTS_SYMBOL = Symbol('host-skill-contracts');
-
-interface HostSkillContractsTracker {
-  syncFromPreparedMessages(messages: readonly unknown[]): void;
-  hasContractKey(key: string): boolean;
-  recordContractKey(key: string): void;
+function hasHostSkillContracts(tools: readonly RuntimeTool[]): boolean {
+  return tools.some((tool) => Reflect.get(tool, HOST_SKILL_CONTRACTS) === true);
 }
 
-type HostSkillContractsWrappedTool = RuntimeTool & {
-  readonly [HOST_SKILL_CONTRACTS_SYMBOL]?: HostSkillContractsTracker;
-};
+export interface HostSkillContractContext extends ToolExecutionContext {
+  /** Complete contracts in the latest model request, not durable load receipts. */
+  readonly hostToolContracts?: ReadonlySet<string>;
+}
+
+/** Bind before either runner path assembles its hooks and per-call tool contexts. */
+export function withHostSkillContractContext<
+  T extends {
+    readonly tools?: readonly RuntimeTool[];
+    readonly hooks?: PiTurnHooks;
+    readonly toolContext?: HostSkillContractContext;
+  },
+>(input: T): T {
+  if (!input.toolContext || !hasHostSkillContracts(input.tools ?? [])) return input;
+  const observation = createHostSkillContractObservation();
+  return {
+    ...input,
+    hooks: {
+      ...input.hooks,
+      onLlmCallPreparedHook: [
+        ...(input.hooks?.onLlmCallPreparedHook ?? []),
+        observation.onPrepared,
+      ],
+    },
+    toolContext: { ...input.toolContext, hostToolContracts: observation.contracts },
+  };
+}
+
+/** Rebuild after request projection/compaction; a summary or result metadata is not a schema. */
+function createHostSkillContractObservation(): {
+  readonly contracts: ReadonlySet<string>;
+  readonly onPrepared: PiOnLlmCallPreparedHook;
+} {
+  const contracts = new Set<string>();
+  return {
+    contracts,
+    onPrepared({ messages }) {
+      contracts.clear();
+      for (const message of messages) {
+        if (message.role !== 'toolResult' || message.toolName !== 'skill' || message.isError) {
+          continue;
+        }
+        for (const part of message.content) {
+          if (part.type !== 'text') continue;
+          disclosedContracts(part.text).forEach((entry) => contracts.add(entry));
+        }
+      }
+    },
+  };
+}
+
+function disclosedContracts(text: string): string[] {
+  const marker = text.lastIndexOf('## Host tool contracts\n');
+  if (marker < 0) return [];
+  const block = text.slice(marker);
+  const json = block.slice(block.indexOf('\n', block.indexOf('\n') + 1) + 1);
+  try {
+    const entries: unknown = JSON.parse(json);
+    return Array.isArray(entries) ? entries.map((entry) => JSON.stringify(entry)) : [];
+  } catch {
+    // Truncated/spilled results must disclose again when the Skill is read.
+    return [];
+  }
+}
 
 /** Disclose admitted contracts as tool-result data, never as Skill file text or tools[] definitions. */
 export function withHostSkillContracts(
@@ -28,208 +84,76 @@ export function withHostSkillContracts(
   } = {},
 ): readonly RuntimeTool[] {
   if (references.size === 0) return tools;
-  return tools.map((tool) => {
-    if (tool.def.name !== 'skill') return tool;
-    const tracker = createHostSkillContractsTracker();
-    const wrapped: HostSkillContractsWrappedTool = {
-      ...tool,
-      [HOST_SKILL_CONTRACTS_SYMBOL]: tracker,
-      impl: {
-        async execute(ctx, input, signal, onUpdate) {
-          const result = await tool.impl.execute(ctx, input, signal, onUpdate);
-          const details = result.details;
-          const name = requestedSkillName(input);
-          if (
-            result.isError ||
-            details?.kind !== 'skill' ||
-            details.source !== 'desktop-plugin' ||
-            details.found !== true ||
-            details.readable !== true ||
-            details.skill !== name
-          ) {
-            return result;
-          }
-          const matchedContracts = [...references]
-            .filter(
-              ([, target]) =>
-                name !== undefined && target.requiredSkillRuntimeNames.includes(name),
-            )
-            .map(([toolRef, target]) =>
-              options.ptc
-                ? {
-                    key: contractKey('tool_name', target.tool.def.name),
-                    contract: {
-                      tool_name: target.tool.def.name,
-                      arguments_schema: target.inputSchema,
-                      call: `await tools[${JSON.stringify(target.tool.def.name)}](args)`,
-                    },
-                  }
-                : {
-                    key: contractKey('tool_ref', toolRef),
-                    contract: {
-                      tool_ref: toolRef,
-                      arguments_schema: target.inputSchema,
-                      arguments_transport: 'arguments_json' as const,
-                    },
-                  },
-            );
-          const undisclosed = matchedContracts.filter(
-            ({ key }) => !tracker.hasContractKey(key),
-          );
-          if (undisclosed.length === 0) return result;
-          const contracts = undisclosed.map(({ contract }) => contract);
-          for (const { key } of undisclosed) {
-            tracker.recordContractKey(key);
-          }
-          const text = `${HOST_TOOL_CONTRACTS_HEADING}
+  return tools.map((tool) =>
+    tool.def.name !== 'skill'
+      ? tool
+      : {
+          ...tool,
+          [HOST_SKILL_CONTRACTS]: true,
+          impl: {
+            async execute(ctx: HostSkillContractContext, input, signal, onUpdate) {
+              const result = await tool.impl.execute(ctx, input, signal, onUpdate);
+              const details = result.details;
+              const name = requestedSkillName(input);
+              if (
+                result.isError ||
+                details?.kind !== 'skill' ||
+                details.source !== 'desktop-plugin' ||
+                details.found !== true ||
+                details.readable !== true ||
+                details.skill !== name
+              ) {
+                return result;
+              }
+              const contracts = [...references]
+                .filter(
+                  ([, target]) =>
+                    name !== undefined && target.requiredSkillRuntimeNames.includes(name),
+                )
+                .map(([toolRef, target]) =>
+                  options.ptc
+                    ? {
+                        tool_name: target.tool.def.name,
+                        arguments_schema: target.inputSchema,
+                        call: `await tools[${JSON.stringify(target.tool.def.name)}](args)`,
+                      }
+                    : {
+                        tool_ref: toolRef,
+                        arguments_schema: target.inputSchema,
+                        arguments_transport: 'arguments_json' as const,
+                      },
+                );
+              if (contracts.length === 0) return result;
+              const missing = contracts.filter(
+                (contract) => !ctx.hostToolContracts?.has(JSON.stringify(contract)),
+              );
+              if (missing.length === 0) {
+                const refs = contracts.map((contract) => contract.tool_name ?? contract.tool_ref);
+                const text = `Host tool contracts already present in the current context: ${refs.join(', ')}.`;
+                return {
+                  ...result,
+                  text: `${result.text}\n\n${text}`,
+                  content: [...result.content, { type: 'text' as const, text }],
+                  details: { ...details, hostToolContractRefs: refs },
+                };
+              }
+              const text = `## Host tool contracts
 ${
   options.ptc
     ? 'Host-generated for this turn, separate from the Skill file. Call each tool inside run_code exactly as its call field shows, with an object matching arguments_schema. Keep arrays, booleans, and numbers as their native JSON types. These schemas do not grant permission; runtime safety checks still apply.'
     : 'Host-generated for this turn, separate from the Skill file. Call mcp_invoke with the exact tool_ref, omit arguments, and set arguments_json to a JSON-encoded object matching arguments_schema. Keep arrays, booleans, and numbers as their native JSON types inside that string. These schemas do not grant permission; runtime safety checks still apply.'
 }
-${JSON.stringify(contracts)}`;
-          return {
-            ...result,
-            text: `${result.text}\n\n${text}`,
-            content: [...result.content, { type: 'text' as const, text }],
-            details: { ...details, hostToolContracts: contracts },
-          };
+${JSON.stringify(missing)}`;
+              return {
+                ...result,
+                text: `${result.text}\n\n${text}`,
+                content: [...result.content, { type: 'text' as const, text }],
+                details: { ...details, hostToolContracts: missing },
+              };
+            },
+          },
         },
-      },
-    };
-    return wrapped;
-  });
-}
-
-/**
- * Creates an `onLlmCallPreparedHook` that inspects prepared `toolResult`
- * messages for already-emitted `## Host tool contracts` sections so repeated
- * `skill` reads do not duplicate large contract blocks while still allowing
- * re-disclosure if compaction removed earlier tool results.
- */
-export function createHostSkillContractsDedupHook(
-  tools: readonly RuntimeTool[],
-): PiOnLlmCallPreparedHook | undefined {
-  const trackers: HostSkillContractsTracker[] = [];
-  for (const tool of tools) {
-    const tracker = (tool as HostSkillContractsWrappedTool)[HOST_SKILL_CONTRACTS_SYMBOL];
-    if (tracker && !trackers.includes(tracker)) {
-      trackers.push(tracker);
-    }
-  }
-  if (trackers.length === 0) return undefined;
-  return (prepared) => {
-    for (const tracker of trackers) {
-      tracker.syncFromPreparedMessages(prepared.messages);
-    }
-  };
-}
-
-function createHostSkillContractsTracker(): HostSkillContractsTracker {
-  const disclosedKeys = new Set<string>();
-  return {
-    syncFromPreparedMessages(messages) {
-      disclosedKeys.clear();
-      for (const message of messages) {
-        for (const key of extractDisclosedContractKeys(message)) {
-          disclosedKeys.add(key);
-        }
-      }
-    },
-    hasContractKey(key) {
-      return disclosedKeys.has(key);
-    },
-    recordContractKey(key) {
-      disclosedKeys.add(key);
-    },
-  };
-}
-
-function extractDisclosedContractKeys(message: unknown): string[] {
-  if (!isRecord(message) || message.role !== 'toolResult' || message.isError === true) {
-    return [];
-  }
-  if (typeof message.toolName === 'string' && message.toolName !== 'skill') {
-    return [];
-  }
-  const keys = new Set<string>();
-  const details = isRecord(message.details) ? message.details : undefined;
-  if (details && Array.isArray(details.hostToolContracts)) {
-    for (const entry of details.hostToolContracts) {
-      const key = contractKeyFromEntry(entry);
-      if (key) keys.add(key);
-    }
-  }
-  for (const text of readToolResultTextBlocks(message.content)) {
-    for (const key of parseContractsFromSectionText(text)) {
-      keys.add(key);
-    }
-  }
-  return [...keys];
-}
-
-function readToolResultTextBlocks(content: unknown): string[] {
-  if (typeof content === 'string') return [content];
-  if (!Array.isArray(content)) return [];
-  const blocks: string[] = [];
-  for (const part of content) {
-    if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') {
-      blocks.push(part.text);
-    }
-  }
-  return blocks;
-}
-
-function parseContractsFromSectionText(text: string): string[] {
-  let cursor = text.indexOf(HOST_TOOL_CONTRACTS_HEADING);
-  if (cursor < 0) return [];
-  const keys: string[] = [];
-  while (cursor >= 0) {
-    const afterHeading = text.slice(cursor + HOST_TOOL_CONTRACTS_HEADING.length);
-    const jsonStart = afterHeading.indexOf('\n[');
-    if (jsonStart >= 0) {
-      const candidate = afterHeading.slice(jsonStart + 1).trim();
-      const firstLine = candidate.split('\n', 1)[0]?.trim() ?? '';
-      const parsed = tryParseJsonArray(candidate) ?? tryParseJsonArray(firstLine);
-      if (parsed) {
-        for (const entry of parsed) {
-          const key = contractKeyFromEntry(entry);
-          if (key) keys.push(key);
-        }
-      }
-    }
-    cursor = text.indexOf(HOST_TOOL_CONTRACTS_HEADING, cursor + HOST_TOOL_CONTRACTS_HEADING.length);
-  }
-  return keys;
-}
-
-function tryParseJsonArray(raw: string): readonly unknown[] | undefined {
-  if (!raw.startsWith('[')) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function contractKeyFromEntry(entry: unknown): string | undefined {
-  if (!isRecord(entry)) return undefined;
-  if (typeof entry.tool_ref === 'string' && entry.tool_ref.length > 0) {
-    return contractKey('tool_ref', entry.tool_ref);
-  }
-  if (typeof entry.tool_name === 'string' && entry.tool_name.length > 0) {
-    return contractKey('tool_name', entry.tool_name);
-  }
-  return undefined;
-}
-
-function contractKey(kind: 'tool_ref' | 'tool_name', id: string): string {
-  return `${kind}:${id}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  );
 }
 
 function requestedSkillName(input: unknown): string | undefined {

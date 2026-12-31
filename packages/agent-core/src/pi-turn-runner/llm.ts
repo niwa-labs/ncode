@@ -9,6 +9,7 @@ import {
 // Pi 1.8.0 exports streamSimple only via @earendil-works/pi-ai/compat.
 import { streamSimple } from '@earendil-works/pi-ai/compat';
 import { withContentReviewErrorShield } from './content-review.js';
+import { withStreamSimpleBodyAdmission } from './request-body-byte-admission.js';
 import { LLM_REQUEST_TIMEOUT_MS } from './defaults.js';
 import {
   resolveLLMStreamTimeouts,
@@ -35,7 +36,11 @@ export function composeStreamFn(resolved: LLMModelConfig, resume?: LLMStreamResu
     resolved.headers && Object.keys(resolved.headers).length > 0 ? resolved.headers : undefined;
   // 网关 content_error 的引导词只给模型看：紧贴 provider 换成中性文案，外层的重试、
   // 指标、超时、事件和历史都看不到它。
-  const shielded = withContentReviewErrorShield(resolved.streamFn);
+  const defaultBaseStream =
+    resolved.streamFn === undefined && resolved.maxSerializedInputBytes !== undefined
+      ? withStreamSimpleBodyAdmission(resolved.maxSerializedInputBytes)
+      : resolved.streamFn;
+  const shielded = withContentReviewErrorShield(defaultBaseStream);
   const hostClamped = withHostMaxOutputTokens(shielded, resolved);
   const cacheWrapped = withCacheRetention(hostClamped, resolved.cacheRetention);
   const maxTokensWrapped =
@@ -173,15 +178,31 @@ export function setLLMHook(agent: Agent, turn: turnState, history: turnHistory):
       const plannedMessages = replacement.messages;
       // A compaction/replacement may discard historical section patches. Keep
       // one native replay baseline in the retained history, after its summary.
-      if (turn.input.systemPromptSections &&
-          !replacement.messages.some((message) => message.role === 'system' && message.sections !== undefined)) {
+      if (
+        turn.input.systemPromptSections &&
+        !replacement.messages.some(
+          (message) => message.role === 'system' && message.sections !== undefined,
+        )
+      ) {
         const current = getCurrentSystemMessage(messages);
         if (current?.sections) {
-          const baseline: AgentMessage = { role: 'system', content: '', sections: current.sections,
-            timestamp: current.timestamp };
+          const baseline: AgentMessage = {
+            role: 'system',
+            content: '',
+            sections: current.sections,
+            timestamp: current.timestamp,
+          };
           const at = replacement.messages[0]?.role === 'compactionSummary' ? 1 : 0;
-          replacement.messages = [...replacement.messages.slice(0, at), baseline, ...replacement.messages.slice(at)];
-          requestMessages = [...requestMessages.slice(0, at), baseline, ...requestMessages.slice(at)];
+          replacement.messages = [
+            ...replacement.messages.slice(0, at),
+            baseline,
+            ...replacement.messages.slice(at),
+          ];
+          requestMessages = [
+            ...requestMessages.slice(0, at),
+            baseline,
+            ...requestMessages.slice(at),
+          ];
         }
       }
       const transcriptReplacement = [...systemBlock, ...replacement.messages];
@@ -307,6 +328,7 @@ async function runBeforeLLM(
           ? { samplingParams: structuredClone(turn.llm.samplingParams) }
           : {}),
         ...(turn.llm.turnPhaseHeader ? { turnPhaseHeader: turn.llm.turnPhaseHeader } : {}),
+        ...(turn.llm.fetch ? { fetch: turn.llm.fetch } : {}),
         ...(turn.auxiliaryStreamFn ? { streamFn: turn.auxiliaryStreamFn } : {}),
         ...(turn.llm.payloadTransform ? { payloadTransform: turn.llm.payloadTransform } : {}),
         ...(turn.llm.auxiliaryPayloadTransform
@@ -472,7 +494,8 @@ async function runBeforeLLM(
       continue;
     }
     if (appendCount > 0) {
-      const reason = 'beforeLlmCall durable replacement after a pending appendMessage is unsupported';
+      const reason =
+        'beforeLlmCall durable replacement after a pending appendMessage is unsupported';
       turn.logger.error(
         {
           session_id: turn.input.sessionId,

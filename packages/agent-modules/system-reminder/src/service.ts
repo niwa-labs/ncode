@@ -11,7 +11,7 @@
 
 import { performance } from 'node:perf_hooks';
 import type { SystemReminderRegistry } from './registry.js';
-import type { MemoryDirSnapshot, SessionInfo, MessageRequest } from './types.js';
+import type { SessionInfo, MessageRequest } from './types.js';
 import type {
   DataCollector,
   ModelSelector,
@@ -21,36 +21,12 @@ import type {
   SystemReminderDiagnostic,
   ProviderDiagnostic,
 } from './dependencies.js';
-import { getEvolutionReminder, boundMap } from './evolution.js';
-import type { EvolutionState } from './evolution.js';
-import { touchTodoStateTurn } from './todo-state.js';
-import {
-  buildStaticAgentContextForSplit,
-  buildStaticMediaOutputReminderForSplit,
-  stripProviderSuffix,
-} from './providers.js';
+import { boundMap } from './bound-map.js';
+import { buildStaticReminderBlocks, stripProviderSuffix } from './providers.js';
 import { wrapSystemReminderBlocks } from './envelope.js';
 
-/**
- * Turn-1-only static providers whose output moves into `staticText` when
- * `buildReminder(..., { splitStatic: true })` is requested.
- */
-const STATIC_FIRST_TURN_PROVIDERS = new Set<string>([
-  'memoryTopics',
-  'cliSunsetMemoryNotice',
-  'skillEvolutionChannels',
-]);
-
-export class SystemReminderService implements EvolutionState {
+export class SystemReminderService {
   private readonly turnCounts = new Map<string, number>();
-
-  // ── Evolution state (used exclusively by getEvolutionReminder) ──
-  readonly memorySnapshots = new Map<string, MemoryDirSnapshot>();
-  readonly lastSkillReminderAt = new Map<string, number>();
-  readonly nextMemoryReminderAt = new Map<string, number>();
-  readonly memoryReminderGap = new Map<string, number>();
-  readonly nextSkillReminderAt = new Map<string, number>();
-  readonly skillReminderGap = new Map<string, number>();
 
   constructor(
     private readonly collector: DataCollector,
@@ -109,6 +85,7 @@ export class SystemReminderService implements EvolutionState {
     diagnostic?: SystemReminderDiagnostic;
   }> {
     const diagEnabled = options?.withDiagnostic === true;
+    const splitStatic = options?.splitStatic === true;
     const totalStart = diagEnabled ? performance.now() : 0;
     let criticalOnly = false;
     let disabledModelKey: string | undefined;
@@ -157,18 +134,9 @@ export class SystemReminderService implements EvolutionState {
         }
       }
 
-      if (data.activeTodoState) {
-        touchTodoStateTurn(session.sessionId, turnCount);
-        data.activeTodoState.lastUpdatedTurn = turnCount;
+      if (splitStatic) {
+        data.splitStatic = true;
       }
-
-      data.evolutionReminder = getEvolutionReminder(
-        data.agentMemorySnapshot,
-        session.sessionId,
-        session.agentName,
-        turnCount,
-        this,
-      );
 
       // Per-turn allowlist gate (cloud-runtime path):
       //   `data.systemReminders` is sourced from `AgentConfig.system_reminders`
@@ -193,50 +161,27 @@ export class SystemReminderService implements EvolutionState {
         return !sessionAllowlist || sessionAllowlist.has(name);
       });
 
-      const shouldSplitStatic = options?.splitStatic === true && turnCount === 1;
-      if (shouldSplitStatic) {
-        data.splitStatic = true;
-      }
-
-      const staticBlocks: string[] = [];
+      const staticBlocks = splitStatic
+        ? buildStaticReminderBlocks(data, new Set(namedProviders.map((np) => np.name)))
+        : [];
       const blocks: string[] = [];
       const providerDiagnostics: ProviderDiagnostic[] = [];
 
       for (const np of namedProviders) {
-        const strippedName = stripProviderSuffix(np.name);
         const pStart = diagEnabled ? performance.now() : 0;
-        let staticContribution: string | undefined;
-        if (shouldSplitStatic) {
-          if (strippedName === 'agentContext') {
-            staticContribution = buildStaticAgentContextForSplit(data)?.trim() || undefined;
-          } else if (strippedName === 'mediaOutputReminder') {
-            staticContribution = buildStaticMediaOutputReminderForSplit(data)?.trim() || undefined;
-          }
-        }
         const result = await np.fn(data);
         const pDuration = diagEnabled ? performance.now() - pStart : 0;
         const trimmed = result?.trim() || undefined;
 
-        if (staticContribution) {
-          staticBlocks.push(staticContribution);
-        }
         if (trimmed) {
-          if (shouldSplitStatic && STATIC_FIRST_TURN_PROVIDERS.has(strippedName)) {
-            staticBlocks.push(trimmed);
-          } else {
-            blocks.push(trimmed);
-          }
+          blocks.push(trimmed);
         }
 
         if (diagEnabled) {
-          const diagOutput =
-            staticContribution && trimmed
-              ? `${staticContribution}\n\n${trimmed}`
-              : (trimmed ?? staticContribution);
           providerDiagnostics.push({
             name: np.name,
-            fired: !!diagOutput,
-            output: diagOutput,
+            fired: !!trimmed,
+            output: trimmed,
             durationMs: Math.round(pDuration * 100) / 100,
             critical: np.critical,
           });
@@ -250,13 +195,14 @@ export class SystemReminderService implements EvolutionState {
         );
       }
 
-      const staticText = staticBlocks.length === 0 ? undefined : wrapSystemReminderBlocks(staticBlocks);
       const fullText = blocks.length === 0 ? null : wrapSystemReminderBlocks(blocks);
+      const staticFullText =
+        staticBlocks.length === 0 ? null : wrapSystemReminderBlocks(staticBlocks);
 
       const diagnostic: SystemReminderDiagnostic | undefined = diagEnabled
         ? {
             fullText,
-            ...(options?.splitStatic === true ? { staticText: staticText ?? null } : {}),
+            ...(splitStatic ? { staticFullText } : {}),
             criticalOnly,
             providers: providerDiagnostics,
             collectDurationMs: Math.round(collectDurationMs * 100) / 100,
@@ -266,7 +212,7 @@ export class SystemReminderService implements EvolutionState {
 
       return {
         text: fullText ?? undefined,
-        ...(staticText !== undefined ? { staticText } : {}),
+        ...(splitStatic ? { staticText: staticFullText ?? undefined } : {}),
         diagnostic,
       };
     } catch (err) {
@@ -286,12 +232,6 @@ export class SystemReminderService implements EvolutionState {
   /** Clean up state when a session is removed. */
   onSessionRemoved(sessionId: string): void {
     this.turnCounts.delete(sessionId);
-    this.memorySnapshots.delete(sessionId);
-    this.lastSkillReminderAt.delete(sessionId);
-    this.nextMemoryReminderAt.delete(sessionId);
-    this.memoryReminderGap.delete(sessionId);
-    this.nextSkillReminderAt.delete(sessionId);
-    this.skillReminderGap.delete(sessionId);
     this.collector.onSessionRemoved(sessionId);
   }
 

@@ -33,19 +33,19 @@ export interface LocalPermissionRequestInput {
   sessionKind?: string;
   /** Metrics-only: the layer that raised this ask (facade source or Turn gate reason). */
   askSource?: string;
+  taskSessionId?: string;
+  bunnyMainSessionId?: string;
 }
 
 export function findPendingLocalPermissionRequest(
   pendingPermissionRequests: Map<string, LocalPermissionRequest>,
   input: LocalPermissionRequestInput,
-  isClaimed?: (requestId: string) => boolean,
 ): LocalPermissionRequest | undefined {
   const fingerprint = localPermissionRuleContentsFingerprint(
     input.ruleContents,
     input.ruleMatchers,
   );
   for (const item of pendingPermissionRequests.values()) {
-    if (isClaimed?.(item.requestId)) continue;
     if (
       item.sessionId === input.sessionId &&
       item.requester === input.requester &&

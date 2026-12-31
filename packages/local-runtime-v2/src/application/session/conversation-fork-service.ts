@@ -2,6 +2,7 @@ import type { ActiveTurnPrefixRegistry } from '@mavis/harness';
 import { createForkTaskPurpose, isForkedTaskSession } from '@mavis/shared';
 import {
   isConversationMutationEligibleSession,
+  isInvalidForkAssistantDisplayRow,
   type DisplayMessageRecord,
   type SessionRecord,
 } from '../../service/session-system/index.js';
@@ -347,7 +348,10 @@ export class ForkService {
 
   private async probeDisplayAssets(context: ResumeContext): Promise<void> {
     const { request } = context.progress.manifest;
-    const throughMessageId = context.boundary.assistant.msg_id ?? request.assistantDisplayMessageId;
+    const throughMessageId =
+      context.boundary.throughDisplayMessageId ??
+      context.boundary.assistant.msg_id ??
+      request.assistantDisplayMessageId;
     const displayProbe = request.sidePresentation ? undefined : this.deps.display.probePrefix;
     if (displayProbe) {
       const displayOwned = await displayProbe({
@@ -992,20 +996,25 @@ function canonicalHistoryBoundaryInput(boundary: ForkBoundary) {
   if (boundary.sideHistoryMessageId) {
     return { throughMessageId: boundary.sideHistoryMessageId };
   }
+  const generation =
+    boundary.targetGeneration !== undefined ? { targetGeneration: boundary.targetGeneration } : {};
   if (boundary.assistantCanonicalMessageId) {
-    return { throughAssistantMessageId: boundary.assistantCanonicalMessageId };
+    return { ...generation, throughAssistantMessageId: boundary.assistantCanonicalMessageId };
   }
   if (boundary.beforeUserMessageId) {
-    return { beforeUserMessageId: boundary.beforeUserMessageId };
+    return { ...generation, beforeUserMessageId: boundary.beforeUserMessageId };
   }
-  return {};
+  return generation;
 }
 
 function hasCanonicalForkBoundary(boundary: ForkBoundary): boolean {
-  return Boolean(
-    boundary.sideHistoryMessageId ??
-    boundary.assistantCanonicalMessageId ??
-    boundary.beforeUserMessageId,
+  return (
+    boundary.targetGeneration !== undefined ||
+    Boolean(
+      boundary.sideHistoryMessageId ??
+      boundary.assistantCanonicalMessageId ??
+      boundary.beforeUserMessageId,
+    )
   );
 }
 
@@ -1034,8 +1043,9 @@ function hasForkOrigin(
 }
 
 function displayPrefixMessageIds(boundary: ForkBoundary): readonly string[] {
+  const throughIndex = boundary.throughDisplayIndex ?? boundary.assistantIndex;
   return boundary.messages
-    .slice(0, boundary.assistantIndex + 1)
+    .slice(0, throughIndex + 1)
     .flatMap((message) => (message.msg_id ? [message.msg_id] : []));
 }
 
@@ -1044,7 +1054,10 @@ function displayCopyInput(context: ResumeContext) {
   return {
     sourceSessionId: context.source.sessionId,
     targetSessionId: context.child.sessionId,
-    throughMessageId: context.boundary.assistant.msg_id ?? request.assistantDisplayMessageId,
+    throughMessageId:
+      context.boundary.throughDisplayMessageId ??
+      context.boundary.assistant.msg_id ??
+      request.assistantDisplayMessageId,
   };
 }
 
@@ -1133,13 +1146,11 @@ async function probeAssetsBestEffort(
 }
 
 function isUnsettled(message: DisplayMessageRecord): boolean {
-  return (
-    message.source === 'optimistic' || message.source === 'streaming' || message.source === 'error'
-  );
+  return message.source === 'streaming' || isInvalidForkAssistantDisplayRow(message);
 }
 
 function isInvalidForkAssistant(message: DisplayMessageRecord): boolean {
-  return message.source === 'optimistic' || message.source === 'error';
+  return isInvalidForkAssistantDisplayRow(message);
 }
 
 function sameRequest(left: ResolvedForkRequest, right: ForkRequest): boolean {
@@ -1160,7 +1171,10 @@ function sameAssistantSelector(persisted: string, requested: string | undefined)
 }
 
 function resolveForkRequest(request: ForkRequest, boundary: ForkBoundary): ResolvedForkRequest {
-  const assistantDisplayMessageId = boundary.assistant.msg_id;
+  const assistantDisplayMessageId =
+    request.assistantDisplayMessageId ??
+    boundary.throughDisplayMessageId ??
+    boundary.assistant.msg_id;
   if (!assistantDisplayMessageId) {
     throw new ForkServiceError(
       'assistant-not-found',

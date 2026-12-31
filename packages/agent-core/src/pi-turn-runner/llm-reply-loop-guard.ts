@@ -21,6 +21,11 @@ import type { AssistantMessageEvent } from '@earendil-works/pi-ai';
 // digit or emoji (">>>>…", "⇒⇒⇒…", "✗ ✗ ✗ …"); those are read as a loop only
 // when one short piece repeats exactly, since a long line of a few marks can be
 // a real answer (Morse code, a Brainfuck program).
+//
+// Streamed tool-call arguments (`toolcall_delta`) can legitimately carry large
+// structured payloads or JSON arrays with few distinct keywords, so they use a
+// much wider run-on window (`TOOL_RUN_ON_UNITS * UNIT_MOST = 64 KiB`) and trip
+// only on exact short-period (`p <= 64`) repetition.
 
 /** Units of a channel looked at. */
 export const LOOP_WINDOW = 256;
@@ -35,6 +40,10 @@ const UNIT_MOST = 4096;
 const UNIT_KEPT = 256;
 /** Units cut at UNIT_MOST in a row, each the same few words, that are a loop. */
 const RUN_ON_UNITS = 3;
+/** Consecutive UNIT_MOST (4 KiB) blocks of multi-char (2 <= p <= 64) repetition in toolcall_delta (64 KiB). */
+export const TOOL_RUN_ON_UNITS = 16;
+/** Consecutive UNIT_MOST (4 KiB) blocks of single-char (p = 1, e.g. Base64 'A'/'/') repetition in toolcall_delta (256 KiB). */
+export const TOOL_SINGLE_CHAR_RUN_ON_UNITS = 64;
 /** Most different words a run-on loop has. */
 const RUN_ON_DISTINCT = 8;
 /** Chunk length scanned for repeating tool-call arguments. */
@@ -125,7 +134,10 @@ class ZlibBlockMonitor {
       this.window = this.window.slice(this.window.length - this.maxWindowChars);
     }
     if (this.totalChars < this.minChars) return undefined;
-    if (this.charsSinceLastCheck < this.strideChars && this.totalChars - delta.length >= this.minChars) {
+    if (
+      this.charsSinceLastCheck < this.strideChars &&
+      this.totalChars - delta.length >= this.minChars
+    ) {
       return undefined;
     }
     this.charsSinceLastCheck = 0;
@@ -238,7 +250,7 @@ export class ZlibStreamRepetitionBreaker {
 
 export interface LLMReplyLoopTrip {
   readonly reasoning: boolean;
-  readonly channel?: LLMReplyLoopChannel;
+  readonly channel?: 'reasoning' | 'text' | 'toolcall';
   /** The different units, the most frequent first (at most 40 characters each). */
   readonly units: readonly string[];
   readonly window: number;
@@ -281,7 +293,7 @@ export interface LLMReplyLoopGuardOptions {
 export class LLMReplyLoopGuard {
   private readonly think = new UnitRun();
   private readonly text = new UnitRun();
-  private readonly toolCalls = new Map<number, ToolCallLoopRun>();
+  private readonly toolCalls = new Map<number, ToolCallRun>();
   private readonly zlibBreaker?: ZlibStreamRepetitionBreaker;
   /** The reply has said something the agent acts on: text or a tool call. */
   spoke = false;
@@ -319,23 +331,26 @@ export class LLMReplyLoopGuard {
     }
     if (event.type === 'toolcall_start') {
       this.spoke = true;
-      this.toolCalls.set(event.contentIndex, new ToolCallLoopRun());
+      this.toolCalls.set(event.contentIndex, new ToolCallRun());
       return undefined;
     }
     if (event.type === 'toolcall_delta') {
       this.spoke = true;
-      let run = this.toolCalls.get(event.contentIndex);
-      if (!run) {
-        run = new ToolCallLoopRun();
-        this.toolCalls.set(event.contentIndex, run);
-      }
-      return run.add(event.delta);
+      return this.toolCallRun(event.contentIndex).add(event.delta);
     }
     if (event.type === 'toolcall_end') {
       this.toolCalls.delete(event.contentIndex);
-      return undefined;
     }
     return undefined;
+  }
+
+  private toolCallRun(contentIndex: number): ToolCallRun {
+    let run = this.toolCalls.get(contentIndex);
+    if (!run) {
+      run = new ToolCallRun();
+      this.toolCalls.set(contentIndex, run);
+    }
+    return run;
   }
 }
 
@@ -357,6 +372,40 @@ const UNIT_TAIL = /[.!?。！？,，;；:：…\s]+$/u;
 /** A word, or one emoji: the tokens a run-on loop is counted in. */
 const TOKEN = /[\p{L}\p{Nd}_]+|\p{Extended_Pictographic}/gu;
 const PICTOGRAPH = /\p{Extended_Pictographic}/u;
+
+class ToolCallRun {
+  private cur = '';
+  private runOn = 0;
+  private maxPeriod = 0;
+
+  add(s: string): LLMReplyLoopTrip | undefined {
+    if (s.length === 0) return undefined;
+    this.cur += s;
+    while (this.cur.length >= UNIT_MOST) {
+      const chunk = this.cur.slice(0, UNIT_MOST);
+      this.cur = this.cur.slice(UNIT_MOST);
+      const match = periodicRunMatch(chunk);
+      if (match) {
+        this.runOn += 1;
+        this.maxPeriod = Math.max(this.maxPeriod, match.period);
+        const limit = this.maxPeriod === 1 ? TOOL_SINGLE_CHAR_RUN_ON_UNITS : TOOL_RUN_ON_UNITS;
+        if (this.runOn >= limit) {
+          return {
+            reasoning: false,
+            channel: 'toolcall',
+            units: match.units,
+            window: this.runOn * UNIT_MOST,
+            runOn: true,
+          };
+        }
+      } else {
+        this.runOn = 0;
+        this.maxPeriod = 0;
+      }
+    }
+    return undefined;
+  }
+}
 
 class UnitRun {
   private cur = '';
@@ -452,56 +501,18 @@ class UnitRun {
   }
 }
 
-class ToolCallLoopRun {
-  private cur = '';
-  private runOn = 0;
-  private maxPeriod = 0;
-
-  add(delta: string): LLMReplyLoopTrip | undefined {
-    if (delta.length === 0) return undefined;
-    this.cur += delta;
-    while (this.cur.length >= TOOL_CALL_CHUNK_SIZE) {
-      const chunk = this.cur.slice(0, TOOL_CALL_CHUNK_SIZE);
-      this.cur = this.cur.slice(TOOL_CALL_CHUNK_SIZE);
-      const match = detectPeriodicChunk(chunk);
-      if (match) {
-        this.runOn += 1;
-        this.maxPeriod = Math.max(this.maxPeriod, match.period);
-        const requiredChunks =
-          this.maxPeriod === 1 ? TOOL_CALL_SINGLE_CHAR_CHUNKS : TOOL_CALL_MULTI_CHAR_CHUNKS;
-        if (this.runOn >= requiredChunks) {
-          return {
-            reasoning: false,
-            channel: 'toolcall',
-            units: match.units,
-            window: this.runOn * TOOL_CALL_CHUNK_SIZE,
-            runOn: true,
-          };
-        }
-      } else {
-        this.runOn = 0;
-        this.maxPeriod = 0;
-      }
-    }
-    return undefined;
-  }
-}
-
-function detectPeriodicChunk(
-  chunk: string,
-): { readonly units: readonly string[]; readonly period: number } | undefined {
-  for (let p = 1; p <= TOOL_CALL_MAX_PERIOD && 4 * p <= chunk.length; p += 1) {
+function periodicRunMatch(
+  s: string,
+): { readonly units: string[]; readonly period: number } | undefined {
+  const worded = hasWordOrEmoji(s);
+  // Otherwise marks alone (`>>>`, `⇒ ⇒`, `✗ ✗`): no letter or digit, and not blank.
+  if (!worded && (LETTER_OR_DIGIT.test(s) || !VISIBLE.test(s))) return undefined;
+  // One piece repeated: a word or a few with no space between.
+  for (let p = 1; p <= 64 && 4 * p <= s.length; p += 1) {
     let i = p;
-    while (i < chunk.length && chunk[i] === chunk[i - p]) i += 1;
-    if (i === chunk.length) {
-      // For multi-character periods, preserve the non-trivial content filter for pure numeric/blank noise
-      // while allowing single-character repetition (bounded by the 256 KiB threshold) and worded/symbolic loops.
-      if (p > 1 && !hasWordOrEmoji(chunk) && (LETTER_OR_DIGIT.test(chunk) || !VISIBLE.test(chunk))) {
-        return undefined;
-      }
-      const sample = chunk.slice(0, Math.min(3 * p, chunk.length));
-      const trimmed = sample.trim();
-      return { units: [trimmed.length > 0 ? trimmed : sample], period: p };
+    while (i < s.length && s[i] === s[i - p]) i += 1;
+    if (i === s.length) {
+      return { units: [s.slice(0, Math.min(3 * p, s.length)).trim()], period: p };
     }
   }
   return undefined;
@@ -514,16 +525,9 @@ function detectPeriodicChunk(
  * alone count only as one short piece repeated exactly.
  */
 export function runOnWords(s: string): string[] | undefined {
-  const worded = hasWordOrEmoji(s);
-  // Otherwise marks alone (`>>>`, `⇒ ⇒`, `✗ ✗`): no letter or digit, and not blank.
-  if (!worded && (LETTER_OR_DIGIT.test(s) || !VISIBLE.test(s))) return undefined;
-  // One piece repeated: a word or a few with no space between.
-  for (let p = 1; p <= 64 && 4 * p <= s.length; p += 1) {
-    let i = p;
-    while (i < s.length && s[i] === s[i - p]) i += 1;
-    if (i === s.length) return [s.slice(0, Math.min(3 * p, s.length)).trim()];
-  }
-  if (!worded) return undefined;
+  const periodic = periodicRunMatch(s);
+  if (periodic) return periodic.units;
+  if (!hasWordOrEmoji(s)) return undefined;
   const counts = new Map<string, number>();
   let words = 0;
   for (const [word] of s.toLowerCase().matchAll(TOKEN)) {

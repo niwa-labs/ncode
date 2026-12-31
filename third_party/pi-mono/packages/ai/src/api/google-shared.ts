@@ -3,6 +3,7 @@
  */
 
 import {
+	type Candidate,
 	type Content,
 	FinishReason,
 	FunctionCallingConfigMode,
@@ -210,6 +211,14 @@ export function retainThoughtSignature(existing: string | undefined, incoming: s
 // both standard and URL-safe base64, and some Gemini-compatible hosts return URL-safe signatures.
 const base64SignaturePattern = /^[A-Za-z0-9+/_-]+={0,2}$/;
 
+/**
+ * Documented Gemini API placeholder for function calls the API did not sign
+ * (for example history produced by another model). Only the Gemini Developer
+ * API accepts it; Vertex parses `thoughtSignature` as bytes and rejects it.
+ * See: https://ai.google.dev/gemini-api/docs/thought-signatures
+ */
+const SKIP_THOUGHT_SIGNATURE_VALIDATOR = "skip_thought_signature_validator";
+
 function isValidThoughtSignature(signature: string | undefined): boolean {
 	if (!signature) return false;
 	if (signature.length % 4 !== 0) return false;
@@ -235,7 +244,7 @@ export function requiresToolCallId(modelId: string): boolean {
 	);
 }
 
-function getGeminiMajorVersion(modelId: string): number | undefined {
+export function getGeminiMajorVersion(modelId: string): number | undefined {
 	// Unanchored like usesGoogleThinkingLevel: some hosts prefix the ID, e.g. randomprefix-gemini-4-argon (#12321).
 	const match = modelId.toLowerCase().match(/gemini(?:-live)?-(\d+)/);
 	if (!match) return undefined;
@@ -251,26 +260,110 @@ function supportsMultimodalFunctionResponse(modelId: string): boolean {
 }
 
 /**
+ * MIME types Gemini accepts inside `functionResponse.parts` (images and documents).
+ * Audio and video tool output goes in a user turn after the function responses.
+ */
+function isFunctionResponsePartMime(mimeType: string): boolean {
+	const normalized = mimeType.toLowerCase();
+	return normalized.startsWith("image/") || normalized === "application/pdf" || normalized === "text/plain";
+}
+
+function deferredToolMediaLabel(toolName: string, media: readonly ImageContent[]): string {
+	const onlyImages = media.every((block) => block.mimeType.toLowerCase().startsWith("image/"));
+	return onlyImages ? "Tool result image:" : `Tool result media from ${toolName}:`;
+}
+
+/**
+ * Gemini 3+ validates thought signatures on every function-call step of the
+ * current turn (everything after the last user message that is not a function
+ * response) and rejects the request with 400 when the first call of a step is
+ * unsigned. History from another model or provider carries no usable
+ * signature, so sign those steps with the documented placeholder. Earlier
+ * turns are not validated and stay untouched.
+ */
+function signUnsignedCurrentTurnCalls(contents: Content[], turnStart: number): void {
+	for (let i = turnStart; i < contents.length; i++) {
+		const content = contents[i];
+		if (content.role !== "model") continue;
+		const firstCall = content.parts?.find((part) => part.functionCall);
+		if (firstCall && !firstCall.thoughtSignature) {
+			firstCall.thoughtSignature = SKIP_THOUGHT_SIGNATURE_VALIDATOR;
+		}
+	}
+}
+
+/**
  * Convert internal messages to Gemini Content[] format.
  */
 export function convertMessages<T extends GoogleApiType>(model: Model<T>, context: TranscriptContext): Content[] {
 	// Gemini has no mid-conversation system messages; the leading prompt is sent as systemInstruction.
 	const conversation = withoutInitialSystemMessage(collapseSystemMessages(context).messages);
 	const contents: Content[] = [];
+	const includeToolCallId = requiresToolCallId(model.id);
 	const normalizeToolCallId = (id: string): string => {
-		if (!requiresToolCallId(model.id)) return id;
+		if (!includeToolCallId) return id;
 		return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
 	};
 
 	const transformedMessages = transformMessages(conversation, model, normalizeToolCallId);
 
+	// Gemini 3+ on the Gemini Developer API only (a Gemini id that requires tool call ids).
+	const signsPlaceholderThoughtSignatures =
+		model.api === "google-generative-ai" && includeToolCallId && getGeminiMajorVersion(model.id) !== undefined;
+
+	// Gemini expects alternating roles: consecutive user contents (a tool result
+	// followed by a user message, deferred media or a hidden reminder) make Gemini 3
+	// intermittently answer with an empty STOP candidate, so every user-side part
+	// joins the preceding user turn. Text that follows tool results is the exception:
+	// it opens its own user content rather than rewriting the tool results it follows.
+	const pushUserParts = (parts: Part[]) => {
+		const lastContent = contents[contents.length - 1];
+		if (lastContent?.role === "user") {
+			lastContent.parts = [...(lastContent.parts ?? []), ...parts];
+		} else {
+			contents.push({ role: "user", parts });
+		}
+	};
+
+	// Text that follows tool results becomes its own user content instead of being
+	// folded into the last function response, so appending it leaves the tool
+	// results untouched. currentTurnStart then moves past it; the existing
+	// placeholder-signature pass runs once before that move, so converting
+	// "history + text" signs the same calls as converting the history alone.
+	// The signature rules themselves are unchanged.
+	const pushUserMessage = (parts: Part[]) => {
+		const lastContent = contents[contents.length - 1];
+		const followsToolResults =
+			lastContent?.role === "user" && lastContent.parts?.some((part) => part.functionResponse);
+		if (followsToolResults && parts.every((part) => typeof part.text === "string")) {
+			if (signsPlaceholderThoughtSignatures) signUnsignedCurrentTurnCalls(contents, currentTurnStart);
+			contents.push({ role: "user", parts });
+			currentTurnStart = contents.length;
+			return;
+		}
+		pushUserParts(parts);
+		if (!contents[contents.length - 1]?.parts?.some((part) => part.functionResponse)) {
+			currentTurnStart = contents.length;
+		}
+	};
+
+	// Tool media that cannot ride functionResponse.parts. Appended after the run of
+	// tool results, so parallel function responses stay together and lead the turn.
+	let deferredToolMedia: Part[] = [];
+	const flushDeferredToolMedia = () => {
+		if (deferredToolMedia.length === 0) return;
+		pushUserParts(deferredToolMedia);
+		deferredToolMedia = [];
+	};
+
+	// The current turn starts after the last user content that carries no function responses.
+	let currentTurnStart = 0;
+
 	for (const msg of transformedMessages) {
+		if (msg.role !== "toolResult") flushDeferredToolMedia();
 		if (msg.role === "user") {
 			if (typeof msg.content === "string") {
-				contents.push({
-					role: "user",
-					parts: [{ text: sanitizeSurrogates(msg.content) }],
-				});
+				pushUserMessage([{ text: sanitizeSurrogates(msg.content) }]);
 			} else {
 				const parts: Part[] = msg.content.map((item) => {
 					if (item.type === "text") {
@@ -285,10 +378,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 					}
 				});
 				if (parts.length === 0) continue;
-				contents.push({
-					role: "user",
-					parts,
-				});
+				pushUserMessage(parts);
 			}
 		} else if (msg.role === "assistant") {
 			const parts: Part[] = [];
@@ -298,10 +388,8 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 			for (const block of msg.content) {
 				if (block.type === "text") {
 					const thoughtSignature = resolveThoughtSignature(isSameProviderAndModel, block.textSignature);
-					// Skip empty text blocks — unless they carry a thought signature. Gemini can attach
-					// the signature to a part whose visible text is empty and requires it echoed back;
-					// dropping it breaks the reasoning chain and the model intermittently ends mid-task
-					// turns with a thought-only STOP (empty completion, no tool call).
+					// Skip empty text blocks unless they carry a thought signature: Gemini can attach the
+					// signature to a part whose visible text is empty and expects it echoed back.
 					if ((!block.text || block.text.trim() === "") && !thoughtSignature) continue;
 					parts.push({
 						text: sanitizeSurrogates(block.text),
@@ -312,8 +400,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 					// Otherwise convert to plain text (no tags to avoid model mimicking them)
 					if (isSameProviderAndModel) {
 						const thoughtSignature = resolveThoughtSignature(isSameProviderAndModel, block.thinkingSignature);
-						// Same rule as text blocks: an empty thinking block is dropped only when it
-						// carries no signature (mirrors the anthropic converter's handling).
+						// Same rule as text blocks: drop an empty thinking block only when it carries no signature.
 						if ((!block.thinking || block.thinking.trim() === "") && !thoughtSignature) continue;
 						parts.push({
 							thought: true,
@@ -333,7 +420,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 						functionCall: {
 							name: block.name,
 							args: block.arguments ?? {},
-							...(requiresToolCallId(model.id) ? { id: block.id } : {}),
+							...(includeToolCallId ? { id: block.id } : {}),
 						},
 						...(thoughtSignature && { thoughtSignature }),
 					};
@@ -357,51 +444,51 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 			const hasText = textResult.trim().length > 0;
 			const hasImages = imageContent.length > 0;
 
-			// Gemini 3+ models support multimodal function responses with images nested inside
-			// functionResponse.parts. Claude and other non-Gemini models behind Cloud Code Assist /
-			// Gemini < 3 still needs a separate user image turn.
+			// Gemini 3+ models support multimodal function responses with images and documents
+			// nested inside functionResponse.parts. Claude and other non-Gemini models behind
+			// Cloud Code Assist keep that path; Gemini < 3 and audio/video media go in a user
+			// turn after the function responses.
 			const modelSupportsMultimodalFunctionResponse = supportsMultimodalFunctionResponse(model.id);
 
 			// Use "output" key for success, "error" key for errors as per SDK documentation
 			const responseValue = hasText ? sanitizeSurrogates(textResult) : hasImages ? "(see attached image)" : "";
 
-			const imageParts: Part[] = imageContent.map((imageBlock) => ({
+			const toPart = (imageBlock: ImageContent): Part => ({
 				inlineData: {
 					mimeType: imageBlock.mimeType,
 					data: imageBlock.data,
 				},
-			}));
+			});
+			const nestedImages = modelSupportsMultimodalFunctionResponse
+				? imageContent.filter((imageBlock) => isFunctionResponsePartMime(imageBlock.mimeType))
+				: [];
+			const deferredImages = imageContent.filter((imageBlock) => !nestedImages.includes(imageBlock));
 
-			const includeId = requiresToolCallId(model.id);
 			const functionResponsePart: Part = {
 				functionResponse: {
 					name: msg.toolName,
 					response: msg.isError ? { error: responseValue } : { output: responseValue },
-					...(hasImages && modelSupportsMultimodalFunctionResponse && { parts: imageParts }),
-					...(includeId ? { id: msg.toolCallId } : {}),
+					...(nestedImages.length > 0 && { parts: nestedImages.map(toPart) }),
+					...(includeToolCallId ? { id: msg.toolCallId } : {}),
 				},
 			};
 
 			// Cloud Code Assist API requires all function responses to be in a single user turn.
-			// Check if the last content is already a user turn with function responses and merge.
-			const lastContent = contents[contents.length - 1];
-			if (lastContent?.role === "user" && lastContent.parts?.some((p) => p.functionResponse)) {
-				lastContent.parts.push(functionResponsePart);
-			} else {
-				contents.push({
-					role: "user",
-					parts: [functionResponsePart],
-				});
-			}
+			pushUserParts([functionResponsePart]);
 
-			// For Gemini < 3, add images in a separate user message
-			if (hasImages && !modelSupportsMultimodalFunctionResponse) {
-				contents.push({
-					role: "user",
-					parts: [{ text: "Tool result image:" }, ...imageParts],
-				});
+			if (deferredImages.length > 0) {
+				deferredToolMedia.push(
+					{ text: deferredToolMediaLabel(msg.toolName, deferredImages) },
+					...deferredImages.map(toPart),
+				);
 			}
 		}
+	}
+	flushDeferredToolMedia();
+
+	// The last tool turn, if the history ends inside one, is still signed here.
+	if (signsPlaceholderThoughtSignatures) {
+		signUnsignedCurrentTurnCalls(contents, currentTurnStart);
 	}
 
 	return contents;
@@ -651,4 +738,38 @@ export function retryGoogleRequest<T>(
 			onErrorResponse: (errorResponse) => options?.onResponse?.(errorResponse, model),
 		},
 	);
+}
+
+/**
+ * Holds back response parts that follow a `functionCall` until the response can no longer fail.
+ *
+ * Gemini delivers each functionCall as one atomic part, while a terminal error (e.g.
+ * MALFORMED_RESPONSE) or trailing signature-only / thinking parts can arrive on later chunks.
+ * Returns the parts that may be committed now: held parts are released once visible text starts on a
+ * chunk without a terminal error, or once the finish reason reports success. After a terminal error
+ * they are dropped, so a failed response never shows a tool call that will not run.
+ */
+export function createGooglePartGate(): (candidate: Candidate | undefined) => Part[] {
+	const held: Part[] = [];
+	let succeeded = false;
+	return (candidate) => {
+		const stopReason = candidate?.finishReason ? mapStopReason(candidate.finishReason) : undefined;
+		const failed = stopReason === "error" || stopReason === "aborted";
+		const released: Part[] = [];
+		for (const part of candidate?.content?.parts ?? []) {
+			const startsVisibleText = !!part.text && !isThinkingPart(part) && !part.functionCall;
+			if (held.length > 0 && startsVisibleText && !failed) {
+				released.push(...held.splice(0), part);
+			} else if (succeeded || (held.length === 0 && !part.functionCall)) {
+				released.push(part);
+			} else {
+				held.push(part);
+			}
+		}
+		if (stopReason !== undefined && !failed) {
+			succeeded = true;
+			released.push(...held.splice(0));
+		}
+		return released;
+	};
 }

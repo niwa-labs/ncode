@@ -103,8 +103,7 @@ function freshFacade(
   }
   const ruleStore = new LocalPermissionRuleStore(() => dataDir);
   const pluginHookPermissionStore = new LocalPluginHookPermissionStore({ dataDir });
-  const session =
-    typeof opts.session === 'function' ? opts.session(dataDir) : opts.session;
+  const session = typeof opts.session === 'function' ? opts.session(dataDir) : opts.session;
   const deps: LocalPermissionFacadeDeps = {
     ruleStore,
     pluginHookPermissionStore,
@@ -137,10 +136,7 @@ type SessionRecord = Awaited<ReturnType<LocalPermissionFacadeDeps['getSessionByI
 function sandboxConfig(
   enabled: boolean,
   filesystemMode:
-    | 'read_only'
-    | 'workspace_write'
-    | 'delete_guard'
-    | 'full_access' = 'workspace_write',
+    'read_only' | 'workspace_write' | 'delete_guard' | 'full_access' = 'workspace_write',
 ): NonNullable<LocalRuntimeConfig['sandbox']> {
   return {
     enabled,
@@ -838,9 +834,7 @@ describe('LocalPermissionFacade', () => {
         expect(bareTrash.reason).toContain('bare or non-canonical mavis-trash is untrusted');
         expect(bareTrash.reason).toContain('The target was not deleted');
         expect(bareTrash.reason).toContain('one top-level rm command');
-        expect(bareTrash.reason).toContain(
-          path.win32.join(dataDir, 'bin', 'mavis-trash.cmd'),
-        );
+        expect(bareTrash.reason).toContain(path.win32.join(dataDir, 'bin', 'mavis-trash.cmd'));
       } finally {
         cleanup(dataDir);
       }
@@ -1928,30 +1922,51 @@ describe('LocalPermissionFacade', () => {
       }
     });
 
-    it.each([true, false])('allows recursive grep on parent of dataDir because LocalGrepTool excludes private runtime roots (explicit path: %s)', async (explicitPath) => {
-      const workspaceDir = mkdtempSync(path.join(tmpdir(), 'runtime-parent-workspace-'));
-      const { facade, dataDir } = freshFacade({
-        workspaceDir,
-        dataDirParent: workspaceDir,
-      });
-      try {
-        const result = await facade.checkPermission({
-          toolName: 'grep',
-          agentName: 'fixture-agent',
-          input: { ...(explicitPath ? { path: workspaceDir } : {}), pattern: 'secret' },
+    it.each([true, false])(
+      'lets a recursive search cover a folder that contains runtime data (explicit path: %s)',
+      async (explicitPath) => {
+        // Place fixtures outside `tmpdir()` so `isTempDirectory` cannot mask the
+        // `workingDirectory` allowance; an unrelated directory outside the
+        // workspace still asks in `default` mode.
+        const nonTempBase = path.resolve(import.meta.dirname, '.tmp-runtime-parent-search');
+        mkdirSync(nonTempBase, { recursive: true });
+        const workspaceDir = mkdtempSync(path.join(nonTempBase, 'runtime-parent-workspace-'));
+        const outsideDir = mkdtempSync(path.join(nonTempBase, 'runtime-outside-workspace-'));
+        const { facade, dataDir } = freshFacade({
+          workspaceDir,
+          dataDirParent: workspaceDir,
         });
-        expect(result.behavior).toBe('allow');
-        const direct = await facade.checkPermission({
-          toolName: 'grep',
-          agentName: 'fixture-agent',
-          input: { path: dataDir, pattern: 'secret' },
-        });
-        expect(direct.behavior).toBe('ask');
-      } finally {
-        cleanup(dataDir);
-        cleanup(workspaceDir);
-      }
-    });
+        try {
+          const containing = await facade.checkPermission({
+            toolName: 'grep',
+            agentName: 'fixture-agent',
+            input: { ...(explicitPath ? { path: workspaceDir } : {}), pattern: 'secret' },
+          });
+          expect(containing.behavior).toBe('allow');
+
+          const outside = await facade.checkPermission({
+            toolName: 'grep',
+            agentName: 'fixture-agent',
+            input: { path: outsideDir, pattern: 'secret' },
+          });
+          expect(outside.behavior).toBe('ask');
+
+          for (const target of [dataDir, path.join(dataDir, 'config.yaml')]) {
+            const result = await facade.checkPermission({
+              toolName: 'grep',
+              agentName: 'fixture-agent',
+              input: { path: target, pattern: 'secret' },
+            });
+            expect(result.behavior).toBe('ask');
+          }
+        } finally {
+          cleanup(dataDir);
+          cleanup(workspaceDir);
+          cleanup(outsideDir);
+          cleanup(nonTempBase);
+        }
+      },
+    );
 
     it('honors an explicit path approval for private runtime data', async () => {
       const { facade, ruleStore, dataDir } = freshFacade({
@@ -2389,7 +2404,13 @@ describe('LocalPermissionFacade', () => {
           const otherAssetPng = path.join(dataDir, 'v2', 'assets', '2026-12-01', 'asset-2.png');
           const authFile = path.join(dataDir, 'auth', 'token.json');
           const configFile = path.join(dataDir, 'config.yaml');
-          for (const target of [artifactPng, sessionAssetPng, otherAssetPng, authFile, configFile]) {
+          for (const target of [
+            artifactPng,
+            sessionAssetPng,
+            otherAssetPng,
+            authFile,
+            configFile,
+          ]) {
             mkdirSync(path.dirname(target), { recursive: true });
             writeFileSync(target, 'synthetic');
           }
@@ -2412,7 +2433,11 @@ describe('LocalPermissionFacade', () => {
           // Mutations on artifacts/v2/assets remain blocked (deny or bypass-immune ask).
           for (const check of [
             { toolName: 'write', path: artifactPng },
-            { toolName: 'edit', path: sessionAssetPng, sessionOwnedReadablePaths: [sessionAssetPng] },
+            {
+              toolName: 'edit',
+              path: sessionAssetPng,
+              sessionOwnedReadablePaths: [sessionAssetPng],
+            },
           ]) {
             const res = await facade.checkPermission({
               toolName: check.toolName,
@@ -2928,7 +2953,7 @@ describe('LocalPermissionFacade', () => {
         expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
       });
 
-      it('keeps the bash checker\'s reason for a dangerous removal that it refuses itself', async () => {
+      it("keeps the bash checker's reason for a dangerous removal that it refuses itself", async () => {
         // `/` and `~` are refused by the bash checker; its reason is the one kept.
         for (const command of ['rm -rf /', 'rm -rf ~']) {
           const result = await refusalResult(command);
@@ -2955,9 +2980,7 @@ describe('LocalPermissionFacade', () => {
           for (const command of ['bash -c "rm -rf ~"', 'sudo rm -rf ~', 'eval "rm -rf ~"']) {
             const result = await refusalResult(command, { permissionMode: mode });
             expect(result).toMatchObject({ behavior: 'deny', denySource: 'safety-immune' });
-            expect(result.reason).toMatch(
-              /this command targets the running Ncode app's own state/,
-            );
+            expect(result.reason).toMatch(/this command targets the running Ncode app's own state/);
           }
         }
         // `mv ~ /tmp/...` is not rewritten as `rm`, so `off` mode would short-circuit
@@ -3290,7 +3313,10 @@ describe('LocalPermissionFacade', () => {
           originalInput: { command: 'rm -rf ./tmp-build', timeout: 9 },
           effectiveInput: { command: expect.stringContaining('mavis-trash'), timeout: 9 },
           transforms: [
-            { type: 'recoverable-shell-delete', launcher: path.join(dataDir, 'bin', 'mavis-trash') },
+            {
+              type: 'recoverable-shell-delete',
+              launcher: path.join(dataDir, 'bin', 'mavis-trash'),
+            },
           ],
         });
       } finally {
@@ -3331,7 +3357,9 @@ describe('LocalPermissionFacade', () => {
         expect(r.behavior).toBe('ask');
         expect(r.executionPlan).toMatchObject({
           effectiveInput: {
-            command: expect.stringContaining('--rm-compatible ~/Desktop/permission-plan-output.log'),
+            command: expect.stringContaining(
+              '--rm-compatible ~/Desktop/permission-plan-output.log',
+            ),
           },
           intents: [
             {
@@ -3341,7 +3369,10 @@ describe('LocalPermissionFacade', () => {
             },
           ],
           transforms: [
-            { type: 'recoverable-shell-delete', launcher: path.join(dataDir, 'bin', 'mavis-trash') },
+            {
+              type: 'recoverable-shell-delete',
+              launcher: path.join(dataDir, 'bin', 'mavis-trash'),
+            },
           ],
         });
       } finally {

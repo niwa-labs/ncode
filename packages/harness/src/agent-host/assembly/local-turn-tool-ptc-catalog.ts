@@ -325,7 +325,10 @@ export function createPtcRunCodeTool(
           }
           turnIdentity = turnCtx.ptcFactCollector ?? executor;
           if (pendingProgramByTurn.has(turnIdentity)) {
-            logRunCodeRejected(turnCtx, parentToolCallId, 'PTC_PREVIOUS_CALL_PENDING', wallClock);
+            logRunCodeRejected(turnCtx, parentToolCallId, {
+              code: 'PTC_PREVIOUS_CALL_PENDING',
+              wallClock,
+            });
             return failedRunCode(
               'PTC_PREVIOUS_CALL_PENDING',
               'An earlier run_code still has unfinished child calls in this turn. No new child operation was admitted.',
@@ -334,7 +337,10 @@ export function createPtcRunCodeTool(
           batch = executor.getBatch(parentToolCallId, wallClock.ms);
           wallClockMs = batch ? Math.max(0, batch.deadlineAtMs - startedAtMs) : 0;
           if (wallClockMs === 0) {
-            logRunCodeRejected(turnCtx, parentToolCallId, 'PTC_BATCH_EXPIRED', wallClock);
+            logRunCodeRejected(turnCtx, parentToolCallId, {
+              code: 'PTC_BATCH_EXPIRED',
+              wallClock,
+            });
             return failedRunCode('PTC_BATCH_EXPIRED', 'The run_code batch deadline has expired.');
           }
           readDeadlineAtMs = () => executor.getBatch(parentToolCallId)?.deadlineAtMs;
@@ -1003,6 +1009,9 @@ export function createPtcRunCodeTool(
                 wallClock,
                 wallClockMs: allowedMs,
                 admissionWaitMs,
+                programElapsedMs: Math.max(0, Date.now() - startedAtMs - admissionWaitMs),
+                inputsKeysCount: 0,
+                inputsBytes: 0,
                 storeBytes: ptcStore ? ptcStore.sessionBytes(finalCtx.sessionId) : 0,
                 timing: timing.fields(),
               });
@@ -1010,7 +1019,7 @@ export function createPtcRunCodeTool(
                 finalCtx.ptcObserver,
                 executionResult,
                 Math.max(0, Date.now() - startedAtMs - admissionWaitMs),
-                ptcRunCodeSource(rawInput, scriptRoots !== undefined),
+                { source: ptcRunCodeSource(rawInput, scriptRoots !== undefined) },
               );
             }
 

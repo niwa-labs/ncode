@@ -10,13 +10,22 @@ import {
   statSync,
 } from 'node:fs';
 import path from 'node:path';
+import type { ChildProcess } from 'node:child_process';
 import spawn from 'cross-spawn';
 import {
+  findBundledNpmCli,
+  healRecordedNodeToolchainPath,
+  isExecutableToolchainFile,
   stableHomebrewNodeToolchainPath,
   stableProcessNodeExecutable,
+  type NodeToolchainProbeCache,
 } from './homebrew-node-path.js';
 import { parseMcodeVersion } from './release.js';
-import type { McodeUpdateOperationOptions } from './progress.js';
+import {
+  McodeUpdateCancelledError,
+  throwIfMcodeUpdateCancelled,
+  type McodeUpdateOperationOptions,
+} from './progress.js';
 
 export const MCODE_INTERNAL_NPM_REGISTRY = 'https://npmmirror.example.invalid/';
 export const MCODE_PUBLIC_NPM_REGISTRY = 'https://registry.npmjs.org/';
@@ -65,7 +74,8 @@ export function isNiwaLabsSourceBuild(entryFile = process.argv[1]): boolean {
 export type McodePackageManagerInstallSource =
   'npm-global' | 'npm-prefix' | 'pnpm-global' | 'yarn-global' | 'bun-global';
 
-export type McodeInstallSource = McodePackageManagerInstallSource | 'unsupported';
+export type McodeInstallSource =
+  'managed-installer' | McodePackageManagerInstallSource | 'unsupported';
 
 export interface McodePackageManagerCommand {
   readonly executable: string;
@@ -80,9 +90,15 @@ export interface McodeNpmPrefixInstall {
   readonly registry: string;
   /**
    * Node executable pinned by the install receipt, mapped to the stable
-   * Homebrew opt path when it was recorded inside a versioned Cellar keg.
+   * Homebrew opt path or healed same-major version-manager path.
    */
   readonly nodeExecutable?: string;
+  /**
+   * Raw receipt Node path (after stable Homebrew opt mapping) recorded when the
+   * immutable release launchers were written, before version-manager healing.
+   */
+  readonly recordedNodeExecutable?: string;
+  readonly distTag?: McodeNpmDistTag;
 }
 
 export type McodePackageManagerRunOptions = McodeUpdateOperationOptions;
@@ -93,6 +109,7 @@ export interface McodeNpmDistribution {
 }
 
 export interface ResolveLatestMcodeRegistryVersionDependencies {
+  readonly signal?: AbortSignal;
   readonly platform: NodeJS.Platform;
   readonly run: (command: string, args: readonly string[]) => Promise<string>;
   readonly distribution: McodeNpmDistribution;
@@ -102,10 +119,22 @@ export interface ResolveLatestMcodeRegistryVersionDependencies {
 }
 
 export interface DetectMcodeInstallSourceDependencies {
+  readonly installRoot: string;
   readonly platform: NodeJS.Platform;
   readonly packageRoot: () => string | undefined;
   readonly npmGlobalPrefix: () => Promise<string>;
+  readonly managedInstall: (installRoot: string) => boolean;
   readonly prefixInstall: () => McodeNpmPrefixInstall | undefined;
+}
+
+export function isManagedMcodeInstallRoot(installRoot: string): boolean {
+  const metadataFile = path.join(installRoot, 'install.json');
+  try {
+    const metadata = JSON.parse(readFileSync(metadataFile, 'utf8')) as Record<string, unknown>;
+    return metadata.product === 'minimax-code' && metadata.updateOwner === 'mcode-installer';
+  } catch {
+    return false;
+  }
 }
 
 export async function detectMcodeInstallSource(
@@ -113,18 +142,25 @@ export async function detectMcodeInstallSource(
 ): Promise<McodeInstallSource> {
   const platform = dependencies.platform ?? process.platform;
   const resolved: DetectMcodeInstallSourceDependencies = {
+    installRoot: dependencies.installRoot ?? '',
     platform,
     packageRoot: dependencies.packageRoot ?? resolveMcodePackageRoot,
     npmGlobalPrefix:
       dependencies.npmGlobalPrefix ??
       (() => runText(platform === 'win32' ? 'npm.cmd' : 'npm', ['prefix', '--global'])),
+    managedInstall: dependencies.managedInstall ?? isManagedMcodeInstallRoot,
     prefixInstall: dependencies.prefixInstall ?? resolveMcodeNpmPrefixInstall,
   };
 
+  if (resolved.installRoot && resolved.managedInstall(resolved.installRoot))
+    return 'managed-installer';
   if (resolved.prefixInstall()) return 'npm-prefix';
 
   const packageRoot = resolved.packageRoot();
   if (!packageRoot) return 'unsupported';
+  if (resolveMcodeNpmPrefixInstall(packageRoot, platform, undefined, { healToolchain: false })) {
+    return 'unsupported';
+  }
   const heuristic = classifyMcodeInstallPath(packageRoot);
   if (heuristic) return heuristic;
 
@@ -213,8 +249,7 @@ export function classifyNpmGlobalInstall(
 ): McodeInstallSource {
   const normalizedRoot = normalizeResolvedPath(packageRoot, platform);
   const platformPath = platform === 'win32' ? path.win32 : path.posix;
-  const packageName =
-    mcodePackageNameFromPath(packageRoot) ?? NCODE_PUBLIC_PACKAGE_NAME;
+  const packageName = mcodePackageNameFromPath(packageRoot) ?? NCODE_PUBLIC_PACKAGE_NAME;
   const candidates =
     platform === 'win32'
       ? [platformPath.join(globalPrefix, 'node_modules', packageName)]
@@ -312,7 +347,9 @@ export async function resolveLatestMcodeRegistryVersion(
       const bound = dependencies.runtimeExecutable
         ? bindMcodeNpmCommandToRuntime(command, dependencies.runtimeExecutable)
         : command;
-      return runText(bound.executable, bound.args, dependencies.environment);
+      return runText(bound.executable, bound.args, dependencies.environment, {
+        signal: dependencies.signal,
+      });
     });
   const npmExecutable = dependencies.npmExecutable ?? (platform === 'win32' ? 'npm.cmd' : 'npm');
   const output = await run(npmExecutable, [
@@ -362,17 +399,12 @@ export function bindMcodeNpmCommandToRuntime(
   runtimeExecutable: string,
 ): McodePackageManagerCommand {
   const npmExecutable = realpathSync(command.executable);
-  const npmDirectory = path.dirname(npmExecutable);
   // Unix npm is normally a symlink to npm-cli.js. Windows npm.cmd prefers its
   // adjacent node.exe over PATH, so bypass that shim and invoke the JS entry.
-  const candidates = [
-    ...(path.basename(npmExecutable) === 'npm-cli.js' ? [npmExecutable] : []),
-    path.join(npmDirectory, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-    path.join(npmDirectory, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-    path.join(npmDirectory, '..', 'lib64', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-  ];
   const npmCli =
-    candidates.find((file) => existsSync(file) && statSync(file).isFile()) ??
+    (path.basename(npmExecutable) === 'npm-cli.js' && statSync(npmExecutable).isFile()
+      ? npmExecutable
+      : findBundledNpmCli(path.dirname(npmExecutable))) ??
     resolvePnpmNpmShim(npmExecutable) ??
     resolveRuntimeNpmForNativeShim(npmExecutable, runtimeExecutable);
   if (!npmCli)
@@ -403,18 +435,7 @@ function resolveRuntimeNpmForNativeShim(
     closeSync(fd);
   }
   if (bytesRead < 2 || head.toString('latin1') === '#!') return undefined;
-  const runtimeDirectory = path.dirname(runtimeExecutable);
-  return [
-    path.join(runtimeDirectory, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-    path.join(runtimeDirectory, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-    path.join(runtimeDirectory, '..', 'lib64', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-  ].find((file) => {
-    try {
-      return existsSync(file) && statSync(file).isFile();
-    } catch {
-      return false;
-    }
-  });
+  return findBundledNpmCli(path.dirname(runtimeExecutable));
 }
 
 function resolvePnpmNpmShim(npmExecutable: string): string | undefined {
@@ -466,53 +487,12 @@ export function createMcodeNpmRuntimeEnvironment(
   return result;
 }
 
-export function runMcodePackageManagerCommand(
+export async function runMcodePackageManagerCommand(
   command: McodePackageManagerCommand,
   environment: NodeJS.ProcessEnv = process.env,
   options: McodePackageManagerRunOptions = {},
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const child = spawn(command.executable, [...command.args], {
-      env: environment,
-      shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    child.stdout?.on('data', (chunk: Buffer) => {
-      stdout.push(chunk);
-      notifyPackageManagerOutput(options, chunk);
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      stderr.push(chunk);
-      notifyPackageManagerOutput(options, chunk);
-    });
-    child.once('error', (error) => {
-      if (settled) return;
-      settled = true;
-      reject(error);
-    });
-    child.once('exit', (code, signal) => {
-      if (settled) return;
-      settled = true;
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      const details = Buffer.concat([...stderr, ...stdout])
-        .toString('utf8')
-        .trim();
-      reject(
-        new Error(
-          `${command.executable} failed (${
-            signal ? `signal ${signal}` : `exit ${String(code)}`
-          })${details ? `: ${details}` : ''}`,
-        ),
-      );
-    });
-  });
+  await runText(command.executable, command.args, environment, options);
 }
 
 function notifyPackageManagerOutput(options: McodePackageManagerRunOptions, chunk: Buffer): void {
@@ -542,7 +522,8 @@ export function resolveInstalledMcodePackageVersion(
 export function resolveMcodeNpmPrefixInstall(
   entryFile = process.argv[1],
   platform: NodeJS.Platform = process.platform,
-  nodeExecutable = stableProcessNodeExecutable(),
+  nodeExecutable?: string,
+  options: { readonly requireVersionedLayout?: boolean; readonly healToolchain?: boolean } = {},
 ): McodeNpmPrefixInstall | undefined {
   const identity = resolveMcodePackageIdentity(entryFile);
   if (!identity) return undefined;
@@ -555,9 +536,16 @@ export function resolveMcodeNpmPrefixInstall(
     platform !== 'win32' && (parentName === 'lib' || parentName === 'lib64')
       ? platformPath.dirname(nodeModulesParent)
       : nodeModulesParent;
-  const receipt = findNpmPrefixReceipt(packagePrefix, identity.packageRoot, platform, platformPath);
+  const receipt = findNpmPrefixReceipt(
+    packagePrefix,
+    identity.packageRoot,
+    identity.packageName,
+    platform,
+    platformPath,
+    options,
+  );
+  if (receipt === 'package-mismatch') return undefined;
   if (receipt) {
-    if (receipt.packageName !== identity.packageName) return undefined;
     return receipt;
   }
 
@@ -569,9 +557,10 @@ export function resolveMcodeNpmPrefixInstall(
     prefixBase === '.ncode' ||
     prefixBase === '.minimax-code' ||
     (prefixBase === 'install' && prefixParent === '.ncode');
-  if (!isDefaultPrefixDir) return undefined;
+  if (options.requireVersionedLayout || !isDefaultPrefixDir) return undefined;
+  const effectiveNode = nodeExecutable ?? stableProcessNodeExecutable();
   const adjacentNpm = platformPath.join(
-    platformPath.dirname(nodeExecutable),
+    platformPath.dirname(effectiveNode),
     platform === 'win32' ? 'npm.cmd' : 'npm',
   );
   if (!existsSync(adjacentNpm)) return undefined;
@@ -588,9 +577,7 @@ export function resolveMcodePackageRoot(entryFile = process.argv[1]): string | u
   return resolveMcodePackageIdentity(entryFile)?.packageRoot;
 }
 
-function resolveMcodePackageIdentity(
-  entryFile: string | undefined,
-):
+function resolveMcodePackageIdentity(entryFile: string | undefined):
   | {
       packageName: McodeNpmPackageName;
       packageRoot: string;
@@ -645,17 +632,21 @@ function resolveMcodePackageIdentity(
 function findNpmPrefixReceipt(
   packagePrefix: string,
   packageRoot: string,
+  expectedPackageName: McodeNpmPackageName,
   platform: NodeJS.Platform,
   platformPath: typeof path.posix | typeof path.win32,
-): McodeNpmPrefixInstall | undefined {
+  options: { readonly requireVersionedLayout?: boolean; readonly healToolchain?: boolean },
+): McodeNpmPrefixInstall | 'package-mismatch' | undefined {
   let candidate = packagePrefix;
   for (let depth = 0; depth < 3; depth += 1) {
     const receipt = readNpmPrefixReceipt(
       candidate,
       packagePrefix,
       packageRoot,
+      expectedPackageName,
       platform,
       platformPath,
+      options,
     );
     if (receipt) return receipt;
     const parent = platformPath.dirname(candidate);
@@ -669,9 +660,11 @@ function readNpmPrefixReceipt(
   prefix: string,
   packagePrefix: string,
   packageRoot: string,
+  expectedPackageName: McodeNpmPackageName,
   platform: NodeJS.Platform,
   platformPath: typeof path.posix | typeof path.win32,
-): McodeNpmPrefixInstall | undefined {
+  options: { readonly requireVersionedLayout?: boolean; readonly healToolchain?: boolean },
+): McodeNpmPrefixInstall | 'package-mismatch' | undefined {
   try {
     const raw = readFileSync(platformPath.join(prefix, 'install.json'), 'utf8').replace(
       /^\uFEFF/u,
@@ -699,6 +692,7 @@ function readNpmPrefixReceipt(
       value.layoutVersion === 2 &&
       value.releasesDirectory === 'releases' &&
       value.currentFile === 'current';
+    if (options.requireVersionedLayout && !versionedLayout) return undefined;
     if (
       (!legacyLayout && !versionedLayout) ||
       (value.product !== 'minimax-code' && value.product !== 'ncode') ||
@@ -706,22 +700,19 @@ function readNpmPrefixReceipt(
       value.packageManager !== 'npm' ||
       !packageName ||
       typeof value.registry !== 'string' ||
-      value.distTag !== 'latest' ||
+      !isSupportedPrefixReceiptTag(packageName, value.distTag, versionedLayout) ||
       typeof value.prefix !== 'string' ||
       typeof value.npmExecutable !== 'string'
     ) {
       return undefined;
     }
+    if (packageName !== expectedPackageName) {
+      return 'package-mismatch';
+    }
     const distribution = resolveMcodeNpmDistribution(packageName, value.registry);
-    // Installers resolved keg-only formulas (opt/node@<major>/bin/npm) into their
-    // Cellar keg; heal that path before `brew upgrade` makes the receipt unusable.
-    const npmExecutable = platformPath.isAbsolute(value.npmExecutable)
-      ? stableHomebrewNodeToolchainPath(value.npmExecutable)
-      : value.npmExecutable;
     if (
       normalizeResolvedPath(value.prefix, platform) !== normalizeResolvedPath(prefix, platform) ||
-      new URL(value.registry).href !== distribution.registry ||
-      !existsSync(npmExecutable)
+      new URL(value.registry).href !== distribution.registry
     ) {
       return undefined;
     }
@@ -745,16 +736,42 @@ function readNpmPrefixReceipt(
         return undefined;
       }
     }
+    if (options.healToolchain === false) {
+      return {
+        executable: value.npmExecutable,
+        packageName,
+        prefix,
+        registry: distribution.registry,
+        distTag: value.distTag,
+      };
+    }
+    const probeCache: NodeToolchainProbeCache = new Map();
+    const recordedNodeExecutable =
+      typeof value.nodeExecutable === 'string' && platformPath.isAbsolute(value.nodeExecutable)
+        ? stableHomebrewNodeToolchainPath(value.nodeExecutable)
+        : undefined;
     const nodeExecutable =
       typeof value.nodeExecutable === 'string' && platformPath.isAbsolute(value.nodeExecutable)
-        ? canonicalReceiptNodeExecutable(value.nodeExecutable)
+        ? canonicalReceiptNodeExecutable(value.nodeExecutable, probeCache)
         : undefined;
+    const npmExecutable = platformPath.isAbsolute(value.npmExecutable)
+      ? healRecordedNodeToolchainPath(
+          value.npmExecutable,
+          nodeExecutable ?? recordedNodeExecutable,
+          probeCache,
+        )
+      : value.npmExecutable;
+    if (!existsSync(npmExecutable)) {
+      return undefined;
+    }
     return {
       executable: npmExecutable,
       packageName,
       prefix,
       registry: distribution.registry,
+      distTag: value.distTag,
       ...(nodeExecutable ? { nodeExecutable } : {}),
+      ...(recordedNodeExecutable ? { recordedNodeExecutable } : {}),
     };
   } catch {
     return undefined;
@@ -772,21 +789,20 @@ function isSupportedPrefixReceiptTag(
   );
 }
 
-function canonicalReceiptNodeExecutable(nodeExecutable: string): string | undefined {
+// The stable opt path also keeps the update PATH prefix scoped to the Node
+// formula instead of all of <brew>/bin.
+function canonicalReceiptNodeExecutable(
+  nodeExecutable: string,
+  probeCache?: NodeToolchainProbeCache,
+): string | undefined {
   return (
-    usableNodeExecutable(stableHomebrewNodeToolchainPath(nodeExecutable)) ??
+    usableNodeExecutable(healRecordedNodeToolchainPath(nodeExecutable, undefined, probeCache)) ??
     usableNodeExecutable(nodeExecutable)
   );
 }
 
 function usableNodeExecutable(nodeExecutable: string): string | undefined {
-  try {
-    if (!statSync(nodeExecutable).isFile()) return undefined;
-    accessSync(nodeExecutable, constants.X_OK);
-    return nodeExecutable;
-  } catch {
-    return undefined;
-  }
+  return isExecutableToolchainFile(nodeExecutable) ? nodeExecutable : undefined;
 }
 
 function isResolvedPathInside(
@@ -835,27 +851,45 @@ function runText(
   command: string,
   args: readonly string[],
   environment: NodeJS.ProcessEnv = process.env,
+  options: McodePackageManagerRunOptions = {},
 ): Promise<string> {
   return new Promise((resolve, reject) => {
+    throwIfMcodeUpdateCancelled(options.signal);
     let settled = false;
     const child = spawn(command, [...args], {
       env: environment,
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      // Cancel npm together with its install scripts before releasing the staging lock.
+      detached: Boolean(options.signal) && process.platform !== 'win32',
+    });
+    const cancel = () => cancelUpdateProcess(child);
+    options.signal?.addEventListener('abort', cancel, { once: true });
+    child.once('spawn', () => {
+      if (options.signal?.aborted) cancel();
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
-    child.stdout?.on('data', (chunk: Buffer) => stdout.push(chunk));
-    child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout.push(chunk);
+      notifyPackageManagerOutput(options, chunk);
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr.push(chunk);
+      notifyPackageManagerOutput(options, chunk);
+    });
     child.once('error', (error) => {
       if (settled) return;
       settled = true;
+      options.signal?.removeEventListener('abort', cancel);
       reject(error);
     });
-    child.once('exit', (code, signal) => {
+    child.once('close', (code, signal) => {
       if (settled) return;
       settled = true;
+      options.signal?.removeEventListener('abort', cancel);
+      if (options.signal?.aborted) return reject(new McodeUpdateCancelledError());
       if (code === 0) {
         resolve(Buffer.concat(stdout).toString('utf8').trim());
         return;
@@ -872,4 +906,28 @@ function runText(
       );
     });
   });
+}
+
+function cancelUpdateProcess(child: ChildProcess): void {
+  if (!child.pid) return;
+  const killRoot = () => {
+    child.kill('SIGKILL');
+  };
+  if (process.platform === 'win32') {
+    const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+    const taskkill = systemRoot
+      ? path.join(systemRoot, 'System32', 'taskkill.exe')
+      : 'taskkill.exe';
+    const killer = spawn(taskkill, ['/PID', String(child.pid), '/T', '/F'], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    killer.once('error', killRoot);
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    killRoot();
+  }
 }

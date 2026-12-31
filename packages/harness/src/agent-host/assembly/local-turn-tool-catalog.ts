@@ -4,15 +4,16 @@ import {
   restoreManagedSkillReceiptsFromHistory,
   type ManagedSkillReceiptStore,
 } from '@mavis/shared/local-runtime-managed-skills';
-import { withRuntimeToolMcpServer, type RuntimeTool, type RuntimeToolSource } from '@mavis/agent-core/tools';
+import {
+  withRuntimeToolMcpServer,
+  type RuntimeTool,
+  type RuntimeToolSource,
+} from '@mavis/agent-core/tools';
 import type { PiTurnRunnerLogger } from '@mavis/agent-core/pi-turn-runner';
 import { MAVIS_CAPABILITY_TOOL_NAMES } from '@mavis/agent-tools/cron';
 // The host-neutral entry, not the package root: the root carries Node IO and
 // product runtimes, which the architecture gate keeps out of Turn assembly.
-import {
-  BUILTIN_NAMESPACED_TOOL_NAMES,
-  isNamespacedOnDemandToolDisabledBySkills,
-} from '@mavis/agent-tools/namespaced-tools';
+import { isNamespacedOnDemandToolDisabledBySkills } from '@mavis/agent-tools/namespaced-tools';
 import {
   DEFAULT_PER_SERVER_MAX_INLINE_TOOLS,
   createMcpInvokeTool,
@@ -43,13 +44,23 @@ import {
 } from './local-turn-tool-managed-skills.js';
 import type { HostCapabilityResolver } from './host-capability/contracts.js';
 import type { UserQuestionHost } from '../tools/user-question-tools.js';
+import {
+  PLUGIN_AGENTS_REMINDER_ID,
+  withTurnPluginAgentRoster,
+} from './host-capability/plugin-agent-turn-roster.js';
 import { mergeAgentHostTurnCapabilities } from './local-turn-plugin-capabilities.js';
 import {
+  createLocalAgentCapabilitySelector,
   DELEGATION_TOOL_NAMES,
   isAgentAuthorityToolAllowed,
+  isAgentSelectorMcpToolName,
   isTrustedCoordinator,
   keepsCoordinatorCliTool,
+  normalizedSelectorName,
+  resolveToolsAllowlistScope,
   shapeCoordinatorTools,
+  type LocalAgentCapabilitySelector,
+  type LocalAgentToolsAllowlistScope,
 } from './local-turn-tool-authority.js';
 import {
   isPtcScriptsEnabled,
@@ -77,6 +88,13 @@ import type {
   LocalAgentConfigurationSelection,
   LocalAgentExecutionProfile,
 } from '../preparation/contracts.js';
+
+export {
+  createLocalAgentCapabilitySelector,
+  isAgentSelectorMcpToolName,
+  resolveToolsAllowlistScope,
+  type LocalAgentCapabilitySelector,
+} from './local-turn-tool-authority.js';
 
 /** The zero-parameter tool that forwards the conversation to the Session's advisor model. */
 export const ADVISOR_TOOL_NAME = 'advisor';
@@ -227,7 +245,12 @@ export interface LocalTurnAgentProfileFacts {
    */
   readonly configSelection?: Pick<
     LocalAgentConfigurationSelection,
-    'tools' | 'disallowedTools' | 'mcpServers' | 'skills' | 'extensionSkills' | 'frozenSelectorVersion'
+    | 'tools'
+    | 'disallowedTools'
+    | 'mcpServers'
+    | 'skills'
+    | 'extensionSkills'
+    | 'frozenSelectorVersion'
   >;
   /**
    * Whether `configSelection.tools` also limits MCP and Plugin tools
@@ -238,13 +261,6 @@ export interface LocalTurnAgentProfileFacts {
    */
   readonly toolsAllowlistScope?: LocalAgentToolsAllowlistScope;
 }
-
-/**
- * How `tools` treats MCP tools (`isAgentSelectorMcpToolName`). `native`: the
- * list does not limit them. `all`: the list names `mcp__*` tools, so it
- * limits every tool.
- */
-type LocalAgentToolsAllowlistScope = 'native' | 'all';
 
 export interface BuildLocalTurnToolCatalogInput {
   readonly sessionId: string;
@@ -278,6 +294,8 @@ export interface BuildLocalTurnToolCatalogInput {
   readonly hostCapabilityNeedsTools?: boolean;
   /** See `LocalTurnToolCatalogBuildInput.computerUseGrantable`. */
   readonly computerUseGrantable?: boolean;
+  /** See `LocalTurnToolCatalogBuildInput.operatorToolsBlocked`. */
+  readonly operatorToolsBlocked?: boolean;
   /** Trusted local top-level provenance and beta state, frozen before assembly. */
   readonly ptcEnabled?: boolean;
   /** Host PTC Worker entry and unavailable-call wording passed to run_code. */
@@ -476,12 +494,11 @@ export function filterLocalTurnCapabilityInventory(input: {
         : sessionPolicyServerAllows(input.builtinToolServers, serverName)) &&
       keep(tool, source, serverName ? { serverName } : {}),
   );
-  const threadGoalTools = resolveThreadGoalTools(
-    profile,
-    input.sources.threadGoalTools.filter(
-      (tool) =>
-        sessionPolicyAllows(input.builtinToolAllowlist, tool.def.name) && keep(tool, 'builtin'),
-    ),
+  const threadGoalTools = input.sources.threadGoalTools.filter(
+    (tool) =>
+      !excludedNames.has(tool.def.name) &&
+      sessionPolicyAllows(input.builtinToolAllowlist, tool.def.name) &&
+      isThreadGoalToolNameAdmitted(profile, selector, tool.def.name),
   );
   const desktopCapabilities =
     rawDesktopCapabilities && input.sources.externalToolsOnly !== true
@@ -654,7 +671,6 @@ export function buildLocalTurnToolCatalog(
   const shaped = shapeCoordinatorTools(input.agentProfile, inventory, {
     hostMavisSplit: typeof input.sources.catalog?.ptcMavisTools === 'function',
   });
-  const { mcpEntries } = shaped;
   const coordinator = isTrustedCoordinator(input.agentProfile);
   const disabledSkillNames = input.sources.disabledBuiltinSkillNames;
   const enabledNativeTools = withoutDisabledSkillTools(
@@ -665,6 +681,46 @@ export function buildLocalTurnToolCatalog(
   // Before the gate reads the store, which a restart emptied while the
   // conversation still holds the Skill bodies that justify these receipts.
   restoreTurnSkillReceipts(input, skillReceipts, enabledNativeTools);
+  return assembleTurnToolCatalog(
+    // Nothing after the receipt restore reads the history, and the catalog closures outlive it.
+    input.history ? { ...input, history: [] } : input,
+    inventory,
+    {
+      mcpEntries: shaped.mcpEntries,
+      coordinator,
+      disabledSkillNames,
+      enabledNativeTools,
+      options,
+      ptc,
+      skillReceipts,
+      rootContextMode,
+      leanCodingMode,
+      externalOnly,
+      excludedNames,
+    },
+  );
+}
+
+function assembleTurnToolCatalog(
+  input: BuildLocalTurnToolCatalogInput,
+  inventory: ReturnType<typeof filterLocalTurnCapabilityInventory>,
+  shaped: {
+    readonly mcpEntries: ReturnType<typeof shapeCoordinatorTools>['mcpEntries'];
+    readonly coordinator: boolean;
+    readonly disabledSkillNames: BuildLocalTurnToolCatalogInput['sources']['disabledBuiltinSkillNames'];
+    readonly enabledNativeTools: readonly RuntimeTool[];
+    readonly options: McpDisclosureOptions;
+    readonly ptc: boolean;
+    readonly skillReceipts: ManagedSkillReceiptStore;
+    readonly rootContextMode: NonNullable<BuildLocalTurnToolCatalogInput['rootContextMode']>;
+    readonly leanCodingMode: boolean;
+    readonly externalOnly: boolean;
+    readonly excludedNames: ReadonlySet<string>;
+  },
+): LocalTurnToolCatalog {
+  const { mcpEntries, coordinator, disabledSkillNames, enabledNativeTools } = shaped;
+  const { options, ptc, skillReceipts, rootContextMode, leanCodingMode } = shaped;
+  const { externalOnly, excludedNames } = shaped;
   // Gated before disclosure, so run_code's trusted set and the mcp_invoke
   // registry both hold the wrapped objects and no path reaches the raw impl.
   const nativeTools = withManagedSkillTools(
@@ -720,6 +776,7 @@ export function buildLocalTurnToolCatalog(
     ...(input.userText !== undefined ? { userText: input.userText } : {}),
     hostCapabilityNeedsTools: input.hostCapabilityNeedsTools === true,
     computerUseGrantable: input.computerUseGrantable === true,
+    operatorToolsBlocked: input.operatorToolsBlocked === true,
     ...(desktopCapabilities ? { capabilities: desktopCapabilities } : {}),
     ...(ptc ? { ptc: true } : {}),
     ...(input.liveSessionToolPolicy ? { allowsDeferredTool: input.liveSessionToolPolicy } : {}),
@@ -768,14 +825,18 @@ export function buildLocalTurnToolCatalog(
         }),
     },
   });
+  const finalTools = withTurnPluginAgentRoster(catalog.tools, merged.pluginAgentRoster);
   return {
-    tools: catalog.tools,
+    tools: finalTools,
     gatedNativeTools: nativeTools,
     userPromptPrefix: renderUserPromptPrefix(
       [
         merged.reminder,
         catalog.reminder,
-        ...hostPromptBlocks(input.promptBlocks, catalog),
+        ...hostPromptBlocks(input.promptBlocks, {
+          tools: finalTools,
+          childTools: catalog.childTools,
+        }),
         // Tool changes within the prefix window: announced here, appended to history.
         input.commitWindow === false
           ? undefined
@@ -830,11 +891,11 @@ function withoutOverriddenCatalog(
   return { ...options, catalog: false, systemHint: false };
 }
 
-/** A development prompt override that leaves `plugin-agents` out drops the roster. */
+/** A development prompt override that leaves the roster out drops it. */
 function pluginAgentRosterField(remindersOff: readonly string[] | undefined): {
   readonly pluginAgentRoster?: false;
 } {
-  return remindersOff?.includes('plugin-agents') ? { pluginAgentRoster: false } : {};
+  return remindersOff?.includes(PLUGIN_AGENTS_REMINDER_ID) ? { pluginAgentRoster: false } : {};
 }
 
 /** Native tools that load on demand and survived this Turn's capability filters. */
@@ -933,26 +994,6 @@ function reservesInlineGateway(
   return input.hostCapabilityRegistry.reserveInlineGateway !== false;
 }
 
-export interface LocalAgentCapabilitySelector {
-  /**
-   * `featureOwned`: a builtin Tool its Feature alone gates for this Agent
-   * (`web_search` under `features.webSearch` on a trusted builtin role). Its
-   * `tools` allowlist cannot name it, so only `disallowedTools` applies here.
-   *
-   * `pluginTool`: a Plugin (App or MCP) tool. A `native`-scope `tools` list
-   * limits neither Plugin tools nor MCP tools (`isAgentSelectorMcpToolName`);
-   * an MCP tool's server is checked separately by `allowsMcpServer`.
-   */
-  allowsTool(
-    name: string,
-    hostAlias?: string,
-    options?: { featureOwned?: boolean; pluginTool?: boolean },
-  ): boolean;
-  allowsMcpServer(serverName: string | undefined): boolean;
-  allowsSkill(name: string): boolean;
-  allowsExtensionSkill(pluginName: string, name: string): boolean;
-}
-
 function isReadyTurnToolAllowed(input: {
   readonly tool: RuntimeTool;
   readonly source: RuntimeToolSource;
@@ -984,8 +1025,48 @@ function isReadyTurnToolAllowed(input: {
     return false;
   if (!isMcpServerAllowed(input.selector, input.tool.def.name, input.options.serverName))
     return false;
-  if (!input.profile) return true;
+  if (!input.profile) return !INTERACTIVE_HOST_AUTHORING_TOOL_NAMES.has(input.tool.def.name);
   return isProfileToolAllowed(input.profile, input.tool, input.source);
+}
+
+function isThreadGoalToolNameAdmitted(
+  profile: LocalTurnAgentProfileFacts | undefined,
+  selector: LocalAgentCapabilitySelector,
+  name: string,
+): boolean {
+  if (
+    (profile?.surface === 'task-child' && profile.isForkedTask !== true) ||
+    isCanonicalBuiltinTurn(profile?.canonicalRole, profile?.trustedBuiltin)
+  ) {
+    return false;
+  }
+  if (!isAgentAuthorityToolAllowed(profile, name, 'builtin')) return false;
+  if (
+    !selector.allowsTool(name, undefined, {
+      featureOwned: isAllowlistExempt(profile, name, 'builtin'),
+      pluginTool: false,
+    })
+  ) {
+    return false;
+  }
+  if (!profile) return !INTERACTIVE_HOST_AUTHORING_TOOL_NAMES.has(name);
+  return isProfileCapabilityEnabled(profile.capabilityCeiling, name, 'builtin');
+}
+
+/**
+ * Evaluates which Thread Goal tool names are admitted under the same profile,
+ * authority, capability-ceiling and `tools`/`disallowedTools` selector rules
+ * that `filterLocalTurnCapabilityInventory` applies to `threadGoalTools`.
+ */
+export function filterAdmittedThreadGoalToolNames(
+  profile: LocalTurnAgentProfileFacts | undefined,
+  candidateNames: readonly string[],
+): string[] {
+  const selector = createLocalAgentCapabilitySelector(
+    profile?.configSelection,
+    profile?.toolsAllowlistScope,
+  );
+  return candidateNames.filter((name) => isThreadGoalToolNameAdmitted(profile, selector, name));
 }
 
 /**
@@ -1032,6 +1113,15 @@ function isSessionFeatureBuiltinTool(name: string, source: RuntimeToolSource): b
   return name === EXPAND_EVIDENCE_TOOL_NAME && source === 'builtin';
 }
 
+const INTERACTIVE_HOST_AUTHORING_TOOL_NAMES = new Set(['miniapp', 'extension']);
+
+function isInteractiveHostAuthoringTool(
+  profile: LocalTurnAgentProfileFacts | undefined,
+  name: string,
+): boolean {
+  return INTERACTIVE_HOST_AUTHORING_TOOL_NAMES.has(name) && profile?.surface === 'interactive';
+}
+
 /** Tools an Agent's `tools` allowlist cannot name away; only `disallowedTools` applies to them. */
 function isAllowlistExempt(
   profile: LocalTurnAgentProfileFacts | undefined,
@@ -1062,135 +1152,52 @@ function isMcpServerAllowed(
   return !isAgentSelectorMcpToolName(name) || selector.allowsMcpServer(serverName);
 }
 
+function isDisallowedOnTaskChild(profile: LocalTurnAgentProfileFacts, toolName: string): boolean {
+  // A forked child keeps its parent's tool surface, so only fresh children are restricted.
+  if (profile.surface !== 'task-child' || profile.isForkedTask === true) {
+    return isBuiltinSubagentTaskChild(profile) && MAVIS_CAPABILITY_TOOL_NAMES.includes(toolName);
+  }
+  if (TASK_CHILD_BLOCKED_TOOL_NAMES.has(toolName)) return true;
+  if (
+    TASK_CHILD_EXPLICIT_TOOL_NAMES.has(toolName) &&
+    !selectsToolExplicitly(profile.configSelection, toolName)
+  ) {
+    return true;
+  }
+  return isBuiltinSubagentTaskChild(profile) && MAVIS_CAPABILITY_TOOL_NAMES.includes(toolName);
+}
+
+function isBlockedHostAuthoringSurface(
+  profile: LocalTurnAgentProfileFacts,
+  tool: RuntimeTool,
+): boolean {
+  const toolName = tool.def.name;
+  if (!INTERACTIVE_HOST_AUTHORING_TOOL_NAMES.has(toolName) || profile.surface === 'interactive') {
+    return false;
+  }
+  // Only the inline CLI-refusal stub (`loading: 'default'`) is kept for a CLI coordinator;
+  // real on-demand Desktop authoring tools never cross onto CLI or task-child surfaces.
+  return !(keepsCoordinatorCliTool(profile, toolName) && tool.def.loading !== 'on_demand');
+}
+
 function isProfileToolAllowed(
   profile: LocalTurnAgentProfileFacts,
   tool: RuntimeTool,
   source: RuntimeToolSource,
 ): boolean {
-  const restrictedTaskChild = profile.surface === 'task-child' && profile.isForkedTask !== true;
-  if (restrictedTaskChild && TASK_CHILD_BLOCKED_TOOL_NAMES.has(tool.def.name)) {
+  const name = tool.def.name;
+  if (isBlockedHostAuthoringSurface(profile, tool) || isDisallowedOnTaskChild(profile, name)) {
     return false;
   }
   if (
-    restrictedTaskChild &&
-    TASK_CHILD_EXPLICIT_TOOL_NAMES.has(tool.def.name) &&
-    !selectsToolExplicitly(profile.configSelection, tool.def.name)
+    keepsCoordinatorCliTool(profile, name) ||
+    isUserSelectedBuiltinTool(profile, name, source) ||
+    isSessionFeatureBuiltinTool(name, source) ||
+    isInteractiveHostAuthoringTool(profile, name)
   ) {
-    return false;
+    return true;
   }
-  if (isBuiltinSubagentTaskChild(profile) && MAVIS_CAPABILITY_TOOL_NAMES.includes(tool.def.name))
-    return false;
-  if (keepsCoordinatorCliTool(profile, tool.def.name)) return true;
-  if (isUserSelectedBuiltinTool(profile, tool.def.name, source)) return true;
-  if (isSessionFeatureBuiltinTool(tool.def.name, source)) return true;
-  return isProfileCapabilityEnabled(profile.capabilityCeiling, tool.def.name, source);
-}
-
-/**
- * The one rule for an Agent's `tools`, `disallowedTools` and `mcpServers`,
- * the same for builtin, Custom and Plugin Agents and for every role (README
- * "Desktop Local Agent 定义"). A tool is an MCP tool when its name starts with
- * `mcp__`, whatever its source or Agent role.
- * - `disallowedTools` removes any tool it names.
- * - An MCP tool (user MCP, Plugin MCP, a builtin server with `mcp__` names)
- *   must belong to a server named by `mcpServers` when the Agent has one.
- * - A Plugin App tool (a Plugin tool without an `mcp__` name) is not limited
- *   by `tools`: Plugin tools are outside the native allowlist.
- * - Any other tool (native, Matrix such as `web_search`, thread goal) must be
- *   named by `tools` when the Agent has one.
- * - A `tools` list that names an `mcp__*` tool limits every tool, MCP and
- *   Plugin tools included (`resolveToolsAllowlistScope`).
- * Capability ceilings, the native role ceiling and surface gates apply on top.
- */
-export function isAgentSelectorMcpToolName(name: string): boolean {
-  return normalizedSelectorName(name).startsWith('mcp__');
-}
-
-/**
- * A `tools` list that names no MCP tool is a native list and limits neither
- * MCP tools (`isAgentSelectorMcpToolName`) nor Plugin tools; this is how builtin worker /
- * explore / verifier `agent.md` lists read. A list that names an `mcp__*`
- * tool keeps limiting every tool: its author picked MCP tools one by one
- * (compatible Plugin Agents, Task snapshots that froze concrete MCP names),
- * and dropping that limit would widen what they chose.
- */
-export function resolveToolsAllowlistScope(
-  tools: readonly string[] | undefined,
-): LocalAgentToolsAllowlistScope {
-  return tools?.some(isAgentSelectorMcpToolName) ? 'all' : 'native';
-}
-
-export function createLocalAgentCapabilitySelector(
-  selection: LocalTurnAgentProfileFacts['configSelection'] | undefined,
-  toolsAllowlistScope?: LocalAgentToolsAllowlistScope,
-): LocalAgentCapabilitySelector {
-  const allowedTools = normalizeSelector(selection?.tools);
-  const allowlistIsNative =
-    (toolsAllowlistScope ?? resolveToolsAllowlistScope(selection?.tools)) === 'native';
-  const skipsAllowlist = (
-    name: string,
-    options?: { featureOwned?: boolean; pluginTool?: boolean },
-  ) =>
-    options?.featureOwned === true ||
-    (allowlistIsNative && (options?.pluginTool === true || isAgentSelectorMcpToolName(name)));
-  const blockedTools = normalizeSelector(selection?.disallowedTools) ?? new Set<string>();
-  const allowedMcpServers = normalizeSelector(selection?.mcpServers);
-  const allowedExtensionSkills = normalizeSelector(selection?.extensionSkills);
-  // A namespaced tool runs only after its Skill was read, and `skill` is the one
-  // tool that reads one. An Agent whose `tools` allowlist admits a namespaced
-  // tool but not `skill` holds tools that answer `SKILL_REQUIRED` for ever, so
-  // the allowlist admits `skill` together with them — the same `mavis` alias a
-  // namespaced tool itself is admitted by. `disallowedTools` still removes it,
-  // and an allowlist that grants no namespaced tool is untouched.
-  const grantsNamespacedTool =
-    allowedTools !== undefined &&
-    BUILTIN_NAMESPACED_TOOL_NAMES.some((toolName) =>
-      [toolName, ...(MAVIS_CAPABILITY_TOOL_NAMES.includes(toolName) ? ['mavis'] : [])].some(
-        (candidate) => allowedTools.has(normalizedSelectorName(candidate)),
-      ),
-    );
-  return {
-    allowsTool(name, hostAlias, options) {
-      const names = [
-        name,
-        ...(name !== 'mavis' && MAVIS_CAPABILITY_TOOL_NAMES.includes(name) ? ['mavis'] : []),
-        ...(hostAlias ? [hostAlias] : []),
-      ].map(normalizedSelectorName);
-      return (
-        !names.some((candidate) => blockedTools.has(candidate)) &&
-        (skipsAllowlist(name, options) ||
-          (name === 'skill' && grantsNamespacedTool) ||
-          !allowedTools ||
-          names.some((candidate) => allowedTools.has(candidate)))
-      );
-    },
-    allowsMcpServer(serverName) {
-      if (!allowedMcpServers) return true;
-      return serverName ? allowedMcpServers.has(normalizedSelectorName(serverName)) : false;
-    },
-    allowsSkill(_name) {
-      // `agent.md` `skills` is a preload list, not an exclusion filter.
-      return true;
-    },
-    allowsExtensionSkill(pluginName, name) {
-      if (!allowedExtensionSkills) return true;
-      const normalizedName = normalizedSelectorName(name);
-      return (
-        allowedExtensionSkills.has(normalizedName) ||
-        allowedExtensionSkills.has(`${normalizedSelectorName(pluginName)}:${normalizedName}`)
-      );
-    },
-  };
-}
-
-function normalizeSelector(values: readonly string[] | undefined): ReadonlySet<string> | undefined {
-  return values === undefined
-    ? undefined
-    : new Set(values.map(normalizedSelectorName).filter(Boolean));
-}
-
-function normalizedSelectorName(value: string): string {
-  return value.trim().normalize('NFKC').toLocaleLowerCase('en-US');
+  return isProfileCapabilityEnabled(profile.capabilityCeiling, name, source);
 }
 
 function stampDesktopCapabilitiesMcpProvenance(
@@ -1236,14 +1243,12 @@ function filterDesktopCapabilities(
   // Plugin tools are outside a native `tools` list (`isAgentSelectorMcpToolName`):
   // App tools follow `disallowedTools` only, and `mcp__*` tools follow
   // `mcpServers` like every MCP tool, whose server only an MCP binding can prove.
-  const bindings = capabilities.runtimeToolBindings
-    .filter(policyAllowsBinding)
-    .filter((binding) =>
-      keep(binding.tool, 'configured', {
-        pluginTool: true,
-        ...(binding.kind === 'mcp' ? { serverName: binding.source } : {}),
-      }),
-    );
+  const bindings = capabilities.runtimeToolBindings.filter(policyAllowsBinding).filter((binding) =>
+    keep(binding.tool, 'configured', {
+      pluginTool: true,
+      ...(binding.kind === 'mcp' ? { serverName: binding.source } : {}),
+    }),
+  );
   const allowedBindingTools = new Set(bindings.map((binding) => binding.tool));
   const allBindingTools = new Set(capabilities.runtimeToolBindings.map((binding) => binding.tool));
   return {
@@ -1263,10 +1268,7 @@ function filterDesktopCapabilities(
 }
 
 /** A session policy keeps only the names it holds; `undefined` = legacy mode keeps all. */
-function sessionPolicyAllows(
-  allowlist: ReadonlySet<string> | undefined,
-  name: string,
-): boolean {
+function sessionPolicyAllows(allowlist: ReadonlySet<string> | undefined, name: string): boolean {
   return allowlist === undefined || allowlist.has(name);
 }
 
@@ -1299,17 +1301,13 @@ function isBuiltinSubagentTaskChild(profile: LocalTurnAgentProfileFacts): boolea
   );
 }
 
-/** Thread goal tools are withheld from task children and canonical builtin turns. */
-function resolveThreadGoalTools(
-  profile: LocalTurnAgentProfileFacts | undefined,
-  threadGoalTools: readonly RuntimeTool[],
-): readonly RuntimeTool[] {
-  if (profile?.surface === 'task-child' && profile?.isForkedTask !== true) return [];
-  if (isCanonicalBuiltinTurn(profile?.canonicalRole, profile?.trustedBuiltin)) return [];
-  return threadGoalTools;
-}
-
-const TASK_CHILD_BLOCKED_TOOL_NAMES = new Set([...DELEGATION_TOOL_NAMES, 'todowrite', 'ask_user']);
+// A task child's reply is not shown as a conversation, so it gets no GenUI cards either.
+const TASK_CHILD_BLOCKED_TOOL_NAMES = new Set([
+  ...DELEGATION_TOOL_NAMES,
+  'todowrite',
+  'ask_user',
+  'show_widget',
+]);
 /**
  * A task child gets these only when its own Agent definition names them in `tools`; an Agent
  * without a `tools` list does not. The other capability gates still apply on top.

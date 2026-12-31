@@ -15,11 +15,7 @@ import type { Dirent, Stats } from 'node:fs';
 import { join } from 'node:path';
 
 import type { DatabaseClient } from './client.js';
-import type { StorageRetentionPolicy, StorageRetentionRunControls } from '../storage-retention/index.js';
 
-const DAY_MS = 24 * 60 * 60 * 1_000;
-const DEFAULT_BACKUP_RETENTION_DAYS = 3;
-const DEFAULT_BACKUP_RETENTION_MS = DEFAULT_BACKUP_RETENTION_DAYS * DAY_MS;
 /** Directory of pre-migration database backups, relative to dataDir. */
 const BACKUP_DIRECTORY = join('v2', 'sqlite', 'backups');
 const BACKUP_FILE_PREFIX = 'runtime-state-before-v2-migration';
@@ -84,8 +80,7 @@ interface DatabaseBackupCampaign {
 }
 
 type SourceDbIdentity =
-  | { readonly dev: number; readonly ino: number; readonly birthtimeMs: number }
-  | 'missing';
+  { readonly dev: number; readonly ino: number; readonly birthtimeMs: number } | 'missing';
 
 interface DatabaseBackupSidecar {
   readonly schemaVersion: 1;
@@ -139,7 +134,7 @@ interface DatabaseBackupPort {
 export interface CreateDatabaseBackupOptions {
   readonly database: Pick<DatabaseClient, keyof DatabaseBackupPort>;
   readonly dataDir: string;
-  /** Determined by migration preflight; undefined means no pending migrations and no backup. */
+  /** 由 schema/data migration 预检结果决定;undefined 表示无 pending,不备份。 */
   readonly campaign?: DatabaseBackupCampaign;
   /** Legacy compatibility switch when a caller only knows that migrations are pending. */
   readonly pending?: boolean;
@@ -150,7 +145,14 @@ export interface DatabaseBackupRetentionResult {
   readonly retainedFileName?: string;
 }
 
-/** Creates or reuses a verified online SQLite backup for the current migration campaign. */
+/**
+ * 在待迁移时创建一个经过校验的 SQLite 在线备份。
+ *
+ * 同一 campaign(源库 identity + applied/pending 版本状态)只保留第一份备份:
+ * 命中既有 sidecar 且备份文件 identity 未变时直接复用,不再创建新文件。失败
+ * 重试之间数据库已被 recovery 步骤改写,后拷的是半迁移态,作为还原点更差。
+ * 返回值包含备份标识与校验时的文件元数据,不暴露用户目录或数据库内容。
+ */
 export async function createDatabaseBackupIfPending(
   options: CreateDatabaseBackupOptions,
 ): Promise<DatabaseBackupResult> {
@@ -306,7 +308,11 @@ async function readSourceDbIdentity(databasePath: string): Promise<SourceDbIdent
   }
 }
 
-/** Prechecks disk headroom (1.2x DB + WAL) before copying; skips if statfs is unavailable. */
+/**
+ * 磁盘余量预检:备份目标卷必须能容纳主库 + 现存 -wal 的 1.2 倍,否则以专用
+ * error code fail-stop,不产生半成品文件。statfs 不可用(旧内核/特殊文件系统)
+ * 时跳过预检,由实际写入的 ENOSPC 兜底。
+ */
 async function assertBackupDiskSpace(databasePath: string, directoryPath: string): Promise<void> {
   let availableBytes: number;
   try {
@@ -334,7 +340,11 @@ async function readFileSizeBytes(path: string): Promise<number> {
   }
 }
 
-/** Scans backup .meta.json sidecars for the earliest verified backup of the same campaign. */
+/**
+ * 扫描备份目录内的 `.meta.json` sidecar,寻找同 campaign 且文件 identity 与
+ * sidecar 记录一致的既有备份。命中多个时取 createdAtMs 最早的一份 —— 同一
+ * campaign 永远保留第一份,拒绝后拷。
+ */
 async function findReusableCampaignBackup(
   directoryPath: string,
   campaignKey: string,
@@ -419,7 +429,10 @@ function isDatabaseBackupSidecar(value: unknown): value is DatabaseBackupSidecar
   );
 }
 
-/** Writes the campaign sidecar best-effort after integrity verification succeeds. */
+/**
+ * Sidecar 在 integrity 校验成功后写入。写失败不致命:该次备份仍然有效,只是
+ * 下一次失败重试无法复用而已,绝不能因此让启动失败。
+ */
 async function writeCampaignSidecar(
   destinationPath: string,
   sidecar: DatabaseBackupSidecar,
@@ -618,336 +631,6 @@ export async function resolvePlainBackupDirectory(dataDir: string): Promise<stri
     : undefined;
 }
 
-async function readVerifiedIdentityFromMeta(metaPath: string): Promise<string | undefined> {
-  const campaignIdentity = await readVerifiedSidecarIdentity(metaPath);
-  if (campaignIdentity) return campaignIdentity;
-  try {
-    const info = await lstat(metaPath);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > 64 * 1024) return undefined;
-    const parsed = JSON.parse(await readFile(metaPath, 'utf8')) as unknown;
-    if (!parsed || typeof parsed !== 'object') return undefined;
-    const record = parsed as Record<string, unknown>;
-    if (
-      record.schemaVersion === 1 &&
-      typeof record.verifiedFileIdentity === 'string' &&
-      record.verifiedFileIdentity.length > 0 &&
-      typeof record.createdAtMs === 'number' &&
-      Number.isSafeInteger(record.createdAtMs)
-    ) {
-      return record.verifiedFileIdentity;
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export interface DatabaseBackupPreviewLogger {
-  info(fields: Record<string, unknown>, message: string): void;
-  warn(fields: Record<string, unknown>, message: string): void;
-}
-
-export interface DatabaseBackupPreviewOptions {
-  readonly dataDir: string;
-  readonly backupToKeep?: string;
-  readonly retentionMs?: number;
-  readonly nowMs?: () => number;
-  readonly logger?: DatabaseBackupPreviewLogger;
-}
-
-export interface DatabaseBackupPreviewItem {
-  readonly id: string;
-  readonly bytes: number;
-  readonly fileCount: number;
-  readonly hasDatabaseFile: boolean;
-  readonly lastWrittenAtMs: number;
-}
-
-export interface DatabaseBackupKeptItem extends DatabaseBackupPreviewItem {
-  readonly reason: 'too_recent';
-}
-
-export interface DatabaseBackupPreviewResult {
-  readonly retentionMs: number;
-  readonly generatedAtMs: number;
-  readonly removable: readonly DatabaseBackupPreviewItem[];
-  readonly kept: readonly DatabaseBackupKeptItem[];
-  readonly removableBytes: number;
-}
-
-export type DatabaseBackupDeleteResult =
-  | { readonly id: string; readonly status: 'not_found'; readonly freedBytes: 0 }
-  | {
-      readonly id: string;
-      readonly status: 'skipped';
-      readonly freedBytes: 0;
-      readonly reason: 'too_recent' | 'in_use' | 'changed';
-    }
-  | { readonly id: string; readonly status: 'removed'; readonly freedBytes: number }
-  | { readonly id: string; readonly status: 'failed'; readonly freedBytes: number };
-
-interface BackupFamilyMember extends BackupFileStat {
-  readonly name: string;
-  readonly path: string;
-}
-
-interface BackupFamily {
-  readonly id: string;
-  readonly createdAtMs: number;
-  readonly members: BackupFamilyMember[];
-}
-
-export async function previewExpiredDatabaseBackups(
-  options: DatabaseBackupPreviewOptions,
-): Promise<DatabaseBackupPreviewResult> {
-  const nowMs = (options.nowMs ?? Date.now)();
-  const retentionMs = options.retentionMs ?? DEFAULT_BACKUP_RETENTION_MS;
-  const directory = await resolvePlainBackupDirectory(options.dataDir);
-  const families = directory ? [...(await scanBackupFamilies(directory)).families.values()] : [];
-  const removable: DatabaseBackupPreviewItem[] = [];
-  const kept: DatabaseBackupKeptItem[] = [];
-  for (const summary of families.map(summarizeBackupFamily)) {
-    if (summary.id !== options.backupToKeep && isFamilyExpired(summary, nowMs, retentionMs)) {
-      removable.push(summary);
-    } else {
-      kept.push({ ...summary, reason: 'too_recent' });
-    }
-  }
-  removable.sort((left, right) => right.bytes - left.bytes);
-  return {
-    retentionMs,
-    generatedAtMs: nowMs,
-    removable,
-    kept,
-    removableBytes: removable.reduce((sum, item) => sum + item.bytes, 0),
-  };
-}
-
-export async function deleteExpiredDatabaseBackup(
-  options: DatabaseBackupPreviewOptions & {
-    readonly id: string;
-    readonly requireVerified?: boolean;
-  },
-): Promise<DatabaseBackupDeleteResult> {
-  const notFound: DatabaseBackupDeleteResult = {
-    id: options.id,
-    status: 'not_found',
-    freedBytes: 0,
-  };
-  if (parseBackupBaseName(options.id) !== options.id) return notFound;
-  const directory = await resolvePlainBackupDirectory(options.dataDir);
-  const family = directory ? await loadBackupFamily(directory, options.id) : undefined;
-  if (!directory || !family || family.members.length === 0) return notFound;
-
-  const nowMs = (options.nowMs ?? Date.now)();
-  const summary = summarizeBackupFamily(family);
-  const retentionMs = options.retentionMs ?? DEFAULT_BACKUP_RETENTION_MS;
-  if (family.id === options.backupToKeep || !isFamilyExpired(summary, nowMs, retentionMs)) {
-    return { id: options.id, status: 'skipped', freedBytes: 0, reason: 'too_recent' };
-  }
-  if (
-    options.requireVerified &&
-    !isFamilyExpired(summary, nowMs, DEFAULT_BACKUP_RETENTION_MS) &&
-    !(await isVerifiedBackupFamily(directory, family))
-  ) {
-    return { id: options.id, status: 'skipped', freedBytes: 0, reason: 'in_use' };
-  }
-  if (!(await verifyFamilyUnchanged(directory, family))) {
-    return { id: family.id, status: 'skipped', freedBytes: 0, reason: 'changed' };
-  }
-  options.logger?.info(
-    {
-      backup: family.id,
-      bytes: summary.bytes,
-      files: summary.fileCount,
-      ageDays: Math.floor((nowMs - summary.lastWrittenAtMs) / DAY_MS),
-    },
-    'Deleting expired SQLite backup',
-  );
-  return removeBackupFamilyMembers(family, options.logger);
-}
-
-/**
- * Creates the `sqlite_backups` storage retention policy.
- * Automatic mode expires backup families older than 3 days while always keeping the
- * newest complete `.sqlite` backup family. Manual mode honors `backupToKeep` and
- * checks `.meta.json` verification for backups younger than 3 days.
- */
-export function createSqliteBackupsRetentionPolicy(
-  options: DatabaseBackupPreviewOptions,
-): StorageRetentionPolicy {
-  return {
-    name: 'sqlite_backups',
-    retention: {
-      kind: 'age',
-      defaultValue: DEFAULT_BACKUP_RETENTION_DAYS,
-      unitMs: DAY_MS,
-    },
-    async run(controls) {
-      const directory = await resolvePlainBackupDirectory(options.dataDir);
-      if (!directory) return { deletedEntries: 0, deletedBytes: 0 };
-      const { families, truncated } = await scanBackupFamilies(directory, controls);
-      const newestCompleteId = [...families.values()]
-        .filter((family) => family.members.some((member) => member.name === family.id))
-        .sort((left, right) => right.createdAtMs - left.createdAtMs)[0]?.id;
-      let deletedEntries = 0;
-      let deletedBytes = 0;
-      const deleteOptions: DatabaseBackupPreviewOptions & { readonly requireVerified: boolean } = {
-        ...options,
-        nowMs: () => controls.nowMs,
-        retentionMs: controls.manual ? 0 : controls.nowMs - controls.cutoffMs,
-        requireVerified: controls.manual === true,
-      };
-      for (const id of families.keys()) {
-        if (!controls.manual && id === newestCompleteId) continue;
-        if (controls.shouldStop()) {
-          return { deletedEntries, deletedBytes, truncated: true };
-        }
-        const outcome = await deleteExpiredDatabaseBackup({ ...deleteOptions, id });
-        if (outcome.status === 'removed') deletedEntries += 1;
-        deletedBytes += outcome.freedBytes;
-      }
-      return {
-        deletedEntries,
-        deletedBytes,
-        ...(truncated ? { truncated: true } : {}),
-      };
-    },
-  };
-}
-
-export function createSqliteBackupPreviewer(options: DatabaseBackupPreviewOptions): {
-  preview(): Promise<DatabaseBackupPreviewResult>;
-} {
-  return {
-    preview: () => previewExpiredDatabaseBackups(options),
-  };
-}
-
-function parseBackupBaseName(fileName: string): string | undefined {
-  const suffix = BACKUP_SIDECAR_SUFFIXES.find((candidate) => fileName.endsWith(candidate));
-  const baseName = suffix ? fileName.slice(0, -suffix.length) : fileName;
-  return BACKUP_FILE_PATTERN.test(baseName) ? baseName : undefined;
-}
-
-async function statBackupMember(
-  directory: string,
-  name: string,
-): Promise<BackupFamilyMember | undefined> {
-  const path = join(directory, name);
-  const info = await readBackupFile(path);
-  return info ? { name, path, ...info } : undefined;
-}
-
-async function scanBackupFamilies(
-  directory: string,
-  controls?: Pick<StorageRetentionRunControls, 'shouldStop' | 'consumeEntry'>,
-): Promise<{ readonly families: Map<string, BackupFamily>; readonly truncated: boolean }> {
-  let entries: Dirent[];
-  try {
-    entries = await readdir(directory, { withFileTypes: true });
-  } catch {
-    return { families: new Map(), truncated: false };
-  }
-  const families = new Map<string, BackupFamily>();
-  let truncated = false;
-  for (const entry of entries) {
-    const baseName = parseBackupBaseName(entry.name);
-    if (!baseName || !entry.isFile() || entry.isSymbolicLink()) continue;
-    if (!families.has(baseName) && controls && (controls.shouldStop() || !controls.consumeEntry())) {
-      truncated = true;
-      break;
-    }
-    const member = await statBackupMember(directory, entry.name);
-    if (!member) continue;
-    const family = families.get(baseName) ?? {
-      id: baseName,
-      createdAtMs: backupCreatedAtMs(baseName) ?? Number.POSITIVE_INFINITY,
-      members: [],
-    };
-    family.members.push(member);
-    families.set(baseName, family);
-  }
-  return { families, truncated };
-}
-
-async function loadBackupFamily(
-  directory: string,
-  baseName: string,
-): Promise<BackupFamily | undefined> {
-  const candidateNames = [baseName, ...BACKUP_SIDECAR_SUFFIXES.map((suffix) => `${baseName}${suffix}`)];
-  const members = (
-    await Promise.all(candidateNames.map((name) => statBackupMember(directory, name)))
-  ).filter((member): member is BackupFamilyMember => member !== undefined);
-  return members.length > 0
-    ? {
-        id: baseName,
-        createdAtMs: backupCreatedAtMs(baseName) ?? Number.POSITIVE_INFINITY,
-        members,
-      }
-    : undefined;
-}
-
-function summarizeBackupFamily(family: BackupFamily): DatabaseBackupPreviewItem {
-  const maxMtimeMs = Math.max(...family.members.map((member) => member.mtimeMs));
-  return {
-    id: family.id,
-    bytes: family.members.reduce((sum, member) => sum + member.size, 0),
-    fileCount: family.members.length,
-    hasDatabaseFile: family.members.some((member) => member.name === family.id),
-    lastWrittenAtMs: Math.max(maxMtimeMs, family.createdAtMs),
-  };
-}
-
-function isFamilyExpired(
-  summary: DatabaseBackupPreviewItem,
-  nowMs: number,
-  retentionMs: number,
-): boolean {
-  return Number.isFinite(summary.lastWrittenAtMs) && nowMs - summary.lastWrittenAtMs > retentionMs;
-}
-
-async function isVerifiedBackupFamily(directory: string, family: BackupFamily): Promise<boolean> {
-  const dbMember = family.members.find((member) => member.name === family.id);
-  if (!dbMember) return false;
-  const metaIdentity = await readVerifiedIdentityFromMeta(
-    join(directory, `${family.id}${BACKUP_META_SUFFIX}`),
-  );
-  return metaIdentity !== undefined && metaIdentity === dbMember.identity;
-}
-
-async function verifyFamilyUnchanged(directory: string, family: BackupFamily): Promise<boolean> {
-  for (const member of family.members) {
-    const current = await statBackupMember(directory, member.name);
-    if (!current || current.identity !== member.identity) return false;
-  }
-  return true;
-}
-
-async function removeBackupFamilyMembers(
-  family: BackupFamily,
-  logger: DatabaseBackupPreviewLogger | undefined,
-): Promise<DatabaseBackupDeleteResult> {
-  let freedBytes = 0;
-  try {
-    for (const member of family.members) {
-      if (!(await removePlainFile(member.path))) {
-        throw new Error('backup_member_not_removed');
-      }
-      freedBytes += member.size;
-    }
-  } catch (error) {
-    logger?.warn(
-      {
-        backup: family.id,
-        error: error instanceof Error ? error.message : String(error),
-      },
-      'Expired SQLite backup could not be deleted',
-    );
-    return { id: family.id, status: 'failed', freedBytes };
-  }
-  return { id: family.id, status: 'removed', freedBytes };
-}
 /**
  * Recovers the size component from an already-captured identity string so the
  * timing diagnostics never issue an extra stat against the backup file.

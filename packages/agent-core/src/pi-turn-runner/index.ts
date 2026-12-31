@@ -25,6 +25,14 @@ export {
   type PiTurnRunnerOptions,
 } from './pi-turn-runner.js';
 export { composeStreamFn, withSessionIdentity } from './llm.js';
+export {
+  createRequestBodyByteLimitFetch,
+  createRequestBodyTooLargeError,
+  formatRequestBodyTooLargeMessage,
+  isFetchAdmittedRequestPayload,
+  measureRequestInitBodyUtf8Bytes,
+  withStreamSimpleBodyAdmission,
+} from './request-body-byte-admission.js';
 export { abortLLMCallWithFailure, withLLMStreamCleanup } from './llm-call-lifecycle.js';
 export type {
   LLMCallFailure,
@@ -53,45 +61,15 @@ export {
 export {
   LLM_RESUME_STALL_MESSAGE_PREFIX,
   LLM_RESUME_STALL_MS,
-  LLM_RESUME_STALL_TIMEOUT_MS,
   LLM_STREAM_TIMEOUT_MESSAGE_PREFIX,
   LLMStreamTimeoutError,
   resolveLLMStreamTimeouts,
   withLLMStreamTimeouts,
   type LLMStreamResumeGuard,
-  type LLMStreamResumeWatch,
   type LLMStreamTimeoutConfig,
   type LLMStreamTimeouts,
 } from './llm-stream-timeout.js';
-export {
-  DEFAULT_MAX_OFFLINE_WAIT_MS,
-  HTTP_PROBE_TIMEOUT_MS,
-  OFFLINE_WAIT_BASE_DELAY_MS,
-  OFFLINE_WAIT_MAX_DELAY_MS,
-  ONLINE_POLL_MS,
-  RESUME_DRIFT_MS,
-  RESUME_TICK_MS,
-  TCP_PROBE_TIMEOUT_MS,
-  createHttpHeadProbe,
-  createNetworkRecovery,
-  createOnlineDetector,
-  createResumeDetector,
-  hasRoutableInterface,
-  isLinkLocalAddress,
-  parseNetworkProbeEndpoint,
-  tcpConnectivityProbe,
-  type CreateNetworkRecoveryOptions,
-  type LLMNetworkRecovery,
-  type NetworkOfflineCheckInfo,
-  type NetworkOnlineDetector,
-  type NetworkProbeEndpoint,
-  type NetworkProbeOutcome,
-  type NetworkRecoveryFetch,
-  type NetworkResumeDetector,
-  type OfflineWaitHandle,
-  type OfflineWaitObserver,
-} from './network-recovery.js';
-export { agentKindField, isRunYieldAbort, normalizeAbortSource, wakeField } from './types.js';
+export { isRunYieldAbort, normalizeAbortSource } from './types.js';
 export {
   LLM_STREAM_FAILURE_DIAGNOSTIC_TYPE,
   LLM_STREAM_FAILURE_KINDS,
@@ -103,7 +81,6 @@ export {
   isLLMPartialStreamResetEvent,
 } from '../protocol/stream-reset.js';
 export {
-  DEFAULT_EMPTY_RESPONSE_RETRIES,
   DEFAULT_LLM_REPLY_GUARD_POLICY,
   DEFAULT_LLM_RETRY_POLICY,
   LLM_RETRY_CALL_IDENTITY,
@@ -112,19 +89,17 @@ export {
   SYSTEM_SLEEP_GAP_MS,
   LLM_RETRY_REQUEST_SETTLED_OBSERVER,
   LLMRequestStoppedError,
-  isEmptyResponse,
   withLLMRetry,
-  type LLMContextOverflowRecovery,
-  type LLMFailedOverflowAttempt,
   type LLMCallErrorKind,
-  type LLMCallLifecycleFailureInput,
   type LLMCallOutcome,
   type LLMCallScope,
   type LLMCallSettledEvent,
   type LLMCallUsage,
   type LLMExpectedToolIdentity,
   type LLMReplyGuardPolicy,
+  type LLMConnectivityCheckOptions,
   type LLMConnectivityVerdict,
+  type LLMNetworkRecovery,
   type LLMRequestAdmission,
   type LLMRequestLifecycle,
   type LLMUsageRecorder,
@@ -146,9 +121,14 @@ export {
   LLM_CALL_PREEMPTED_NOTICE,
   type LLMCallPreemption,
   type LLMCallPreemptionResult,
+  type LLMCallPreemptionSource,
 } from './llm-preemption.js';
 export type { LlmCaptureAgentEventSource, LlmCaptureRecorder } from './turn.js';
-export { createPiTurnHistogramBucketsByName, recordPiLLMCallMetrics } from './metrics.js';
+export {
+  createPiTurnHistogramBucketsByName,
+  recordPiLLMCallMetrics,
+  toolErrorKind,
+} from './metrics.js';
 export {
   TURN_REQUEST_PHASE,
   createTurnVisibleTextMark,
@@ -169,46 +149,17 @@ export type {
 } from './metrics.js';
 export {
   findDegenerateImageReason,
-  findDegenerateImageReason as imageDataRejectionReason,
+  immediateSendBatchId,
   normalizeOutboundMessagesForModel,
   projectAgentMessagesForModel,
   removeOrphanToolResults,
   thinkingToPortableText,
 } from './outbound-message-normalizer.js';
 export {
-  MAX_VIDEOS_PER_REQUEST,
-  describeVideoContainerProblem,
-  detectVideoContainerProblem,
-  findVideoContainerProblem,
-  validateRequestVideos,
-  validateVideoData,
-  videoContainerProblemReason,
-  type RequestVideoValidationResult,
-  type VideoContainerProblem,
-  type VideoValidationRejection,
-} from './video-container.js';
-export {
-  stripVideoAudioForModel,
-  type ModelAudioInput,
-  type VideoAudioStripResult,
-} from './video-audio-strip.js';
-export {
-  findProviderVideoProblem,
-  omitUnsampleableVideosForModel,
-  type ProviderVideoProblem,
-} from './video-sampling-guard.js';
-export {
-  projectUnsupportedMediaBlocks,
-  resolveRequestMediaSupport,
-  type ModelRequestMediaSupport,
-  type RequestMediaSupport,
-} from './request-media-support.js';
-export {
-  hasThinkingPrefixBinding,
-  type ModelThinkingPrefixBinding,
-} from './thinking-prefix-binding.js';
-export {
+  canResolveGatewayFileUploadEndpoint,
   DEFAULT_MAX_IMAGES_PER_REQUEST,
+  resolveGatewayFileUploadEndpoint,
+  hasExternalRequestMediaRefs,
   limitRequestImages,
   listRequestImages,
   knownMaxImagesPerRequestForBaseUrl,
@@ -217,47 +168,39 @@ export {
   resolveMaxImagesPerRequest,
 } from './request-image-limit.js';
 export type {
+  ModelExternalRequestMedia,
   ModelRequestImageLimit,
   RequestImage,
   RequestImageLimitResult,
 } from './request-image-limit.js';
+export type { ModelAudioInput } from './video-audio-strip.js';
+export { describeVideoContainerProblem, findVideoContainerProblem } from './video-container.js';
+export type { VideoContainerProblem } from './video-container.js';
+export {
+  findProviderVideoProblem,
+  omitUnsampleableVideosForModel,
+} from './video-sampling-guard.js';
+export type { ProviderVideoProblem } from './video-sampling-guard.js';
+export type { ModelRequestMediaSupport } from './request-media-support.js';
+export { resolveRequestMediaSupport } from './request-media-support.js';
+export { hasThinkingPrefixBinding } from './thinking-prefix-binding.js';
+export type { ModelThinkingPrefixBinding } from './thinking-prefix-binding.js';
 export {
   isLLMContextOverflowMessage,
   isLLMImageLimitMessage,
   isLLMMediaContentRejectionMessage,
-  isLLMMediaRejectionMessage,
   isLLMRequestTooLargeMessage,
-  parseLLMMediaCountLimit,
   parseLLMMediaCountLimitMessage,
 } from '@mavis/shared/llm-error-classifier';
-export {
-  LLMReplyLoopGuard,
-  ModelRepetitionLoopError,
-  ZlibStreamRepetitionBreaker,
-  ZLIB_BREAKER_CHECK_STRIDE_CHARS,
-  ZLIB_BREAKER_MAX_WINDOW_CHARS,
-  ZLIB_BREAKER_MIN_CHARS,
-  ZLIB_BREAKER_RATIO_THRESHOLD,
-  llmReplyLoopChannel,
-  llmReplyLoopMessage,
-  type LLMReplyLoopChannel,
-  type LLMReplyLoopGuardOptions,
-  type LLMReplyLoopTrip,
-  type ZlibStreamRepetitionBreakerOptions,
-  type ZlibStreamRepetitionTrip,
-} from './llm-reply-loop-guard.js';
 export { toPiUserMessage } from './agent.js';
+export { agentKindField, wakeField } from './types.js';
+export { PTC_BATCH_WALL_CLOCK_MS } from './ptc-tool-executor.js';
 export {
-  contextWireMessages,
-  contextWireRequestMessages,
-  ContextWireImageBudgetExceeded,
-  type ContextWireProjection,
-  type ContextWireRecord,
-  type ContextWireRecordThinking,
-  type ContextWireRecordToolCall,
-  type ContextWireRequest,
-} from './context-wire.js';
-export { PTC_DEFAULT_WALL_CLOCK_MS as PTC_BATCH_WALL_CLOCK_MS } from '../tools/ptc.js';
+  capturePlainJsonSnapshot,
+  isDensePlainJsonArray,
+  matchesPlainJsonSnapshot,
+  type PlainJsonSnapshot,
+} from './assembly-fingerprint.js';
 export {
   createToolContextHistogramBucketsByName,
   measureToolArguments,
@@ -320,6 +263,87 @@ export type {
   PiTurnEndHookInput,
 } from './hooks.js';
 
+export { hasThinkingPrefixBinding as keepsRequestImages } from './thinking-prefix-binding.js';
+export { LLM_RESUME_STALL_TIMEOUT_MS, type LLMStreamResumeWatch } from './llm-stream-timeout.js';
+export {
+  DEFAULT_MAX_OFFLINE_WAIT_MS,
+  HTTP_PROBE_TIMEOUT_MS,
+  OFFLINE_WAIT_BASE_DELAY_MS,
+  OFFLINE_WAIT_MAX_DELAY_MS,
+  ONLINE_POLL_MS,
+  RESUME_DRIFT_MS,
+  RESUME_TICK_MS,
+  TCP_PROBE_TIMEOUT_MS,
+  createHttpHeadProbe,
+  createNetworkRecovery,
+  createOnlineDetector,
+  createResumeDetector,
+  hasRoutableInterface,
+  isLinkLocalAddress,
+  parseNetworkProbeEndpoint,
+  tcpConnectivityProbe,
+  type CreateNetworkRecoveryOptions,
+  type NetworkOfflineCheckInfo,
+  type NetworkOnlineDetector,
+  type NetworkProbeEndpoint,
+  type NetworkProbeOutcome,
+  type NetworkRecoveryFetch,
+  type NetworkResumeDetector,
+  type OfflineWaitHandle,
+  type OfflineWaitObserver,
+} from './network-recovery.js';
+export {
+  DEFAULT_EMPTY_RESPONSE_RETRIES,
+  isEmptyResponse,
+  type LLMContextOverflowRecovery,
+  type LLMFailedOverflowAttempt,
+  type LLMCallLifecycleFailureInput,
+} from './llm-retry.js';
+export { findDegenerateImageReason as imageDataRejectionReason } from './outbound-message-normalizer.js';
+export {
+  MAX_VIDEOS_PER_REQUEST,
+  detectVideoContainerProblem,
+  validateRequestVideos,
+  validateVideoData,
+  videoContainerProblemReason,
+  type RequestVideoValidationResult,
+  type VideoValidationRejection,
+} from './video-container.js';
+export { stripVideoAudioForModel, type VideoAudioStripResult } from './video-audio-strip.js';
+export {
+  projectUnsupportedMediaBlocks,
+  type RequestMediaSupport,
+} from './request-media-support.js';
+export {
+  isLLMMediaRejectionMessage,
+  parseLLMMediaCountLimit,
+} from '@mavis/shared/llm-error-classifier';
+export {
+  LLMReplyLoopGuard,
+  ModelRepetitionLoopError,
+  ZlibStreamRepetitionBreaker,
+  ZLIB_BREAKER_CHECK_STRIDE_CHARS,
+  ZLIB_BREAKER_MAX_WINDOW_CHARS,
+  ZLIB_BREAKER_MIN_CHARS,
+  ZLIB_BREAKER_RATIO_THRESHOLD,
+  llmReplyLoopChannel,
+  llmReplyLoopMessage,
+  type LLMReplyLoopChannel,
+  type LLMReplyLoopGuardOptions,
+  type LLMReplyLoopTrip,
+  type ZlibStreamRepetitionBreakerOptions,
+  type ZlibStreamRepetitionTrip,
+} from './llm-reply-loop-guard.js';
+export {
+  contextWireMessages,
+  contextWireRequestMessages,
+  ContextWireImageBudgetExceeded,
+  type ContextWireProjection,
+  type ContextWireRecord,
+  type ContextWireRecordThinking,
+  type ContextWireRecordToolCall,
+  type ContextWireRequest,
+} from './context-wire.js';
 export { createRequestFork, RequestForkIneligibleError } from './request-fork.js';
 export {
   LLM_REQUEST_PURPOSE,
@@ -343,7 +367,6 @@ export {
   type SessionRequestTemplate,
   type SessionRequestTemplateInput,
 } from './session-request-template.js';
-export { hasThinkingPrefixBinding as keepsRequestImages } from './thinking-prefix-binding.js';
 export {
   fingerprintAssembly,
   type AssemblyFingerprint,

@@ -52,18 +52,8 @@ export function createDeferredTuiRuntime<TRuntime extends object = TuiRuntime>(
         return (sessionId: string) => {
           if (!resolvedRuntime) return undefined;
           const fn = Reflect.get(resolvedRuntime, 'runningGoalTurnId') as
-            | ((id: string) => string | undefined)
-            | undefined;
+            ((id: string) => string | undefined) | undefined;
           return typeof fn === 'function' ? fn.call(resolvedRuntime, sessionId) : undefined;
-        };
-      }
-      if (property === 'reportAccountHold') {
-        return (endAt?: string) => {
-          if (!resolvedRuntime) return undefined;
-          const fn = Reflect.get(resolvedRuntime, 'reportAccountHold') as
-            | ((value?: string) => unknown)
-            | undefined;
-          return typeof fn === 'function' ? fn.call(resolvedRuntime, endAt) : undefined;
         };
       }
       if (typeof property !== 'string') return undefined;

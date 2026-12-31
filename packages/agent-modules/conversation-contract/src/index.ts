@@ -11,7 +11,12 @@ export type ConversationSource =
   | 'greeting'
   | 'channel:wechat'
   | 'channel:feishu'
+  | 'channel:qq'
   | 'channel:telegram'
+  | 'channel:wecom'
+  | 'channel:dingtalk'
+  | 'channel:slack'
+  | 'channel:discord'
   | 'miniapp';
 
 export type ConversationSessionKind =
@@ -241,9 +246,13 @@ export interface ConversationPluginAgentDefinition {
   readonly pluginRoot: string;
   readonly description: string;
   readonly displayName?: string;
+  readonly pluginIconUrl?: string;
+  readonly pluginDarkIconUrl?: string;
   /** Markdown body before Plugin path placeholders are expanded. */
   readonly systemPrompt: string;
   readonly model?: string;
+  /** Follow tier; mutually exclusive with `model`. Absent = Auto. */
+  readonly modelMode?: 'follow';
   readonly effort?: string;
   readonly tools?: readonly string[];
   readonly disallowedTools?: readonly string[];
@@ -349,6 +358,8 @@ export interface ConversationMessageInput {
   readonly channelContext?: ConversationChannelContext;
   readonly quotedMessage?: { readonly text: string; readonly senderName?: string };
   readonly model?: ConversationModelSelection;
+  readonly remoteControl?: boolean;
+  readonly unattended?: boolean;
 }
 
 export type ConversationToolCallStatus = 1 | 2 | 3;
@@ -411,6 +422,7 @@ export interface ConversationTurnResult {
   readonly messages: readonly ConversationCommittedMessage[];
   readonly workspaceDir?: string;
   readonly error?: string;
+  readonly errorCode?: string;
   readonly committedFacts?: TurnCommittedFacts;
 }
 
@@ -440,6 +452,7 @@ export type ConversationTurnRejectionReason =
   | 'invalid-input'
   | 'active-model-override-unsupported'
   | 'computer-use-requires-new-turn'
+  | 'plan-mode-requires-new-turn'
   | 'delivery-closed'
   | 'continuation-unavailable';
 

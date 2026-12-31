@@ -11,6 +11,7 @@ import {
   type ToolResult,
   withProgrammaticResult,
 } from '@mavis/agent-core/tools';
+import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { createReadTool, DEFAULT_MAX_LINES } from '@earendil-works/pi-coding-agent/tools';
 import {
   IMAGE_DIMENSION_HEADER_BYTES,
@@ -50,7 +51,13 @@ import {
   withDesktopOutputContinuation,
 } from '../desktop/output-limit.js';
 import { LocalReadToolDef, type LocalReadToolInput } from './defs.js';
-import { resolveCandidatePath } from './paths.js';
+import {
+  fromPiBridgePath,
+  isConnectorAvailabilityError,
+  restorePiBridgePathText,
+  resolveCandidatePath,
+  toPiBridgePath,
+} from './paths.js';
 import type { CoreToolFs, CoreToolHost } from './ports.js';
 
 /** Context fields the read tool consumes; multimodal reads gate on the model capabilities. */
@@ -78,27 +85,24 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
   ) {
     // The host's request media extension encodes every tool result image to
     // `requestMedia.image`; a second resize here would cap it and add a note.
+    const piCwd = toPiBridgePath(workspaceRoot, workspaceRoot);
     const options = {
       autoResizeImages: false,
       operations: {
-        access: (path: string) => host.fs.access(path),
-        readFile: (path: string) => host.fs.readFile(path),
+        access: (path: string) => host.fs.access(fromPiBridgePath(path)),
+        readFile: (path: string) => host.fs.readFile(fromPiBridgePath(path)),
         detectImageMimeType: (path: string) =>
-          detectPiSupportedImageMimeTypeFromFile(path, host.fs),
+          detectPiSupportedImageMimeTypeFromFile(fromPiBridgePath(path), host.fs),
       },
     };
-    this.tool = createReadTool(workspaceRoot, options);
-    this.uncappedTool = createReadTool(workspaceRoot, {
+    this.tool = createReadTool(piCwd, options);
+    this.uncappedTool = createReadTool(piCwd, {
       ...options,
       truncation: { maxLines: Number.POSITIVE_INFINITY, maxBytes: PTC_CHILD_FULL_OUTPUT_MAX_BYTES },
     });
   }
 
-  async execute(
-    ctx: Ctx,
-    input: LocalReadToolInput,
-    signal?: AbortSignal,
-  ): Promise<ToolResult> {
+  async execute(ctx: Ctx, input: LocalReadToolInput, signal?: AbortSignal): Promise<ToolResult> {
     try {
       return await this.read(ctx, input, signal);
     } catch (error) {
@@ -189,6 +193,7 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
           toolName: LocalReadToolDef.name,
           absolutePath: readAbs,
           pages: input.pages,
+          pdfOffset: input.pdf_offset,
           signal,
           fs: this.host.fs,
         }),
@@ -214,21 +219,36 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
       return withReadKind(readErrorResult(LocalReadToolDef.name, binary.message), 'text');
     }
 
-    // Strip `pages` before delegating: pi's read schema does not know the
-    // parameter, and models occasionally send it for non-PDF files. Map
+    // PDF-only arguments are not part of the underlying pi read schema. Map
     // canonical `file_path` to pi's internal `path`.
-    const { pages: _pages, file_path: filePath, ...rest } = input;
-    const piInput = { ...rest, path: filePath };
+    const bridgedReadAbs = toPiBridgePath(readAbs, this.workspaceRoot);
+    const { pages: _pages, pdf_offset: _pdfOffset, file_path: filePath, ...rest } = input;
+    const piInput = { ...rest, path: bridgedReadAbs === readAbs ? filePath : bridgedReadAbs };
+    const runPiRead = async (tool: AgentTool) => {
+      try {
+        const res = await tool.execute('', piInput, signal);
+        if (bridgedReadAbs !== readAbs) {
+          const tf = (res.details as { textFile?: { path?: string } } | undefined)?.textFile;
+          if (tf && typeof tf.path === 'string') {
+            tf.path = restorePiBridgePathText(tf.path, bridgedReadAbs, readAbs);
+          }
+        }
+        return res;
+      } catch (error) {
+        if (error instanceof Error && bridgedReadAbs !== readAbs) {
+          error.message = restorePiBridgePathText(error.message, bridgedReadAbs, readAbs);
+        }
+        throw error;
+      }
+    };
+
     // A run_code child reads the whole file, or exactly offset/limit: Pi's
     // 2000-line / 50 KB head limit, the 2000-character line cap and the
     // Desktop 24 KiB cap are for the model (see isPtcChildCall). Over
     // PTC_CHILD_FULL_OUTPUT_MAX_BYTES it gets the direct-call page and the
     // offset to continue instead, like a Bash child's preview.
-    if (
-      isPtcChildCall(ctx) &&
-      !(await fileOverPtcReadBudget(readAbs, input.limit, this.host.fs))
-    ) {
-      const res = await this.uncappedTool.execute('', piInput, signal);
+    if (isPtcChildCall(ctx) && !(await fileOverPtcReadBudget(readAbs, input.limit, this.host.fs))) {
+      const res = await runPiRead(this.uncappedTool as unknown as AgentTool);
       const result = piReadResultToToolResult(LocalReadToolDef.name, res, {
         offset: input.offset,
         maxLineChars: Number.POSITIVE_INFINITY,
@@ -238,7 +258,7 @@ export class CoreReadTool<Ctx extends CoreReadContext = CoreReadContext> impleme
         return withReadProgrammaticResult(result, input.limit, readCapSkipped(result));
       }
     }
-    const res = await this.tool.execute('', piInput, signal);
+    const res = await runPiRead(this.tool as unknown as AgentTool);
     const result = piReadResultToToolResult(LocalReadToolDef.name, res, {
       offset: input.offset,
       path: filePath,
@@ -264,7 +284,8 @@ async function fileOverPtcReadBudget(
   if (limit !== undefined) return false;
   try {
     return (await fs.stat(path)).size > PTC_CHILD_FULL_OUTPUT_MAX_BYTES;
-  } catch {
+  } catch (err) {
+    if (isConnectorAvailabilityError(err)) throw err;
     return false;
   }
 }
@@ -285,8 +306,7 @@ function textOverPtcReadBudget(result: ToolResult): boolean {
  */
 function readCapSkipped(result: ToolResult): boolean {
   const textFile = result.details?.textFile as
-    | { readonly content?: unknown; readonly numLines?: unknown }
-    | undefined;
+    { readonly content?: unknown; readonly numLines?: unknown } | undefined;
   if (!textFile || typeof textFile.content !== 'string') return false;
   if (Buffer.byteLength(result.text, 'utf8') > DESKTOP_READ_TEXT_MAX_BYTES) return true;
   if (typeof textFile.numLines === 'number' && textFile.numLines > DEFAULT_MAX_LINES) return true;
@@ -530,7 +550,8 @@ async function pathExists(filePath: string, fs: Pick<CoreToolFs, 'access'>): Pro
   try {
     await fs.access(filePath);
     return true;
-  } catch {
+  } catch (err) {
+    if (isConnectorAvailabilityError(err)) throw err;
     return false;
   }
 }

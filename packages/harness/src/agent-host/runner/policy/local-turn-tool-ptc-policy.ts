@@ -31,20 +31,18 @@ export const PTC_DIRECT_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   // The coordinator's own space and task model tools stay top-level too: they
   // are its always-loaded vocabulary, like its assignment tools' writes.
   ...BUNNY_SPACE_TOOL_NAMES,
-  'request_feature_enable',
   // Creates an inline card anchored to the assistant reply; never from inside run_code.
   'request_plugin',
+  // GenUI: the card streams from the call's own arguments, so it stays top-level.
+  'show_widget',
   'EnterPlanMode',
   'ExitPlanMode',
   'create_goal',
-  'get_goal',
-  'update_goal',
   'skill',
   // Its hits are definitions the model reads before writing the next program,
   // so inside run_code it could only be returned verbatim. Kept top-level like
   // skill, and the Tool Search hint keeps saying "call tool_search" in both modes.
   'tool_search',
-  'website_deploy',
   'task',
   'task_append',
   'code_review',
@@ -197,6 +195,13 @@ export function evaluatePtcDirectToolPolicy(
         }
       : undefined;
   }
+  if (PTC_DIRECT_ONLY_TOOL_NAMES.has(resolved.name)) return undefined;
+  if (ptcChildTools.some((tool) => tool.def.name === resolved.name)) {
+    return {
+      block: true,
+      reason: `${resolved.name} is only callable inside run_code in a PTC turn: await tools.${resolved.name}(args).`,
+    };
+  }
   return undefined;
 }
 
@@ -224,7 +229,6 @@ function ptcMavisChildToolForCommand(
   return desktop && childTools.some((tool) => tool.def.name === desktop) ? desktop : undefined;
 }
 
-
 function resolveEffectivePtcTarget(input: PtcChildToolPolicyInput): ResolvedPtcTarget {
   const tool = input.tools.find((candidate) => candidate.def.name === input.context.toolCall.name);
   return {
@@ -249,6 +253,8 @@ interface PtcOnDemandSplit {
   readonly tools: readonly RuntimeTool[];
   /** Tool Search long tail callable inside run_code without an SDK entry. */
   readonly callable: readonly RuntimeTool[];
+  /** Gateway-attributed wrapper -> pre-attribution deferred target. */
+  readonly attributedTargets?: ReadonlyMap<RuntimeTool, RuntimeTool>;
   /** Deferred targets whose name this Turn keeps at the top level; dropped. */
   readonly droppedDirectTargets: number;
   /** Deferred targets whose name a listed tool already uses; dropped. */
@@ -288,11 +294,18 @@ export function splitPtcOnDemandTools(tools: readonly RuntimeTool[]): PtcOnDeman
   // The gateway never survives a PTC Turn: what it used to route is either a
   // run_code child now, or a name this Turn answers another way.
   const attribute = gateway.toolCallProvenanceResolver;
+  const attributedTargets = new Map<RuntimeTool, RuntimeTool>();
+  const attributedCallable = attribute
+    ? callable.map((target) => {
+        const wrapped = withGatewayAttribution(target, attribute);
+        if (wrapped !== target) attributedTargets.set(wrapped, target);
+        return wrapped;
+      })
+    : callable;
   return {
     tools: tools.filter((tool) => tool !== gateway),
-    callable: attribute
-      ? callable.map((target) => withGatewayAttribution(target, attribute))
-      : callable,
+    callable: attributedCallable,
+    ...(attributedTargets.size > 0 ? { attributedTargets } : {}),
     droppedDirectTargets,
     nameConflicts,
   };
@@ -326,7 +339,7 @@ function partitionGatewayTargets(
     if (isPtcDirectTool(target)) {
       // A PTC Turn calls a top-level tool by its own name, so a deferred tool
       // carrying one of those names is an impostor (a configured tool named
-      // `website_deploy`). It is dropped rather than kept behind a gateway:
+      // `ask_user`). It is dropped rather than kept behind a gateway:
       // the real tool already answers the name, and an unroutable second entry
       // only invites the model to call it.
       droppedDirectTargets += 1;
@@ -340,7 +353,6 @@ function partitionGatewayTargets(
   }
   return { callable, droppedDirectTargets, nameConflicts };
 }
-
 
 /** Counts and booleans only: no tool names, arguments or schemas. */
 export function logPtcOnDemandTools(

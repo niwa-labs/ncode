@@ -7,7 +7,7 @@ import type {
 } from '../host/clipboard-image.js';
 import { redactTuiSensitiveText } from '../user-facing-failure.js';
 
-export type TuiObservabilitySurface = 'tui' | 'headless' | 'acp' | 'inspection';
+export type TuiObservabilitySurface = 'tui' | 'headless' | 'acp' | 'app-server' | 'inspection';
 export type TuiRuntimeAccessSource = 'process-local';
 
 export interface TuiStartupObservation {

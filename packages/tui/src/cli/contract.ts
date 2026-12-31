@@ -28,10 +28,7 @@ import type { TuiMode } from '../tui/engine/public.js';
 import { parseTuiProfileName } from '../runtime/profile.js';
 import { parseTuiStartupEnvironment } from './environment.js';
 import type { TuiBuildEnvironment } from '../auth/environment.js';
-import {
-  isMcodeContextMode,
-  type McodeContextMode,
-} from '@mavis/shared/mcode-context-mode';
+import { isMcodeContextMode, type McodeContextMode } from '@mavis/shared/mcode-context-mode';
 import {
   applySystemPromptCliOptions,
   resolveSystemPromptOverrides,
@@ -110,8 +107,7 @@ const STRUCTURAL_GUARDS_OPTION_DESCRIPTION =
 const NO_STRUCTURAL_GUARDS_OPTION_DESCRIPTION =
   'disable structural guards (overrides --context-preset)';
 
-const COMPACTION_OPTION_DESCRIPTION =
-  'worker context compaction strategy: wire_verbatim or off';
+const COMPACTION_OPTION_DESCRIPTION = 'worker context compaction strategy: wire_verbatim or off';
 
 const PROACTIVE_COMPACTION_OPTION_DESCRIPTION =
   'enable proactive background compaction ahead of the hard threshold (default: on in interactive TUI, off in ACP/exec)';
@@ -125,8 +121,7 @@ const ADVISOR_MODE_OPTION_DESCRIPTION =
 const ADVISOR_EFFORT_OPTION_DESCRIPTION =
   'reasoning effort for the Advisor (minimal, low, medium, high, xhigh, or max)';
 
-const ADVISOR_SOURCE_OPTION_DESCRIPTION =
-  'stream inspected by the Advisor: auto or worker';
+const ADVISOR_SOURCE_OPTION_DESCRIPTION = 'stream inspected by the Advisor: auto or worker';
 
 const ADVISOR_EVERY_STEPS_OPTION_DESCRIPTION =
   'proactive advisor review interval in assistant steps (1-1000)';
@@ -143,11 +138,7 @@ const ADVISOR_PLAN_STYLE_OPTION_DESCRIPTION =
 const ADVISOR_MAX_CALLS_OPTION_DESCRIPTION =
   'maximum counted off-thread advisor consultations per Session (1-100, default 4 for horizon/stall triggers)';
 
-function parseEnumOption<T extends string>(
-  value: string,
-  flag: string,
-  allowed: readonly T[],
-): T {
+function parseEnumOption<T extends string>(value: string, flag: string, allowed: readonly T[]): T {
   const normalized = value.trim().toLowerCase();
   const match = allowed.find((candidate) => candidate === normalized);
   if (match) return match;
@@ -213,10 +204,7 @@ function parseWorkerCompactionCliOption(value: string): ContextCompressionStrate
   return parseEnumOption(value, 'compaction', WORKER_COMPACTION_STRATEGIES);
 }
 
-function parseStrategyEffortCliOption(
-  value: string,
-  flag = 'effort',
-): StrategyEffortCliValue {
+function parseStrategyEffortCliOption(value: string, flag = 'effort'): StrategyEffortCliValue {
   return parseEnumOption(value, flag, STRATEGY_EFFORT_CLI_VALUES);
 }
 
@@ -341,7 +329,10 @@ export function addContextStrategyCliOptions(
         .hideHelp(),
     )
     .addOption(
-      new Option('--tool-output-filter-effort <level>', TOOL_OUTPUT_FILTER_EFFORT_OPTION_DESCRIPTION)
+      new Option(
+        '--tool-output-filter-effort <level>',
+        TOOL_OUTPUT_FILTER_EFFORT_OPTION_DESCRIPTION,
+      )
         .argParser((value) => parseStrategyEffortCliOption(value, 'tool-output-filter-effort'))
         .hideHelp(),
     )
@@ -354,11 +345,12 @@ export function addContextStrategyCliOptions(
         parseWorkerCompactionCliOption,
       ),
     )
+    .addOption(new Option('--proactive-compaction', PROACTIVE_COMPACTION_OPTION_DESCRIPTION))
     .addOption(
-      new Option('--proactive-compaction', PROACTIVE_COMPACTION_OPTION_DESCRIPTION),
-    )
-    .addOption(
-      new Option('--no-proactive-compaction', NO_PROACTIVE_COMPACTION_OPTION_DESCRIPTION).hideHelp(),
+      new Option(
+        '--no-proactive-compaction',
+        NO_PROACTIVE_COMPACTION_OPTION_DESCRIPTION,
+      ).hideHelp(),
     );
   if (options.includeAdvisor) {
     command.addOption(
@@ -385,11 +377,9 @@ export function addContextStrategyCliOptions(
       ),
     )
     .addOption(
-      new Option(
-        '--advisor-every-steps <count>',
-        ADVISOR_EVERY_STEPS_OPTION_DESCRIPTION,
-      ).argParser((value) =>
-        parseBoundedIntOption(value, 'advisor-every-steps', 1, ADVISOR_REVIEW_MAX_EVERY_STEPS),
+      new Option('--advisor-every-steps <count>', ADVISOR_EVERY_STEPS_OPTION_DESCRIPTION).argParser(
+        (value) =>
+          parseBoundedIntOption(value, 'advisor-every-steps', 1, ADVISOR_REVIEW_MAX_EVERY_STEPS),
       ),
     )
     .addOption(
@@ -578,8 +568,7 @@ export interface TuiInteractiveLaunchRequest {
 }
 
 export interface RawTuiInteractiveOptions
-  extends RawSystemPromptOptions,
-    RawContextStrategyCliOptions {
+  extends RawSystemPromptOptions, RawContextStrategyCliOptions {
   readonly bunny?: boolean;
   readonly mode?: string;
   readonly model?: string;
@@ -602,7 +591,7 @@ export interface InteractiveCliContractOptions {
   readonly exposeManagedBackendLane?: boolean;
   /** False in a package without the advisor (`beta.advisor`): `--advisor` is not registered. */
   readonly exposeAdvisor?: boolean;
-  /** Registered in packages that expose the Bunny CLI shortcut (internal builds). */
+  /** Registers the Bunny CLI shortcut; every distribution ships the Bunny Agent. */
   readonly exposeBunny?: boolean;
 }
 
@@ -621,9 +610,7 @@ export function applyInteractiveCliContract(
   }
   const configured = command
     .addOption(new Option('--mode <name>', TASK_MODE_OPTION_DESCRIPTION))
-    .addOption(
-      new Option('-m, --model <provider/model>', 'select the model for this Session only'),
-    )
+    .addOption(new Option('-m, --model <provider/model>', 'select the model for this Session only'))
     .addOption(
       new Option('--effort <level>', 'override the reasoning effort for this Session only'),
     );
@@ -863,7 +850,10 @@ export function applyExecReviewCliContract(command: Command): Command {
     .addOption(new Option('--cwd <path>', 'workspace directory'))
     .addOption(new Option('-m, --model <provider/model>', 'override the model for this Run only'))
     .addOption(
-      new Option('--advisor <provider/model|off>', 'select the advisor model for this Session only, or off'),
+      new Option(
+        '--advisor <provider/model|off>',
+        'select the advisor model for this Session only, or off',
+      ),
     )
     .addOption(new Option('--effort <level>', 'override the reasoning effort for this Run only'))
     .addOption(
@@ -883,6 +873,20 @@ export function applyExecReviewCliContract(command: Command): Command {
     );
   applyProfileCliOption(configured);
   return applySystemPromptCliOptions(configured).allowExcessArguments(false).showHelpAfterError();
+}
+
+export interface RawTuiAcpOptions extends RawSystemPromptOptions {
+  readonly config?: string;
+  readonly ptc?: boolean;
+}
+
+export function applyAcpCliContract(command: Command): Command {
+  const configured = command.addOption(
+    new Option('--config <path>', 'use an explicit Runtime config file for this process'),
+  );
+  applyPtcCliOptions(configured);
+  applyProfileCliOption(configured);
+  return applySystemPromptCliOptions(configured).allowExcessArguments(false);
 }
 
 export function applyPtcCliOptions(command: Command): Command {
@@ -924,20 +928,6 @@ export function inheritProfileOption(command: Command): string | undefined {
     }
   }
   return undefined;
-}
-
-export function rejectUnsupportedProfileOption(command: Command): void {
-  if (command.options.some((option) => option.attributeName() === 'profile')) return;
-  for (let parent = command.parent; parent; parent = parent.parent) {
-    if (parent.getOptionValueSource('profile') !== 'cli') continue;
-    const path: string[] = [];
-    for (let current: Command | null = command; current?.parent; current = current.parent) {
-      path.unshift(current.name());
-    }
-    command.error(`error: option '--profile <name>' is not supported by '${path.join(' ')}'`, {
-      code: 'commander.unknownOption',
-    });
-  }
 }
 
 /**

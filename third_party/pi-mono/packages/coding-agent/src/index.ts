@@ -511,6 +511,7 @@ export { convertToPng } from "./utils/image-convert.ts";
 export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/image-resize.ts";
 export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.ts";
 // Shell utilities
+export { prewarmWindowsJobHost } from "./utils/windows-job-object.ts";
 export { getPowerShellConfig, getShellConfig, SHELL_COMMAND_ENV_VAR, type ShellConfig } from "./utils/shell.ts";
 
 // Host integrations use the same named-section delta planner as AgentSession.

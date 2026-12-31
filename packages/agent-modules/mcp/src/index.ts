@@ -34,12 +34,24 @@ export {
   type ResolvedMcpServer,
   type SseTransportConfig,
   type StderrLineObserver,
+  type StdioEnvPolicy,
   type StdioTransportConfig,
   type TransportConfig,
 } from './runtime/types.js';
 export { createTransport, type McpTransportFactoryOptions } from './runtime/transport/factory.js';
 export { createHttpTransport } from './runtime/transport/http.js';
 export { buildProcessEnv, createStdioTransport } from './runtime/transport/stdio.js';
+export {
+  McpPrivateNetworkError,
+  assertMcpTransportUrlAllowed,
+  isBlockedPrivateDestination,
+  isLoopbackHost,
+  isPrivateAddress,
+  isUnspecifiedIpAddress,
+  stripHostBrackets,
+  type McpHostResolver,
+  type McpPrivateNetworkPolicy,
+} from './runtime/transport/network-guard.js';
 export {
   createBearerAuthProvider,
   type BearerAuthProviderOptions,
@@ -61,10 +73,7 @@ export {
 // (§4 :504 — @mavis/mcp remains the facade over pi-mcp). Consumers get the
 // protocol types/errors from one specifier instead of importing the vendored
 // package directly.
-export {
-  findMcpAuthRequiredError,
-  isMcpAuthRequiredError,
-} from './oauth.js';
+export { findMcpAuthRequiredError, isMcpAuthRequiredError } from './oauth.js';
 
 export {
   type AuthProvider,

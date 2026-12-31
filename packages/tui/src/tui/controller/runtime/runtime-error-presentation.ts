@@ -1,14 +1,12 @@
-import { getRuntimeBuildEnv, getRuntimeRegion } from '@mavis/config';
 import {
   classifyLLMRequestRejectionMessage,
   LLM_ERROR_CODES,
 } from '@mavis/shared/llm-error-classifier';
 import {
-  extractAccountHoldEndAt,
-  formatAccountHoldNotice,
-  isAccountOnHoldFailure,
-  resolveAccountAppealUrl,
-} from '../../../account/matrix-account-client.js';
+  ACCOUNT_ON_HOLD_EXEC_ERROR_CODE,
+  ACCOUNT_ON_HOLD_MESSAGE,
+  ACCOUNT_ON_HOLD_PLATFORM_ERROR_CODE,
+} from '../../../account-hold.js';
 import {
   isOutputLimitExhaustedFailure,
   OUTPUT_LIMIT_EXHAUSTED_SUMMARY,
@@ -46,10 +44,11 @@ export interface TuiRuntimeFailurePresentation {
 
 export interface TuiRuntimeFailureMetadata {
   readonly retryable?: boolean;
+  /** 回合失败的结构化错误码，例如 `account_on_hold`。 */
+  readonly code?: string;
   readonly errorSource?: string;
   readonly errorDetail?: string;
   readonly errorProviderId?: string;
-  readonly appealUrl?: string;
 }
 
 export function formatTuiRuntimeFailure(
@@ -65,6 +64,13 @@ export function resolveTuiRuntimeFailure(
   errorCode?: number,
   metadata: TuiRuntimeFailureMetadata = {},
 ): TuiRuntimeFailurePresentation {
+  if (
+    errorCode === ACCOUNT_ON_HOLD_PLATFORM_ERROR_CODE ||
+    metadata.code === ACCOUNT_ON_HOLD_EXEC_ERROR_CODE
+  ) {
+    // 封控期重试也会被拒，只给需求定的固定文案，不加 /retry 提示。
+    return { content: ACCOUNT_ON_HOLD_MESSAGE, retryable: false };
+  }
   const message = rawMessage?.trim();
   const detail = runtimeFailureDetail(message, metadata.errorDetail);
   const provider = runtimeFailureProvider(metadata);
@@ -73,20 +79,6 @@ export function resolveTuiRuntimeFailure(
   const retryable =
     (errorCode !== undefined && FORCE_RETRY_ERROR_CODES.has(errorCode)) ||
     metadata.retryable !== false;
-  if (
-    metadata.errorSource !== 'byok_upstream' &&
-    (isAccountOnHoldFailure(message, errorCode) ||
-      isAccountOnHoldFailure(metadata.errorDetail, errorCode))
-  ) {
-    const endAt =
-      extractAccountHoldEndAt(metadata.errorDetail) ?? extractAccountHoldEndAt(message);
-    const appealUrl =
-      metadata.appealUrl ?? resolveAccountAppealUrl(getRuntimeRegion(), getRuntimeBuildEnv());
-    return {
-      content: `${formatAccountHoldNotice({ ...(endAt ? { endAt } : {}), appealUrl })}${code}\nYour prompt is preserved.`,
-      retryable: false,
-    };
-  }
   if (isOutputLimitExhaustedFailure(message)) {
     return {
       content: `${OUTPUT_LIMIT_EXHAUSTED_SUMMARY}${provider}${code}\n${

@@ -2,7 +2,7 @@ import { mkdir as fsMkdir, writeFile as fsWriteFile } from "fs/promises";
 import { dirname } from "path";
 import { type Static, Type } from "typebox";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
-import { withFileMutationQueue } from "./file-mutation-queue.ts";
+import { type RealpathFn, withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { writeRenderers } from "./renderers/write.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -28,6 +28,8 @@ export interface WriteOperations {
 	writeFile: (absolutePath: string, content: string) => Promise<void>;
 	/** Create directory recursively */
 	mkdir: (dir: string) => Promise<void>;
+	/** Resolve an absolute path to its canonical form for queue selection. Defaults to `node:fs/promises.realpath`. */
+	realpath?: RealpathFn;
 }
 
 const defaultWriteOperations: WriteOperations = {
@@ -85,7 +87,7 @@ export function createWriteToolDefinition(
 					content: [{ type: "text", text: `Successfully wrote to ${path}` }],
 					details: undefined,
 				};
-			});
+			}, ops.realpath?.bind(ops));
 		},
 		...writeRenderers,
 	};

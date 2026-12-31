@@ -10,6 +10,7 @@ import type { AuthProvider, McpTransport } from '@earendil-works/pi-mcp';
 import type { TransportConfig } from '../types.js';
 import { createBearerAuthProvider } from './auth.js';
 import { createHttpTransport, type McpHttpTransportOptions } from './http.js';
+import { limitMcpResults } from './message-limits.js';
 import type { StandaloneSseOriginLimiter } from './standalone-sse-limiter.js';
 import { createStdioTransport, type McpStdioTransportOptions } from './stdio.js';
 
@@ -34,7 +35,7 @@ export function createTransport(
         env: options?.env,
         ...(options?.onStderrChunk ? { onStderrChunk: options.onStderrChunk } : {}),
       };
-      return createStdioTransport(config, stdioOptions);
+      return limitMcpResults(createStdioTransport(config, stdioOptions));
     }
     case 'http':
     case 'sse': {
@@ -46,7 +47,7 @@ export function createTransport(
           ? { standaloneSseLimiter: options.standaloneSseLimiter }
           : {}),
       };
-      return createHttpTransport(config, httpOptions);
+      return limitMcpResults(createHttpTransport(config, httpOptions));
     }
   }
 }

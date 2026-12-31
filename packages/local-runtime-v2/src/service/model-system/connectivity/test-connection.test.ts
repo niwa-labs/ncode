@@ -252,6 +252,69 @@ describe('ModelConnectionTester requests', () => {
   );
 });
 
+describe('ModelConnectionTester provider-default effort sentinel', () => {
+  it.each([
+    [
+      'anthropic-messages',
+      messagesOkResponse,
+      {
+        model: 'MiniMax-M4',
+        max_tokens: 16_384,
+        stream: false,
+        messages: [{ role: 'user', content: 'ping' }],
+        thinking: { type: 'adaptive' },
+      },
+    ],
+    [
+      'openai-completions',
+      openAiOkResponse,
+      {
+        model: 'MiniMax-M4',
+        max_tokens: 16_384,
+        stream: false,
+        messages: [{ role: 'user', content: 'ping' }],
+      },
+    ],
+    [
+      'openai-responses',
+      openAiResponsesOkResponse,
+      {
+        model: 'MiniMax-M4',
+        input: 'ping',
+        max_output_tokens: 16_384,
+        stream: false,
+      },
+    ],
+    [
+      'google-generative-ai',
+      geminiOkResponse,
+      {
+        contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
+        generationConfig: { maxOutputTokens: 16_384 },
+      },
+    ],
+  ] as const)(
+    'omits the explicit wire effort field when probing %s with the provider-default sentinel "default"',
+    async (api, response, expected) => {
+      const fetchImpl = vi.fn(async () => response());
+      const tester = new ModelConnectionTester({ fetchImpl: fetchImpl as unknown as typeof fetch });
+
+      await expect(
+        tester.test(`default-${api}`, {
+          api,
+          baseUrl: 'https://api.example.com/v1',
+          apiKey: API_KEY,
+          modelId: 'MiniMax-M4',
+          effort: 'default',
+        }),
+      ).resolves.toEqual({ ok: true });
+
+      const init = (fetchImpl.mock.calls[0] as unknown as [unknown, RequestInit])[1];
+      expect(JSON.parse(String(init.body))).toEqual(expected);
+    },
+  );
+});
+
 describe('ModelConnectionTester Gemini requests', () => {
   it('sends google-generative-ai to <base>/models/<id>:streamGenerateContent?alt=sse with the Gemini key header', async () => {
     const fetchImpl = vi.fn(async () => geminiOkResponse());
@@ -1066,7 +1129,10 @@ describe('Google streaming SSE connection tests', () => {
     outputLimit: 1024,
   };
 
-  function googleSseResponse(chunks: readonly string[], keepOpen = false): {
+  function googleSseResponse(
+    chunks: readonly string[],
+    keepOpen = false,
+  ): {
     response: Response;
     cancelled: () => boolean;
   } {
@@ -1119,9 +1185,7 @@ describe('Google streaming SSE connection tests', () => {
 
       expect(sse.cancelled()).toBe(true);
       const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-      expect(url).toBe(
-        `${target.baseUrl}/models/${target.modelId}:streamGenerateContent?alt=sse`,
-      );
+      expect(url).toBe(`${target.baseUrl}/models/${target.modelId}:streamGenerateContent?alt=sse`);
       expect(init.method).toBe('POST');
       const headers = new Headers(init.headers);
       expect(headers.get('x-goog-api-key')).toBe(API_KEY);
@@ -1145,8 +1209,7 @@ describe('Google streaming SSE connection tests', () => {
 
   it('normalizes root Google base URLs to /v1beta and keeps models/ prefix', async () => {
     const fetchImpl = vi.fn<typeof fetch>(
-      async () =>
-        googleSseResponse([`data: ${JSON.stringify({ candidates: [] })}\n\n`]).response,
+      async () => googleSseResponse([`data: ${JSON.stringify({ candidates: [] })}\n\n`]).response,
     );
 
     const result = await new ModelConnectionTester({ fetchImpl }).test('google-root-url', {

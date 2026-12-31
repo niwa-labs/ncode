@@ -407,7 +407,7 @@ describe('resolveOfficialTitleModelRef', () => {
       {
         'MiniMax-M4': flagshipModelConfig,
         'MiniMax-M3.1-Flash': { ...flashModelConfig, enabled: false },
-        'MiniMax-M3': flagshipModelConfig,
+        'MiniMax-M3.1-Pro': flagshipModelConfig,
       },
       {},
       { defaultFlashModel: 'MiniMax-M3.1-Flash' },
@@ -456,8 +456,8 @@ describe('runtime default read-boundary parameter normalization', () => {
 
   it('replaces a retired minimax-legacy defaultModel and drops its 512k window on createSession and queue admission', () => {
     const config: LocalRuntimeConfig = {
-      dataDir: '/tmp/legacy-retired-create',
-      defaultModel: 'custom_provider:minimax-legacy/retired-model',
+      dataDir: '/tmp/legacy-flash-preview-create',
+      defaultModel: 'custom_provider:minimax-legacy/MiniMax-M3.1-Flash-Preview',
       defaultModelContextWindow: 512_000,
       defaultModelThinking: { effort: 'removed' },
       provider: {
@@ -541,7 +541,10 @@ describe('runtime default read-boundary parameter normalization', () => {
       variant: '',
     });
     expect(
-      resolveRequestedSessionModel({ ...thinkingDefault, defaultModelVariant: '' }, { reasoning: true }),
+      resolveRequestedSessionModel(
+        { ...thinkingDefault, defaultModelVariant: '' },
+        { reasoning: true },
+      ),
     ).toMatchObject({
       providerId: 'minimax',
       modelId: 'MiniMax-M3',
@@ -549,7 +552,7 @@ describe('runtime default read-boundary parameter normalization', () => {
     });
   });
 
-  it('preserves a BYOK smaller custom context window and disabled thinking effort unless explicitly enabled', () => {
+  it('preserves a BYOK smaller custom context window and disabled thinking effort', () => {
     const byokConfig: LocalRuntimeConfig = {
       dataDir: '/tmp/byok-smaller-window-and-off',
       defaultModel: 'custom_provider:work/custom-thinker',
@@ -576,7 +579,9 @@ describe('runtime default read-boundary parameter normalization', () => {
       thinking: { effort: 'off' },
     });
     expect(resolveRequestedSessionModel(byokConfig, { reasoning: true }).thinking).toBeUndefined();
-    expect(resolveRequestedSessionModel(byokConfig, { variant: 'thinking' }).thinking).toBeUndefined();
+    expect(
+      resolveRequestedSessionModel(byokConfig, { variant: 'thinking' }).thinking,
+    ).toBeUndefined();
   });
 
   it('preserves defaultModelThinking and session effectiveModelThinking when explicit queue request names the same model without --effort', () => {

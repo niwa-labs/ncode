@@ -31,12 +31,7 @@ type LocalTurnPermissionRuleAction = 'read' | 'write' | 'delete' | 'execute' | '
 export type LocalTurnPermissionMarkDecidedBy = 'classifier' | 'rule' | 'mode';
 export type LocalTurnPermissionMarkRuleKind = 'builtin' | 'session' | 'agent' | 'global' | null;
 export type LocalTurnPermissionMarkMode =
-  | 'default'
-  | 'auto'
-  | 'bypassPermissions'
-  | 'acceptEdits'
-  | 'dontAsk'
-  | 'off';
+  'default' | 'auto' | 'bypassPermissions' | 'acceptEdits' | 'dontAsk' | 'off';
 
 export type LocalTurnPermissionDecision =
   | {
@@ -69,6 +64,12 @@ export type LocalTurnPermissionDecision =
        * it on the user's behalf.
        */
       readonly bypassImmune?: true;
+      /**
+       * Mandatory explicit human confirmation (e.g. protected runtime credentials
+       * or degraded cloud permission context): no PreToolUse or PermissionRequest
+       * Plugin Hook (including Codex `any_prompt`) may auto-approve it.
+       */
+      readonly humanApprovalRequired?: boolean;
       /** Metrics-only: the effective mode this ask was decided in. */
       readonly permissionMode?: string;
       /** Metrics-only: the layer that raised this ask. */
@@ -138,6 +139,7 @@ function isPermissionDecisionObject(decision: unknown): decision is Record<Prope
   const ruleMatchers = Reflect.get(decision, 'ruleMatchers');
   const hookAutoApprovalEligible = Reflect.get(decision, 'hookAutoApprovalEligible');
   const bypassImmune = Reflect.get(decision, 'bypassImmune');
+  const humanApprovalRequired = Reflect.get(decision, 'humanApprovalRequired');
   return (
     isPermissionBehavior(behavior) &&
     typeof reason === 'string' &&
@@ -146,7 +148,9 @@ function isPermissionDecisionObject(decision: unknown): decision is Record<Prope
     isOptionalRuleContents(ruleContents) &&
     isOptionalRuleMatchers(ruleMatchers, ruleContents) &&
     isOptionalBoolean(hookAutoApprovalEligible) &&
+    isOptionalBoolean(humanApprovalRequired) &&
     (bypassImmune === undefined || bypassImmune === true)
+
   );
 }
 

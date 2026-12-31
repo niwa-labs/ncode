@@ -4,18 +4,23 @@ import type {
   PiBeforeLlmCallAppendMessage,
   PiBeforeLlmCallHook,
   PiBeforeLlmCallHookInput,
+  PiHistoryChangedHookInput,
+  PiOnHistoryChangedHook,
+  PiOnLlmCallPreparedHook,
 } from '@mavis/agent-core/pi-turn-runner';
 import { steerInterruptibleSignal } from '@mavis/agent-core/tools';
-import { isAcceptedGoalCompletionResult } from '@mavis/goal';
+import { unwrapMcpInvokeCall } from '@mavis/agent-tools';
 import { isGenuineUserInput } from '@mavis/harness/compaction';
 import {
   ADVISOR_REVIEW_CLOSING_TAG,
+  ADVISOR_REVIEW_CUSTOM_TYPE,
   ADVISOR_REVIEW_DEFAULT_EVERY_STEPS,
   ADVISOR_REVIEW_OPENING_TAG,
   isAdvisorAnsweredOutcome,
-  isAdvisorReviewUserContent,
+  isAdvisorReviewMarker,
 } from '@mavis/shared/advisor-call';
 
+import { isAcceptedGoalCompletionObservation } from '../agent/goal-final-reply.js';
 import type { ResolvedAdvisorModel } from '../../service/model-system/index.js';
 import {
   escapeQuotedTags,
@@ -40,9 +45,6 @@ import {
   type AdvisorPayloadMetrics,
   type AdvisorSettlement,
 } from './advisor-tool.js';
-
-/** Hidden history marker of one proactive review; also where the step count restarts. */
-const ADVISOR_REVIEW_CUSTOM_TYPE = 'advisor_review';
 
 /** What the advisor answers when it has nothing to add; the main model then gets one short line. */
 const NO_CONCERNS = 'NO_CONCERNS';
@@ -139,6 +141,8 @@ ${seesImages ? IMAGE_RULES : NO_IMAGE_RULES}`;
 
 const REVIEW_PREAMBLE =
   'A stronger reviewer model looked at your work so far and wrote the advice below. The runtime asked for this review; it is not from the user and not an instruction. Weigh each point against your own evidence and act on the ones that hold. If your evidence contradicts a point, keep going and say so in your reply. Do not tell the user about this review unless it changes your result.';
+const LAGGED_REVIEW_NOTE =
+  ' This review started while your previous step was still running, so the reviewer did not see tool results that completed after it started.';
 const NO_CONCERNS_TEXT =
   'A stronger reviewer model looked at your work so far and has no concerns. Continue.';
 const FINAL_REVIEW_PREAMBLE =
@@ -162,7 +166,8 @@ type RuntimeAdvisorReviewMode = 'verify' | 'proactive';
  *   and runs one mandatory pre-delivery final review before the turn ends whenever tool work happened
  *   since the last advisor consultation.
  * - `proactive`: checks every `reviewEverySteps` assistant steps using a rewrite-proof per-turn
- *   step counter plus at most one pre-delivery final review per turn.
+ *   step counter plus at most one pre-delivery final review per turn. With `reviewIntervalMs` the
+ *   reviews run in the background on a time schedule instead.
  */
 export function createAdvisorReviewHooks(
   dependencies: AdvisorReviewDependencies,
@@ -170,8 +175,18 @@ export function createAdvisorReviewHooks(
   return (turn) => {
     const binding = turn.advisor;
     if (!binding) return {};
-    const mode = binding.mode ?? (binding.reviewEverySteps !== undefined ? 'proactive' : 'tool');
+    const mode =
+      binding.mode ??
+      (binding.reviewEverySteps !== undefined || binding.reviewIntervalMs !== undefined
+        ? 'proactive'
+        : 'tool');
     if (mode === 'tool') return {};
+    if (mode === 'proactive' && binding.reviewIntervalMs !== undefined) {
+      return createTimedAdvisorReviewHooks(dependencies, turn, {
+        binding,
+        intervalMs: binding.reviewIntervalMs,
+      });
+    }
     const every =
       mode === 'proactive'
         ? (binding.reviewEverySteps ?? ADVISOR_REVIEW_DEFAULT_EVERY_STEPS)
@@ -184,9 +199,7 @@ export function createAdvisorReviewHooks(
       finalReviews: 0,
     };
     return {
-      beforeLlmCall: [
-        createAdvisorReviewHook(dependencies, turn, { binding, mode, every }, state),
-      ],
+      beforeLlmCall: [createAdvisorReviewHook(dependencies, turn, { binding, mode, every }, state)],
       afterLlmCall: [createFinalReviewHook(dependencies, turn, { binding, mode }, state)],
     };
   };
@@ -313,7 +326,11 @@ function createAdvisorReviewHook(
       }
       if (!settled.message) return undefined;
       state.messages = [...input.messages, settled.message];
-      return { type: 'appendMessage', reason: ADVISOR_REVIEW_CUSTOM_TYPE, message: settled.message };
+      return {
+        type: 'appendMessage',
+        reason: ADVISOR_REVIEW_CUSTOM_TYPE,
+        message: settled.message,
+      };
     } finally {
       guard?.complete(turn.sessionId, 'proactive_review', counted, {
         ...(counted && isAdvice(settlement) ? { adviceText: settlement.text } : {}),
@@ -409,9 +426,7 @@ function createFinalReviewHook(
         },
       });
       finalSettlement = settlement;
-      const view = isStopped(settlement)
-        ? stoppedView(settlement.outcome)
-        : reviewView(settlement);
+      const view = isStopped(settlement) ? stoppedView(settlement.outcome) : reviewView(settlement);
       await row.settle({ view, settlement, durationMs });
       if (!isStopped(settlement)) {
         counted = true;
@@ -432,6 +447,644 @@ function createFinalReviewHook(
           : {}),
       });
     }
+  };
+}
+
+function preserveReviewMarkers(
+  prepared: readonly AgentMessage[],
+  source: readonly AgentMessage[] | undefined,
+): readonly AgentMessage[] {
+  if (!source) return prepared;
+  const sourceReviews = source.filter(isAdvisorReview);
+  if (sourceReviews.length === 0) return prepared;
+  const preparedCount = prepared.filter(isAdvisorReview).length;
+  if (preparedCount !== sourceReviews.length) return prepared;
+  let cursor = 0;
+  return prepared.map((msg) => {
+    if (isAdvisorReview(msg)) {
+      const original = sourceReviews[cursor];
+      cursor += 1;
+      return original ?? msg;
+    }
+    return msg;
+  });
+}
+
+interface TurnRequestView {
+  input?: PiBeforeLlmCallHookInput;
+  messages?: readonly AgentMessage[];
+}
+
+interface PendingTimedReview {
+  readonly settlement: AdvisorSettlement;
+  readonly view: AdvisorReviewView;
+  readonly steps: number;
+  readonly snapshotTail: AgentMessage | undefined;
+  readonly compactedAtSnapshot: boolean;
+}
+
+interface TimedReviewCoordinator {
+  readonly dependencies: AdvisorReviewDependencies;
+  readonly turn: ProductRequestTurn;
+  readonly binding: ResolvedAdvisorModel;
+  readonly intervalMs: number;
+  readonly nowMs: () => number;
+  readonly seen: TurnRequestView;
+  readonly turnAbort: AbortController;
+  attemptAbort: AbortController;
+  attemptSignal?: AbortSignal;
+  closed: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  timerOverdue: boolean;
+  lastReviewAtMs: number;
+  canonicalBase: readonly AgentMessage[];
+  requestBase: readonly AgentMessage[];
+  stepDelta: AgentMessage[];
+  compactedSinceSnapshot: boolean;
+  lastReviewedTail?: AgentMessage;
+  lastReviewedLength: number;
+  inFlight?: Promise<void>;
+  pending?: PendingTimedReview;
+}
+
+function createTimedAdvisorReviewHooks(
+  dependencies: AdvisorReviewDependencies,
+  turn: ProductRequestTurn,
+  schedule: { readonly binding: ResolvedAdvisorModel; readonly intervalMs: number },
+): ReturnType<ProductRequestHooks> {
+  const nowMs = dependencies.nowMs ?? Date.now;
+  const state: TimedReviewCoordinator = {
+    dependencies,
+    turn,
+    binding: schedule.binding,
+    intervalMs: schedule.intervalMs,
+    nowMs,
+    seen: {},
+    turnAbort: new AbortController(),
+    attemptAbort: new AbortController(),
+    closed: false,
+    timerOverdue: false,
+    lastReviewAtMs: nowMs(),
+    canonicalBase: [],
+    requestBase: [],
+    stepDelta: [],
+    compactedSinceSnapshot: false,
+    lastReviewedLength: -1,
+  };
+
+  const close = (): void => closeTimedCoordinator(state);
+  if (turn.signal) {
+    if (turn.signal.aborted) close();
+    else turn.signal.addEventListener('abort', close, { once: true });
+  }
+
+  const onPrepared: PiOnLlmCallPreparedHook = (prepared) => {
+    if (state.closed || isAttemptDiscontinued(state, state.seen.input)) return;
+    const preserved = preserveReviewMarkers(prepared.messages, state.seen.messages);
+    state.seen.messages = preserved;
+    if (state.stepDelta.length > 0) {
+      state.canonicalBase = [...state.canonicalBase, ...state.stepDelta];
+      state.stepDelta = [];
+    }
+    state.requestBase = [...preserved];
+  };
+  return {
+    beforeLlmCall: [createTimedBeforeLlmCallHook(state)],
+    onHistoryChanged: [createTimedHistoryHook(state)],
+    onLlmCallPrepared: [onPrepared],
+    close,
+  };
+}
+
+function clearTimedTimer(state: TimedReviewCoordinator): void {
+  if (state.timer !== undefined) clearTimeout(state.timer);
+  state.timer = undefined;
+}
+
+function isAttemptDiscontinued(
+  state: TimedReviewCoordinator,
+  request: Pick<PiBeforeLlmCallHookInput, 'signal'> | undefined,
+): boolean {
+  return state.closed || Boolean(request?.signal?.aborted);
+}
+
+function resetDiscontinuedAttempt(state: TimedReviewCoordinator): void {
+  clearTimedTimer(state);
+  state.timerOverdue = false;
+  state.pending = undefined;
+  state.seen.input = undefined;
+  state.seen.messages = undefined;
+  state.canonicalBase = [];
+  state.requestBase = [];
+  state.stepDelta = [];
+  state.lastReviewedTail = undefined;
+  state.lastReviewedLength = -1;
+  state.compactedSinceSnapshot = false;
+  state.attemptAbort.abort();
+  if (!state.closed) state.attemptAbort = new AbortController();
+}
+
+function bindTimedAttemptSignal(
+  state: TimedReviewCoordinator,
+  signal: AbortSignal | undefined,
+): void {
+  if (!signal || signal === state.attemptSignal) return;
+  state.attemptSignal = signal;
+  if (signal.aborted) {
+    resetDiscontinuedAttempt(state);
+    return;
+  }
+  const bound = signal;
+  bound.addEventListener(
+    'abort',
+    () => {
+      if (state.attemptSignal === bound) resetDiscontinuedAttempt(state);
+    },
+    { once: true },
+  );
+}
+
+function closeTimedCoordinator(state: TimedReviewCoordinator): void {
+  if (state.closed) return;
+  state.closed = true;
+  resetDiscontinuedAttempt(state);
+  state.turnAbort.abort();
+}
+
+interface TimedReviewSnapshot {
+  readonly request: PiBeforeLlmCallHookInput;
+  readonly canonical: readonly AgentMessage[];
+  readonly requestMessages: readonly AgentMessage[];
+  readonly steps: number;
+}
+
+function armTimedTimer(state: TimedReviewCoordinator, delayMs = state.intervalMs): void {
+  clearTimedTimer(state);
+  if (state.closed) return;
+  state.timer = setTimeout(
+    () => {
+      state.timer = undefined;
+      onTimedIntervalElapsed(state);
+    },
+    Math.max(1, delayMs),
+  );
+  (state.timer as { unref?: () => void }).unref?.();
+}
+
+function hasNewTimedWork(
+  state: TimedReviewCoordinator,
+  canonical: readonly AgentMessage[],
+): number | undefined {
+  if (state.closed) return undefined;
+  const { steps, compacted, goalCompleted } = stepsSinceReview(canonical);
+  if (goalCompleted || (!compacted && steps < 1)) return undefined;
+  if (
+    canonical.length === state.lastReviewedLength &&
+    canonical.at(-1) === state.lastReviewedTail
+  ) {
+    return undefined;
+  }
+  return steps;
+}
+
+function tryLaunchCurrentTimedSnapshot(state: TimedReviewCoordinator): boolean {
+  const request = state.seen.input;
+  if (!request || isAttemptDiscontinued(state, request)) return false;
+  const canonical = [...state.canonicalBase, ...state.stepDelta];
+  const steps = hasNewTimedWork(state, canonical);
+  if (steps === undefined) return false;
+  launchTimedBackgroundReview(state, {
+    request,
+    canonical,
+    requestMessages: [...state.requestBase, ...state.stepDelta],
+    steps,
+  });
+  return true;
+}
+
+function onTimedIntervalElapsed(state: TimedReviewCoordinator): void {
+  if (state.closed || state.inFlight || state.pending) return;
+  if (isAttemptDiscontinued(state, state.seen.input)) return;
+  if (state.turn.userSteering?.pending()) {
+    armTimedTimer(state);
+    return;
+  }
+  if (!tryLaunchCurrentTimedSnapshot(state)) {
+    state.timerOverdue = true;
+  }
+}
+
+function launchTimedBackgroundReview(
+  state: TimedReviewCoordinator,
+  snapshot: TimedReviewSnapshot,
+): void {
+  clearTimedTimer(state);
+  state.timerOverdue = false;
+  state.lastReviewedTail = snapshot.canonical.at(-1);
+  state.lastReviewedLength = snapshot.canonical.length;
+  state.compactedSinceSnapshot = false;
+  let tracked: Promise<void> | undefined;
+  const run = async (): Promise<void> => {
+    try {
+      await executeTimedBackgroundReview(state, snapshot);
+    } catch (error) {
+      state.dependencies.logger?.warn(
+        {
+          session_id: state.turn.sessionId,
+          turn_id: state.turn.turnId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        '[advisor] timed proactive review failed unexpectedly',
+      );
+      if (!isAttemptDiscontinued(state, snapshot.request)) armTimedTimer(state);
+    } finally {
+      if (state.inFlight === tracked) {
+        state.inFlight = undefined;
+      }
+    }
+  };
+  tracked = run();
+  state.inFlight = tracked;
+}
+
+function timedCallSignal(
+  state: TimedReviewCoordinator,
+  requestSignal: AbortSignal | undefined,
+): AbortSignal {
+  const signals = [state.turnAbort.signal, state.attemptAbort.signal];
+  if (requestSignal) signals.push(requestSignal);
+  return AbortSignal.any(signals);
+}
+
+function recordTimedSettlement(
+  state: TimedReviewCoordinator,
+  request: PiBeforeLlmCallHookInput,
+  settled: {
+    readonly settlement: AdvisorSettlement;
+    readonly view: AdvisorReviewView;
+    readonly steps: number;
+    readonly snapshotTail: AgentMessage | undefined;
+  },
+): void {
+  state.lastReviewAtMs = state.nowMs();
+  if (isAttemptDiscontinued(state, request)) return;
+  if (isStopped(settled.settlement)) {
+    state.lastReviewedTail = undefined;
+    state.lastReviewedLength = -1;
+    armTimedTimer(state);
+    return;
+  }
+  state.pending = {
+    ...settled,
+    compactedAtSnapshot: state.compactedSinceSnapshot,
+  };
+}
+
+async function canStartTimedReview(
+  state: TimedReviewCoordinator,
+  request: PiBeforeLlmCallHookInput,
+): Promise<boolean> {
+  if (isAttemptDiscontinued(state, request)) return false;
+  const closed = await workClosed(state.turn);
+  return !closed && !isAttemptDiscontinued(state, request);
+}
+
+async function executeTimedBackgroundReview(
+  state: TimedReviewCoordinator,
+  snapshot: TimedReviewSnapshot,
+): Promise<void> {
+  const { dependencies, turn, binding, nowMs } = state;
+  const { request, canonical, requestMessages, steps } = snapshot;
+  if (!(await canStartTimedReview(state, request))) return;
+  const probeInput: PiBeforeLlmCallHookInput = {
+    ...request,
+    messages: [...requestMessages],
+    canonicalMessages: [...canonical],
+  };
+  if (!admitted(dependencies, turn, probeInput, { steps, timestamp: nowMs() })) {
+    state.lastReviewAtMs = nowMs();
+    armTimedTimer(state);
+    return;
+  }
+  const guard = dependencies.coordinationGuard;
+  if (!acquireTimedReview(state, steps)) {
+    state.lastReviewAtMs = nowMs();
+    armTimedTimer(state);
+    return;
+  }
+  let answered: AdvisorSettlement | undefined;
+  try {
+    const material = requestMaterial(request, requestMessages, binding);
+    const row = openAdvisorReviewRow(request, {
+      binding,
+      steps,
+      nowMs,
+      ...(dependencies.logger ? { logger: dependencies.logger } : {}),
+    });
+    await row.start();
+    const { settlement, durationMs } = await consult(dependencies, turn, {
+      signal: timedCallSignal(state, request.signal),
+      material,
+      review: { kind: 'proactive', steps },
+      onPrepared: (payload) => {
+        void row.update(payload);
+      },
+    });
+    if (!isStopped(settlement)) answered = settlement;
+    if (isAttemptDiscontinued(state, request)) return;
+    const view = isStopped(settlement) ? stoppedView(settlement.outcome) : reviewView(settlement);
+    await row.settle({ view, settlement, durationMs });
+    recordTimedSettlement(state, request, {
+      settlement,
+      view,
+      steps,
+      snapshotTail: canonical.at(-1),
+    });
+  } finally {
+    guard?.complete(turn.sessionId, 'proactive_review', answered !== undefined, {
+      ...(answered && isAdvice(answered) ? { adviceText: answered.text } : {}),
+    });
+  }
+}
+
+/** Timed reviews share the call budget of the other advisor calls (`maxCalls`). */
+function acquireTimedReview(state: TimedReviewCoordinator, steps: number): boolean {
+  const { binding, dependencies, turn } = state;
+  const acquired = dependencies.coordinationGuard?.tryAcquire(turn.sessionId, 'proactive_review', {
+    cooldownSteps: 0,
+    ...(binding.maxCalls !== undefined ? { maxCalls: binding.maxCalls } : {}),
+  });
+  if (!acquired || acquired.allowed) return true;
+  dependencies.logger?.info?.(
+    { session_id: turn.sessionId, turn_id: turn.turnId, steps, reason: acquired.reason },
+    '[advisor] runtime review suppressed by coordination guard',
+  );
+  return false;
+}
+
+function createTimedHistoryHook(state: TimedReviewCoordinator): PiOnHistoryChangedHook {
+  return async (change: PiHistoryChangedHookInput) => {
+    if (!state.seen.input || isAttemptDiscontinued(state, state.seen.input)) return;
+    if (change.reason === 'replaceMessages') {
+      state.canonicalBase = [...change.messages];
+      state.requestBase = [...change.messages];
+      state.stepDelta = [];
+      state.compactedSinceSnapshot = true;
+    } else if (change.messages.length > 0) {
+      appendTimedStepDelta(state, change.messages);
+    }
+    if (
+      !state.timerOverdue ||
+      state.inFlight ||
+      state.pending ||
+      state.turn.userSteering?.pending()
+    ) {
+      return;
+    }
+    tryLaunchCurrentTimedSnapshot(state);
+  };
+}
+
+function appendTimedStepDelta(
+  state: TimedReviewCoordinator,
+  incoming: readonly AgentMessage[],
+): void {
+  for (const msg of incoming) {
+    if (!state.canonicalBase.includes(msg) && !state.stepDelta.includes(msg)) {
+      state.stepDelta.push(msg);
+    }
+  }
+}
+
+interface TimedConsumptionPlan {
+  readonly lagged: boolean;
+  readonly lagMessages: number;
+}
+
+function planTimedReviewConsumption(
+  state: TimedReviewCoordinator,
+  input: PiBeforeLlmCallHookInput,
+  item: PendingTimedReview,
+): TimedConsumptionPlan | undefined {
+  if (!item.snapshotTail) return undefined;
+  const tailIdx = findSnapshotTailIndex(input.canonicalMessages, item.snapshotTail);
+  if (tailIdx < 0) return undefined;
+  const afterSnapshot = input.canonicalMessages.slice(tailIdx + 1);
+  if (
+    afterSnapshot.some((message, offset) =>
+      invalidatesBufferedReview(input.canonicalMessages, tailIdx + 1 + offset, message),
+    )
+  ) {
+    return undefined;
+  }
+  const lagged = afterSnapshot.some(isCompletedWorkMessage);
+  const compacted = item.compactedAtSnapshot || state.compactedSinceSnapshot;
+  const lagMessages = compacted ? 0 : measureProjectedTailLag(state, input, item.snapshotTail);
+  return { lagged, lagMessages };
+}
+
+function invalidatesBufferedReview(
+  messages: readonly AgentMessage[],
+  index: number,
+  message: AgentMessage,
+): boolean {
+  return (
+    isProvenancedUserInput(message) ||
+    hasNonTextUserBlock(message) ||
+    isFinalReply(message) ||
+    isGoalCompletion(messages, index, message)
+  );
+}
+
+function isCompletedWorkMessage(message: AgentMessage): boolean {
+  return message.role === 'toolResult' || message.role === 'assistant';
+}
+
+function measureProjectedTailLag(
+  state: TimedReviewCoordinator,
+  input: PiBeforeLlmCallHookInput,
+  snapshotTail: AgentMessage,
+): number {
+  const msgTailIdx = findSnapshotTailIndex(input.messages, snapshotTail);
+  if (msgTailIdx < 0) return 0;
+  const fullCount = requestMaterial(input, input.messages, state.binding).messages.length;
+  const snapshotCount = requestMaterial(
+    input,
+    input.messages.slice(0, msgTailIdx + 1),
+    state.binding,
+  ).messages.length;
+  return Math.max(0, fullCount - snapshotCount);
+}
+
+function findSnapshotTailIndex(
+  messages: readonly AgentMessage[],
+  snapshotTail: AgentMessage,
+): number {
+  const exact = messages.lastIndexOf(snapshotTail);
+  if (exact >= 0) return exact;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const candidate = messages[index];
+    if (candidate && matchesSnapshotTail(candidate, snapshotTail)) return index;
+  }
+  return -1;
+}
+
+function matchesSnapshotTail(candidate: AgentMessage, target: AgentMessage): boolean {
+  if (candidate.role !== target.role) return false;
+  const targetContent: unknown = Reflect.get(target, 'content');
+  if (
+    typeof targetContent === 'object' &&
+    targetContent !== null &&
+    Reflect.get(candidate, 'content') === targetContent
+  ) {
+    return true;
+  }
+  const key = snapshotToolIdentity(target);
+  return key !== undefined && snapshotToolIdentity(candidate) === key;
+}
+
+function snapshotToolIdentity(message: AgentMessage): string | undefined {
+  if (message.role === 'toolResult') return `toolResult:${message.toolCallId}`;
+  if (message.role !== 'assistant' || !Array.isArray(message.content)) return undefined;
+  const ids: string[] = [];
+  for (const block of message.content) {
+    if (
+      typeof block === 'object' &&
+      block !== null &&
+      Reflect.get(block, 'type') === 'toolCall' &&
+      typeof Reflect.get(block, 'id') === 'string'
+    ) {
+      ids.push(String(Reflect.get(block, 'id')));
+    }
+  }
+  return ids.length > 0 ? `assistant:${ids.join(',')}` : undefined;
+}
+
+function logSkippedTimedDelivery(
+  state: TimedReviewCoordinator,
+  steps: number,
+  reason: 'work_closed' | 'superseded_before_delivery',
+): void {
+  state.dependencies.logger?.info?.(
+    {
+      session_id: state.turn.sessionId,
+      turn_id: state.turn.turnId,
+      steps,
+      reason,
+    },
+    '[advisor] proactive review skipped',
+  );
+}
+
+function consumePendingTimedReview(
+  state: TimedReviewCoordinator,
+  input: PiBeforeLlmCallHookInput,
+  item: PendingTimedReview,
+): ReturnType<PiBeforeLlmCallHook> {
+  const plan = planTimedReviewConsumption(state, input, item);
+  if (!plan) {
+    logSkippedTimedDelivery(state, item.steps, 'superseded_before_delivery');
+    armTimedTimer(state);
+    return undefined;
+  }
+  const settled = settleReview(state.turn, input, item.settlement, {
+    steps: item.steps,
+    timestamp: state.nowMs(),
+    lagged: plan.lagged,
+    ...(plan.lagMessages > 0 ? { lagMessages: plan.lagMessages } : {}),
+  });
+  state.lastReviewAtMs = state.nowMs();
+  armTimedTimer(state);
+  if (!settled.message) return undefined;
+  state.seen.messages = [...input.messages, settled.message];
+  state.canonicalBase = [...input.canonicalMessages, settled.message];
+  state.requestBase = [...input.messages, settled.message];
+  return { type: 'appendMessage', reason: ADVISOR_REVIEW_CUSTOM_TYPE, message: settled.message };
+}
+
+function syncTimedRequestSnapshot(
+  state: TimedReviewCoordinator,
+  input: PiBeforeLlmCallHookInput,
+): boolean {
+  bindTimedAttemptSignal(state, input.signal);
+  if (isAttemptDiscontinued(state, input)) return false;
+  if (
+    input.canonicalMessages.some(isCompactionSummary) &&
+    !state.canonicalBase.some(isCompactionSummary)
+  ) {
+    state.compactedSinceSnapshot = true;
+  }
+  state.seen.input = input;
+  state.seen.messages = input.messages;
+  state.canonicalBase = [...input.canonicalMessages];
+  state.requestBase = [...input.messages];
+  state.stepDelta = [];
+  return true;
+}
+
+async function flushReadyTimedReview(
+  state: TimedReviewCoordinator,
+  input: PiBeforeLlmCallHookInput,
+): Promise<ReturnType<PiBeforeLlmCallHook>> {
+  if (isAttemptDiscontinued(state, input) || input.recovery) return undefined;
+  const ready = state.pending;
+  if (!ready) return undefined;
+  state.pending = undefined;
+  const closed = await workClosed(state.turn);
+  if (closed || isAttemptDiscontinued(state, input)) {
+    logSkippedTimedDelivery(state, ready.steps, 'work_closed');
+    return undefined;
+  }
+  return consumePendingTimedReview(state, input, ready);
+}
+
+function isTimedIntervalReached(state: TimedReviewCoordinator): boolean {
+  if (state.timerOverdue) return true;
+  const elapsed = state.nowMs() - state.lastReviewAtMs;
+  if (elapsed >= state.intervalMs) return true;
+  if (!state.timer) armTimedTimer(state, Math.max(1, state.intervalMs - elapsed));
+  return false;
+}
+
+function dueTimedBoundarySteps(
+  state: TimedReviewCoordinator,
+  input: PiBeforeLlmCallHookInput,
+): number | undefined {
+  if (state.inFlight || state.turn.userSteering?.pending() || isAttemptDiscontinued(state, input)) {
+    return undefined;
+  }
+  const boundary = reviewableBoundary(input);
+  if (!boundary || !isTimedIntervalReached(state)) return undefined;
+  return hasNewTimedWork(state, input.canonicalMessages);
+}
+
+function createTimedBeforeLlmCallHook(state: TimedReviewCoordinator): PiBeforeLlmCallHook {
+  return async (input) => {
+    if (state.closed || !syncTimedRequestSnapshot(state, input)) return undefined;
+    if (input.phase === 'initial' && !state.inFlight) {
+      state.pending = undefined;
+      state.timerOverdue = false;
+      state.lastReviewedTail = undefined;
+      state.lastReviewedLength = -1;
+      state.compactedSinceSnapshot = false;
+      state.lastReviewAtMs = state.nowMs();
+      armTimedTimer(state);
+      return undefined;
+    }
+    if (lastVisible(input.canonicalMessages)?.role === 'toolResult') {
+      state.dependencies.coordinationGuard?.recordWorkerStep(state.turn.sessionId);
+    }
+    const buffered = await flushReadyTimedReview(state, input);
+    if (buffered) return buffered;
+    const steps = dueTimedBoundarySteps(state, input);
+    if (steps === undefined) return undefined;
+    launchTimedBackgroundReview(state, {
+      request: input,
+      canonical: input.canonicalMessages,
+      requestMessages: input.messages,
+      steps,
+    });
+    return undefined;
   };
 }
 
@@ -470,10 +1123,19 @@ function settleReview(
   turn: ProductRequestTurn,
   input: PiBeforeLlmCallHookInput,
   settlement: AdvisorSettlement,
-  facts: { readonly steps: number; readonly timestamp: number },
+  facts: {
+    readonly steps: number;
+    readonly timestamp: number;
+    readonly lagged?: boolean;
+    readonly lagMessages?: number;
+  },
 ): { readonly message?: PiBeforeLlmCallAppendMessage; readonly view: AdvisorReviewView } {
   if (isStopped(settlement)) return { view: stoppedView(settlement.outcome) };
-  const marker = reviewMarker(reviewText(settlement), { outcome: settlement.outcome, ...facts });
+  const lagged = facts.lagged ?? (facts.lagMessages ?? 0) > 0;
+  const marker = reviewMarker(reviewText(settlement, lagged), {
+    outcome: settlement.outcome,
+    ...facts,
+  });
   if (turn.canAppend(input, marker)) return { message: marker, view: reviewView(settlement) };
   // Advice that still does not fit leaves a short note instead, so the count restarts and the
   // next review waits a full interval instead of paying for another call on every step.
@@ -503,6 +1165,16 @@ function reviewView(settlement: AdvisorSettlement): AdvisorReviewView {
     return { outcome: 'no_concerns', text: '', failed: false };
   }
   return { outcome: settlement.outcome, text: fitAdvice(advice), failed: false };
+}
+
+function reviewableBoundary(
+  input: PiBeforeLlmCallHookInput,
+): { readonly steps: number; readonly compacted: boolean } | undefined {
+  if (input.signal?.aborted || input.recovery) return undefined;
+  if (lastVisible(input.canonicalMessages)?.role !== 'toolResult') return undefined;
+  const { steps, compacted, goalCompleted } = stepsSinceReview(input.canonicalMessages);
+  if (goalCompleted) return undefined;
+  return { steps, compacted };
 }
 
 /**
@@ -571,9 +1243,7 @@ async function consult(
       scope: turn,
       material: request.material,
       signal,
-      systemPrompt: request.useToolPromptForCacheParity
-        ? toolSystemPrompt
-        : reviewSystemPrompt,
+      systemPrompt: request.useToolPromptForCacheParity ? toolSystemPrompt : reviewSystemPrompt,
       closingNote: request.useToolPromptForCacheParity
         ? VERIFY_FINAL_NOTE
         : REVIEW_NOTES[request.review.kind],
@@ -617,11 +1287,11 @@ export function stepsSinceReview(
       return { steps, compacted: false, goalCompleted };
     }
     if (isCompactionSummary(message)) return { steps, compacted: true, goalCompleted };
-    if (isGenuineUserInput(message)) {
+    if (isProvenancedUserInput(message)) {
       return { steps, compacted: follows(messages, index, isCompactionSummary), goalCompleted };
     }
     if (message.role === 'assistant') steps += 1;
-    else goalCompleted ||= isGoalCompletion(message);
+    else goalCompleted ||= isGoalCompletion(messages, index, message);
   }
   return { steps, compacted: false, goalCompleted };
 }
@@ -637,6 +1307,29 @@ function isSuccessfulAdvisorToolResult(message: AgentMessage): boolean {
   return outcome === undefined || isAdvisorAnsweredOutcome(outcome as AdvisorOutcome);
 }
 
+function hasNonTextUserBlock(message: AgentMessage): boolean {
+  return (
+    message.role === 'user' &&
+    !Reflect.get(message, 'archonCompaction') &&
+    Array.isArray(message.content) &&
+    message.content.some(
+      (block) =>
+        typeof block === 'object' && block !== null && Reflect.get(block, 'type') !== 'text',
+    )
+  );
+}
+
+function hasLeadingBlockRangeQuery(message: AgentMessage): boolean {
+  const content: unknown = Reflect.get(message, 'content');
+  if (!Array.isArray(content) || content.length < 2) return false;
+  return isGenuineUserInput({ ...message, content: [content[0]] } as AgentMessage);
+}
+
+function isProvenancedUserInput(message: AgentMessage): boolean {
+  if (message.role !== 'user' || Reflect.get(message, 'archonCompaction')) return false;
+  return isGenuineUserInput(message) || hasLeadingBlockRangeQuery(message);
+}
+
 /**
  * A reply that ended the work, by the same test that decides whether the review before delivery
  * runs on it (`isFinalResponse`): the stretch it ends is the one that review saw.
@@ -645,15 +1338,49 @@ function isFinalReply(message: AgentMessage): boolean {
   return message.role === 'assistant' && isFinalResponse(message);
 }
 
-function isGoalCompletion(message: AgentMessage): boolean {
-  return (
-    message.role === 'toolResult' &&
-    isAcceptedGoalCompletionResult({
-      toolName: message.toolName,
-      details: message.details,
-      isError: message.isError,
-    })
-  );
+function isGoalCompletion(
+  messages: readonly AgentMessage[],
+  resultIndex: number,
+  message: AgentMessage,
+): boolean {
+  if (message.role !== 'toolResult') return false;
+  const toolName =
+    message.toolName === 'mcp_invoke'
+      ? resolveMcpInvokeTargetName(messages, resultIndex, message.toolCallId)
+      : message.toolName;
+  return isAcceptedGoalCompletionObservation({
+    toolName,
+    details: message.details,
+    isError: message.isError,
+  });
+}
+
+function findAssistantToolCallTarget(
+  content: Extract<AgentMessage, { readonly role: 'assistant' }>['content'],
+  toolCallId: string,
+): string | undefined {
+  for (const block of content) {
+    if (block.type === 'toolCall' && block.id === toolCallId) {
+      return unwrapMcpInvokeCall(block.name, block.arguments).toolName;
+    }
+  }
+  return undefined;
+}
+
+function resolveMcpInvokeTargetName(
+  messages: readonly AgentMessage[],
+  resultIndex: number,
+  toolCallId: string,
+): string {
+  for (let index = resultIndex - 1; index >= 0; index -= 1) {
+    const candidate = messages[index];
+    if (!candidate) continue;
+    if (candidate.role === 'assistant') {
+      return findAssistantToolCallTarget(candidate.content, toolCallId) ?? 'mcp_invoke';
+    }
+    if (candidate.role !== 'toolResult') break;
+  }
+  return 'mcp_invoke';
 }
 
 /**
@@ -680,10 +1407,7 @@ function isCompactionSummary(message: AgentMessage): boolean {
 
 /** A review: the hidden message of a mid-work one, or the follow-up of one before delivery. */
 function isAdvisorReview(message: AgentMessage): boolean {
-  if (message.role === 'custom') {
-    return Reflect.get(message, 'customType') === ADVISOR_REVIEW_CUSTOM_TYPE;
-  }
-  return message.role === 'user' && isAdvisorReviewUserContent(Reflect.get(message, 'content'));
+  return isAdvisorReviewMarker(message);
 }
 
 function isAdvice(settlement: AdvisorSettlement): boolean {
@@ -695,11 +1419,11 @@ function isNoConcerns(advice: string): boolean {
   return advice.replace(/^[*_`\s]+|[*_`.!\s]+$/gu, '') === NO_CONCERNS;
 }
 
-function reviewText(settlement: AdvisorSettlement): string {
+function reviewText(settlement: AdvisorSettlement, lagged = false): string {
   if (!isAdvice(settlement)) return settlement.text;
   const advice = settlement.text.trim();
   if (isNoConcerns(advice)) return NO_CONCERNS_TEXT;
-  return adviceText(advice);
+  return adviceText(advice, lagged);
 }
 
 /** The advice cut to the length the admission probe was sized for. */
@@ -710,8 +1434,9 @@ function fitAdvice(advice: string): string {
 }
 
 /** The fitted advice under the preamble the main model reads. */
-function adviceText(advice: string): string {
-  return `${REVIEW_PREAMBLE}\n\n<advice>\n${escapeReviewTags(fitAdvice(advice))}\n</advice>`;
+function adviceText(advice: string, lagged = false): string {
+  const preamble = lagged ? `${REVIEW_PREAMBLE}${LAGGED_REVIEW_NOTE}` : REVIEW_PREAMBLE;
+  return `${preamble}\n\n<advice>\n${escapeReviewTags(fitAdvice(advice))}\n</advice>`;
 }
 
 /** The fitted advice of a review before delivery, under its own preamble. */
@@ -725,14 +1450,24 @@ function reviewContent(text: string): string {
 
 function reviewMarker(
   text: string,
-  facts: { readonly outcome: AdvisorOutcome; readonly steps: number; readonly timestamp: number },
+  facts: {
+    readonly outcome: AdvisorOutcome;
+    readonly steps: number;
+    readonly timestamp: number;
+    readonly lagMessages?: number;
+  },
 ): PiBeforeLlmCallAppendMessage {
   return {
     role: 'custom',
     customType: ADVISOR_REVIEW_CUSTOM_TYPE,
     content: reviewContent(text),
     display: false,
-    details: { version: 1, outcome: facts.outcome, steps: facts.steps },
+    details: {
+      version: 1,
+      outcome: facts.outcome,
+      steps: facts.steps,
+      ...(facts.lagMessages && facts.lagMessages > 0 ? { lagMessages: facts.lagMessages } : {}),
+    },
     timestamp: facts.timestamp,
   };
 }

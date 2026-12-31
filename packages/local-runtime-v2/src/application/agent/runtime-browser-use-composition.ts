@@ -1,14 +1,14 @@
 import {
+  parseRequestMediaConfig,
+  resolveBrowserCompactInspect,
+  resolveBrowserPtcAutoScreenshot,
+} from '@mavis/config';
+
+import {
   initializeBrowserUseService,
+  type BrowserUseConfigSnapshot,
   type BrowserUseService,
 } from '../../service/browser-use/index.js';
-import {
-  parseRequestMediaConfig,
-  resolveBrowserScreenshotPtcAuto,
-  resolveCompactInspect,
-  type BrowserConfig,
-  type RequestMediaSettings,
-} from '@mavis/config';
 
 type BrowserUseServiceOptions = Parameters<typeof initializeBrowserUseService>[0];
 
@@ -17,19 +17,48 @@ interface RuntimeBrowserUseBetaConfig {
   readonly browserUseTooling?: boolean;
 }
 
+interface RuntimeBrowserUseConfigSource {
+  readonly beta?: RuntimeBrowserUseBetaConfig;
+  readonly requestMedia?: unknown;
+  readonly browser?: {
+    readonly screenshot?: { readonly ptcAuto?: boolean };
+    readonly compactInspect?: boolean;
+  };
+}
+
+/**
+ * The Browser Use config snapshot of one read; `browser.compactInspect` is on unless turned off.
+ * @internal
+ */
+export function readRuntimeBrowserUseConfig(
+  config: RuntimeBrowserUseConfigSource,
+  env: NodeJS.ProcessEnv = process.env,
+): BrowserUseConfigSnapshot {
+  const beta = config.beta;
+  return {
+    ...(beta?.filePanelBrowser === undefined
+      ? {}
+      : { filePanelBrowserEnabled: beta.filePanelBrowser }),
+    // Browser tooling is available unless explicitly disabled: an absent
+    // `beta.browserUseTooling` is not an opt-out.
+    browserUseToolingEnabled: beta?.browserUseTooling !== false,
+    ptcPostActionScreenshot: resolveBrowserPtcAutoScreenshot({
+      ptcAuto: config.browser?.screenshot?.ptcAuto,
+    }),
+    compactInspect: resolveBrowserCompactInspect(config.browser?.compactInspect, env),
+  };
+}
+
 export interface RuntimeBrowserUseOptions {
   readonly browserUse?: Pick<BrowserUseServiceOptions, 'adapter' | 'toolExposure'>;
   readonly runtimeOwnerKind?: string;
+  /** Host MetricsClient; Desktop and TUI report the online Browser metrics through it. */
+  readonly metrics?: BrowserUseServiceOptions['metrics'];
   readonly compatibility: {
     readonly agentHost: {
       readonly preparation: {
         readonly configBuilder: {
-          config(): {
-            readonly beta?: RuntimeBrowserUseBetaConfig;
-            readonly browser?: BrowserConfig;
-            /** М1: parsed `requestMedia` block; the screenshot encoder reads its image limits. */
-            readonly requestMedia?: RequestMediaSettings;
-          };
+          config(): RuntimeBrowserUseConfigSource;
         };
       };
     };
@@ -51,31 +80,38 @@ export function ownsElectronRuntimeCapabilities(runtimeOwnerKind: string | undef
   return runtimeOwnerKind === undefined || runtimeOwnerKind === 'electron';
 }
 
+/**
+ * Desktop conversation features (plugin recommendation cards) also run in the SSH app-server,
+ * whose DesktopService client is Desktop; CLI/TUI owners keep their own surfaces.
+ */
+export function ownsDesktopConversationCapabilities(runtimeOwnerKind: string | undefined): boolean {
+  return ownsElectronRuntimeCapabilities(runtimeOwnerKind) || runtimeOwnerKind === 'app-server';
+}
+
+/**
+ * Memory V2 (store under this Runtime's dataDir, recall, capture, memory tools) also runs in the
+ * SSH app-server, which declares it to Desktop as `memory.v2`; CLI/TUI owners do not assemble it.
+ */
+export function ownsMemoryV2RuntimeCapabilities(runtimeOwnerKind: string | undefined): boolean {
+  return ownsElectronRuntimeCapabilities(runtimeOwnerKind) || runtimeOwnerKind === 'app-server';
+}
+
+/** Cron and other scheduled owners also run in the headless app-server. */
+export function ownsScheduledRuntimeCapabilities(runtimeOwnerKind: string | undefined): boolean {
+  return ownsElectronRuntimeCapabilities(runtimeOwnerKind) || runtimeOwnerKind === 'app-server';
+}
+
 export function createRuntimeBrowserUseComposition(
   options: RuntimeBrowserUseOptions,
 ): RuntimeBrowserUseComposition {
   const service = initializeBrowserUseService({
     ...(options.browserUse?.adapter ? { adapter: options.browserUse.adapter } : {}),
     ...(options.browserUse?.toolExposure ? { toolExposure: options.browserUse.toolExposure } : {}),
-    readConfig: () => {
-      const config = options.compatibility.agentHost.preparation.configBuilder.config();
-      const beta = config.beta;
-      return {
-        ...(beta?.filePanelBrowser === undefined
-          ? {}
-          : { filePanelBrowserEnabled: beta.filePanelBrowser }),
-        // OUR b3ae3514 decision (owner bug 2026-11-07), reverted by the sync
-        // wholesale: Browser tooling is available UNLESS explicitly disabled —
-        // an absent `beta.browserUseTooling` is not an opt-out. The e2e
-        // "daemon-shape catalog carries the browser tool" pin depends on it.
-        browserUseToolingEnabled: beta?.browserUseTooling !== false,
-        compactInspect: resolveCompactInspect(config.browser?.compactInspect),
-        ptcPostActionScreenshot: resolveBrowserScreenshotPtcAuto(config.browser?.screenshot),
-      };
-    },
-    // М1: the user's `requestMedia` block (parsed into the conversation
-    // config) drives the screenshot encoding; unset keys fall back to the
-    // strictest known provider limits inside parseRequestMediaConfig.
+    ...(options.metrics ? { metrics: options.metrics } : {}),
+    readConfig: () =>
+      readRuntimeBrowserUseConfig(
+        options.compatibility.agentHost.preparation.configBuilder.config(),
+      ),
     getImageEncoding: () => {
       let requestMedia: unknown;
       try {
@@ -105,8 +141,4 @@ export function createRuntimeBrowserUseComposition(
       service.close();
     },
   };
-}
-
-export function ownsDesktopConversationCapabilities(runtimeOwnerKind: string | undefined): boolean {
-  return runtimeOwnerKind === 'electron' || runtimeOwnerKind === 'app-server';
 }

@@ -370,7 +370,10 @@ async function loginOpenAICodex(
 		state,
 		complete: async (code) => code,
 		signal: interaction.signal,
-	}).catch(() => undefined);
+	}).catch((error: unknown) => {
+		if (options?.requireLocalCallback) throw error;
+		return undefined;
+	});
 
 	interaction.notify({
 		type: "auth_url",

@@ -64,6 +64,8 @@ export interface PiBeforeLlmCallHookInput {
   thinkingRequestPatch?: Readonly<Record<string, unknown>>;
   samplingParams?: SimpleStreamOptions['samplingParams'];
   turnPhaseHeader?: string;
+  /** Resolved transport for this turn (carries managed gzip and OAuth retry when applicable). */
+  fetch?: SimpleStreamOptions['fetch'];
   /** Host-composed auxiliary provider stream (for example auto compaction). */
   streamFn?: StreamFn;
   /**
@@ -138,9 +140,7 @@ export type PiBeforeLlmCallAppendMessage = Omit<McodeCustomMessage, 'content' | 
 };
 
 export type PiAfterLlmReplacementCommit = () =>
-  | Promise<PiBeforeLlmCallAppendMessage | undefined>
-  | PiBeforeLlmCallAppendMessage
-  | undefined;
+  Promise<PiBeforeLlmCallAppendMessage | undefined> | PiBeforeLlmCallAppendMessage | undefined;
 
 export type PiBeforeLlmCallHookDecision =
   | { type: 'continue' }

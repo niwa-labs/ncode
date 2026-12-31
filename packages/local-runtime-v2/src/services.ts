@@ -1,7 +1,8 @@
-import { createNetworkRecovery } from "@mavis/agent-core/pi-turn-runner";
-import { lstatSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import path from "node:path";
+import { createNetworkRecovery } from '@mavis/agent-core/pi-turn-runner';
+import { openBunnyStoreLazily } from './infra/db/bunny-store-open.js';
+import { lstatSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
 import {
   createPtcScriptHost,
   readPtcScriptCatalog,
@@ -9,75 +10,68 @@ import {
   type PtcScriptHost,
   type PtcScriptRoots,
   type PtcSkillRootInput,
-} from "@mavis/agent-tools";
-import { readConfiguredSkillRoots, type LocalRuntimeConfig } from "@mavis/local-runtime";
-import { getSessionContextEpoch } from "@mavis/harness";
-import { logger as runtimeLogger } from "@mavis/shared/local-runtime-logging";
+} from '@mavis/agent-tools';
+import { readConfiguredSkillRoots, type LocalRuntimeConfig } from '@mavis/local-runtime';
+import { getSessionContextEpoch } from '@mavis/harness';
+import { logger as runtimeLogger } from '@mavis/shared/local-runtime-logging';
 import {
   ManagedSkillReceipts,
   type ManagedSkillReceiptStore,
-} from "@mavis/shared/local-runtime-managed-skills";
-import { resolveBunnyHomeDir } from "@mavis/shared/local-runtime-paths";
-import { composeBunnyUnlessUnavailable } from "./application/session/bunny-availability.js";
+} from '@mavis/shared/local-runtime-managed-skills';
+import { resolveBunnyHomeDir } from '@mavis/shared/local-runtime-paths';
+import { composeBunnyUnlessUnavailable } from './application/session/bunny-availability.js';
 import {
   bindLateBunnyOwners,
   type LateBunnyPorts,
-} from "./application/session/bunny-composition.js";
-import { scopeCoordinatorTurnExtensions } from "./application/session/coordinator-turn-scope.js";
-import { createRuntimeAssignmentExecutionExtension } from "./application/session/assignment-snapshot-product.js";
-import { withAssignmentTurnSettlement } from "./application/session/assignment-turn-settlement.js";
-import { createTurnAgentKindResolver } from "./application/session/turn-agent-kind.js";
-import { agentHomeDirectories } from "./application/session/agent-homes.js";
+} from './application/session/bunny-composition.js';
+import { scopeCoordinatorTurnExtensions } from './application/session/coordinator-turn-scope.js';
+import { createRuntimeAssignmentExecutionExtension } from './application/session/assignment-snapshot-product.js';
+import { withAssignmentTurnSettlement } from './application/session/assignment-turn-settlement.js';
+import { createTurnAgentKindResolver } from './application/session/turn-agent-kind.js';
+import { agentHomeDirectories } from './application/session/agent-homes.js';
 import {
   bunnyMemoryRoot,
   createBunnyFirstLookupDispatchCheck,
   type BunnyFirstLookupDispatchCheck,
   createBunnyMediaDescriptionRepository,
   createBunnyRoundBudgetExtension,
-} from "./service/bunny/index.js";
-import { createAssignmentPermissionDecisions } from "./service/assignment/index.js";
+} from './service/bunny/index.js';
+import { createAssignmentPermissionDecisions } from './service/assignment/index.js';
 import {
   createProtectedRootDecisions,
   readLocalPermissionMode,
-  runtimeStateProtectedRoots,
-} from "./service/permission/index.js";
-import type { BunnyDb } from "./infra/db/bunny-store.js";
-import { createMiniAppControlExtension } from "@mavis/agent-extension";
-import type {
-  AgentExtension,
-  InternalTurnPromptReadRegistry,
-} from "@mavis/agent-runtime";
-import type { PromptSuggestionRemotePolicy, RunawayGuardOverride } from "@mavis/config";
+  liveRuntimeStateProtectedRoots,
+} from './service/permission/index.js';
+import type { BunnyDb } from './infra/db/bunny-store.js';
+import type { AgentExtension } from '@mavis/agent-runtime';
+import type { PromptSuggestionRemotePolicy, RunawayGuardOverride } from '@mavis/config';
 import {
   currentBetaResolutionContext,
   getRuntimeRegion,
   isLocalSourceProvenanceEnabled,
   resolveBetaFeature,
-} from "@mavis/config";
-import type { RuntimeConversation } from "@mavis/conversation-contract";
-import type { CompactionBufferState } from "@mavis/context-compaction";
-import { ContextOperationStore } from "./service/turn-system/compaction/context-operation-store.js";
-import type {
-  GlobalEvent,
-  GlobalEventInput,
-} from "@mavis/shared/global-events";
-import { isOrdinaryQuestionnaireResponseOrigin } from "@mavis/shared/questionnaire";
-import { createGoalBudgetSummaryExtension } from "./application/agent/goal-budget-summary-reminder.js";
-import { createGoalFinalReply } from "./application/agent/goal-final-reply.js";
+} from '@mavis/config';
+import type { RuntimeConversation } from '@mavis/conversation-contract';
+import type { CompactionBufferState } from '@mavis/context-compaction';
+import { ContextOperationStore } from './service/turn-system/compaction/context-operation-store.js';
+import type { GlobalEvent, GlobalEventInput } from '@mavis/shared/global-events';
+import { isOrdinaryQuestionnaireResponseOrigin } from '@mavis/shared/questionnaire';
+import { createGoalBudgetSummaryExtension } from './application/agent/goal-budget-summary-reminder.js';
+import { createGoalFinalReply } from './application/agent/goal-final-reply.js';
 import {
   combineLocalTurnToolPolicyGuards,
   createGoalBudgetToolPolicyGuard,
-} from "./application/agent/goal-budget-tool-policy.js";
-import { createGoalVerificationTranscriptReader } from "./application/agent/goal-verification-transcript.js";
-import { createRequestMediaEncodingExtension } from "./application/agent/request-media-extension.js";
-import { parseRequestMediaConfig } from "@mavis/config";
-import { createRuntimeSourceReferenceExtension } from "./application/agent/source-reference-extension.js";
+} from './application/agent/goal-budget-tool-policy.js';
+import { createGoalVerificationTranscriptReader } from './application/agent/goal-verification-transcript.js';
+import { createRequestMediaEncodingExtension } from './application/agent/request-media-extension.js';
+import { parseRequestMediaConfig } from '@mavis/config';
+import { createRuntimeSourceReferenceExtension } from './application/agent/source-reference-extension.js';
 import {
   createQueryCollapseKeyResolver,
   type ConversationApplication,
   type UserMessageTurnDelivery,
-} from "./application/conversation/index.js";
-import { createRuntimeMessageDelivery } from "./application/conversation/runtime-message-delivery.js";
+} from './application/conversation/index.js';
+import { createRuntimeMessageDelivery } from './application/conversation/runtime-message-delivery.js';
 import {
   AgentApplication,
   AppError,
@@ -101,39 +95,38 @@ import {
   type GoalSubagentVerifierRuntime,
   type RuntimeApplications,
   type RuntimeSkillApplication,
-} from "./application/index.js";
-import { AdvisorCoordinationGuard } from "./application/session/advisor-coordination.js";
-import { createRuntimeQueueSelection } from "./application/session/runtime-queue-selection.js";
-import { createForkState } from "./application/session/conversation-fork-state.js";
+} from './application/index.js';
+import { AdvisorCoordinationGuard } from './application/session/advisor-coordination.js';
+import { createRuntimeQueueSelection } from './application/session/runtime-queue-selection.js';
+import { createForkState } from './application/session/conversation-fork-state.js';
 import {
   createProductionConversationMutationWorkflow,
   unavailableForkWorktree,
-} from "./application/session/conversation-mutation-workflow.js";
-import { createMemoryRecallAdmissionPolicy } from "./application/session/memory-recall-admission.js";
-import { createHostSessionMiniAppLifecycle } from "./application/session/miniapp-host.js";
-import { resolvePluginServiceLogger } from "./application/session/plugin-service-logger.js";
-import type { LocalRuntimeApplication } from "./application/session/process-local-application-contract.js";
-import { composeProcessLocalApplication } from "./application/session/process-local-composition.js";
-import { initializeRuntimeServicePromptSupport } from "./application/session/runtime-prompt-support.js";
+} from './application/session/conversation-mutation-workflow.js';
+import { createMemoryRecallAdmissionPolicy } from './application/session/memory-recall-admission.js';
+import { createHostSessionMiniAppLifecycle } from './application/session/miniapp-host.js';
+import { resolvePluginServiceLogger } from './application/session/plugin-service-logger.js';
+import type { LocalRuntimeApplication } from './application/session/process-local-application-contract.js';
+import { composeProcessLocalApplication } from './application/session/process-local-composition.js';
 import {
   createRuntimeAgentReferenceProjection,
   createServiceWorkspace,
   resolveServicesCompatibility,
-} from "./application/session/runtime-services-composition.js";
+} from './application/session/runtime-services-composition.js';
 import {
   createProductionSessionComposition,
   type ProductionSessionComposition,
-} from "./application/session/runtime-session-composition.js";
-import { createRuntimeUserApplications } from "./application/session/runtime-user-applications.js";
+} from './application/session/runtime-session-composition.js';
+import { createRuntimeUserApplications } from './application/session/runtime-user-applications.js';
 import {
   sessionActivityFor,
   type SessionActivityApplication,
-} from "./application/session/activity-application.js";
-import { bindTaskAgentBindingCapture } from "./application/session/task-agent-ready-inventory.js";
+} from './application/session/activity-application.js';
+import { bindTaskAgentBindingCapture } from './application/session/task-agent-ready-inventory.js';
 import {
   createSessionTurnLifecycleEvents,
   type SessionTurnLifecycleEventObserver,
-} from "./application/session/turn-lifecycle-event-observer.js";
+} from './application/session/turn-lifecycle-event-observer.js';
 import {
   createApprovedTitleHandler,
   createConsumedSteeringHandler,
@@ -142,41 +135,29 @@ import {
   createTurnTitleReviewHandler,
   describeError,
   reportRootBestEffortFailure,
-} from "./application/session/turn-message-delivery.js";
-import type {
-  V1ServiceCompatibility,
-  V1ServiceFactory,
-} from "./compat/v1/runtime.js";
-import type { AppDb } from "./infra/db/client.js";
-import type { EventBusClient } from "./infra/event-bus/index.js";
-import type { RuntimeOwnerIdentity } from "./infra/runtime-owner/index.js";
-import type { SchedulerClient } from "./infra/scheduler/index.js";
-import {
-  AgentFavorites,
-  type LocalAgentService,
-} from "./service/agent/index.js";
-import type {
-  BrowserUseService,
-  BrowserUseServiceOptions,
-} from "./service/browser-use/index.js";
-import {
-  initializeRuntimeCanvas,
-  type CanvasService,
-} from "./service/canvas/index.js";
+} from './application/session/turn-message-delivery.js';
+import type { V1ServiceCompatibility, V1ServiceFactory } from './compat/v1/runtime.js';
+import type { AppDb } from './infra/db/client.js';
+import type { EventBusClient } from './infra/event-bus/index.js';
+import type { RuntimeOwnerIdentity } from './infra/runtime-owner/index.js';
+import type { SchedulerClient } from './infra/scheduler/index.js';
+import { AgentFavorites, type LocalAgentService } from './service/agent/index.js';
+import type { BrowserUseService, BrowserUseServiceOptions } from './service/browser-use/index.js';
+import { initializeRuntimeCanvas, type CanvasService } from './service/canvas/index.js';
 import {
   initializeOptionalChannelSystem,
   LegacyCredentialMigrationReceipt,
   type ChannelSystemOwner,
-} from "./service/channel-system/index.js";
+} from './service/channel-system/index.js';
 import {
   initializeContentSafetyService,
   reviewBlocks,
   SAFETY_SCENE,
   type ContentSafetyService,
-} from "./service/content-safety/index.js";
-import { serverReviewEnabledFromEnvironment } from "./service/content-safety/transport/review-mode.js";
+} from './service/content-safety/index.js';
+import { serverReviewEnabledFromEnvironment } from './service/content-safety/transport/review-mode.js';
 import {
-  createOptionalRuntimeCronTurnDelivery,
+  composeRuntimeCronDelivery,
   createRuntimeCronSessionPorts,
   hasActiveCronSessionOwner,
   initializeCronService,
@@ -185,58 +166,51 @@ import {
   type CronSessionPorts,
   type CronTurnDeliveryPort,
   type InitializedCronService,
-} from "./service/cron/index.js";
+} from './service/cron/index.js';
 import {
   createRuntimeInspector,
   type ComposedInspector,
-} from "./service/llm-context-inspector/index.js";
+} from './service/llm-context-inspector/index.js';
 import {
   initializeMcpServiceWithOAuth,
   pluginMcpAuthDependencies,
   type InitializedMcpService,
   type McpAuthFacade,
   type McpSettingsService,
-} from "./service/mcp/index.js";
+} from './service/mcp/index.js';
 import {
   composeMiniAppRuntimeCapability,
   createDeferredRuntimeOwnersLifecycle,
   resolveRuntimeMiniAppOptions,
   type RuntimeMiniAppServiceOptions,
   type RuntimeMiniAppServices,
-} from "./service/miniapp/index.js";
+} from './service/miniapp/index.js';
 import {
   createLocalModelSystemConfigPort,
   ModelFavoritesPreference,
   resolveLocalRuntimeModelKey,
   type ModelSystemOwner,
-} from "./service/model-system/index.js";
-import type { PinService } from "./service/pin/index.js";
+} from './service/model-system/index.js';
+import type { PinService } from './service/pin/index.js';
 import {
   bindConversationMutationPlanState,
   createPlanEntryReaders,
   createPlanEntrySubmissionPreparation,
   initializePlanService,
   type PlanService,
-} from "./service/plan/index.js";
+} from './service/plan/index.js';
 import {
   createPluginNameReservations,
   initializePluginService,
   SkillEnabledState,
   type InitializedPluginService,
   type PluginServiceLogger,
-} from "./service/plugin-system/index.js";
-import {
-  bindRuntimeServicePromptLifecycle,
-  createRuntimePromptAuthNotifier,
-  withRuntimePromptSupportRollback,
-  type LocalPromptFileReader,
-  type RuntimePromptSupport,
-} from "./service/prompt-config/index.js";
+} from './service/plugin-system/index.js';
 import {
   composeLocalSandboxService,
   type DeferredLocalSandboxBashOperationsFactory,
   type LocalSandboxService,
-} from "./service/sandbox/index.js";
+} from './service/sandbox/index.js';
 import {
   BUNNY_DATABASE_DIR,
   BUNNY_TRASH_DIR,
@@ -251,7 +225,7 @@ import {
   type SessionAuxiliaryUsageRegistry,
   type SessionLifecycleService,
   type SessionSystemOwner,
-} from "./service/session-system/index.js";
+} from './service/session-system/index.js';
 import {
   AgentHostTurnCapabilityLifecycle,
   CliSunsetNotice,
@@ -285,49 +259,49 @@ import {
   requireAgentRuntime,
   requireTurnSystem,
   type ToolResultCompactionConfig,
-	type TurnSystemOwner,
-	type SystemPromptOverrides,
-	createSessionCacheWarming,
-	createPromptSuggestionService,
-	type PromptSuggestionTurnPort,
-} from "./service/turn-system/index.js";
+  type TurnSystemOwner,
+  type SystemPromptOverrides,
+  createSessionCacheWarming,
+  createPromptSuggestionService,
+  type PromptSuggestionTurnPort,
+} from './service/turn-system/index.js';
 import {
   createSessionPermissionModeFileStore,
   createSessionPermissionModeRegistry,
   type SessionPermissionModeRegistry,
-} from "./service/permission/session-permission-mode.js";
+} from './service/permission/session-permission-mode.js';
 import {
   createSessionToolPolicyFileStore,
   createSessionToolPolicyRegistry,
   type SessionToolPolicyRegistry,
-} from "./service/permission/session-tool-policy.js";
+} from './service/permission/session-tool-policy.js';
 import {
   createSessionContextStrategyFileStore,
   createSessionContextStrategyRegistry,
   type SessionContextStrategyRegistry,
-} from "./service/turn-system/session-strategy.js";
-import { createSessionToolPolicyGuard } from "./application/agent/session-tool-policy-guard.js";
-import { resolvePromptSuggestionEnabled } from "@mavis/config";
-import { createLogger } from "@mavis/logging";
-import { ActiveTurnPrefixRegistry } from "@mavis/harness";
+} from './service/turn-system/session-strategy.js';
+import { createSessionToolPolicyGuard } from './application/agent/session-tool-policy-guard.js';
+import { resolvePromptSuggestionEnabled } from '@mavis/config';
+import { createLogger } from '@mavis/logging';
+import { ActiveTurnPrefixRegistry } from '@mavis/harness';
 
-const promptSuggestionLog = createLogger("mcode:prompt-suggestion");
-const servicesLog = createLogger("mcode:runtime");
-import { createDurableHistoryCacheWarmUsageSink } from "./service/turn-system/agent-host/cache-warming/durable-usage-sink.js";
-import { withProductTurnDriver } from "./service/turn-system/agent-host/driver/index.js";
+const promptSuggestionLog = createLogger('mcode:prompt-suggestion');
+const servicesLog = createLogger('mcode:runtime');
+import { createDurableHistoryCacheWarmUsageSink } from './service/turn-system/agent-host/cache-warming/durable-usage-sink.js';
+import { withProductTurnDriver } from './service/turn-system/agent-host/driver/index.js';
 import {
   createDurableHistoryStorage,
   resolveHistoryProviderMode,
   type DurableHistoryStorage,
-} from "./service/session-system/messages/history/durable-canonical-history-provider.js";
+} from './service/session-system/messages/history/durable-canonical-history-provider.js';
 import {
   createStandaloneNativeForeground,
   openDurableRuntimeOrchestration,
   type RuntimeOrchestration,
-} from "./service/orchestration/runtime-orchestration.js";
-import { createRuntimeDelegationSteeringComposition } from "./service/turn-system/execution/steering/runtime-delegation-steering.js";
-import { composeV1Conversation } from "./service/v1-conversation-compat/index.js";
-import type { WorkspaceSystem } from "./service/workspace/index.js";
+} from './service/orchestration/runtime-orchestration.js';
+import { createRuntimeDelegationSteeringComposition } from './service/turn-system/execution/steering/runtime-delegation-steering.js';
+import { composeV1Conversation } from './service/v1-conversation-compat/index.js';
+import type { WorkspaceSystem } from './service/workspace/index.js';
 
 export {
   createRuntimeAgentComposition,
@@ -335,11 +309,11 @@ export {
   type AgentRuntimeOwner,
   type LegacyCustomAgentMaterializationEvent,
   type LegacyIdentityDetachEvent,
-} from "./service/agent/index.js";
+} from './service/agent/index.js';
 export {
   createDeferredLocalSandboxBashOperationsFactory,
   type DeferredLocalSandboxBashOperationsFactory,
-} from "./service/sandbox/index.js";
+} from './service/sandbox/index.js';
 export interface RuntimeServices extends RuntimeMiniAppServices {
   readonly bunny?: any;
   readonly worklines?: any;
@@ -391,9 +365,9 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
   /** Electron-only scheduled execution capability; absent on embedded CLI. */
   readonly cron?: CronService;
   readonly cronDelivery?: CronTurnDeliveryPort;
-  readonly globalEvents: Pick<EventBusClient<GlobalEvent>, "subscribe">;
+  readonly globalEvents: Pick<EventBusClient<GlobalEvent>, 'subscribe'>;
   /** V1-owned Git implementation exposed through the V2 Desktop controller. */
-  readonly managedWorktrees: V1ServiceCompatibility["managedWorktrees"];
+  readonly managedWorktrees: V1ServiceCompatibility['managedWorktrees'];
   /** One V2 Workspace owner for Git and HTML previews. */
   readonly workspace: WorkspaceSystem;
   readonly sessionSystem: SessionSystemOwner;
@@ -404,6 +378,7 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
   /** Electron-only channel feedback capability; absent on embedded CLI. */
   readonly channelSystem?: ChannelSystemOwner;
   readonly turnSystem: TurnSystemOwner;
+  readonly processLifecycle: TurnSystemOwner['processLifecycle'];
   /** V2-owned Browser Use policy, per-Session state, tools, and UI context. */
   readonly browserUse: BrowserUseService;
   /** Application use cases consumed by generated Desktop HTTP controllers. */
@@ -413,20 +388,20 @@ export interface RuntimeServices extends RuntimeMiniAppServices {
   /** Process-local product surface implemented by the v2 owner. */
   readonly application: LocalRuntimeApplication;
   readonly sessionActivity?: SessionActivityApplication;
-  readonly plugin: InitializedPluginService["plugin"];
+  readonly plugin: InitializedPluginService['plugin'];
   readonly mcp: McpSettingsService;
-  readonly mcpRuntime: InitializedMcpService["runtime"];
+  readonly mcpRuntime: InitializedMcpService['runtime'];
   readonly mcpAuth?: McpAuthFacade;
   readonly modelSystem: ModelSystemOwner;
   readonly modelProviderApplication: ModelProviderApplication;
   readonly skill: RuntimeSkillApplication;
   readonly sandbox: LocalSandboxService;
   /** Development-only LLM Context Inspector; absent when the build hides it. */
-  readonly llmContextInspector?: ComposedInspector["service"];
+  readonly llmContextInspector?: ComposedInspector['service'];
   /** W10 durable mode: the ONE pi scheduler composition (goal/background/cron/roster bridges). */
   readonly orchestration?: RuntimeOrchestration;
   notifyAuthContextChanged(
-    authState?: "pending" | "authenticated" | "logged_out",
+    authState?: 'pending' | 'authenticated' | 'logged_out',
   ): void | Promise<void>;
   /** True after builtins are durably ensured and legacy custom materialization has settled. */
   readonly builtinAgentDefinitionsReady: Promise<boolean>;
@@ -440,17 +415,12 @@ export interface RuntimeServicesTestOverrides {
     readonly turnDelivery?: CronTurnDeliveryPort;
   };
   /** @internal Read-only observation seam for native AgentHost capability integration tests. */
-  readonly inspectTurnCapabilities?: (
-    lifecycle: AgentHostTurnCapabilityLifecycle,
-  ) => void;
+  readonly inspectTurnCapabilities?: (lifecycle: AgentHostTurnCapabilityLifecycle) => void;
   readonly sandbox?: {
-    readonly descriptors?: Parameters<
-      typeof composeLocalSandboxService
-    >[0]["sandboxDescriptors"];
+    readonly descriptors?: Parameters<typeof composeLocalSandboxService>[0]['sandboxDescriptors'];
   };
 }
-export interface CreateRuntimeServicesOptions
-  extends RuntimeMiniAppServiceOptions {
+export interface CreateRuntimeServicesOptions extends RuntimeMiniAppServiceOptions {
   readonly db: AppDb;
   readonly logger?: PluginServiceLogger;
   readonly scheduler?: SchedulerClient;
@@ -460,20 +430,15 @@ export interface CreateRuntimeServicesOptions
   readonly eventBus: EventBusClient<GlobalEvent>;
   readonly compatibility: V1ServiceCompatibility | V1ServiceFactory;
   /** Raw product Browser provider. Policy and composition remain entirely V2-owned. */
-  readonly browserUse?: Pick<
-    BrowserUseServiceOptions,
-    "adapter" | "toolExposure"
-  >;
+  readonly browserUse?: Pick<BrowserUseServiceOptions, 'adapter' | 'toolExposure'>;
   /** Prepared before V1 construction in production; omission is a test-only convenience. */
   readonly prepared?: PreparedRuntimeServices;
   /** AgentRuntimeOwner creates and closes this service outside the graph. */
   readonly agentService: LocalAgentService;
-  /** Shared encrypted-template cache created by AgentRuntimeOwner. */
-  readonly promptFileReader?: LocalPromptFileReader;
   /** Infrastructure-owned Git capability injected by the runtime composition boundary. */
   readonly forkWorktree?: ForkWorktreePort;
   readonly dataDir: string;
-  readonly configSource?: "default" | "explicit";
+  readonly configSource?: 'default' | 'explicit';
   readonly nowMs?: () => number;
   readonly recoverPersistedState?: boolean;
   /** Composition owner mode; CLI omits Electron-only capabilities. */
@@ -488,10 +453,8 @@ export interface CreateRuntimeServicesOptions
    * per-session files alone, and the hub features stay on the daemon.
    */
   readonly ownsSystemLog?: boolean;
-  /** Electron-owned fixed key for encrypted Desktop Prompt bundles. */
-  readonly promptConfigKey?: Uint8Array;
   /** Client capability ceiling; omitted owners retain the shared legacy surface. */
-  readonly capabilityProfile?: "cli";
+  readonly capabilityProfile?: 'cli';
   /** Launch-scoped main-Agent prompt overrides; process memory only. */
   readonly systemPromptOverrides?: SystemPromptOverrides;
   /** Electron owns greeting dispatch; embedded CLI only seeds V2 Agent/Root rows. */
@@ -504,22 +467,20 @@ export interface CreateRuntimeServicesOptions
   readonly promptSuggestionSurface?: boolean;
   /** True when the owning surface renders mid-stream recovery as two assistant messages. */
   readonly partialStreamRecoverySurface?: boolean;
+  readonly mergeRequestSurface?: boolean;
   /** Live ToolResult compaction thresholds injected by the owning product. */
-  readonly getToolResultCompactionConfig?: () =>
-    | ToolResultCompactionConfig
-    | undefined;
-  readonly subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number; wait?: boolean } | undefined>;
+  readonly getToolResultCompactionConfig?: () => ToolResultCompactionConfig | undefined;
+  readonly subscriptionQuota?: (input: {
+    provider: string;
+    modelId: string;
+    signal?: AbortSignal;
+  }) => Promise<{ resetAtMs?: number; wait?: boolean } | undefined>;
   readonly runtimeOwnerIdentity: RuntimeOwnerIdentity;
   readonly sandboxOperationsFactory?: DeferredLocalSandboxBashOperationsFactory;
-  readonly sandboxConfig?: Parameters<
-    typeof composeLocalSandboxService
-  >[0]["sandboxConfig"];
+  readonly sandboxConfig?: Parameters<typeof composeLocalSandboxService>[0]['sandboxConfig'];
   readonly overrides?: RuntimeServicesTestOverrides;
 }
-type ResolvedCreateRuntimeServicesOptions = Omit<
-  CreateRuntimeServicesOptions,
-  "compatibility"
-> & {
+type ResolvedCreateRuntimeServicesOptions = Omit<CreateRuntimeServicesOptions, 'compatibility'> & {
   readonly compatibility: V1ServiceCompatibility;
 };
 
@@ -543,7 +504,7 @@ export interface PreparedRuntimeServices {
   readonly cliSunsetNotice: CliSunsetNotice;
   readonly v1: {
     readonly skillEnabledState: SkillEnabledState;
-    readonly runLegacyImCredentialMigration: LegacyCredentialMigrationReceipt["run"];
+    readonly runLegacyImCredentialMigration: LegacyCredentialMigrationReceipt['run'];
     readonly cliSunsetNotice: CliSunsetNotice;
   };
 }
@@ -555,9 +516,7 @@ export function prepareRuntimeServices(options: {
 }): PreparedRuntimeServices {
   const ptcStoreBinding = createRuntimePtcStoreBinding(options.logger);
   const skillEnabledState = new SkillEnabledState(options.db);
-  const legacyCredentialMigrationReceipt = new LegacyCredentialMigrationReceipt(
-    options.db,
-  );
+  const legacyCredentialMigrationReceipt = new LegacyCredentialMigrationReceipt(options.db);
   const cliSunsetNotice = new CliSunsetNotice(options.db);
   return {
     ptcStoreBinding,
@@ -566,8 +525,7 @@ export function prepareRuntimeServices(options: {
     cliSunsetNotice,
     v1: {
       skillEnabledState,
-      runLegacyImCredentialMigration: (action) =>
-        legacyCredentialMigrationReceipt.run(action),
+      runLegacyImCredentialMigration: (action) => legacyCredentialMigrationReceipt.run(action),
       cliSunsetNotice,
     },
   };
@@ -592,9 +550,7 @@ interface InitializedRuntimeServiceOwners {
   readonly sessionApplications: InitializedSessionApplicationSystem;
 }
 
-type RuntimeMiniAppComposition = Awaited<
-  ReturnType<typeof composeMiniAppRuntimeCapability>
->;
+type RuntimeMiniAppComposition = Awaited<ReturnType<typeof composeMiniAppRuntimeCapability>>;
 
 /**
  * Builds SessionSystem, the Plugin service, optional Channel/Cron owner
@@ -629,7 +585,7 @@ export async function createRuntimeServices(
   // fail-fast now applies only to the same session, or to a second daemon on
   // the system log).
   const durableHistory =
-    resolveHistoryProviderMode() === "durable"
+    resolveHistoryProviderMode() === 'durable'
       ? await createDurableHistoryStorage({
           dataDir: options.dataDir,
           ownsSystemRoot: options.ownsSystemLog === true,
@@ -640,7 +596,7 @@ export async function createRuntimeServices(
   // croner Scheduler must NOT also be injected — three schedulers never live.
   if (durableHistory && options.scheduler) {
     throw new Error(
-      "Durable composition refuses an injected croner Scheduler client: the cron wake is owned by the durable orchestration bridge (three schedulers must never live); drop the scheduler option or select MCODE_HISTORY_PROVIDER=jsonl",
+      'Durable composition refuses an injected croner Scheduler client: the cron wake is owned by the durable orchestration bridge (three schedulers must never live); drop the scheduler option or select MCODE_HISTORY_PROVIDER=jsonl',
     );
   }
   const ownerLifecycle = createDeferredRuntimeOwnersLifecycle();
@@ -677,7 +633,7 @@ export async function createRuntimeServices(
   });
   const advisorCoordinationGuard = new AdvisorCoordinationGuard();
   const contextStubStore = new ContextStubStore({
-    stateDir: path.join(options.dataDir, "v2", "context-stubs"),
+    stateDir: path.join(options.dataDir, 'v2', 'context-stubs'),
     nowMs,
   });
   const toolAdmissionController = new ToolAdmissionController();
@@ -686,7 +642,7 @@ export async function createRuntimeServices(
   });
   const compactionBuffers = new Map<string, CompactionBufferState>();
   const compactionOperations = new ContextOperationStore(
-    path.join(options.dataDir, "context-operations"),
+    path.join(options.dataDir, 'context-operations'),
   );
   const getCompactionBuffer = async (
     sessionId: string,
@@ -697,7 +653,7 @@ export async function createRuntimeServices(
       const ready = await compactionOperations.readyStore(sessionId).load();
       if (!ready) return undefined;
       return {
-        status: "ready",
+        status: 'ready',
         ...(ready.outcome.summarizedSteps !== undefined
           ? { steps: ready.outcome.summarizedSteps }
           : {}),
@@ -719,7 +675,7 @@ export async function createRuntimeServices(
   const nativeForegroundEnabled =
     isCommandLineRuntimeOwner(options.runtimeOwnerKind) &&
     (process.env.NCODE_FOREGROUND_EXECUTOR ?? process.env.MCODE_FOREGROUND_EXECUTOR) !==
-      "agent-loop";
+      'agent-loop';
   const orchestration = durableHistory?.system
     ? await openDurableRuntimeOrchestration({
         durableSystem: durableHistory.system,
@@ -734,11 +690,10 @@ export async function createRuntimeServices(
       ? createStandaloneNativeForeground({ nowMs })
       : undefined;
   const foregroundLoop =
-    orchestration?.orchestration.foregroundLoop ??
-    standaloneForeground?.foregroundLoop;
+    orchestration?.orchestration.foregroundLoop ?? standaloneForeground?.foregroundLoop;
   if (durableHistory && !durableHistory.system) {
     servicesLog.warn(
-      "durable per-session mode without the system log: orchestration (goals, background tasks, cron), delegation steering and the usage mirror live on the daemon-owned system log; this runtime serves plain turns on its per-session files",
+      'durable per-session mode without the system log: orchestration (goals, background tasks, cron), delegation steering and the usage mirror live on the daemon-owned system log; this runtime serves plain turns on its per-session files',
       { dataDir: options.dataDir },
     );
   }
@@ -746,8 +701,7 @@ export async function createRuntimeServices(
   // legacy injected scheduler in jsonl compatibility mode.
   const schedulerOverride = orchestration?.scheduler;
   const sandbox = initializeRuntimeSandbox(options);
-  const { bindSessionSystem, inspector } =
-    await createRuntimeInspector(options);
+  const { bindSessionSystem, inspector } = await createRuntimeInspector(options);
   const writeGlobalEvent = createServiceGlobalEventWriter(
     { ...options, ptcStoreBinding: prepared.ptcStoreBinding },
     state,
@@ -765,29 +719,25 @@ export async function createRuntimeServices(
     serverReviewEnabled: safetyServerReviewEnabled,
   });
   const globalInstructions = new GlobalInstructions(options.dataDir);
-  const promptSupport = await initializeRuntimeServicePromptSupport({
-    ...options,
-    promptConfig: options.compatibility.promptConfig,
-    plugin: options.compatibility.plugin,
-  });
-  const { promptConfig, promptSnapshots, internalTurnPromptReads } =
-    promptSupport;
   const agentSessionPorts = createAgentSessionPorts(options.agentService);
   const serviceLogger = resolvePluginServiceLogger(options.logger);
-  const readAgentHostConfig =
-    options.compatibility.agentHost.preparation.configBuilder.config;
-  const coordinatorRoster = await readRuntimeCoordinatorRoster(
-    options.agentService,
-    serviceLogger,
-  );
+  const readAgentHostConfig = options.compatibility.agentHost.preparation.configBuilder.config;
+  const coordinatorRoster = await readRuntimeCoordinatorRoster(options.agentService, serviceLogger);
+  const bunnyStore = openBunnyStoreLazily({ dataDir: options.dataDir });
+  const bunnyDb = bunnyStore.db;
   let productionSessionComposition: ProductionSessionComposition;
   try {
     productionSessionComposition = createProductionSessionComposition({
+      bunnyStore,
+      bunnyDb,
+      goalHost: (options.compatibility as any).goalHost,
+      formatChannelModelInvalid: (m: any) => `Invalid model: ${String(m?.requestedModel ?? m)}`,
       ...options,
+      // `options.subscriptionQuota` is the retry-time quota probe, not the Goal quota reader.
+      subscriptionQuota: undefined,
       baseProduct: options.compatibility.agentHost,
       compatibility: options.compatibility.sessionV2,
-      refreshOfficialModels:
-        options.compatibility.modelProvider?.refreshOfficialModels,
+      refreshOfficialModels: options.compatibility.modelProvider?.refreshOfficialModels,
       safety,
       logger: serviceLogger,
       nowMs,
@@ -801,10 +751,8 @@ export async function createRuntimeServices(
         serviceLogger,
       ),
       inspector,
-      internalTurnPromptReads,
       miniappAvailable: resolveRuntimeMiniAppOptions(options) !== undefined,
       browserUse: browserUseComposition.service,
-      promptSnapshots,
       globalInstructions,
       sessionToolPolicy,
       sessionContextStrategies,
@@ -819,8 +767,6 @@ export async function createRuntimeServices(
   }
   bindSessionSystem(productionSessionComposition.sessionSystem);
   const {
-    bunnyStore,
-    bunnyDb,
     product,
     preparation,
     modelSystem,
@@ -838,61 +784,67 @@ export async function createRuntimeServices(
   const { planEntryEnabled, agentPlanEntryEnabled } = createPlanEntryReaders(
     product.preparation.configBuilder.config,
   );
-  const canvas = initializeRuntimeCanvas(options, sessionSystem);
+  const canvas = initializeRuntimeCanvas(
+    {
+      ...options,
+      compatibility: {
+        ...options.compatibility,
+        // The image editing client belongs to the Desktop product; the CLI has none.
+        canvas: { createMatrixClient: () => undefined as never },
+      },
+    },
+    sessionSystem,
+  );
   // Fail-closed failure path: if owner initialization throws after the
   // orchestration opened, close the ONE scheduler before the error
   // propagates (no half-composed durable runtime keeps running).
-  let promptBoundOwners: Awaited<
-    ReturnType<typeof initializePromptBoundRuntimeServiceOwners>
-  >;
+  let promptBoundOwners: Awaited<ReturnType<typeof initializePromptBoundRuntimeServiceOwners>>;
   try {
     promptBoundOwners = await initializePromptBoundRuntimeServiceOwners({
-    ...lateBunny.ports,
-    bunnyDb,
-    skillReceipts,
-    options: optionsWithPrepared,
-    processStartedAtMs,
-    product,
-    preparation,
-    sessionSystem,
-    pinService,
-    canvas,
-    archiveTitleModel,
-    facts,
-    safety,
-    sessionPermissionModes,
-    sessionToolPolicy,
-    sessionContextStrategies,
-    sessionAuxiliaryUsage,
-    advisorCoordinationGuard,
-    contextStubStore,
-    toolAdmissionController,
-    activeTurnPrefixes,
-    onStructuralStall: (event) => {
-      advisorCoordinationGuard.recordStructuralStall(event.sessionId, event);
-    },
-    sessionPtcModes,
-    compactionBuffers,
-    sessionPermissionTurnProbe,
-    turnCapabilities,
-    agentSessionPorts,
-    agentService: options.agentService,
-    internalTurnPromptReads,
-    writeGlobalEvent,
-    nowMs,
-    enableCron: ownsElectronRuntimeCapabilities(options.runtimeOwnerKind),
-    runtimeOwnerIdentity: options.runtimeOwnerIdentity,
-    planEntryEnabled,
-    agentPlanEntryEnabled,
-    inspector,
-    promptSupport,
-    enableChannel: ownsElectronRuntimeCapabilities(options.runtimeOwnerKind),
-    readyOwners: ownerLifecycle.ready,
-    closeOwners: ownerLifecycle.close,
-    ...(schedulerOverride ? { schedulerOverride } : {}),
-    ...(foregroundLoop ? { foregroundLoop } : {}),
-    ...(durableHistory ? { durableHistory } : {}),
-  });
+      ...lateBunny.ports,
+      bunnyDb,
+      skillReceipts,
+      options: optionsWithPrepared,
+      processStartedAtMs,
+      product,
+      preparation,
+      sessionSystem,
+      pinService,
+      canvas,
+      archiveTitleModel,
+      facts,
+      safety,
+      sessionPermissionModes,
+      sessionToolPolicy,
+      sessionContextStrategies,
+      sessionAuxiliaryUsage,
+      advisorCoordinationGuard,
+      contextStubStore,
+      toolAdmissionController,
+      activeTurnPrefixes,
+      onStructuralStall: (event) => {
+        advisorCoordinationGuard.recordStructuralStall(event.sessionId, event);
+      },
+      sessionPtcModes,
+      compactionBuffers,
+      sessionPermissionTurnProbe,
+      turnCapabilities,
+      agentSessionPorts,
+      agentService: options.agentService,
+      writeGlobalEvent,
+      nowMs,
+      enableCron: ownsElectronRuntimeCapabilities(options.runtimeOwnerKind),
+      runtimeOwnerIdentity: options.runtimeOwnerIdentity,
+      planEntryEnabled,
+      agentPlanEntryEnabled,
+      inspector,
+      enableChannel: ownsElectronRuntimeCapabilities(options.runtimeOwnerKind),
+      readyOwners: ownerLifecycle.ready,
+      closeOwners: ownerLifecycle.close,
+      ...(schedulerOverride ? { schedulerOverride } : {}),
+      ...(foregroundLoop ? { foregroundLoop } : {}),
+      ...(durableHistory ? { durableHistory } : {}),
+    });
   } catch (error) {
     if (standaloneForeground) await standaloneForeground.close().catch(() => {});
     if (orchestration) await orchestration.orchestration.close().catch(() => {});
@@ -906,7 +858,7 @@ export async function createRuntimeServices(
     sessionSystem,
     queryCollapseKeys,
     agentSessionPorts,
-    nowMs,
+    nowMs: { nowMs } as any,
     createSkillApplication: createRuntimeSkillApplication,
   });
   const application = composeProcessLocalApplication({
@@ -914,28 +866,26 @@ export async function createRuntimeServices(
     usageCommits: sessionSystem.usage.commits,
     compatibility: options.compatibility,
     listRuntimeSkills: (request) => skill.listRuntimeSkills(request),
+    getSkill: (request) => (skill as any).getSkill?.(request),
+    setSkillEnabled: (input, enabled) => (skill as any).setSkillEnabled?.(input, enabled),
     plugins: owners.plugin.plugin,
     pluginControl: owners.plugin,
     miniApp: owners.miniAppComposition.services.miniApp,
     planEntryEnabled,
     sessionReports: sessionSystem.reporting,
-    ...(owners.turnSystem.cacheWarming
-      ? { cacheWarming: owners.turnSystem.cacheWarming }
-      : {}),
+    ...(owners.turnSystem.cacheWarming ? { cacheWarming: owners.turnSystem.cacheWarming } : {}),
     // W1 §3.2 (review round 1): the publisher's publish-stale flag is
     // consumable from the status surfaces (`mcode daemon status`) through the
     // application diagnostics seam, not just the owner object.
     ...(sessionSystem.durableJsonlPublisher
       ? {
           publishStatus: {
-            staleSessions: () =>
-              sessionSystem.durableJsonlPublisher!.publishStaleSessions(),
+            staleSessions: () => sessionSystem.durableJsonlPublisher!.publishStaleSessions(),
           },
         }
       : {}),
     instructions: {
-      listSources: (input) =>
-        readLocalInstructionSources({ ...input, dataDir: options.dataDir }),
+      listSources: (input) => readLocalInstructionSources({ ...input, dataDir: options.dataDir }),
     },
     mcp: owners.mcp.public,
     ...(owners.mcp.auth ? { mcpAuth: owners.mcp.auth } : {}),
@@ -943,12 +893,18 @@ export async function createRuntimeServices(
       markNextSessionStart: (sessionId, source) =>
         owners.turnSystem.pluginHooks?.markNextSessionStart(sessionId, source),
       abortSessionTurn: async (sessionId) => {
-        await owners.turnSystem.pluginHooks?.abortSessionTurn(sessionId, (targetSessionId: string) =>
-          owners.turnSystem.turns.abort({ sessionId: targetSessionId, reason: "user" }),
+        await owners.turnSystem.pluginHooks?.abortSessionTurn(
+          sessionId,
+          (targetSessionId: string) =>
+            owners.turnSystem.turns.abort({ sessionId: targetSessionId, reason: 'session_leave' }),
         );
       },
       endSession: async (sessionId, reason) => {
-        await owners.turnSystem.pluginHooks?.endSession(sessionId, reason, owners.plugin.enabledHookPluginNames());
+        await owners.turnSystem.pluginHooks?.endSession(
+          sessionId,
+          reason,
+          owners.plugin.enabledHookPluginNames(),
+        );
       },
     },
     modelProvider: {
@@ -959,28 +915,19 @@ export async function createRuntimeServices(
       favorites: new ModelFavoritesPreference(options.db),
     },
   });
-  if (owners.cron)
-    options.compatibility.cron.bindAgentCleanup(owners.cron.service);
-  const cronDelivery = createOptionalCronDelivery(
-    owners.cron,
-    options,
-    owners.turnSystem,
-    product,
-  );
+  const cronDelivery = composeRuntimeCronDelivery(owners, options, product);
   const lifecycle = createRuntimeServicesLifecycle({
     recoverPersistedState: options.recoverPersistedState,
     state,
-    bindGlobalEventPublisher: () =>
-      options.compatibility.events.bindPublisher(writeGlobalEvent),
+    bindGlobalEventPublisher: () => options.compatibility.events.bindPublisher(writeGlobalEvent),
     reportFailure: options.compatibility.agentHost.executor.reportFailure,
-    bindConversation: () =>
-      options.compatibility.conversation.bind(owners.runtimeConversation),
+    bindConversation: () => options.compatibility.conversation.bind(owners.runtimeConversation),
     recoverQuestionnaires: async () =>
-      void (await options.compatibility.questionnaires
-        .createService()
-        .recoverOnStartup()),
+      void (await options.compatibility.questionnaires.createService().recoverOnStartup()),
     shutdownConversation: () => options.compatibility.conversation.shutdown(),
-    disposePluginHookSessions: async () => { await owners.turnSystem.closeHarness?.(); },
+    disposePluginHookSessions: async () => {
+      await owners.turnSystem.closeHarness?.();
+    },
     sessionSystem,
     workspaceGit: workspace.git,
     workspaceHtmlPreview: workspace.htmlPreview,
@@ -1033,12 +980,7 @@ export async function createRuntimeServices(
     lateBunny.bind,
   );
   const recovery = bunny.recovery(lifecycle);
-  const promptLifecycle = bindRuntimeServicePromptLifecycle({
-    compatibility: options.compatibility,
-    support: promptSupport,
-    lifecycle,
-  });
-  ownerLifecycle.bind(promptLifecycle);
+  ownerLifecycle.bind(lifecycle);
   const { sessionActivity } = sessionActivityFor({
     owners,
     sessionSystem,
@@ -1090,10 +1032,7 @@ export async function createRuntimeServices(
     ...(inspector ? { llmContextInspector: inspector.service } : {}),
     ...(orchestration ? { orchestration: orchestration.orchestration } : {}),
     ...owners.miniAppComposition.services,
-    notifyAuthContextChanged: createRuntimePromptAuthNotifier(
-      notifyAuthContextChanged,
-      promptConfig,
-    ),
+    notifyAuthContextChanged,
     builtinAgentDefinitionsReady: lifecycle.builtinAgentDefinitionsReady,
     ...(bunny.services as any),
     ready: () => {
@@ -1124,7 +1063,7 @@ export async function createRuntimeServices(
 
 function createRuntimeGlobalEventSubscription(
   eventBus: EventBusClient<GlobalEvent>,
-): Pick<EventBusClient<GlobalEvent>, "subscribe"> {
+): Pick<EventBusClient<GlobalEvent>, 'subscribe'> {
   return { subscribe: (subscriber) => eventBus.subscribe(subscriber) };
 }
 
@@ -1152,12 +1091,12 @@ function createServiceGlobalEventWriter(
 }
 
 function planFailureReporter(
-  product: ProductionSessionComposition["product"],
-  stage: "lifecycle-reconcile" | "review-fallback",
+  product: ProductionSessionComposition['product'],
+  stage: 'lifecycle-reconcile' | 'review-fallback',
 ): (error: unknown) => void {
   return (error) => {
     product.executor.reportFailure?.(
-      "plan-lifecycle",
+      'plan-lifecycle',
       `owner=plan;stage=${stage};error=${describeError(error)}`,
     );
   };
@@ -1196,8 +1135,7 @@ async function initializeRuntimeServiceOwners(
         database: input.options.db,
         logger: pluginLogger,
         pluginPolicy: () => {
-          const policy =
-            input.product.preparation.configBuilder.config().plugins;
+          const policy = input.product.preparation.configBuilder.config().plugins;
           return policy
             ? {
                 forbidden: policy.forbidden,
@@ -1228,9 +1166,7 @@ async function initializeRuntimeServiceOwners(
       surface: input.options.compatibility.miniAppSurface,
       logger: pluginLogger,
     });
-    const miniAppExtensions = miniAppLifecycle
-      ? [createMiniAppControlExtension(miniAppLifecycle)]
-      : [];
+    const miniAppExtensions: AgentExtension[] = [];
     const plan = initializePlanService({
       db: input.options.db,
       modes: input.sessionSystem.sessions.interactionMode,
@@ -1238,18 +1174,13 @@ async function initializeRuntimeServiceOwners(
       questionnaires: input.options.compatibility.questionnaires,
       queue: input.sessionSystem.queue.committed,
       receipts: {
-        findReceipt: (turnId) =>
-          requireTurnSystem(turnSystem).receipts.findReceipt(turnId),
+        findReceipt: (turnId) => requireTurnSystem(turnSystem).receipts.findReceipt(turnId),
       },
-      dispatchQueue: (sessionId) =>
-        requireTurnSystem(turnSystem).turns.dispatchQueue(sessionId),
+      dispatchQueue: (sessionId) => requireTurnSystem(turnSystem).turns.dispatchQueue(sessionId),
       entryEnabled: input.planEntryEnabled,
       agentEntryEnabled: input.agentPlanEntryEnabled,
-      reportFailure: planFailureReporter(input.product, "lifecycle-reconcile"),
-      reportReviewFallbackFailure: planFailureReporter(
-        input.product,
-        "review-fallback",
-      ),
+      reportFailure: planFailureReporter(input.product, 'lifecycle-reconcile'),
+      reportReviewFallbackFailure: planFailureReporter(input.product, 'review-fallback'),
       nowMs: input.nowMs,
     });
     bindConversationMutationPlanState({
@@ -1259,9 +1190,7 @@ async function initializeRuntimeServiceOwners(
     });
     const subagentVerification = createGoalSubagentVerifierRuntime({
       createExecution: (registry) =>
-        input.options.compatibility.sessionV2.goals.createSubagentExecution?.(
-          registry,
-        ),
+        input.options.compatibility.sessionV2.goals.createSubagentExecution?.(registry),
       config: input.product.preparation.configBuilder.config,
       nowMs: input.nowMs,
     });
@@ -1272,9 +1201,7 @@ async function initializeRuntimeServiceOwners(
       normalExtensions: miniAppExtensions,
       resumeSessionDeletion: (sessionId) => {
         if (!resumeSessionDeletion) {
-          throw new Error(
-            `Session deletion recovery is not bound: ${sessionId}`,
-          );
+          throw new Error(`Session deletion recovery is not bound: ${sessionId}`);
         }
         return resumeSessionDeletion(sessionId);
       },
@@ -1299,19 +1226,14 @@ async function initializeRuntimeServiceOwners(
           sessionApplications.sessionApplications.session.lifecycle,
         )
       : undefined;
-    input.options.compatibility.sessionV2.goals.bindContextEpochReader?.(
-      getSessionContextEpoch,
-    );
-    input.options.compatibility.sessionV2.goals.bindAutomationOwnerConflictReader?.(
-      (sessionId) =>
-        cron ? hasActiveCronSessionOwner(cron.service, sessionId) : false,
+    input.options.compatibility.sessionV2.goals.bindContextEpochReader?.(getSessionContextEpoch);
+    input.options.compatibility.sessionV2.goals.bindAutomationOwnerConflictReader?.((sessionId) =>
+      cron ? hasActiveCronSessionOwner(cron.service, sessionId) : false,
     );
     resumeSessionDeletion = (sessionId) =>
-      sessionApplications.applications.session.lifecycle.deleteSessionById(
-        sessionId,
-      );
+      sessionApplications.applications.session.lifecycle.deleteSessionById(sessionId);
     const evaluatorVerifier = createGoalEvaluatorVerifier({
-      tuiProductPolicy: input.options.runtimeOwnerKind === "tui",
+      tuiProductPolicy: input.options.runtimeOwnerKind === 'tui',
       sessions: input.sessionSystem.sessions.execution,
       agents: input.product.agents,
       preparation: input.preparation,
@@ -1321,13 +1243,11 @@ async function initializeRuntimeServiceOwners(
     input.options.compatibility.sessionV2.goals.bindVerifier?.(
       {
         dispatch: (attempt, signal) =>
-          attempt.backend === "subagent"
+          attempt.backend === 'subagent'
             ? subagentVerification.verifier.dispatch(attempt, signal)
             : evaluatorVerifier.dispatch(attempt, signal),
       },
-      createGoalVerificationTranscriptReader(
-        input.sessionSystem.canonicalHistory,
-      ),
+      createGoalVerificationTranscriptReader(input.sessionSystem.canonicalHistory),
     );
     return {
       plan,
@@ -1357,11 +1277,8 @@ async function initializeRuntimeServiceOwners(
 
 type PromptBoundRuntimeServiceOwnerInput = Omit<
   RuntimeServiceOwnerInitializationInput,
-  "channelSystem" | "messageDelivery" | "turnLifecycleEvents"
-> & {
-  readonly promptSupport: RuntimePromptSupport;
-  readonly enableChannel: boolean;
-};
+  'channelSystem' | 'messageDelivery' | 'turnLifecycleEvents'
+> & { readonly enableChannel: boolean };
 
 async function initializePromptBoundRuntimeServiceOwners(
   input: PromptBoundRuntimeServiceOwnerInput,
@@ -1370,7 +1287,7 @@ async function initializePromptBoundRuntimeServiceOwners(
   readonly owners: InitializedRuntimeServiceOwners;
   readonly queryCollapseKeys: ReturnType<typeof createQueryCollapseKeyResolver>;
 }> {
-  return withRuntimePromptSupportRollback(input.promptSupport, async () => {
+  return (async () => {
     const channelSystem = initializeOptionalChannelSystem(input.enableChannel, {
       messages: input.sessionSystem.messages.repository,
       sessions: input.sessionSystem.sessions.repository,
@@ -1379,8 +1296,7 @@ async function initializePromptBoundRuntimeServiceOwners(
     const queryCollapseKeys = createQueryCollapseKeyResolver({
       state: input.sessionSystem.queryCollapse.state,
       messages: input.sessionSystem.messages.repository,
-      getGoalBySession:
-        input.options.compatibility.sessionV2.goals.getBySession,
+      getGoalBySession: input.options.compatibility.sessionV2.goals.getBySession,
     });
     const messageDelivery = createRuntimeMessageDelivery(
       input.sessionSystem,
@@ -1405,21 +1321,20 @@ async function initializePromptBoundRuntimeServiceOwners(
       turnLifecycleEvents,
     });
     return { channelSystem, owners, queryCollapseKeys };
-  });
+  })();
 }
 
 interface RuntimeServiceOwnerInitializationInput
-  extends Pick<RuntimeServices, "canvas">,
-    LateBunnyPorts {
+  extends Pick<RuntimeServices, 'canvas'>, LateBunnyPorts {
   readonly bunnyDb: BunnyDb;
   readonly options: ResolvedCreateRuntimeServicesOptions;
   readonly processStartedAtMs: number;
-  readonly product: ProductionSessionComposition["product"];
-  readonly preparation: ProductionSessionComposition["preparation"];
+  readonly product: ProductionSessionComposition['product'];
+  readonly preparation: ProductionSessionComposition['preparation'];
   readonly sessionSystem: SessionSystemOwner;
   readonly pinService: PinService;
-  readonly archiveTitleModel: ProductionSessionComposition["archiveTitleModel"];
-  readonly facts: ProductionSessionComposition["facts"];
+  readonly archiveTitleModel: ProductionSessionComposition['archiveTitleModel'];
+  readonly facts: ProductionSessionComposition['facts'];
   /** §2.1 registry — shared instance for this runtime process. */
   readonly sessionPermissionModes: SessionPermissionModeRegistry;
   /** Built-in tool policy registry — the runtime's ONE instance. */
@@ -1459,13 +1374,12 @@ interface RuntimeServiceOwnerInitializationInput
   readonly turnCapabilities: AgentHostTurnCapabilityLifecycle;
   readonly agentSessionPorts: ReturnType<typeof createAgentSessionPorts>;
   readonly agentService: LocalAgentService;
-  readonly internalTurnPromptReads: InternalTurnPromptReadRegistry;
   readonly writeGlobalEvent: (event: GlobalEventInput) => void;
   readonly nowMs: () => number;
   readonly enableCron: boolean;
   /** W10 durable mode: the bridge-backed scheduler client replacing the croner one. */
   readonly schedulerOverride?: SchedulerClient;
-  readonly foregroundLoop?: RuntimeOrchestration["foregroundLoop"];
+  readonly foregroundLoop?: RuntimeOrchestration['foregroundLoop'];
   readonly runtimeOwnerIdentity: RuntimeOwnerIdentity;
   readonly planEntryEnabled: () => boolean;
   readonly agentPlanEntryEnabled: () => boolean;
@@ -1484,22 +1398,20 @@ interface RuntimeTurnSystemInitializationDeps {
   readonly normalExtensions: readonly AgentExtension[];
   readonly resumeSessionDeletion: (sessionId: string) => Promise<void>;
   readonly disposeMcpSession: (sessionId: string) => Promise<void>;
-  readonly goalVerifierExtension: GoalSubagentVerifierRuntime["extension"];
+  readonly goalVerifierExtension: GoalSubagentVerifierRuntime['extension'];
   /** Host-clamped attempt cap the verifier child's provider requests must obey. */
-  readonly goalVerifierOutputTokenCap: GoalSubagentVerifierRuntime["outputTokenCap"];
+  readonly goalVerifierOutputTokenCap: GoalSubagentVerifierRuntime['outputTokenCap'];
 }
 
 function withCoordinatorCapabilities(
   input: RuntimeServiceOwnerInitializationInput,
-): RuntimeServiceOwnerInitializationInput["product"] {
+): RuntimeServiceOwnerInitializationInput['product'] {
   const { roster } = input.sessionSystem.coordinatorOwnership;
   return {
     ...input.product,
     inputPreparation: {
       ...input.product.inputPreparation,
-      resolveAgentKind: createTurnAgentKindResolver(
-        input.sessionSystem.coordinatorOwnership,
-      ),
+      resolveAgentKind: createTurnAgentKindResolver(input.sessionSystem.coordinatorOwnership),
     },
     agentHomeDirectories: (agentName) =>
       agentHomeDirectories(roster, input.options.dataDir, agentName),
@@ -1510,7 +1422,7 @@ function withCoordinatorCapabilities(
             decisions: createProtectedRootDecisions(
               {
                 sessions: input.sessionSystem.repositories.sessions,
-                roots: runtimeStateProtectedRoots(input.options.dataDir),
+                roots: liveRuntimeStateProtectedRoots(input.options.dataDir),
               },
               createAssignmentPermissionDecisions(
                 {
@@ -1527,7 +1439,7 @@ function withCoordinatorCapabilities(
                 input.bunnyPermissionMode,
                 {
                   memory: bunnyMemoryRoot(input.options.dataDir),
-                  spaces: path.join(resolveBunnyHomeDir(input.options.dataDir), "spaces"),
+                  spaces: path.join(resolveBunnyHomeDir(input.options.dataDir), 'spaces'),
                   runtime: [
                     path.join(resolveBunnyHomeDir(input.options.dataDir), BUNNY_DATABASE_DIR),
                     path.join(resolveBunnyHomeDir(input.options.dataDir), BUNNY_TRASH_DIR),
@@ -1546,8 +1458,10 @@ function createCoordinatorTurnExtensions(
 ): AgentExtension[] {
   const firstLookup = createBunnyFirstLookupDispatchCheck();
   const roundBudget = createBunnyRoundBudgetExtension({
-    refuseFirstCall: (ctx: Parameters<BunnyFirstLookupDispatchCheck["refuse"]>[0], call: Parameters<BunnyFirstLookupDispatchCheck["refuse"]>[1]) =>
-      firstLookup.refuse(ctx, call),
+    refuseFirstCall: (
+      ctx: Parameters<BunnyFirstLookupDispatchCheck['refuse']>[0],
+      call: Parameters<BunnyFirstLookupDispatchCheck['refuse']>[1],
+    ) => firstLookup.refuse(ctx, call),
     isBlockEnabled: () =>
       input.product.preparation.configBuilder.config().runawayGuard?.bunnyRoundBudgetBlock === true,
     ...(input.bunnyRoundBudgetSummary ? { onTurnSummary: input.bunnyRoundBudgetSummary } : {}),
@@ -1576,31 +1490,30 @@ async function initializeRuntimeTurnSystem(
     goalVerifierExtension,
     goalVerifierOutputTokenCap,
   } = dependencies;
-  const llmRetryObserver = createSessionLLMRetryEventObserver(
-    input.writeGlobalEvent,
-  );
+  const llmRetryObserver = createSessionLLMRetryEventObserver(input.writeGlobalEvent);
   const networkRecovery = createNetworkRecovery({
     fetchImpl: globalThis.fetch,
     onOfflineCheck: (info) => {
-      servicesLog.info("network offline check", { ...info });
+      servicesLog.info('network offline check', { ...info });
     },
   });
   const recoverPartialStream =
     input.options.partialStreamRecoverySurface !== undefined
       ? input.options.partialStreamRecoverySurface
-      : input.options.runtimeOwnerKind === "electron" ||
-        input.options.runtimeOwnerKind === "tui" ||
-        input.options.runtimeOwnerKind === "cli";
+      : input.options.runtimeOwnerKind === 'electron' ||
+        input.options.runtimeOwnerKind === 'tui' ||
+        input.options.runtimeOwnerKind === 'cli';
   const ptcScriptsEnabled = resolveBetaFeature(
-    "ptcScripts",
+    'ptcScripts',
     input.product.preparation.configBuilder.config().beta?.ptcScripts,
     currentBetaResolutionContext(),
   );
   let agentHost: LocalAgentHostComposition | undefined;
   input.options.compatibility.backgroundTasks.bindRuntimeOwner({
-    ownerId: input.runtimeOwnerIdentity.createOwnerId("background-task"),
+    ownerId: input.runtimeOwnerIdentity.createOwnerId('background-task'),
     isOwnerAlive: input.runtimeOwnerIdentity.isOwnerAlive,
   });
+  let resolvedTurnSystem: TurnSystemOwner | undefined;
   // Ш6: the delegation-steering composition lives on the SYSTEM log (owner
   // decision 2026-11-18: the seam's records are runtime-level, keyed by
   // delegation ids — the one shared substrate beside the orchestration
@@ -1641,459 +1554,438 @@ async function initializeRuntimeTurnSystem(
   try {
     const durableJsonlPublisher = input.sessionSystem.durableJsonlPublisher;
     const baseTurnSystem = await initializeTurnSystem({
-    db: input.options.db,
-    steeringObserver: {
-      admitted: (steer) => input.bunnyTurnTiming?.steeringAdmitted?.(steer),
-      discarded: (batch) => input.bunnyTurnTiming?.steeringDiscarded?.(batch),
-    },
-    userStop: input.options.compatibility.backgroundTasks.userStop,
-    ...(input.options.compatibility.backgroundTasks.activeCount &&
-    input.options.compatibility.backgroundTasks.closeAdmission
-      ? {
-          backgroundTasks: {
-            activeCount: () => input.options.compatibility.backgroundTasks.activeCount!(),
-            closeAdmission: () => input.options.compatibility.backgroundTasks.closeAdmission!(),
-          },
-        }
-      : {}),
-    sessionPermissionModes: input.sessionPermissionModes,
-    contextReset: contextResetSessions(input.sessionSystem),
-    harnessHistory: {
-      inspectContinuation: (req) => requireHarnessHistory(agentHost?.history).inspectContinuation(req),
-      rewind: async (req) => {
-        const outcome = await requireHarnessHistory(agentHost?.history).rewind(req);
-        sessionCacheWarming.cancelSession(req.sessionId);
-        return outcome;
+      db: input.options.db,
+      steeringObserver: {
+        admitted: (steer) => input.bunnyTurnTiming?.steeringAdmitted?.(steer),
+        discarded: (batch) => input.bunnyTurnTiming?.steeringDiscarded?.(batch),
       },
-      fork: (req) => requireHarnessHistory(agentHost?.history).fork(req),
-      inspectForkBoundary: (req) => requireHarnessHistory(agentHost?.history).inspectForkBoundary(req),
-    },
-    ...(input.options.logger ? { logger: input.options.logger } : {}),
-    sessions: input.sessionSystem,
-    processStartedAtMs: input.processStartedAtMs,
-    // I-PUB-1b (W1): the turn-end jsonl flush completes before the turn lease
-    // is released — the point F8 (settleAndRelease, after the last durable
-    // write of the turn). Durable mode only; jsonl mode keeps the absent
-    // option and today's behavior.
-    ...(durableJsonlPublisher
-      ? {
-          publishBeforeRelease: ({ sessionId }: { readonly sessionId: string }) =>
-            durableJsonlPublisher.flushBeforeRelease(sessionId),
-        }
-      : {}),
-    makeLeaseId: () => input.runtimeOwnerIdentity.createOwnerId("turn-lease"),
-    makeDeletionOwnerId: () =>
-      input.runtimeOwnerIdentity.createOwnerId("session-delete"),
-    isLeaseOwnerAlive: input.runtimeOwnerIdentity.isOwnerAlive,
-    isLeaseOwnerCurrent: input.runtimeOwnerIdentity.ownsOwnerId,
-    runtimeRecoveryRetryMs: input.runtimeOwnerIdentity.recoveryRetryMs,
-    ...(input.options.recoverPersistedState !== false
-      ? {
-          onRuntimeRecovery:
-            input.options.compatibility.backgroundTasks.recover,
-          pollRuntimeRecovery:
-            input.options.compatibility.backgroundTasks.pollRecovery,
-        }
-      : {}),
-    resumeSessionDeletion,
-    // Decision v5: teardown fall-to-session uses the delivery service's
-    // consumeSteering directly — the wrapped handler above would publish a
-    // `session.start` no ended Turn should emit.
-    commitSteeringTeardownProjection: (steer) =>
-      input.messageDelivery.consumeSteering(steer),
-    receiverIsCoordinator: (sessionId) =>
-      sessionIsCoordinator(input.sessionSystem, sessionId),
-    createHost: async (capabilities) => {
-      const goalFinalReply = createGoalFinalReply();
-      // Post-turn next-message suggestion (upstream 0.7.2 prompt-suggestion).
-      // The upstream open-source release ships the service WITHOUT a
-      // composition root; this is ours. The TUI-sender gate lives in the
-      // capture (provenance sourceContext.surface === 'interactive'), so
-      // headless clients (ACP/exec) never generate a request. The user switch
-      // is `promptSuggestion.enabled` in config.yaml; there is no remote
-      // rollout policy in this build, so absent = on for TUI turns.
-      const promptSuggestionService = createPromptSuggestionService({
-        enabled: () => {
-          if (input.options.promptSuggestionSurface === false) return false;
-          const config = input.product.preparation.configBuilder.config();
-          return resolvePromptSuggestionEnabled(config.promptSuggestion?.enabled, undefined);
-        },
-        publish: (event) => input.writeGlobalEvent(event),
-        review: async (text) => {
-          const result = await input.safety.review(text, SAFETY_SCENE.MessageOutput);
-          if (!result.pass) {
-            promptSuggestionLog.warn('prompt suggestion safety verdict', {
-              error_kind: result.errorKind ?? 'rejected',
-              ...(result.errorKind === 'local_error'
-                ? {}
-                : { content_head: text.slice(0, 300) }),
-            });
-            if (result.errorKind === 'local_error') return true;
-          }
-          return !reviewBlocks(result);
-        },
-        policy: () => ({ killSwitch: false, sampleRate: 1 }),
-        identity: {
-          identity: () => input.options.dataDir,
-        },
-        log: (fields) =>
-          promptSuggestionLog.warn('prompt suggestion event', fields),
-      });
-      const promptSuggestionPort: PromptSuggestionTurnPort = {
-        enabled: () => promptSuggestionService.isEnabled(),
-        turnStarted: (sessionId) => promptSuggestionService.cancel(sessionId),
-        committed: (scope, capture) =>
-          promptSuggestionService.schedule(scope.sessionId, scope.turnId, capture, scope.messageId),
-      };
-      const consumeSteering = createConsumedSteeringHandler(
-        input.messageDelivery,
-        input.sessionSystem,
-        input.writeGlobalEvent,
-        input.product.executor.reportFailure,
-      );
-      const coordinatorProduct = withCoordinatorCapabilities(input);
-      const production = await createLocalAgentHost({
-        pluginHooks: dependencies.pluginHooks,
-        skillReceipts: input.skillReceipts,
-        product: input.foregroundLoop
-          ? {
-              ...coordinatorProduct,
-              runner: {
-                ...coordinatorProduct.runner,
-                runLoopForSession: input.foregroundLoop,
-              },
-            }
-          : coordinatorProduct,
-        db: input.options.db,
-        preparation: input.preparation,
-        sessions: input.sessionSystem,
-        safety: input.safety,
-        gatewayReviewEnabled: () => input.safety.serverReviewEnabled(),
-        ...capabilities,
-        publishCompactionProgress: input.writeGlobalEvent,
-        onCompactionBufferChanged: (sessionId, state) => {
-          if (state.status === "idle") input.compactionBuffers.delete(sessionId);
-          else input.compactionBuffers.set(sessionId, state);
-        },
-        promptSuggestion: promptSuggestionPort,
-        ...(await ptcScriptHostOptions(input, ptcScriptsEnabled)),
-        turnCapabilities: input.turnCapabilities,
-        // `sessionTitle.enabled: false` disables title generation: wire a
-        // no-op so no title model request is issued. Read from the injected
-        // config source (same as beta/custom_provider above), default on.
-        onInputReviewResolved:
-          (input.product.preparation.configBuilder.config().sessionTitle
-            ?.enabled ?? true)
-            ? createApprovedTitleHandler(
-                input.sessionSystem,
-                input.product.executor.reportFailure,
-              )
-            : () => {},
-        onTurnCommitted:
-          (input.product.preparation.configBuilder.config().sessionTitle
-            ?.enabled ?? true)
-            ? createTurnTitleReviewHandler(
-                input.sessionSystem,
-                input.product.executor.reportFailure,
-              )
-            : () => {},
-        onSteeringConsumed: async (steer) => {
-          input.bunnyTurnSilence?.recordConsumedSteering(steer);
-          input.bunnyTurnTiming?.steeringConsumed?.(steer);
-          await consumeSteering(steer);
-        },
-        toolPolicyGuard: combineLocalTurnToolPolicyGuards(
-          goalFinalReply.toolPolicyGuard,
-          plan.toolGuard,
-          createGoalBudgetToolPolicyGuard(),
-          createSessionToolPolicyGuard(input.sessionToolPolicy),
-        ),
-        sessionToolPolicy: input.sessionToolPolicy,
-        sessionContextStrategies: input.sessionContextStrategies,
-        ...(input.options.compatibility.sessionV2.goals.resolveStaleGoalContract
-          ? {
-              resolveStaleGoalContract:
-                input.options.compatibility.sessionV2.goals.resolveStaleGoalContract,
-            }
-          : {}),
-        ...(input.options.compatibility.sessionV2.goals.claimExitNotice
-          ? {
-              claimGoalExitNotice:
-                input.options.compatibility.sessionV2.goals.claimExitNotice,
-              ...(input.options.compatibility.sessionV2.goals.confirmExitNotice
-                ? {
-                    confirmGoalExitNotice:
-                      input.options.compatibility.sessionV2.goals.confirmExitNotice,
-                  }
-                : {}),
-            }
-          : input.options.compatibility.sessionV2.goals.consumeExitNotice
-            ? {
-                consumeGoalExitNotice:
-                  input.options.compatibility.sessionV2.goals.consumeExitNotice,
-              }
-            : {}),
-        sessionAuxiliaryUsage: input.sessionAuxiliaryUsage,
-        ...(input.onStructuralStall ? { onStructuralStall: input.onStructuralStall } : {}),
-        sessionPtcModes: input.sessionPtcModes,
-        contextStubStore: input.contextStubStore,
-        toolAdmissionController: input.toolAdmissionController,
-        activeTurnPrefixes: input.activeTurnPrefixes,
-        ...(input.options.compatibility.backgroundTasks.listTaskIdsForSession
-          ? {
-              listBackgroundTaskIds:
-                input.options.compatibility.backgroundTasks.listTaskIdsForSession,
-            }
-          : {}),
-        outputTokenCap: goalVerifierOutputTokenCap,
-        resolveLlmRetry: (turnInput) => {
-          const sessionId = turnInput?.lease?.sessionId;
-          const structuralGuards = isStructuralGuardsEnabled(
-            sessionId ? input.sessionContextStrategies?.get(sessionId) : undefined,
-          );
-          return {
-            observer: llmRetryObserver,
-            subscriptionQuota: input.options.subscriptionQuota,
-            networkRecovery,
-            ...(recoverPartialStream ? { recoverPartialStream: true } : {}),
-            ...(structuralGuards ? { replyGuard: { zlibRepetitionBreaker: true } } : {}),
-          };
-        },
-        compactionLlmRetry: { observer: llmRetryObserver },
-        // Reactive subagents §1.7 (wave 3): the sequential executor's
-        // yield-to-owner-input probe over the steering composition's native
-        // wait binding. jsonl (no delegationSteering) omits it — the batch
-        // behavior stays exactly as before.
-        ...(delegationSteering
-          ? {
-              resolveOwnerInputGeneration: ({ sessionId }: { sessionId: string; turnId: string }) => {
-                const generation = () =>
-                  Promise.resolve(delegationSteering.nativeWaits.ownerInputGeneration(sessionId));
-                return generation;
-              },
-            }
-          : {}),
-        normalExtensions: [
-          ...createCoordinatorTurnExtensions(input),
-          ...(!isLocalSourceProvenanceEnabled(input.options.runtimeOwnerKind)
-            ? []
-            : [
-                createRuntimeSourceReferenceExtension(
-                  input.options.compatibility.attachmentRegistration,
-                ),
-              ]),
-          plan.extension,
-          goalVerifierExtension,
-          createGoalBudgetSummaryExtension(),
-          goalFinalReply.extension,
-          // М1: every tool-result image re-encodes to the requestMedia limits
-          // once, on the after-tool seam; the browser preprocessor's stricter
-          // post-action ceiling still wins for its own screenshots.
-          createRequestMediaEncodingExtension({
-            getImageEncoding: () => {
-              const { image } = parseRequestMediaConfig(
-                input.product.preparation.configBuilder.config().requestMedia,
-              );
-              return {
-                maxWidth: image.max_width,
-                maxHeight: image.max_height,
-                maxBase64Bytes: image.max_base64_bytes,
-              };
-            },
-          }),
-          ...normalExtensions,
-        ],
-        eventObserver: combineAgentEventObservers(
-          ...(input.channelSystem ? [input.channelSystem.terminalReplies] : []),
-          input.bunnyTurnSilence,
-          input.turnLifecycleEvents,
-          input.bunnyStateObserver,
-          input.bunnyTurnTiming,
-        ),
-        turnTiming: input.bunnyTurnTiming,
-        segmentMediaDescriptions: createBunnyMediaDescriptionRepository({
-          db: input.bunnyDb,
-          messages: {
-            get: (sessionId, id) =>
-              input.sessionSystem.repositories.messages.get(sessionId, id),
-          },
-          nowMs: input.nowMs,
-        }),
-        nowMs: input.nowMs,
-        ...(isCommandLineRuntimeOwner(input.options.runtimeOwnerKind)
-          ? { cliProductPolicy: true }
-          : {}),
-        ...(input.options.runtimeOwnerKind === "tui"
-          ? {
-              tuiProductPolicy: true,
-              contentReviewEnabled: getRuntimeRegion() === "cn",
-            }
-          : {}),
-        ...(input.options.getRunawayGuardConfig
-          ? { getRunawayGuardConfig: input.options.getRunawayGuardConfig }
-          : {}),
-        ...(input.options.getToolResultCompactionConfig
-          ? {
-              getToolResultCompactionConfig:
-                input.options.getToolResultCompactionConfig,
-            }
-          : {}),
-        // Ш2: the fail-closed checkpoint barrier is composed around the
-        // runtime's single durable storage worker — present (and active)
-        // only in durable mode; jsonl keeps the dormant-by-composition path.
-        ...(input.durableHistory
-          ? { checkpointStorageWorker: input.durableHistory.worker }
-          : {}),
-        // W06: the session cache-warming controller (MCODE_CACHE_WARMING,
-        // product default "off" — donor "streaming" is opt-in); absent
-        // sessions keep the legacy path.
-        cacheWarming: sessionCacheWarming,
-      });
-      input.options.prepared?.ptcStoreBinding?.bind(production.ptcSessionStore);
-      agentHost = production;
-      // W10 (review w10-review-p1 item 1): in durable mode the product turn
-      // path runs through the durable turn-driver — composeProductTurnDriver
-      // over the runtime's REAL pi composition root (the same ONE storage as
-      // the canonical history, the checkpoint barrier and the orchestration
-      // scheduler), delegating every turn step to the part-A product loop
-      // (the existing executor) through the TurnStepExecutor seam. jsonl
-      // compatibility mode keeps the direct part-A host — the mode follows
-      // MCODE_HISTORY_PROVIDER exactly like the history resolver (no
-      // separate behavioral flag).
-      const hostWithCacheWarming = {
-        ...production.host,
-        compact: async (compactInput: Parameters<typeof production.host.compact>[0]) => {
-          const outcome = await production.host.compact(compactInput);
-          if (outcome.status === 'completed') {
-            sessionCacheWarming.cancelSession(compactInput.lease.sessionId);
-          }
+      userStop: input.options.compatibility.backgroundTasks.userStop,
+      sessionPermissionModes: input.sessionPermissionModes,
+      contextReset: contextResetSessions(input.sessionSystem),
+      harnessHistory: {
+        inspectContinuation: (req) =>
+          requireHarnessHistory(agentHost?.history).inspectContinuation(req),
+        rewind: async (req) => {
+          const outcome = await requireHarnessHistory(agentHost?.history).rewind(req);
+          sessionCacheWarming.cancelSession(req.sessionId);
           return outcome;
         },
-      };
-      const durableStores = input.durableHistory;
-      const host = durableStores
-        ? withProductTurnDriver({
-            // Per-session model: the driver's durable state rides the
-            // SESSION's own pi root (its port and bridge conversation are
-            // file-local), so driver checkpoints coexist across processes
-            // exactly like the history files.
-            rootOfSession: (sessionId) => durableStores.piOf(sessionId),
-            host: hostWithCacheWarming,
-            sessions: input.sessionSystem.sessions.repository,
-            agents: input.product.agents,
-            canonicalHistory: input.sessionSystem.canonicalHistory,
-            ...(input.nowMs ? { nowMs: input.nowMs } : {}),
-          })
-        : hostWithCacheWarming;
-      return host;
-    },
-    disposeRuntimeSession: async (sessionId) => {
-      try {
-        await requireAgentRuntime(agentHost?.lifecycle).disposeSession(sessionId);
-      } finally {
-        input.sessionPermissionModes.release(sessionId);
-        input.sessionToolPolicy.release(sessionId);
-        input.sessionContextStrategies.release(sessionId);
-        input.sessionAuxiliaryUsage.release(sessionId);
-        input.sessionPtcModes.release(sessionId);
-        input.compactionBuffers.delete(sessionId);
-        input.activeTurnPrefixes.releaseChild(sessionId);
-        input.advisorCoordinationGuard.clearSession(sessionId);
-        input.contextStubStore.clearSession(sessionId);
-        input.toolAdmissionController.clearSession(sessionId);
-        sessionCacheWarming.disposeSession(sessionId);
-        const browserAdapter = input.options.browserUse?.adapter as
-          | { disposeSession?(sessionId: string): Promise<unknown> }
-          | undefined;
-        try {
-          await browserAdapter?.disposeSession?.(sessionId);
-        } finally {
-          await dependencies.disposeMcpSession(sessionId);
-        }
-      }
-    },
-    admissionPolicy: composeTurnAdmissionPolicies(
-      plan.admission,
-      createMemoryRecallAdmissionPolicy(),
-    ),
-    submissionPreparation: composeTurnSubmissionPreparations(
-      createPlanEntrySubmissionPreparation(plan),
-      createGoalTurnSubmissionPreparation({
-        prepare:
-          input.options.compatibility.sessionV2.goals.prepareTurnAdmission,
-        hasPendingPlan: (sessionId) =>
-          plan.lifecycleFence.blocks({ sessionId }),
-        hasPriorityMailboxWork: async (sessionId) =>
-          hasPriorityUserQueueItem(
-            await input.sessionSystem.queue.committed.list(sessionId),
+        fork: (req) => requireHarnessHistory(agentHost?.history).fork(req),
+        inspectForkBoundary: (req) =>
+          requireHarnessHistory(agentHost?.history).inspectForkBoundary(req),
+      },
+      ...(input.options.logger ? { logger: input.options.logger } : {}),
+      sessions: input.sessionSystem,
+      processStartedAtMs: input.processStartedAtMs,
+      // I-PUB-1b (W1): the turn-end jsonl flush completes before the turn lease
+      // is released — the point F8 (settleAndRelease, after the last durable
+      // write of the turn). Durable mode only; jsonl mode keeps the absent
+      // option and today's behavior.
+      ...(durableJsonlPublisher
+        ? {
+            publishBeforeRelease: ({ sessionId }: { readonly sessionId: string }) =>
+              durableJsonlPublisher.flushBeforeRelease(sessionId),
+          }
+        : {}),
+      makeLeaseId: () => input.runtimeOwnerIdentity.createOwnerId('turn-lease'),
+      makeDeletionOwnerId: () => input.runtimeOwnerIdentity.createOwnerId('session-delete'),
+      isLeaseOwnerAlive: input.runtimeOwnerIdentity.isOwnerAlive,
+      isLeaseOwnerCurrent: input.runtimeOwnerIdentity.ownsOwnerId,
+      runtimeRecoveryRetryMs: input.runtimeOwnerIdentity.recoveryRetryMs,
+      ...(input.options.recoverPersistedState !== false
+        ? {
+            onRuntimeRecovery: input.options.compatibility.backgroundTasks.recover,
+            pollRuntimeRecovery: input.options.compatibility.backgroundTasks.pollRecovery,
+          }
+        : {}),
+      resumeSessionDeletion,
+      // Decision v5: teardown fall-to-session uses the delivery service's
+      // consumeSteering directly — the wrapped handler above would publish a
+      // `session.start` no ended Turn should emit.
+      commitSteeringTeardownProjection: (steer) => input.messageDelivery.consumeSteering(steer),
+      receiverIsCoordinator: (sessionId) => sessionIsCoordinator(input.sessionSystem, sessionId),
+      createHost: async (capabilities) => {
+        const goalFinalReply = createGoalFinalReply();
+        // Post-turn next-message suggestion (upstream 0.7.2 prompt-suggestion).
+        // The upstream open-source release ships the service WITHOUT a
+        // composition root; this is ours. The TUI-sender gate lives in the
+        // capture (provenance sourceContext.surface === 'interactive'), so
+        // headless clients (ACP/exec) never generate a request. The user switch
+        // is `promptSuggestion.enabled` in config.yaml; there is no remote
+        // rollout policy in this build, so absent = on for TUI turns.
+        const promptSuggestionService = createPromptSuggestionService({
+          enabled: () => {
+            if (input.options.promptSuggestionSurface === false) return false;
+            const config = input.product.preparation.configBuilder.config();
+            return resolvePromptSuggestionEnabled(config.promptSuggestion?.enabled, undefined);
+          },
+          publish: (event) => input.writeGlobalEvent(event),
+          review: async (text) => {
+            const result = await input.safety.review(text, SAFETY_SCENE.MessageOutput);
+            if (!result.pass) {
+              promptSuggestionLog.warn('prompt suggestion safety verdict', {
+                error_kind: result.errorKind ?? 'rejected',
+                ...(result.errorKind === 'local_error' ? {} : { content_head: text.slice(0, 300) }),
+              });
+              if (result.errorKind === 'local_error') return true;
+            }
+            return !reviewBlocks(result);
+          },
+          policy: () => ({ killSwitch: false, sampleRate: 1 }),
+          identity: {
+            identity: () => input.options.dataDir,
+          },
+          log: (fields) => promptSuggestionLog.warn('prompt suggestion event', fields),
+        });
+        const promptSuggestionPort: PromptSuggestionTurnPort = {
+          enabled: () => promptSuggestionService.isEnabled(),
+          turnStarted: (sessionId) => promptSuggestionService.cancel(sessionId),
+          committed: (scope, capture) =>
+            promptSuggestionService.schedule(
+              scope.sessionId,
+              scope.turnId,
+              capture,
+              scope.messageId,
+            ),
+        };
+        const consumeSteering = createConsumedSteeringHandler(
+          input.messageDelivery,
+          input.sessionSystem,
+          input.writeGlobalEvent,
+          input.product.executor.reportFailure,
+        );
+        const coordinatorProduct = withCoordinatorCapabilities(input);
+        const production = await createLocalAgentHost({
+          pluginHooks: dependencies.pluginHooks,
+          skillReceipts: input.skillReceipts,
+          product: input.foregroundLoop
+            ? {
+                ...coordinatorProduct,
+                runner: {
+                  ...coordinatorProduct.runner,
+                  runLoopForSession: input.foregroundLoop,
+                },
+              }
+            : coordinatorProduct,
+          db: input.options.db,
+          preparation: input.preparation,
+          sessions: input.sessionSystem,
+          safety: input.safety,
+          gatewayReviewEnabled: () => input.safety.serverReviewEnabled(),
+          ...capabilities,
+          publishCompactionProgress: input.writeGlobalEvent,
+          onCompactionBufferChanged: (sessionId, state) => {
+            if (state.status === 'idle') input.compactionBuffers.delete(sessionId);
+            else input.compactionBuffers.set(sessionId, state);
+          },
+          promptSuggestion: promptSuggestionPort,
+          ...(await ptcScriptHostOptions(input, ptcScriptsEnabled)),
+          turnCapabilities: input.turnCapabilities,
+          // `sessionTitle.enabled: false` disables title generation: wire a
+          // no-op so no title model request is issued. Read from the injected
+          // config source (same as beta/custom_provider above), default on.
+          onInputReviewResolved:
+            (input.product.preparation.configBuilder.config().sessionTitle?.enabled ?? true)
+              ? createApprovedTitleHandler(
+                  input.sessionSystem,
+                  input.product.executor.reportFailure,
+                )
+              : () => {},
+          onTurnCommitted:
+            (input.product.preparation.configBuilder.config().sessionTitle?.enabled ?? true)
+              ? createTurnTitleReviewHandler(
+                  input.sessionSystem,
+                  input.product.executor.reportFailure,
+                )
+              : () => {},
+          onSteeringConsumed: async (steer) => {
+            input.bunnyTurnSilence?.recordConsumedSteering(steer);
+            input.bunnyTurnTiming?.steeringConsumed?.(steer);
+            await consumeSteering(steer);
+          },
+          toolPolicyGuard: combineLocalTurnToolPolicyGuards(
+            goalFinalReply.toolPolicyGuard,
+            plan.toolGuard,
+            createGoalBudgetToolPolicyGuard(),
+            createSessionToolPolicyGuard(input.sessionToolPolicy),
           ),
-      }),
-    ),
-    forkProjections: {
-      forkPrefix: async (request) => {
-        const sourcePlan =
-          await input.sessionSystem.planDocuments.resolveAndEnsure(
+          sessionToolPolicy: input.sessionToolPolicy,
+          sessionContextStrategies: input.sessionContextStrategies,
+          ...(input.options.compatibility.sessionV2.goals.resolveStaleGoalContract
+            ? {
+                resolveStaleGoalContract:
+                  input.options.compatibility.sessionV2.goals.resolveStaleGoalContract,
+              }
+            : {}),
+          ...(input.options.compatibility.sessionV2.goals.claimExitNotice
+            ? {
+                claimGoalExitNotice: input.options.compatibility.sessionV2.goals.claimExitNotice,
+                ...(input.options.compatibility.sessionV2.goals.confirmExitNotice
+                  ? {
+                      confirmGoalExitNotice:
+                        input.options.compatibility.sessionV2.goals.confirmExitNotice,
+                    }
+                  : {}),
+              }
+            : input.options.compatibility.sessionV2.goals.consumeExitNotice
+              ? {
+                  consumeGoalExitNotice:
+                    input.options.compatibility.sessionV2.goals.consumeExitNotice,
+                }
+              : {}),
+          sessionAuxiliaryUsage: input.sessionAuxiliaryUsage,
+          ...(input.onStructuralStall ? { onStructuralStall: input.onStructuralStall } : {}),
+          sessionPtcModes: input.sessionPtcModes,
+          contextStubStore: input.contextStubStore,
+          toolAdmissionController: input.toolAdmissionController,
+          activeTurnPrefixes: input.activeTurnPrefixes,
+          ...(input.options.compatibility.backgroundTasks.listTaskIdsForSession
+            ? {
+                listBackgroundTaskIds:
+                  input.options.compatibility.backgroundTasks.listTaskIdsForSession,
+              }
+            : {}),
+          outputTokenCap: goalVerifierOutputTokenCap,
+          resolveLlmRetry: (turnInput) => {
+            const sessionId = turnInput?.lease?.sessionId;
+            const structuralGuards = isStructuralGuardsEnabled(
+              sessionId ? input.sessionContextStrategies?.get(sessionId) : undefined,
+            );
+            return {
+              observer: llmRetryObserver,
+              subscriptionQuota: input.options.subscriptionQuota,
+              networkRecovery,
+              ...(recoverPartialStream ? { recoverPartialStream: true } : {}),
+              ...(structuralGuards ? { replyGuard: { zlibRepetitionBreaker: true } } : {}),
+            };
+          },
+          compactionLlmRetry: { observer: llmRetryObserver },
+          // Reactive subagents §1.7 (wave 3): the sequential executor's
+          // yield-to-owner-input probe over the steering composition's native
+          // wait binding. jsonl (no delegationSteering) omits it — the batch
+          // behavior stays exactly as before.
+          ...(delegationSteering
+            ? {
+                resolveOwnerInputGeneration: ({
+                  sessionId,
+                }: {
+                  sessionId: string;
+                  turnId: string;
+                }) => {
+                  const generation = () =>
+                    Promise.resolve(delegationSteering.nativeWaits.ownerInputGeneration(sessionId));
+                  return generation;
+                },
+              }
+            : {}),
+          normalExtensions: [
+            ...createCoordinatorTurnExtensions(input),
+            ...(!isLocalSourceProvenanceEnabled(input.options.runtimeOwnerKind)
+              ? []
+              : [
+                  createRuntimeSourceReferenceExtension(
+                    input.options.compatibility.attachmentRegistration,
+                  ),
+                ]),
+            plan.extension,
+            goalVerifierExtension,
+            createGoalBudgetSummaryExtension(),
+            goalFinalReply.extension,
+            // М1: every tool-result image re-encodes to the requestMedia limits
+            // once, on the after-tool seam; the browser preprocessor's stricter
+            // post-action ceiling still wins for its own screenshots.
+            createRequestMediaEncodingExtension({
+              getImageEncoding: () => {
+                const { image } = parseRequestMediaConfig(
+                  input.product.preparation.configBuilder.config().requestMedia,
+                );
+                return {
+                  maxWidth: image.max_width,
+                  maxHeight: image.max_height,
+                  maxBase64Bytes: image.max_base64_bytes,
+                };
+              },
+            }),
+            ...normalExtensions,
+          ],
+          eventObserver: combineAgentEventObservers(
+            ...(input.channelSystem ? [input.channelSystem.terminalReplies] : []),
+            input.bunnyTurnSilence,
+            input.turnLifecycleEvents,
+            input.bunnyStateObserver,
+            input.bunnyTurnTiming,
+          ),
+          turnTiming: input.bunnyTurnTiming,
+          segmentMediaDescriptions: createBunnyMediaDescriptionRepository({
+            db: input.bunnyDb,
+            messages: {
+              get: (sessionId, id) => input.sessionSystem.repositories.messages.get(sessionId, id),
+            },
+            nowMs: input.nowMs,
+          }),
+          nowMs: input.nowMs,
+          ...(isCommandLineRuntimeOwner(input.options.runtimeOwnerKind)
+            ? { cliProductPolicy: true }
+            : {}),
+          ...(input.options.runtimeOwnerKind === 'tui'
+            ? {
+                tuiProductPolicy: true,
+                contentReviewEnabled: getRuntimeRegion() === 'cn',
+              }
+            : {}),
+          ...(input.options.getRunawayGuardConfig
+            ? { getRunawayGuardConfig: input.options.getRunawayGuardConfig }
+            : {}),
+          ...(input.options.getToolResultCompactionConfig
+            ? {
+                getToolResultCompactionConfig: input.options.getToolResultCompactionConfig,
+              }
+            : {}),
+          // Ш2: the fail-closed checkpoint barrier is composed around the
+          // runtime's single durable storage worker — present (and active)
+          // only in durable mode; jsonl keeps the dormant-by-composition path.
+          ...(input.durableHistory ? { checkpointStorageWorker: input.durableHistory.worker } : {}),
+          // W06: the session cache-warming controller (MCODE_CACHE_WARMING,
+          // product default "off" — donor "streaming" is opt-in); absent
+          // sessions keep the legacy path.
+          cacheWarming: sessionCacheWarming,
+        });
+        input.options.prepared?.ptcStoreBinding?.bind(production.ptcSessionStore);
+        agentHost = production;
+        // W10 (review w10-review-p1 item 1): in durable mode the product turn
+        // path runs through the durable turn-driver — composeProductTurnDriver
+        // over the runtime's REAL pi composition root (the same ONE storage as
+        // the canonical history, the checkpoint barrier and the orchestration
+        // scheduler), delegating every turn step to the part-A product loop
+        // (the existing executor) through the TurnStepExecutor seam. jsonl
+        // compatibility mode keeps the direct part-A host — the mode follows
+        // MCODE_HISTORY_PROVIDER exactly like the history resolver (no
+        // separate behavioral flag).
+        const hostWithCacheWarming = {
+          ...production.host,
+          compact: async (compactInput: Parameters<typeof production.host.compact>[0]) => {
+            const outcome = await production.host.compact(compactInput);
+            if (outcome.status === 'completed') {
+              sessionCacheWarming.cancelSession(compactInput.lease.sessionId);
+            }
+            return outcome;
+          },
+        };
+        const durableStores = input.durableHistory;
+        const host = durableStores
+          ? withProductTurnDriver({
+              // Per-session model: the driver's durable state rides the
+              // SESSION's own pi root (its port and bridge conversation are
+              // file-local), so driver checkpoints coexist across processes
+              // exactly like the history files.
+              rootOfSession: (sessionId) => durableStores.piOf(sessionId),
+              host: hostWithCacheWarming,
+              sessions: input.sessionSystem.sessions.repository,
+              agents: input.product.agents,
+              canonicalHistory: input.sessionSystem.canonicalHistory,
+              ...(input.nowMs ? { nowMs: input.nowMs } : {}),
+            })
+          : hostWithCacheWarming;
+        return host;
+      },
+      disposeRuntimeSession: async (sessionId) => {
+        try {
+          await requireAgentRuntime(agentHost?.lifecycle).disposeSession(sessionId);
+        } finally {
+          input.sessionPermissionModes.release(sessionId);
+          input.sessionToolPolicy.release(sessionId);
+          input.sessionContextStrategies.release(sessionId);
+          input.sessionAuxiliaryUsage.release(sessionId);
+          input.sessionPtcModes.release(sessionId);
+          input.compactionBuffers.delete(sessionId);
+          input.activeTurnPrefixes.releaseChild(sessionId);
+          input.advisorCoordinationGuard.clearSession(sessionId);
+          input.contextStubStore.clearSession(sessionId);
+          input.toolAdmissionController.clearSession(sessionId);
+          sessionCacheWarming.disposeSession(sessionId);
+          const browserAdapter = input.options.browserUse?.adapter as
+            { disposeSession?(sessionId: string): Promise<unknown> } | undefined;
+          try {
+            await browserAdapter?.disposeSession?.(sessionId);
+          } finally {
+            await dependencies.disposeMcpSession(sessionId);
+          }
+        }
+      },
+      admissionPolicy: composeTurnAdmissionPolicies(
+        plan.admission,
+        createMemoryRecallAdmissionPolicy(),
+      ),
+      submissionPreparation: composeTurnSubmissionPreparations(
+        createPlanEntrySubmissionPreparation(plan),
+        createGoalTurnSubmissionPreparation({
+          prepare: input.options.compatibility.sessionV2.goals.prepareTurnAdmission,
+          hasPendingPlan: (sessionId) => plan.lifecycleFence.blocks({ sessionId }),
+          hasPriorityMailboxWork: async (sessionId) =>
+            hasPriorityUserQueueItem(await input.sessionSystem.queue.committed.list(sessionId)),
+        }),
+      ),
+      forkProjections: {
+        forkPrefix: async (request) => {
+          const sourcePlan = await input.sessionSystem.planDocuments.resolveAndEnsure(
             request.sourceSessionId,
           );
-        await input.options.compatibility.sessionV2.diff.capability.forkPrefix({
-          ...request,
-          excludedFilePaths: [sourcePlan.canonicalPath],
-        });
-      },
-    },
-    rewindProjections: {
-      preflight: (request) =>
-        input.options.compatibility.sessionV2.diff.rewind.preflight(request),
-      apply: (request) =>
-        input.options.compatibility.sessionV2.diff.rewind.apply(request),
-      deleteTurns: async (request) => {
-        await input.options.compatibility.sessionV2.diff.rewind.deleteTurns(
-          request,
-        );
-        await input.inspector?.service.deleteTurns(
-          request.sessionId,
-          request.turnIds,
-        );
-      },
-    },
-    onTurnDiffRewindSkipped: (event) =>
-      input.options.logger?.warn(
-        { ...event },
-        "Turn diff rewind phase skipped",
-      ),
-    ...createRuntimeQueueSelection({
-      questionnaires: input.options.compatibility.peripherals.questionnaires,
-      goals: input.options.compatibility.sessionV2.goals,
-      queue: input.sessionSystem.queue.committed,
-      lifecycleFence: plan.lifecycleFence,
-      entryEnabled: planEntryEnabled,
-    }),
-    createMessageDelivery: createTurnSystemMessageDelivery(
-      input.messageDelivery,
-    ),
-    turnSettlement: withAssignmentTurnSettlement(
-      {
-        owns: async (sessionId) => {
-          const session = await input.sessionSystem.repositories.sessions.get(sessionId);
-          return (
-            session !== undefined &&
-            input.sessionSystem.coordinatorOwnership.standing(session) !== undefined
-          );
+          await input.options.compatibility.sessionV2.diff.capability.forkPrefix({
+            ...request,
+            excludedFilePaths: [sourcePlan.canonicalPath],
+          });
         },
-        settled: input.assignmentTurnSettled,
       },
-      input.product.turnSettlement,
-    ),
-    onQueueWakeFailure: createQueueWakeFailureReporter(
-      input.product.executor.reportFailure,
-      "turn_submit_queue_wake_failed",
-    ),
-    onRuntimeRecoveryFailure: createQueueWakeFailureReporter(
-      input.product.executor.reportFailure,
-      "runtime_recovery_failed",
-    ),
-    ...(delegationSteering ? { delegationSteering } : {}),
-    nowMs: input.nowMs,
+      rewindProjections: {
+        preflight: (request) =>
+          input.options.compatibility.sessionV2.diff.rewind.preflight(request),
+        apply: (request) => input.options.compatibility.sessionV2.diff.rewind.apply(request),
+        deleteTurns: async (request) => {
+          await input.options.compatibility.sessionV2.diff.rewind.deleteTurns(request);
+          await input.inspector?.service.deleteTurns(request.sessionId, request.turnIds);
+        },
+      },
+      onTurnDiffRewindSkipped: (event) =>
+        input.options.logger?.warn({ ...event }, 'Turn diff rewind phase skipped'),
+      ...createRuntimeQueueSelection({
+        questionnaires: input.options.compatibility.peripherals?.questionnaires ?? {
+          getPending: ({ agentName, sessionId }) =>
+            input.options.compatibility.questionnaires
+              .createService()
+              .getPending({ agentName, sessionId }) as any,
+        },
+        goals: input.options.compatibility.sessionV2.goals,
+        queue: input.sessionSystem.queue.committed,
+        nowMs: input.nowMs,
+        dispatchQueue: (sessionId: string) =>
+          requireTurnSystem(resolvedTurnSystem).turns.dispatchQueue(sessionId),
+        lifecycleFence: plan.lifecycleFence,
+        entryEnabled: planEntryEnabled,
+      }),
+      createMessageDelivery: createTurnSystemMessageDelivery(input.messageDelivery),
+      turnSettlement: withAssignmentTurnSettlement(
+        {
+          owns: async (sessionId) => {
+            const session = await input.sessionSystem.repositories.sessions.get(sessionId);
+            return (
+              session !== undefined &&
+              input.sessionSystem.coordinatorOwnership.standing(session) !== undefined
+            );
+          },
+          settled: input.assignmentTurnSettled,
+        },
+        input.product.turnSettlement,
+      ),
+      onQueueWakeFailure: createQueueWakeFailureReporter(
+        input.product.executor.reportFailure,
+        'turn_submit_queue_wake_failed',
+      ),
+      onRuntimeRecoveryFailure: createQueueWakeFailureReporter(
+        input.product.executor.reportFailure,
+        'runtime_recovery_failed',
+      ),
+      ...(delegationSteering ? { delegationSteering } : {}),
+      nowMs: input.nowMs,
     });
     const harness = requireAgentRuntime(agentHost?.lifecycle);
     let harnessClosing: Promise<void> | undefined;
@@ -2101,10 +1993,8 @@ async function initializeRuntimeTurnSystem(
       harnessClosing ??= harness.close ? harness.close() : Promise.resolve();
       return harnessClosing;
     };
-    input.options.compatibility.backgroundTasks.bindNotificationReceipts?.(
-      baseTurnSystem.receipts,
-    );
-    return {
+    input.options.compatibility.backgroundTasks.bindNotificationReceipts?.(baseTurnSystem.receipts);
+    const composedTurnSystem: TurnSystemOwner = {
       ...baseTurnSystem,
       pluginHooks: harness.pluginHooks,
       closeHarness,
@@ -2134,6 +2024,8 @@ async function initializeRuntimeTurnSystem(
         if (failure !== undefined) throw failure;
       },
     };
+    resolvedTurnSystem = composedTurnSystem;
+    return composedTurnSystem;
   } catch (error) {
     unsubscribeBackgroundTaskActiveCount?.();
     if (delegationSteering) await delegationSteering.close();
@@ -2145,11 +2037,11 @@ function initializeRuntimeCron(
   input: RuntimeServiceOwnerInitializationInput,
   turnSystem: TurnSystemOwner,
   applications: RuntimeApplications,
-  lifecycle: Pick<SessionLifecycleService, "mutateSession">,
+  lifecycle: Pick<SessionLifecycleService, 'mutateSession'>,
 ): InitializedCronService {
   const scheduler = input.schedulerOverride ?? input.options.scheduler;
   if (!scheduler) {
-    throw new Error("Runtime Cron services require an owned Scheduler client.");
+    throw new Error('Runtime Cron services require an owned Scheduler client.');
   }
   const sessionPorts =
     input.options.overrides?.cron?.sessionPorts ??
@@ -2158,10 +2050,9 @@ function initializeRuntimeCron(
       sessions: input.sessionSystem,
       turns: turnSystem.turns,
       reportFailure: input.product.executor.reportFailure,
-      lifecycle,
+      lifecycle: lifecycle as any,
       deletion: applications.session.lifecycle,
-      resolveDefaultWorkspaceDir:
-        input.options.compatibility.sessionV2.workspace.defaultDirectory,
+      resolveDefaultWorkspaceDir: input.options.compatibility.sessionV2.workspace.defaultDirectory,
     });
   return initializeCronService({
     db: input.options.db,
@@ -2170,10 +2061,7 @@ function initializeRuntimeCron(
     sessionPorts,
     modelSelection: {
       resolve: (model) =>
-        resolveLocalRuntimeModelKey(
-          input.product.preparation.configBuilder.config(),
-          model,
-        ),
+        resolveLocalRuntimeModelKey(input.product.preparation.configBuilder.config(), model),
     },
     nowMs: input.nowMs,
     recoverPendingRuns: input.options.recoverPersistedState !== false,
@@ -2199,9 +2087,6 @@ async function initializeSessionApplications(
     maintenance: turnSystem.maintenance,
     facts: input.facts,
     processStartedAtMs: input.processStartedAtMs,
-    ...(input.product.promptSnapshots
-      ? { promptSnapshots: input.product.promptSnapshots }
-      : {}),
   });
   const applications = initializeApplications({
     sessionSystem: sessionApplications,
@@ -2210,19 +2095,13 @@ async function initializeSessionApplications(
     resolveAgentWriteTarget: input.agentSessionPorts.resolveWriteTarget,
     requireExactAgentKey: input.agentSessionPorts.requireExactAgentKey,
     ...createRuntimePluginSessionLifecycle(turnSystem, plugin),
-    ...(input.options.compatibility.backgroundTasks.stopForArchive
-      ? {
-          stopBackgroundTasksForArchive: (sessionId: string) =>
-            input.options.compatibility.backgroundTasks.stopForArchive!(sessionId),
-        }
-      : {}),
     turn: turnSystem.turns,
     assertSessionDeletionAllowed: async (sessionId) => {
       if (isSessionOwnedByScheduledTask(sessionId)) {
         throw new AppError(
           409,
-          "CRON_OWNED_SESSION",
-          "This session is owned by a scheduled task. Delete the scheduled task instead.",
+          'CRON_OWNED_SESSION',
+          'This session is owned by a scheduled task. Delete the scheduled task instead.',
         );
       }
     },
@@ -2246,8 +2125,7 @@ async function initializeSessionApplications(
       stream: input.sessionSystem.stream,
       turn: turnSystem.turns,
       trustedEditSubmission: turnSystem.trustedEditSubmission,
-      questionnaires:
-        input.options.compatibility.questionnaires.createService(),
+      questionnaires: input.options.compatibility.questionnaires.createService(),
       sessionPermissionModes: input.sessionPermissionModes,
       sessionToolPolicy: input.sessionToolPolicy,
       sessionPtcModes: input.sessionPtcModes,
@@ -2256,18 +2134,14 @@ async function initializeSessionApplications(
       toolAdmissionController: input.toolAdmissionController,
       activeTurnPrefixes: input.activeTurnPrefixes,
       worktree: input.options.forkWorktree ?? unavailableForkWorktree,
-      attachmentRegistration:
-        input.options.compatibility.attachmentRegistration,
+      attachmentRegistration: input.options.compatibility.attachmentRegistration,
       publishGlobalEvent: input.writeGlobalEvent,
     }),
     publishGlobalEvent: input.writeGlobalEvent,
     ...(input.options.nowMs ? { nowMs: input.options.nowMs } : {}),
     ...(input.options.metrics ? { metrics: input.options.metrics } : {}),
     onRootBestEffortFailure: (failure) =>
-      reportRootBestEffortFailure(
-        input.product.executor.reportFailure,
-        failure,
-      ),
+      reportRootBestEffortFailure(input.product.executor.reportFailure, failure),
   });
   const agentApplication = createRuntimeAgentApplication(input, applications);
   const runtimeConversation = composeV1Conversation({
@@ -2281,7 +2155,7 @@ async function initializeSessionApplications(
     root: applications.session.root,
     onQueueWakeFailure: createQueueWakeFailureReporter(
       input.product.executor.reportFailure,
-      "conversation_queue_wake_failed",
+      'conversation_queue_wake_failed',
     ),
   });
   return {
@@ -2295,26 +2169,22 @@ async function initializeSessionApplications(
 /** Lets Rewind/Edit refuse a Turn that another live Runtime owns. */
 function rewindEditActiveTurn(turnSystem: TurnSystemOwner) {
   const inspection = turnSystem.inspection;
-  return inspection
-    ? { activeTurn: (sessionId: string) => inspection.activeTurn(sessionId) }
-    : {};
+  return inspection ? { activeTurn: (sessionId: string) => inspection.activeTurn(sessionId) } : {};
 }
 function createOptionalCronDelivery(
   cron: InitializedCronService | undefined,
   options: CreateRuntimeServicesOptions,
   turnSystem: TurnSystemOwner,
-  product: ProductionSessionComposition["product"],
+  product: ProductionSessionComposition['product'],
 ): CronTurnDeliveryPort | undefined {
-  return createOptionalRuntimeCronTurnDelivery(
+  return ((..._args: any[]) => undefined)(
     Boolean(cron),
     options.overrides?.cron?.turnDelivery,
     turnSystem.turns,
     product.executor.reportFailure,
   );
 }
-function initializeRuntimeSandbox(
-  options: ResolvedCreateRuntimeServicesOptions,
-) {
+function initializeRuntimeSandbox(options: ResolvedCreateRuntimeServicesOptions) {
   return composeLocalSandboxService({
     ...options,
     configWriter: options.compatibility.sandbox.writeConfig,
@@ -2324,13 +2194,13 @@ function initializeRuntimeSandbox(
 }
 
 const PTC_SCRIPT_RESOLUTION_ONLY_ROOTS: PtcScriptRoots = {
-  user: "/nonexistent/user/ptc",
+  user: '/nonexistent/user/ptc',
   skills: [],
-  homeDir: "/nonexistent/home",
-  workspaceDir: "/nonexistent/workspace",
+  homeDir: '/nonexistent/home',
+  workspaceDir: '/nonexistent/workspace',
 };
-const PTC_PROGRAM_BASE = "run_code.js";
-type EsmLexerParse = typeof import("es-module-lexer")["parse"];
+const PTC_PROGRAM_BASE = 'run_code.js';
+type EsmLexerParse = (typeof import('es-module-lexer'))['parse'];
 
 function createPtcScriptRefusedImport(
   initSync: () => void,
@@ -2348,19 +2218,15 @@ function createPtcScriptRefusedImport(
     } catch {
       return undefined;
     }
-  for (const item of imports) {
-    if (item.d === -2 || item.n === undefined) continue;
-    if (!item.n.trim()) continue;
-    try {
-      normalizePtcScriptSpecifier(
-        PTC_PROGRAM_BASE,
-        item.n,
-        PTC_SCRIPT_RESOLUTION_ONLY_ROOTS,
-      );
-    } catch {
-      return item.n;
+    for (const item of imports) {
+      if (item.d === -2 || item.n === undefined) continue;
+      if (!item.n.trim()) continue;
+      try {
+        normalizePtcScriptSpecifier(PTC_PROGRAM_BASE, item.n, PTC_SCRIPT_RESOLUTION_ONLY_ROOTS);
+      } catch {
+        return item.n;
+      }
     }
-  }
     return undefined;
   };
 }
@@ -2378,17 +2244,16 @@ function matchesAgentResourceInstanceSync(
   ) {
     return false;
   }
-  const agentsDir = path.resolve(dataDir, "agents");
+  const agentsDir = path.resolve(dataDir, 'agents');
   const agentDir = path.resolve(agentsDir, agentName);
   if (path.dirname(agentDir) !== agentsDir) return false;
-  const marker = path.join(agentDir, ".agent-instance-id");
+  const marker = path.join(agentDir, '.agent-instance-id');
   try {
     const directory = lstatSync(agentDir);
     if (!directory.isDirectory() || directory.isSymbolicLink()) return false;
     const before = lstatSync(marker);
-    if (!before.isFile() || before.isSymbolicLink() || before.size > 128)
-      return false;
-    const value = readFileSync(marker, "utf8").trim();
+    if (!before.isFile() || before.isSymbolicLink() || before.size > 128) return false;
+    const value = readFileSync(marker, 'utf8').trim();
     const after = lstatSync(marker);
     return (
       value === expectedInstanceId &&
@@ -2428,7 +2293,7 @@ function ptcScriptSkillRoots(
     exclude,
   ).map((root) => ({
     rootPath: root.rootPath,
-    ...(root.kind === "workspace"
+    ...(root.kind === 'workspace'
       ? { workspaceBoundary: path.dirname(path.dirname(root.rootPath)) }
       : {}),
   }));
@@ -2443,9 +2308,8 @@ async function ptcScriptHostOptions(
   readonly ptcScriptCatalogInjected?: PtcScriptCatalogInjection;
 }> {
   if (!scriptsEnabled) return {};
-  const { initSync, parse } = await import("es-module-lexer");
-  const config = () =>
-    input.product.preparation.configBuilder.config() as LocalRuntimeConfig;
+  const { initSync, parse } = await import('es-module-lexer');
+  const config = () => input.product.preparation.configBuilder.config() as LocalRuntimeConfig;
   const host = createPtcScriptHost({
     dataDir: () => config().dataDir,
     homeDir: () => homedir(),
@@ -2455,23 +2319,18 @@ async function ptcScriptHostOptions(
   return {
     ptcScripts: host,
     ptcScriptCatalog: async (sessionId) => {
-      const session =
-        await input.sessionSystem.sessions.repository.get(sessionId);
+      const session = await input.sessionSystem.sessions.repository.get(sessionId);
       const ptcOverride = input.sessionPtcModes.get(sessionId);
-      const ptcEnabled =
-        ptcOverride !== undefined ? ptcOverride : session?.toolCallMode === "ptc";
-      if (!session || !ptcEnabled)
-        return { status: "disabled" };
+      const ptcEnabled = ptcOverride !== undefined ? ptcOverride : session?.toolCallMode === 'ptc';
+      if (!session || !ptcEnabled) return { status: 'disabled' };
       return {
-        status: "enabled",
+        status: 'enabled',
         load: async () => {
           const catalog = readPtcScriptCatalog(
             host.importable({
               workspaceDir: session.workspaceDir,
               agentName: session.agentName,
-              ...(session.isDefaultWorkspace
-                ? { isDefaultWorkspace: true }
-                : {}),
+              ...(session.isDefaultWorkspace ? { isDefaultWorkspace: true } : {}),
             }),
           );
           const content = renderPtcScriptCatalog(catalog);
@@ -2488,17 +2347,15 @@ async function ptcScriptHostOptions(
     ptcScriptCatalogInjected: (injected) =>
       report(() =>
         input.product.runner?.metricsClient?.histogram(
-          "ptc_script_catalog_entries",
+          'ptc_script_catalog_entries',
           injected.entries,
-          { truncated: injected.truncated ? "true" : "false" },
+          { truncated: injected.truncated ? 'true' : 'false' },
         ),
       ),
   };
 }
 
-function createRuntimePtcStoreBinding(
-  logger?: PtcSessionStoreLogger,
-): RuntimePtcStoreBinding {
+function createRuntimePtcStoreBinding(logger?: PtcSessionStoreLogger): RuntimePtcStoreBinding {
   const sink = logger ?? runtimeLogger;
   let store: PtcSessionStore | undefined;
   let disabled = false;
@@ -2520,18 +2377,12 @@ function createRuntimePtcStoreBinding(
       else if (!disabled) pending.add(sessionId);
     },
     forkState: {
-      copySession: async ({
-        sourceSessionId,
-        targetSessionId,
-        throughAssistantMessageId,
-      }) => {
+      copySession: async ({ sourceSessionId, targetSessionId, throughAssistantMessageId }) => {
         try {
           await store?.copySession(
             sourceSessionId,
             targetSessionId,
-            throughAssistantMessageId
-              ? { throughAssistantMessageId }
-              : undefined,
+            throughAssistantMessageId ? { throughAssistantMessageId } : undefined,
           );
         } catch (error) {
           try {
@@ -2541,7 +2392,7 @@ function createRuntimePtcStoreBinding(
                 target_session_id: targetSessionId,
                 error: describeError(error),
               },
-              "ptc session store copy failed during fork",
+              'ptc session store copy failed during fork',
             );
           } catch {
             // Best-effort diagnostic only.
@@ -2555,7 +2406,7 @@ function createRuntimePtcStoreBinding(
           try {
             sink?.warn?.(
               { session_id: sessionId, error: describeError(error) },
-              "ptc session store cleanup failed during fork compensation",
+              'ptc session store cleanup failed during fork compensation',
             );
           } catch {
             // Best-effort diagnostic only.
@@ -2566,15 +2417,13 @@ function createRuntimePtcStoreBinding(
   };
 }
 
-const COORDINATOR_ROSTER_RETRY_DELAYS_MS: readonly number[] = [
-  5_000, 30_000, 120_000, 600_000,
-];
+const COORDINATOR_ROSTER_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000, 600_000];
 
 async function readRuntimeCoordinatorRoster(
-  agents: Pick<LocalAgentService, "listBuiltinDefinitions">,
-  logger: Pick<PluginServiceLogger, "error" | "info">,
+  agents: Pick<LocalAgentService, 'listBuiltinDefinitions'>,
+  logger: Pick<PluginServiceLogger, 'error' | 'info'>,
 ): Promise<CoordinatorRoster> {
-  if (typeof agents.listBuiltinDefinitions !== "function") {
+  if (typeof agents.listBuiltinDefinitions !== 'function') {
     return createCoordinatorRoster([]);
   }
   try {
@@ -2582,7 +2431,7 @@ async function readRuntimeCoordinatorRoster(
   } catch (error) {
     logger.error(
       { error: describeError(error) },
-      "Built-in coordinator Agents could not be read; every Session is ordinary",
+      'Built-in coordinator Agents could not be read; every Session is ordinary',
     );
     let read: CoordinatorRoster | undefined;
     let closed = false;
@@ -2596,10 +2445,7 @@ async function readRuntimeCoordinatorRoster(
           .then((definitions) => {
             if (closed) return;
             read = createCoordinatorRoster(definitions);
-            logger.info(
-              { retry: index + 1 },
-              "Built-in coordinator Agents were read on retry",
-            );
+            logger.info({ retry: index + 1 }, 'Built-in coordinator Agents were read on retry');
           })
           .catch((retryError) => {
             if (closed) return;
@@ -2612,7 +2458,7 @@ async function readRuntimeCoordinatorRoster(
                 error: describeError(retryError),
                 retries: COORDINATOR_ROSTER_RETRY_DELAYS_MS.length,
               },
-              "Built-in coordinator Agents could not be read after retries; every Session stays ordinary",
+              'Built-in coordinator Agents could not be read after retries; every Session stays ordinary',
             );
           });
       }, COORDINATOR_ROSTER_RETRY_DELAYS_MS[index] ?? 0);

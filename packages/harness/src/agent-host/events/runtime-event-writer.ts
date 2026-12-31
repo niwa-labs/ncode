@@ -78,16 +78,17 @@ export function createLocalTurnEventWriter<TAgent extends AgentExecutionSnapshot
   input: LocalTurnExecutionInput<TAgent>,
   projectRuntimeEvent?: RuntimeEventProjector,
 ): LocalTurnEventWriter {
+  const { sessionId, turnId } = input.lease;
+  const { onRuntimeEvent } = input;
   const recorded: RuntimeEvent[] = [];
   let activePureChunk:
-    | { msgId: string; index: number; hasOutput: boolean; hasVisibleText: boolean }
-    | undefined;
+    { msgId: string; index: number; hasOutput: boolean; hasVisibleText: boolean } | undefined;
 
   const project = async (event: RuntimeEvent): Promise<RuntimeEvent | undefined> =>
     projectRuntimeEvent
       ? projectRuntimeEvent({
-          sessionId: input.lease.sessionId,
-          turnId: input.lease.turnId,
+          sessionId,
+          turnId,
           event,
         })
       : event;
@@ -123,7 +124,7 @@ export function createLocalTurnEventWriter<TAgent extends AgentExecutionSnapshot
     const projected = await project(event);
     if (!projected) return;
     recordForTurnOutcome(projected);
-    await input.onRuntimeEvent(projected);
+    await onRuntimeEvent(projected);
   };
 
   return {

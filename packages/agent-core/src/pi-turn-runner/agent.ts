@@ -73,9 +73,7 @@ export function newAgent(turn: turnState, runLoop?: typeof runAgentLoop): Agent 
     sessionId: turn.input.sessionId,
     turnId: turn.input.turnId,
     logger: turn.logger,
-    ...(turn.input.prepareRequestSnapshot
-      ? { supplier: turn.input.prepareRequestSnapshot }
-      : {}),
+    ...(turn.input.prepareRequestSnapshot ? { supplier: turn.input.prepareRequestSnapshot } : {}),
   });
   turn.requestSnapshots = requestSnapshots;
   return new Agent({
@@ -87,8 +85,11 @@ export function newAgent(turn: turnState, runLoop?: typeof runAgentLoop): Agent 
       model: turn.llm.model,
       thinkingLevel: turn.thinkingLevel,
       tools: turn.tools,
-      messages: turn.input.systemPromptSections ? turn.initialMessages :
-        turn.initialMessages.filter((message) => message.role !== 'system' || message.sections === undefined),
+      messages: turn.input.systemPromptSections
+        ? turn.initialMessages
+        : turn.initialMessages.filter(
+            (message) => message.role !== 'system' || message.sections === undefined,
+          ),
     },
     convertToLlm: async (messages) => {
       // Ш4 context-wire: the composition-owned memoized pipeline compiles the
@@ -113,9 +114,9 @@ export function newAgent(turn: turnState, runLoop?: typeof runAgentLoop): Agent 
                 record_count: request.records.length,
                 total_bytes: request.totalBytes,
                 last_roles: request.records.slice(-6).map((record) => record.role),
-                last_tool_results: request.records.slice(-6).flatMap((record) =>
-                  record.toolCallId ? [record.toolCallId] : [],
-                ),
+                last_tool_results: request.records
+                  .slice(-6)
+                  .flatMap((record) => (record.toolCallId ? [record.toolCallId] : [])),
               },
               '[pi-turn-runner] context-wire payload projected',
             );
@@ -262,12 +263,6 @@ export function newAgent(turn: turnState, runLoop?: typeof runAgentLoop): Agent 
     streamFn: turn.streamFn,
     getApiKey: (provider) => (provider === turn.llm.model.provider ? turn.llm.apiKey : undefined),
     toolExecution: 'parallel',
-    ...(turn.input.toolConfig.missingToolMessage
-      ? { missingToolMessage: turn.input.toolConfig.missingToolMessage }
-      : {}),
-    ...(turn.input.toolConfig.resolveMissingTool
-      ? { resolveMissingTool: (toolCall) => resolveMissingTool(turn, toolCall) }
-      : {}),
     sessionId: turn.input.sessionId,
     // W04 §5.1 row 32: shouldStopAfterTurn migrates onto the pin-native
     // finishTurn hook — product `true` → {action:"end"}, `false`/`undefined` →
@@ -466,16 +461,19 @@ async function runContextOverflowRecovery(agent: Agent, turn: turnState): Promis
         '[pi-turn-runner] response truncated below output budget; running compaction recovery',
       );
       turn.metrics.forgetLLMFailureObservation();
-      await recovery.recover(async () => {
-        await agent.continue();
-        const retryFailure = agent.state.errorMessage;
-        if (retryFailure !== undefined) {
-          if (recovery.isOverflowError(retryFailure)) {
-            rejectFailedAssistantResponse(agent, turn);
+      await recovery.recover(
+        async () => {
+          await agent.continue();
+          const retryFailure = agent.state.errorMessage;
+          if (retryFailure !== undefined) {
+            if (recovery.isOverflowError(retryFailure)) {
+              rejectFailedAssistantResponse(agent, turn);
+            }
+            throw new Error(retryFailure);
           }
-          throw new Error(retryFailure);
-        }
-      }, { error: 'context_length_exceeded: truncated response below desired output limit' });
+        },
+        { error: 'context_length_exceeded: truncated response below desired output limit' },
+      );
       continue;
     }
 
@@ -490,16 +488,19 @@ async function runContextOverflowRecovery(agent: Agent, turn: turnState): Promis
       '[pi-turn-runner] context overflow failed the request; running progressive compaction recovery',
     );
     rejectFailedAssistantResponse(agent, turn);
-    await recovery.recover(async () => {
-      await agent.continue();
-      const retryFailure = agent.state.errorMessage;
-      if (retryFailure !== undefined) {
-        if (recovery.isOverflowError(retryFailure)) {
-          rejectFailedAssistantResponse(agent, turn);
+    await recovery.recover(
+      async () => {
+        await agent.continue();
+        const retryFailure = agent.state.errorMessage;
+        if (retryFailure !== undefined) {
+          if (recovery.isOverflowError(retryFailure)) {
+            rejectFailedAssistantResponse(agent, turn);
+          }
+          throw new Error(retryFailure);
         }
-        throw new Error(retryFailure);
-      }
-    }, { error: failure });
+      },
+      { error: failure },
+    );
     if (turn.lengthCompactionRecovery.pending === undefined) return;
   }
 }
@@ -526,6 +527,7 @@ async function startAgent(
 ): Promise<void> {
   switch (startMode) {
     case 'continue':
+      if (!(await appendContinuationMessages(agent, turn, emit))) return;
       return agent.continue();
     case 'resume-tool-calls':
       return resumePendingToolCalls(agent, turn, emit);
@@ -537,6 +539,22 @@ async function startAgent(
         toPiUserMessage(turn.input.userMessage),
       ]);
   }
+}
+
+async function appendContinuationMessages(
+  agent: Agent,
+  turn: turnState,
+  emit: AgentEventSink,
+): Promise<boolean> {
+  const continuationMessages = turn.input.continuationMessages;
+  if (!continuationMessages || continuationMessages.length === 0) return true;
+  for (const message of continuationMessages) {
+    if (turn.input.signal?.aborted) return false;
+    agent.state.messages.push(message);
+    await emit({ type: 'message_start', message });
+    await emit({ type: 'message_end', message });
+  }
+  return !turn.input.signal?.aborted;
 }
 
 /**
@@ -551,6 +569,16 @@ async function resumePendingToolCalls(
   turn: turnState,
   emit: AgentEventSink,
 ): Promise<void> {
+  if (!(await executePendingToolCallsBatch(agent, turn, emit))) return;
+  if (!(await appendContinuationMessages(agent, turn, emit))) return;
+  await agent.continue();
+}
+
+async function executePendingToolCallsBatch(
+  agent: Agent,
+  turn: turnState,
+  emit: AgentEventSink,
+): Promise<boolean> {
   const { assistant, pending, settled } = pendingToolCalls(agent.state.messages);
   const anchor = turn.input.resumeAssistantMessageId;
   if (anchor) {
@@ -566,7 +594,7 @@ async function resumePendingToolCalls(
   const toolResults: ToolResultMessage[] = [];
   turn.activeResumedToolCallIds ??= new Set();
   for (const [toolIndex, toolCall] of pending.entries()) {
-    if (turn.input.signal?.aborted) return;
+    if (turn.input.signal?.aborted) return false;
     await emit({
       type: 'tool_execution_start',
       toolCallId: toolCall.id,
@@ -651,8 +679,7 @@ async function resumePendingToolCalls(
     }
   }
   await emit({ type: 'turn_end', message: assistant, toolResults });
-  if (turn.input.signal?.aborted || stopsAgent(outcomes)) return;
-  await agent.continue();
+  return !turn.input.signal?.aborted && !stopsAgent(outcomes);
 }
 
 const INTERRUPTED_TOOL_CALL_CODE = 'TOOL_CALL_INTERRUPTED_BY_RUN_RESTART';
@@ -670,6 +697,16 @@ async function settleInterruptedToolCalls(
   turn: turnState,
   emit: AgentEventSink,
 ): Promise<void> {
+  if (!(await settleInterruptedToolCallsBatch(agent, turn, emit))) return;
+  if (!(await appendContinuationMessages(agent, turn, emit))) return;
+  await agent.continue();
+}
+
+async function settleInterruptedToolCallsBatch(
+  agent: Agent,
+  turn: turnState,
+  emit: AgentEventSink,
+): Promise<boolean> {
   const { assistant, pending, settled } = pendingToolCalls(agent.state.messages);
   const anchor = turn.input.resumeAssistantMessageId;
   if (anchor) {
@@ -677,7 +714,7 @@ async function settleInterruptedToolCalls(
   }
   const toolResults: ToolResultMessage[] = [];
   for (const toolCall of pending) {
-    if (turn.input.signal?.aborted) return;
+    if (turn.input.signal?.aborted) return false;
     const result = {
       content: [{ type: 'text' as const, text: INTERRUPTED_TOOL_CALL_MESSAGE }],
       details: { interrupted: { code: INTERRUPTED_TOOL_CALL_CODE, outcome_unknown: true } },
@@ -706,8 +743,7 @@ async function settleInterruptedToolCalls(
     toolResults.push(message);
   }
   await emit({ type: 'turn_end', message: assistant, toolResults });
-  if (turn.input.signal?.aborted) return;
-  await agent.continue();
+  return !turn.input.signal?.aborted;
 }
 
 function pendingToolCalls(messages: readonly AgentMessage[]): {
@@ -735,7 +771,11 @@ function pendingToolCalls(messages: readonly AgentMessage[]): {
 }
 
 /** Catalog tools plus the ones the Host resolves for uncataloged calls, as in a tool batch. */
-function toolsForCalls(agent: Agent, turn: turnState, calls: readonly AgentToolCall[]): AgentTool[] {
+function toolsForCalls(
+  agent: Agent,
+  turn: turnState,
+  calls: readonly AgentToolCall[],
+): AgentTool[] {
   const tools = [...agent.state.tools];
   for (const call of calls) {
     if (tools.some((tool) => tool.name === call.name)) continue;

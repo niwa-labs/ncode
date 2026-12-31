@@ -64,6 +64,6 @@
     "third_party/pi-mono/packages/schema"
   ],
   "productBaseline": "0.4.12",
-  "mcodeBaseVersion": "0.8.5",
+  "mcodeBaseVersion": "0.9.4",
   "distribution": "standalone-source"
 }

@@ -6,12 +6,14 @@ import {
   type AssistantMessageEventStream,
   type Model,
   type Api,
+  type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 // Pi 1.8.0 exports streamSimple only via @earendil-works/pi-ai/compat.
 import { streamSimple } from '@earendil-works/pi-ai/compat';
 import {
   LLM_FIRST_EVENT_TIMEOUT_MS,
   LLM_FIRST_EVENT_TIMEOUT_ENV,
+  LLM_REQUEST_TIMEOUT_MS,
   LLM_STREAM_IDLE_TIMEOUT_ENV,
   LLM_STREAM_IDLE_TIMEOUT_MS,
   NCODE_LLM_FIRST_EVENT_TIMEOUT_ENV,
@@ -70,23 +72,27 @@ export type LLMStreamResumeWatch = LLMStreamResumeGuard;
 
 /**
  * Resolve effective timeouts. Precedence: explicit host config, then the
- * environment override, then the built-in default. Invalid values (negative,
- * non-integer, non-numeric) fall through to the next source.
+ * environment override, then caller fallback defaults, then the built-in
+ * default. Invalid values (negative, non-integer, non-numeric) fall through to
+ * the next source.
  */
 export function resolveLLMStreamTimeouts(
   config: LLMStreamTimeoutConfig = {},
   env: Readonly<Record<string, string | undefined>> = readProcessEnv(),
+  defaults: Partial<LLMStreamTimeouts> = {},
 ): LLMStreamTimeouts {
   return {
     firstEventTimeoutMs:
       validTimeout(config.firstEventTimeoutMs) ??
       parseTimeout(env[NCODE_LLM_FIRST_EVENT_TIMEOUT_ENV]) ??
       parseTimeout(env[LLM_FIRST_EVENT_TIMEOUT_ENV]) ??
+      validTimeout(defaults.firstEventTimeoutMs) ??
       LLM_FIRST_EVENT_TIMEOUT_MS,
     idleTimeoutMs:
       validTimeout(config.streamIdleTimeoutMs) ??
       parseTimeout(env[NCODE_LLM_STREAM_IDLE_TIMEOUT_ENV]) ??
       parseTimeout(env[LLM_STREAM_IDLE_TIMEOUT_ENV]) ??
+      validTimeout(defaults.idleTimeoutMs) ??
       LLM_STREAM_IDLE_TIMEOUT_MS,
   };
 }
@@ -120,12 +126,28 @@ export function withLLMStreamTimeouts(
     if (watchdog.isAborted) return watchdog.abortedStream();
     let opened: AssistantMessageEventStream | typeof TIMED_OUT | typeof ABORTED;
     try {
+      const baseOptions = options ?? {};
+      const wrappedOnPayload = watchdog.wrapOnPayload(
+        (baseOptions as SimpleStreamOptions).onPayload,
+      );
+      const wrappedOnProviderStreamEvent = watchdog.wrapOnProviderStreamEvent(
+        (baseOptions as SimpleStreamOptions).onProviderStreamEvent,
+      );
       opened = await watchdog.untilInterrupted(
-        Promise.resolve(base(model, context, { ...(options ?? {}), signal: watchdog.signal })),
+        Promise.resolve(
+          base(model, context, {
+            ...baseOptions,
+            ...(wrappedOnPayload ? { onPayload: wrappedOnPayload } : {}),
+            onProviderStreamEvent: wrappedOnProviderStreamEvent,
+            signal: watchdog.signal,
+          }),
+        ),
       );
     } catch (error) {
       watchdog.settle();
       throw error;
+    } finally {
+      watchdog.endOpen();
     }
     if (opened === TIMED_OUT) return watchdog.timedOutStream();
     if (opened === ABORTED) return watchdog.abortedStream();
@@ -146,6 +168,13 @@ class StreamWatchdog {
   private settled = false;
   private terminalReceived = false;
   private aborted = false;
+  private opening = true;
+  private sawActivityDuringOpen = false;
+  private receivedFirst = false;
+  private payloadDepth = 0;
+  private iteratorActive = false;
+  private iteratorWaits = 0;
+  private resultWaits = 0;
   private lastPartial: AssistantMessage | undefined;
   private timeoutMessage: AssistantMessage | undefined;
   private abortedMessage: AssistantMessage | undefined;
@@ -183,6 +212,27 @@ class StreamWatchdog {
     return this.aborted;
   }
 
+  wrapOnPayload(onPayload: SimpleStreamOptions['onPayload']): SimpleStreamOptions['onPayload'] {
+    if (!onPayload) return undefined;
+    return async (payload, payloadModel) => {
+      this.beginPayloadPreparation();
+      try {
+        return await onPayload(payload, payloadModel);
+      } finally {
+        this.endPayloadPreparation();
+      }
+    };
+  }
+
+  wrapOnProviderStreamEvent(
+    onProviderStreamEvent: SimpleStreamOptions['onProviderStreamEvent'],
+  ): SimpleStreamOptions['onProviderStreamEvent'] {
+    return (event, eventModel) => {
+      this.onProviderStreamActivity(event);
+      onProviderStreamEvent?.(event, eventModel);
+    };
+  }
+
   untilInterrupted<T>(pending: Promise<T>): Promise<T | typeof TIMED_OUT | typeof ABORTED> {
     return Promise.race([pending, this.interrupted]);
   }
@@ -209,31 +259,93 @@ class StreamWatchdog {
     return out;
   }
 
+  endOpen(): void {
+    this.opening = false;
+    if (this.sawActivityDuringOpen && !this.settled) {
+      this.receivedFirst = true;
+      if (!this.isWaitingOnProvider() && !this.resumePending) {
+        this.clearTimer();
+      }
+    }
+  }
+
   guard(stream: AssistantMessageEventStream): AssistantMessageEventStream {
     const events = this.read(stream);
     return {
-      [Symbol.asyncIterator]: () => events,
+      [Symbol.asyncIterator]: () => {
+        if (!this.iteratorActive) {
+          this.iteratorActive = true;
+          // Iteration now owns pull-through timing; pause any idle timer started
+          // by a parallel `result()` observer until `iterator.next()` is called.
+          if (this.iteratorWaits === 0 && this.receivedFirst && !this.resumePending) {
+            this.clearTimer();
+          }
+        }
+        return events;
+      },
       result: async () => {
+        if (this.timeoutMessage) return this.timeoutMessage;
+        if (this.settled) return stream.result();
+        if (!this.iteratorActive && this.receivedFirst && this.timer === undefined) {
+          this.armBetweenEvents();
+        }
+        this.resultWaits += 1;
+        const innerResult = stream.result().then(
+          (final) => {
+            if (!this.timeoutMessage) this.settle();
+            return final;
+          },
+          (error) => {
+            if (!this.timeoutMessage) this.settle();
+            throw error;
+          },
+        );
         try {
-          const final = await this.untilInterrupted(stream.result());
-          if (final === TIMED_OUT) return this.timeoutMessage!;
-          if (final === ABORTED) return this.abortedMessage!;
+          const final = await this.untilInterrupted(innerResult);
+          if (final === TIMED_OUT) {
+            void innerResult.catch(() => undefined);
+            if (this.timeoutMessage) return this.timeoutMessage;
+            throw new Error('Watchdog timed out without timeout message');
+          }
+          if (final === ABORTED) {
+            void innerResult.catch(() => undefined);
+            return this.abortedMessage!;
+          }
+          if (this.timeoutMessage) {
+            void innerResult.catch(() => undefined);
+            return this.timeoutMessage;
+          }
           return final;
         } finally {
-          this.settle();
+          this.resultWaits -= 1;
+          if (!this.isWaitingOnProvider() && this.receivedFirst && !this.resumePending) {
+            this.clearTimer();
+          }
         }
       },
     } as unknown as AssistantMessageEventStream;
   }
 
   private async *read(stream: AssistantMessageEventStream): AsyncGenerator<AssistantMessageEvent> {
+    this.iteratorActive = true;
     const iterator = stream[Symbol.asyncIterator]();
-    let receivedFirst = false;
     let completed = false;
     try {
       for (;;) {
-        if (receivedFirst) this.armBetweenEvents();
-        const next = await this.untilInterrupted(iterator.next());
+        if (this.timeoutMessage) {
+          releaseIterator(iterator);
+          completed = true;
+          yield this.timeoutEvent();
+          return;
+        }
+        if (this.receivedFirst) this.armBetweenEvents();
+        this.iteratorWaits += 1;
+        let next: IteratorResult<AssistantMessageEvent> | typeof TIMED_OUT | typeof ABORTED;
+        try {
+          next = await this.untilInterrupted(iterator.next());
+        } finally {
+          this.iteratorWaits -= 1;
+        }
         if (next === TIMED_OUT) {
           releaseIterator(iterator);
           completed = true;
@@ -252,7 +364,7 @@ class StreamWatchdog {
           completed = true;
           return;
         }
-        receivedFirst = true;
+        this.receivedFirst = true;
         const event = next.value;
         const partial = partialOf(event);
         if (partial) this.lastPartial = partial;
@@ -263,18 +375,8 @@ class StreamWatchdog {
         yield event;
       }
     } finally {
-      if (!completed || this.terminalReceived || this.settled) {
-        this.settle();
-      } else {
-        // EOF without a terminal event does not guarantee stream.result() has
-        // settled: keep the watchdog armed until result() resolves or fires.
-        if (receivedFirst) this.armBetweenEvents();
-        else this.arm(this.timeouts.firstEventTimeoutMs, 'first');
-        void stream.result().then(
-          () => this.settle(),
-          () => this.settle(),
-        );
-      }
+      this.iteratorActive = false;
+      this.settle();
       if (!completed) releaseIterator(iterator);
     }
   }
@@ -294,6 +396,73 @@ class StreamWatchdog {
     this.resumePending = true;
     this.arm(this.resume.stallMs, 'resume');
   };
+
+  private beginPayloadPreparation(): void {
+    this.payloadDepth += 1;
+    if (
+      this.payloadDepth !== 1 ||
+      this.settled ||
+      this.receivedFirst ||
+      this.resumePending ||
+      this.timeouts.firstEventTimeoutMs <= 0
+    ) {
+      return;
+    }
+    // Pre-request payload transforms (e.g. File API media uploads) carry their own
+    // bounded upload timeouts before the provider HTTP request is sent. Keep an
+    // outer request-ceiling backstop during preparation, then arm the full
+    // first-event budget once the final payload leaves on the wire.
+    this.arm(Math.max(this.timeouts.firstEventTimeoutMs, LLM_REQUEST_TIMEOUT_MS), 'first');
+  }
+
+  private endPayloadPreparation(): void {
+    if (this.payloadDepth > 0) this.payloadDepth -= 1;
+    if (this.payloadDepth !== 0 || this.settled || this.receivedFirst) return;
+    if (this.resumePending && this.resume) {
+      this.arm(this.resume.stallMs, 'resume');
+      return;
+    }
+    this.arm(this.timeouts.firstEventTimeoutMs, 'first');
+  }
+
+  /**
+   * Parsed provider chunks that a consumer buffers before committing public
+   * `AssistantMessageEvent`s (for example Gemini `pendingBlocks` after a tool
+   * call) still prove the upstream stream is actively progressing. Refresh only
+   * an in-flight consumer wait; SSE `: comment` heartbeats and ping frames do
+   * not count as activity.
+   */
+  private isWaitingOnProvider(): boolean {
+    return this.iteratorActive ? this.iteratorWaits > 0 : this.resultWaits > 0;
+  }
+
+  private onProviderStreamActivity(event: unknown): void {
+    if (this.settled || !isProviderStreamActivity(event)) return;
+    const wasResumePending = this.resumePending;
+    this.resumePending = false;
+    if (this.opening) {
+      // Keep the first-event timeout armed until the inner StreamFn actually
+      // returns its stream object, so an async open that emits one raw event
+      // and then hangs still fails within the first-event bound.
+      this.sawActivityDuringOpen = true;
+      if (wasResumePending) {
+        if (this.payloadDepth > 0 && this.timeouts.firstEventTimeoutMs > 0) {
+          this.arm(Math.max(this.timeouts.firstEventTimeoutMs, LLM_REQUEST_TIMEOUT_MS), 'first');
+        } else {
+          this.arm(this.timeouts.firstEventTimeoutMs, 'first');
+        }
+      }
+      return;
+    }
+    if (!this.receivedFirst) {
+      this.receivedFirst = true;
+      if (this.isWaitingOnProvider()) this.armBetweenEvents();
+      else this.clearTimer();
+      return;
+    }
+    if (this.isWaitingOnProvider()) this.armBetweenEvents();
+    else if (this.timer !== undefined) this.clearTimer();
+  }
 
   private armBetweenEvents(): void {
     if (this.resumePending && this.resume) this.arm(this.resume.stallMs, 'resume');
@@ -353,6 +522,15 @@ class StreamWatchdog {
   private abortedEvent(): AssistantMessageEvent {
     return { type: 'error', reason: 'aborted', error: this.abortedMessage! };
   }
+}
+
+function isProviderStreamActivity(event: unknown): boolean {
+  if (event === null || event === undefined) return false;
+  if (typeof event === 'object') {
+    const type = (event as { type?: unknown }).type;
+    if (type === 'ping' || type === 'keepalive') return false;
+  }
+  return true;
 }
 
 /** Ask the inner stream to stop without waiting on one that may never settle. */

@@ -15,8 +15,9 @@ import { pluginAgentKey } from '@mavis/harness';
  *
  * Rule: a feature that hands the Agent a path under the private data directory
  * must register a source, or every read of that path becomes an ask nobody
- * expects (tool outputs, attachments and the default Session workspace,
- * Plugin Skill files, and a Plugin Agent's package).
+ * expects (MCT-202610-E6ZLNV7Z: tool outputs; MCT-202610-A2VA9DM3: attachments
+ * and the default Session workspace; MCT-202611-EF8GPZ1N: Plugin Skill files and
+ * a Plugin Agent's package).
  *
  * Sources only name candidate paths. The engine enforces the boundary: a grant
  * must be strictly inside the private tree and reached without a symlink, and
@@ -99,7 +100,14 @@ export function createSessionReadableGrantResolver(
         }
       }),
     );
-    return [...new Set(resolved.flat().map((grant) => grant.trim()).filter((grant) => grant.length > 0))];
+    return [
+      ...new Set(
+        resolved
+          .flat()
+          .map((grant) => grant.trim())
+          .filter((grant) => grant.length > 0),
+      ),
+    ];
   };
 }
 
@@ -313,7 +321,7 @@ export function emergencyFilesGrantSource(input: {
  * running Turns captured. The Skill tool hands the Agent its SKILL.md location,
  * which for an official or local Plugin lies inside the private data directory
  * (`v2/plugin-cache/official/<digest>/skills/<skill>`), and the Skill tells
- * the Agent to read the files next to it (such as `references/`).
+ * the Agent to read the files next to it (MCT-202611-EF8GPZ1N: `references/`).
  *
  * Scope: that view holds the Skills of every Plugin enabled when the Turn
  * started, not only the ones the Agent loaded, and the Skill tool's per-Agent
@@ -329,13 +337,10 @@ export function pluginSkillGrantSource(input: {
 }): SessionReadableGrantSource {
   return {
     kind: 'plugin-skills',
-    resolve: async ({ lineage }) =>
-      lineage.flatMap((id) =>
-        input.capturedSkills(id).flatMap(({ location }) => {
-          const trimmed = location.trim();
-          return trimmed ? [path.dirname(trimmed)] : [];
-        }),
-      ),
+    resolve: async ({ sessionId }) =>
+      input
+        .capturedSkills(sessionId)
+        .flatMap(({ location }) => (location ? [path.dirname(location)] : [])),
   };
 }
 
@@ -394,9 +399,7 @@ const SAFE_BACKGROUND_TASK_ID = /^[a-zA-Z0-9_-]+$/;
  */
 export function backgroundTaskOutputGrantSource(input: {
   readonly dataDir: () => string;
-  readonly listTaskIds: (
-    ownerSessionId: string,
-  ) => Promise<readonly string[]> | readonly string[];
+  readonly listTaskIds: (ownerSessionId: string) => Promise<readonly string[]> | readonly string[];
   readonly platform?: NodeJS.Platform;
 }): SessionReadableGrantSource {
   const pathApi = (input.platform ?? process.platform) === 'win32' ? path.win32 : path.posix;

@@ -17,9 +17,9 @@ import {
   getRuntimePresetKey,
   getRuntimeRegion,
   readExplicitBetaFeatureFromFile,
-  readTelemetryConsent,
   resolveEffectivePtc,
   resolveModelAvailability,
+  resolveTuiTelemetryPolicy,
 } from '@mavis/config';
 import {
   AuthSessionChangedError,
@@ -33,7 +33,6 @@ import {
 import { assertNestedRuntimeAllowed } from '@mavis/shared/nested-runtime-guard';
 import {
   createEmbeddedRuntimeHost,
-  readPtcSubfeatureDefaults,
   type EmbeddedRuntimeHost,
   type EmbeddedRuntimeHostOptions,
   type EmbeddedRuntimeHostFactory,
@@ -72,7 +71,8 @@ import {
   writeRejectedCliAccountIdentity,
   writeVerifiedCliAccountIdentity,
 } from '../auth/identity-storage.js';
-import { resolveMcodeDataEnvironment } from '../auth/environment.js';
+import { resolveMcodeBuildIdentity, resolveMcodeDataEnvironment } from '../auth/environment.js';
+import { BUNNY_TUI_AGENT_NAME } from '../product-context.js';
 import { uploadTuiFeedbackDiagnostics } from './feedback/diagnostic-upload.js';
 import { TuiFeedbackService } from './feedback/service.js';
 import {
@@ -84,17 +84,13 @@ import { TuiDailyCheckinApplication } from '../checkin/application.js';
 import type { TuiPermissionMode } from '../application/permission-mode.js';
 import { TuiDailyCheckinHttpGateway } from '../checkin/http-gateway.js';
 import { createMcodeSharedAuthSession } from './auth-session.js';
-import type {
-  McodeContextMode,
-  SessionContextStrategyPayload,
-} from '@mavis/protocol/local';
+import type { McodeContextMode, SessionContextStrategyPayload } from '@mavis/protocol/local';
 import { resolveTuiManagedBackendLane } from '../cli/environment.js';
 import {
   prepareTuiMcodeToolsIntegration,
   type McodeToolsReadiness,
 } from './mcode-tools-integration.js';
 import type { TuiSessionOwnership } from '../tui/daemon-connection-surface.js';
-import { BUNNY_TUI_AGENT_NAME } from '../product-context.js';
 
 // Runtime components own dependency-ordered bounded drains of up to 20 seconds.
 // This outer process ceiling must cover the whole close graph, not race one component budget.
@@ -129,6 +125,7 @@ export interface CreateTuiRuntimeOptions {
    */
   ptcDefaultOn?: boolean;
   observability?: TuiObservability;
+  backgroundNetworkEnabled?: boolean;
   permissionMode?: NonNullable<LocalRuntimeConfig['permissionMode']>;
   /**
    * Where a permission mode change applies. `profile` (default) persists it to
@@ -196,6 +193,7 @@ export interface CreateTuiRuntimeDependencies {
   ) => Promise<LocalRuntimeAuthContext | undefined>;
   syncRuntimeAuthProjection?: typeof syncCliRuntimeAuthProjection;
   getDataEnvironment?: typeof resolveMcodeDataEnvironment;
+  resolveBuildIdentity?: typeof resolveMcodeBuildIdentity;
   fetchImpl?: typeof fetch;
   sharedAuthCore?: Pick<
     MCodeOAuthCore,
@@ -217,13 +215,19 @@ export interface CreatedTuiRuntime {
    */
   connection?: {
     state(): 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'closed';
-    onChange(listener: (state: 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'closed') => void): () => void;
+    onChange(
+      listener: (
+        state: 'disconnected' | 'connecting' | 'ready' | 'reconnecting' | 'closed',
+      ) => void,
+    ): () => void;
     sessionOwnership?(sessionId: string): TuiSessionOwnership | undefined;
     onSessionOwnershipChange?(listener: (ownership: TuiSessionOwnership) => void): () => void;
     onReconcileNeeded?(listener: () => void): () => void;
   };
   /** Process-local PTC mode inspection & toggle (embedded runtime only; never mutates config.yaml). */
-  getPtcMode?: (sessionId?: string) =>
+  getPtcMode?: (
+    sessionId?: string,
+  ) =>
     | { readonly enabled: boolean; readonly launchOverride: boolean }
     | Promise<{ readonly enabled: boolean; readonly launchOverride: boolean }>;
   setPtcMode?: (enabled: boolean, sessionId?: string) => boolean | Promise<boolean>;
@@ -282,7 +286,9 @@ export async function createTuiRuntime(
         mismatches.push(`region (daemon: ${manifest.region}, this process: ${getRuntimeRegion()})`);
       }
       if (manifest.buildEnv !== undefined && manifest.buildEnv !== getRuntimeBuildEnv()) {
-        mismatches.push(`buildEnv (daemon: ${manifest.buildEnv}, this process: ${getRuntimeBuildEnv()})`);
+        mismatches.push(
+          `buildEnv (daemon: ${manifest.buildEnv}, this process: ${getRuntimeBuildEnv()})`,
+        );
       }
       if (mismatches.length > 0) {
         const message =
@@ -307,13 +313,13 @@ export async function createTuiRuntime(
   const applyDefaultModelFallback =
     dependencies.getConfig === undefined && dependencies.configSource !== 'explicit';
   const configPath = options.configPath ?? join(options.dataDir, 'config.yaml');
-  const telemetryConsent =
-    options.diagnosticUploadsEnabled !== undefined && options.metricsEnabled !== undefined
-      ? undefined
-      : readTelemetryConsent(configPath, process.env);
+  const telemetryPolicy = resolveTuiTelemetryPolicy(configPath);
   const diagnosticUploadsEnabled =
-    options.diagnosticUploadsEnabled ?? telemetryConsent?.diagnosticUploadsEnabled;
-  const metricsEnabled = options.metricsEnabled ?? telemetryConsent?.metricsEnabled;
+    options.diagnosticUploadsEnabled ?? telemetryPolicy.diagnosticUploadsEnabled;
+  const metricsEnabled = options.metricsEnabled ?? telemetryPolicy.metricsEnabled;
+  const backgroundNetworkEnabled =
+    options.backgroundNetworkEnabled ?? telemetryPolicy.backgroundNetworkEnabled;
+  const buildIdentity = (dependencies.resolveBuildIdentity ?? resolveMcodeBuildIdentity)();
   const browserUseToolingEnabled = readBrowserUseToolingEnabled(
     configPath,
     dependencies.readExplicitBetaFeature ?? readExplicitBetaFeatureFromFile,
@@ -374,28 +380,26 @@ export async function createTuiRuntime(
   let sharedAuthRecoveryRejectedToken: string | undefined;
   let stopSharedAuthWatch: () => void = () => undefined;
   let applySharedLease:
-    | ((signal?: AbortSignal, minValidityMs?: number) => Promise<void>)
-    | undefined;
+    ((signal?: AbortSignal, minValidityMs?: number) => Promise<void>) | undefined;
   let waitForLatestSharedLease:
-    | ((signal?: AbortSignal, minValidityMs?: number) => Promise<void>)
-    | undefined;
+    ((signal?: AbortSignal, minValidityMs?: number) => Promise<void>) | undefined;
   let resolveSharedFeedbackAuthContext:
     | ((forceRefresh: boolean, signal: AbortSignal) => Promise<LocalRuntimeAuthContext | undefined>)
     | undefined;
   const rawAuthContextGetter = useSharedOAuth
-      ? () => {
-          if (
-            sharedAuthContext &&
-            sharedAuthExpiresAtMs !== undefined &&
-            Date.now() >= sharedAuthExpiresAtMs &&
-            !sharedAuthProjectionPending &&
-            !sharedAuthRecovery
-          ) {
-            void applySharedLease?.().catch(() => undefined);
-          }
-          return sharedAuthContext;
+    ? () => {
+        if (
+          sharedAuthContext &&
+          sharedAuthExpiresAtMs !== undefined &&
+          Date.now() >= sharedAuthExpiresAtMs &&
+          !sharedAuthProjectionPending &&
+          !sharedAuthRecovery
+        ) {
+          void applySharedLease?.().catch(() => undefined);
         }
-      : () => readAuthContext(options.dataDir, authScope);
+        return sharedAuthContext;
+      }
+    : () => readAuthContext(options.dataDir, authScope);
   const projectVerifiedIdentity = (auth: LocalRuntimeAuthContext | undefined) => {
     const accessToken = auth?.accessToken?.trim();
     if (!accessToken || auth?.realUserID?.trim()) return auth;
@@ -439,7 +443,6 @@ export async function createTuiRuntime(
       if (!lease) {
         sharedAuthContext = undefined;
         sharedAuthExpiresAtMs = undefined;
-        accountClient.clearAccountHold();
         return;
       }
       sharedAuthExpiresAtMs = lease.expiresAtMs;
@@ -560,7 +563,6 @@ export async function createTuiRuntime(
         sharedAuthContext = undefined;
         sharedAuthExpiresAtMs = undefined;
         sharedAuthGeneration = status.generation;
-        accountClient.clearAccountHold();
         return;
       }
       // Refresh progress/failure does not trigger another refresh. A new lease
@@ -598,25 +600,14 @@ export async function createTuiRuntime(
       }
     }
   }
-  const bunnyRequested = options.defaultAgentName === BUNNY_TUI_AGENT_NAME;
-  const bunnyExplicitlyDisabledInConfig = bunnyRequested && getConfig().bunny?.enabled === false;
   const managementManifest = options.managementSurface
     ? readDaemonManifest(daemonTargets.controlRoot)
     : undefined;
-  let serverMode = options.managementSurface
+  const serverMode = options.managementSurface
     ? managementManifest && isPidAlive(managementManifest.pid)
       ? 'required'
       : 'off'
     : cliServerMode;
-  if (bunnyExplicitlyDisabledInConfig && serverMode === 'auto') {
-    // config.yaml explicitly set bunny.enabled: false, so a shared daemon won't boot Bunny;
-    // run this --bunny invocation embedded with an in-memory override without mutating config.yaml.
-    log.info('bunny-auto-embedded-override', {
-      dataDir: options.dataDir,
-      reason: 'config_bunny_disabled',
-    });
-    serverMode = 'off';
-  }
   let mcodeToolsReadiness: McodeToolsReadiness = fallbackMcodeToolsReadiness(
     requestedMcodeTools,
     authScope.buildEnv,
@@ -688,7 +679,6 @@ export async function createTuiRuntime(
     dataDir: options.dataDir,
     defaultWorkspaceDir: options.workspaceDir,
     appVersion: options.version,
-    ...(options.defaultAgentName ? { defaultAgentName: options.defaultAgentName } : {}),
     ...(diagnosticUploadsEnabled !== undefined ? { diagnosticUploadsEnabled } : {}),
     ...(metricsEnabled !== undefined ? { metricsEnabled } : {}),
     ...(options.systemPromptOverrides
@@ -698,6 +688,7 @@ export async function createTuiRuntime(
       const config = getConfig();
       return {
         ...config,
+        ...(backgroundNetworkEnabled === false ? { offline: true } : {}),
         dataDir: options.dataDir,
         ...(processPermissionMode ? { permissionMode: processPermissionMode } : {}),
         // Short-lived protocol and automation surfaces (ACP, exec, inspection) must not trigger
@@ -706,6 +697,9 @@ export async function createTuiRuntime(
         options.surface === 'headless' ||
         options.surface === 'inspection'
           ? { smartCleanup: { ...config.smartCleanup, enabled: false } }
+          : {}),
+        ...(options.defaultAgentName === BUNNY_TUI_AGENT_NAME
+          ? { bunny: { ...(config as { bunny?: Record<string, unknown> }).bunny, enabled: true } }
           : {}),
         beta: {
           ...config.beta,
@@ -801,6 +795,7 @@ export async function createTuiRuntime(
     partialStreamRecoverySurface:
       options.surface === 'tui' || options.surface === 'headless' || options.surface === 'acp',
     subscriptionWait: options.surface !== 'acp',
+    mergeRequestSurface: options.surface === 'tui',
   };
   const startupStartedAt = performance.now();
   if (ownsObservability) {
@@ -829,9 +824,8 @@ export async function createTuiRuntime(
       );
     }
     if (serverMode !== 'off' && !options.managementSurface && daemonTargets) {
-      const { resolveDaemonBuildId, stopIdleDaemonIfBuildMismatched } = await import(
-        '../cli/run-daemon-command.js'
-      );
+      const { resolveDaemonBuildId, stopIdleDaemonIfBuildMismatched } =
+        await import('../cli/run-daemon-command.js');
       const targetBuildId = resolveDaemonBuildId(process.env);
       const recycleOutcome = await stopIdleDaemonIfBuildMismatched({
         targetBuildId,
@@ -857,6 +851,7 @@ export async function createTuiRuntime(
           ? createEmbeddedRuntimeHost(
               {
                 ...hostOptions,
+                buildIdentity,
                 ...(browserProvider ? { browserAdapter: browserProvider } : {}),
                 productCapabilities: { mcodeTools: effectiveMcodeTools },
               },
@@ -872,11 +867,7 @@ export async function createTuiRuntime(
               // W5 (§4.3.2): the hello.client.kind identity — the surface the
               // runtime serves (`mcode exec` → `exec`, ACP → `acp`).
               clientKind:
-                options.surface === 'headless'
-                  ? 'exec'
-                  : options.surface === 'acp'
-                    ? 'acp'
-                    : 'tui',
+                options.surface === 'headless' ? 'exec' : options.surface === 'acp' ? 'acp' : 'tui',
             }),
     );
 
@@ -898,95 +889,92 @@ export async function createTuiRuntime(
       });
     }
     const adapter = new TuiRuntimeAdapter(host.cliService, {
-        ...(options.defaultAgentName !== undefined
-          ? { defaultAgentName: options.defaultAgentName }
-          : {}),
-        workspaceDir: options.workspaceDir,
-        observability,
-        ...(options.ptcLaunchOverride !== undefined
-          ? {
-              ptcLaunchOverride: options.ptcLaunchOverride,
-              // Re-read after each write and never carries the override; an unset value
-              // follows this surface's default.
-              readSavedPtc: () => resolveEffectivePtc(getConfig()).mode === 'ptc',
-            }
-          : {}),
-        ...(options.contextMode ? { contextMode: options.contextMode } : {}),
-        ...(options.defaultModelOverride
-          ? { defaultModelOverride: options.defaultModelOverride }
-          : {}),
-        interactiveSurface: options.surface === 'tui',
-        ...(options.contextStrategyPayload
-          ? { contextStrategyPayload: options.contextStrategyPayload }
-          : {}),
-        ...(options.permissionModeScope === 'process'
-          ? {
-              writeProcessPermissionMode: async (mode: TuiPermissionMode) => {
-                processPermissionMode = mode;
-                return mode;
-              },
-            }
-          : {}),
-        onSessionDeleted: browserProvider?.disposeSession
-          ? browserProvider.disposeSession.bind(browserProvider)
-          : (sessionId) => disposeTuiBrowserSessionStorage(options.dataDir, sessionId),
-        ...(useSharedOAuth
-          ? { synchronizeAuth: () => applySharedLease?.() ?? Promise.resolve() }
-          : {}),
-        // opus 2026-11-01, правка 5: the epoch the daemon's account status is
-        // compared against — THIS window's own login, read from the same
-        // projected auth view the identity getter uses. A mismatch triggers
-        // the one-shot re-sync in the adapter and, if it persists, the
-        // daemon-only status plus warning (no identity/quota blending).
-        authLoginEpochGetter: () => authContextGetter()?.loginEpoch,
-        tokenPlanAccountStatusGetter: (accountOptions) =>
-          accountClient.getTokenPlanAccountStatus(undefined, accountOptions),
-        accountHoldGetter: (holdOptions) =>
-          accountClient.checkAccountHold(undefined, holdOptions),
-        accountHoldReporter: (endAt) => accountClient.reportAccountHold(endAt),
-        accountIdentityGetter: () => {
-          const identity = authContextGetter();
-          return identity?.accessToken ? projectAccountDisplayIdentity(identity) : undefined;
-        },
-        accountIdentityRefresher: async () => {
-          const auth = authContextGetter();
-          if (!auth?.accessToken) return undefined;
-          const identity = await accountClient.getAuthContextForAuth(auth);
-          return identity ? projectAccountDisplayIdentity(identity) : undefined;
-        },
-        dailyCheckin: new TuiDailyCheckinApplication(
-          new TuiDailyCheckinHttpGateway({
-            appVersion: options.version,
-            authContextGetter,
-            authContextResolver: publicAuthContextResolver,
-            ...(dependencies.fetchImpl ? { fetchImpl: dependencies.fetchImpl } : {}),
-            region: () => authScope.region,
-            buildEnv: () => authScope.buildEnv,
-          }),
-        ),
-        feedback: new TuiFeedbackService({
+      ...(options.defaultAgentName !== undefined
+        ? { defaultAgentName: options.defaultAgentName }
+        : {}),
+      workspaceDir: options.workspaceDir,
+      observability,
+      ...(options.ptcLaunchOverride !== undefined
+        ? {
+            ptcLaunchOverride: options.ptcLaunchOverride,
+            // Re-read after each write and never carries the override; an unset value
+            // follows this surface's default.
+            readSavedPtc: () => resolveEffectivePtc(getConfig()).mode === 'ptc',
+          }
+        : {}),
+      ...(options.contextMode ? { contextMode: options.contextMode } : {}),
+      ...(options.defaultModelOverride
+        ? { defaultModelOverride: options.defaultModelOverride }
+        : {}),
+      interactiveSurface: options.surface === 'tui',
+      ...(options.contextStrategyPayload
+        ? { contextStrategyPayload: options.contextStrategyPayload }
+        : {}),
+      ...(options.permissionModeScope === 'process'
+        ? {
+            writeProcessPermissionMode: async (mode: TuiPermissionMode) => {
+              processPermissionMode = mode;
+              return mode;
+            },
+          }
+        : {}),
+      onSessionDeleted: browserProvider?.disposeSession
+        ? browserProvider.disposeSession.bind(browserProvider)
+        : (sessionId) => disposeTuiBrowserSessionStorage(options.dataDir, sessionId),
+      ...(useSharedOAuth
+        ? { synchronizeAuth: () => applySharedLease?.() ?? Promise.resolve() }
+        : {}),
+      // opus 2026-11-01, правка 5: the epoch the daemon's account status is
+      // compared against — THIS window's own login, read from the same
+      // projected auth view the identity getter uses. A mismatch triggers
+      // the one-shot re-sync in the adapter and, if it persists, the
+      // daemon-only status plus warning (no identity/quota blending).
+      authLoginEpochGetter: () => authContextGetter()?.loginEpoch,
+      tokenPlanAccountStatusGetter: (accountOptions) =>
+        accountClient.getTokenPlanAccountStatus(undefined, accountOptions),
+      accountIdentityGetter: () => {
+        const identity = authContextGetter();
+        return identity?.accessToken ? projectAccountDisplayIdentity(identity) : undefined;
+      },
+      accountIdentityRefresher: async () => {
+        const auth = authContextGetter();
+        if (!auth?.accessToken) return undefined;
+        const identity = await accountClient.getAuthContextForAuth(auth);
+        return identity ? projectAccountDisplayIdentity(identity) : undefined;
+      },
+      dailyCheckin: new TuiDailyCheckinApplication(
+        new TuiDailyCheckinHttpGateway({
           appVersion: options.version,
           authContextGetter,
           authContextResolver: publicAuthContextResolver,
           ...(dependencies.fetchImpl ? { fetchImpl: dependencies.fetchImpl } : {}),
           region: () => authScope.region,
           buildEnv: () => authScope.buildEnv,
-          diagnosticLogUploader: (input) =>
-            uploadTuiFeedbackDiagnostics(input, {
-              dataDir: options.dataDir,
-              appVersion: options.version,
-              ...(dependencies.fetchImpl ? { fetchImpl: dependencies.fetchImpl } : {}),
-              region: () => authScope.region,
-              buildEnv: () => authScope.buildEnv,
-              flushLogs: async () => {
-                await Promise.allSettled([observability.flush(), logging.flush()]);
-              },
-              collectSessionReport: (sessionId) => {
-                return host.cliService.collectSessionReport(sessionId);
-              },
-            }),
         }),
-      });
+      ),
+      feedback: new TuiFeedbackService({
+        appVersion: options.version,
+        authContextGetter,
+        authContextResolver: publicAuthContextResolver,
+        ...(dependencies.fetchImpl ? { fetchImpl: dependencies.fetchImpl } : {}),
+        region: () => authScope.region,
+        buildEnv: () => authScope.buildEnv,
+        diagnosticLogUploader: (input) =>
+          uploadTuiFeedbackDiagnostics(input, {
+            dataDir: options.dataDir,
+            appVersion: options.version,
+            ...(dependencies.fetchImpl ? { fetchImpl: dependencies.fetchImpl } : {}),
+            region: () => authScope.region,
+            buildEnv: () => authScope.buildEnv,
+            flushLogs: async () => {
+              await Promise.allSettled([observability.flush(), logging.flush()]);
+            },
+            collectSessionReport: (sessionId) => {
+              return host.cliService.collectSessionReport(sessionId);
+            },
+          }),
+      }),
+    });
     return {
       host,
       adapter,
@@ -1056,10 +1044,8 @@ export async function createTuiRuntime(
           sharedAuthProjectionRevision += 1;
           sharedAuthContext = undefined;
           sharedAuthExpiresAtMs = undefined;
-          accountClient.clearAccountHold();
           return;
         }
-        accountClient.clearAccountHold();
         // A file-watch update may supersede this read. Login must wait for the
         // latest projection too, instead of returning with the old Bearer.
         await waitForLatestSharedLease?.();
@@ -1169,6 +1155,31 @@ function readBrowserUseToolingEnabled(
       (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
     );
   }
+}
+
+/**
+ * `beta.ptcScripts` and `beta.ptcStore` for a surface that defaults PTC on: on unless config.yaml
+ * sets them. A missing config.yaml means unset; an unreadable or invalid one keeps the build
+ * default, and startup rejects that config anyway.
+ */
+function readPtcSubfeatureDefaults(
+  configPath: string,
+  readFeature: typeof readExplicitBetaFeatureFromFile,
+): { ptcScripts?: true; ptcStore?: true } {
+  const defaults: { ptcScripts?: true; ptcStore?: true } = {};
+  for (const feature of ['ptcScripts', 'ptcStore'] as const) {
+    try {
+      if (readFeature(configPath, feature) === undefined) defaults[feature] = true;
+    } catch (error) {
+      if (
+        error instanceof ConfigFileError &&
+        (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
+      ) {
+        defaults[feature] = true;
+      }
+    }
+  }
+  return defaults;
 }
 
 function usesLegacyAuthTestHarness(dependencies: CreateTuiRuntimeDependencies): boolean {

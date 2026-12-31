@@ -34,7 +34,6 @@ export function createCompactionDependencies<TAgent extends AgentExecutionSnapsh
         writeImageArtifact: (input) => artifacts.writeImage(input),
         logger: observability?.logger,
       }),
-      promptSnapshots: agent.promptSnapshots,
       resolveEarlierFiles: artifacts.resolveEarlierFiles,
       getCompactionTriggerAt: state.compactionTriggerAt,
       ...(host.disableContextTriggers ? { disableContextTriggers: true } : {}),
@@ -53,9 +52,7 @@ export function createCompactionDependencies<TAgent extends AgentExecutionSnapsh
     usageAnchor: state.usageAnchor,
     segments: host.segments,
     ...(host.llmRetry ? { llmRetry: host.llmRetry } : {}),
-    ...(host.wireCompactionBarrier
-      ? { wireCompactionBarrier: host.wireCompactionBarrier }
-      : {}),
+    ...(host.wireCompactionBarrier ? { wireCompactionBarrier: host.wireCompactionBarrier } : {}),
     ...(host.prepareManualWireCompaction
       ? { prepareManualWireCompaction: host.prepareManualWireCompaction }
       : {}),
@@ -65,6 +62,11 @@ export function createCompactionDependencies<TAgent extends AgentExecutionSnapsh
     ...(host.resolveInteractiveSurface
       ? { resolveInteractiveSurface: host.resolveInteractiveSurface }
       : {}),
+    toolPreparation: {
+      cliProductPolicy: dependencies.policy.cliProductPolicy,
+      nativeDelete: dependencies.policy.nativeDelete,
+      prepareBashTools: scope.host.tools.prepareBashTools,
+    },
   };
 }
 

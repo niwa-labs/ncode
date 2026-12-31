@@ -25,9 +25,12 @@ export {
   isMcpInvokeTool,
   revokeMcpInvokeReferenceAuthorization,
   resolveMcpInvokeTarget,
+  unwrapMcpInvokeCall,
   type McpInvokeInput,
   type McpInvokeReferenceTarget,
   type McpInvokeTargetResolution,
+  type UnwrapMcpInvokeOptions,
+  type UnwrappedMcpInvokeCall,
 } from './mcp-invoke.js';
 export { renderMcpToolSearchHintBlock, summarizeDeferredMcpServers } from './hint.js';
 export {
@@ -74,3 +77,8 @@ export {
   disposeToolSearchSession,
   projectToolSearchContext,
 } from './request-context.js';
+export {
+  exportToolSearchSession,
+  restoreToolSearchSession,
+  type ToolSearchSessionRecord,
+} from './record.js';

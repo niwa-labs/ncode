@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { formatComponentVersions } from '../application/build-marker.js';
 import { Command, InvalidArgumentError, Option } from 'commander';
 import type { MavisRegion } from '@mavis/config';
+import type { LoginAccountHoldCheck } from './auth-command.js';
 import { parsePluginSelector } from '@mavis/shared';
 import { normalizeThinkingEffortList } from '@mavis/shared/thinking-effort';
 import { TuiContributionRegistry } from '../contributions/index.js';
@@ -9,11 +10,11 @@ import type { RawTuiExecOptions } from '../headless/invocation.js';
 import type { McodeContextMode, SessionContextStrategyPayload } from '@mavis/protocol/local';
 import {
   addContextStrategyCliOptions,
+  applyAcpCliContract,
   applyExecCliContract,
   applyExecReviewCliContract,
   applyInteractiveCliContract,
   applyProfileCliOption,
-  applyPtcCliOptions,
   buildContextStrategyPayloadFromCli,
   hasExtendedContextStrategyFields,
   inheritProfileOption,
@@ -21,11 +22,11 @@ import {
   mergeContextStrategyCliOptions,
   parseContextMode,
   PROMPT_TIER_OPTION_DESCRIPTION,
-  rejectUnsupportedProfileOption,
   resolveCliTaskMode,
   resolveInteractiveLaunchRequest,
   TASK_MODE_OPTION_DESCRIPTION,
   type RawContextStrategyCliOptions,
+  type RawTuiAcpOptions,
   type RawTuiInteractiveOptions,
   type TuiInteractiveLaunchRequest,
 } from './contract.js';
@@ -38,21 +39,25 @@ import {
   MCODE_PROVIDER_API_FORMATS,
   type McodeProviderApiFormat,
 } from '../provider/contract.js';
-import type { McodePluginCliRequest, McodePluginMarketplace } from '../plugin/contract.js';
+import {
+  normalizeMcodePluginMarketplace,
+  type McodePluginCliRequest,
+  type McodePluginMarketplace,
+} from '../plugin/contract.js';
 import { resolveTuiManagedBackendLane } from './environment.js';
 import { setSelectedTuiCliProfile } from '../runtime/data-dir.js';
 import {
-  applySystemPromptCliOptions,
   inheritSystemPromptOptions,
   rejectUnsupportedSystemPromptOptions,
   resolveSystemPromptOverrides,
   SYSTEM_PROMPT_OPTION_NAMES,
-  type RawSystemPromptOptions,
   type SystemPromptOverrides,
 } from './system-prompt-options.js';
 import type { McodeTelemetryCliAction } from './telemetry-command.js';
 
 export type { TuiInteractiveLaunchRequest } from './contract.js';
+
+const PLUGIN_MARKETPLACE_HELP = 'official, local, or an added marketplace name';
 
 export interface TuiCliCommandContribution {
   readonly id: string;
@@ -92,7 +97,7 @@ export interface CreateTuiProgramOptions {
   runLogin: (
     region?: MavisRegion,
     openBrowser?: boolean,
-    lane?: string,
+    accountHoldCheck?: LoginAccountHoldCheck,
     profile?: string,
   ) => Promise<void>;
   runLogout: (region?: MavisRegion, profile?: string) => Promise<void>;
@@ -106,6 +111,7 @@ export interface CreateTuiProgramOptions {
   exposeManagedBackendLane?: boolean;
   /** False in a package without the advisor (`beta.advisor`): `--advisor` is not registered. */
   exposeAdvisor?: boolean;
+  /** Registers the Bunny CLI shortcut; every distribution ships the Bunny Agent. */
   exposeBunny?: boolean;
   resolveLane?: typeof resolveTuiManagedBackendLane;
   allowStartupEnvironmentSelection?: boolean;
@@ -142,7 +148,9 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
   const program = applyInteractiveCliContract(
     new Command()
       .name('ncode')
-      .description('Ncode — terminal coding agent for MiniMax\nAn independent Niwa Labs fork of MiniMax Code (MCode), built with Pi.')
+      .description(
+        'Ncode — terminal coding agent for MiniMax\nAn independent Niwa Labs fork of MiniMax Code (MCode), built with Pi.',
+      )
       .version(formatComponentVersions(options.version))
       .enablePositionalOptions(),
     {
@@ -167,7 +175,6 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       throw new Error('--bunny is only supported by the interactive TUI, not subcommands.');
     }
     rejectUnsupportedSystemPromptOptions(actionCommand);
-    rejectUnsupportedProfileOption(actionCommand);
     activeProfile = inheritProfileOption(actionCommand);
     setSelectedTuiCliProfile(activeProfile);
     const rootOpts = program.opts<{ lane?: string }>();
@@ -194,7 +201,6 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         }),
       ),
     );
-
 
   const exec = program.command('exec').description('Run one prompt without starting the TUI');
   applyExecCliContract(exec, { exposeAdvisor: options.exposeAdvisor }).action(
@@ -234,192 +240,167 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       : options.runExec(undefined, reviewOptions);
   });
 
-  const acp = applyProfileCliOption(
-    applyPtcCliOptions(
-      applySystemPromptCliOptions(
-        addContextStrategyCliOptions(
-          program
-            .command('acp')
-            .description('Run NCode as an Agent Client Protocol server over stdio')
-            .addOption(new Option('--mode <name>', TASK_MODE_OPTION_DESCRIPTION))
-            .addOption(
-              new Option('--prompt <tier>', PROMPT_TIER_OPTION_DESCRIPTION).argParser(
-                parseContextMode,
-              ),
-            )
-            .option('--config <path>', 'use an explicit Runtime config file for this process')
-            .option(
-              '--no-daemon',
-              'host the runtime in this process without the daemon (overrides NCODE_SERVER_MODE)',
-            )
-            .option(
-              '--no-builtin-tools',
-              'disable every built-in tool; configured MCP servers remain (implies --no-daemon)',
-            )
-            .option(
-              '--session-mcp-only',
-              'connect only the MCP servers the client passes to the session (implies --no-daemon)',
-            ),
-          { includeAdvisor: true },
+  const acp = applyAcpCliContract(
+    addContextStrategyCliOptions(
+      program
+        .command('acp')
+        .description('Run NCode as an Agent Client Protocol server over stdio')
+        .addOption(new Option('--mode <name>', TASK_MODE_OPTION_DESCRIPTION))
+        .addOption(
+          new Option('--prompt <tier>', PROMPT_TIER_OPTION_DESCRIPTION).argParser(parseContextMode),
+        )
+        .option(
+          '--no-daemon',
+          'host the runtime in this process without the daemon (overrides NCODE_SERVER_MODE)',
+        )
+        .option(
+          '--no-builtin-tools',
+          'disable every built-in tool; configured MCP servers remain (implies --no-daemon)',
+        )
+        .option(
+          '--session-mcp-only',
+          'connect only the MCP servers the client passes to the session (implies --no-daemon)',
         ),
-      ),
+      { includeAdvisor: true },
     ),
-  )
-    .allowExcessArguments(false)
-    .action(
-      (
-        commandOptions: RawSystemPromptOptions &
-          RawContextStrategyCliOptions & {
-            mode?: string;
-            prompt?: McodeContextMode;
-            config?: string;
-            profile?: string;
-            daemon?: boolean;
-            builtinTools?: boolean;
-            sessionMcpOnly?: boolean;
-            ptc?: boolean;
-          },
-        command: Command,
-      ) => {
-        const runAcp = requireAcpRunner(options);
-        const rootOpts = program.opts<
-          RawContextStrategyCliOptions & { readonly mode?: string; readonly prompt?: McodeContextMode }
-        >();
-        const systemPromptOverrides = resolveSystemPromptOverrides(
-          inheritSystemPromptOptions(command, commandOptions),
+  ).action(
+    (
+      commandOptions: RawTuiAcpOptions &
+        RawContextStrategyCliOptions & {
+          mode?: string;
+          prompt?: McodeContextMode;
+          daemon?: boolean;
+          builtinTools?: boolean;
+          sessionMcpOnly?: boolean;
+        },
+      command: Command,
+    ) => {
+      const runAcp = requireAcpRunner(options);
+      const rootOpts = program.opts<
+        RawContextStrategyCliOptions & {
+          readonly mode?: string;
+          readonly prompt?: McodeContextMode;
+        }
+      >();
+      const systemPromptOverrides = resolveSystemPromptOverrides(
+        inheritSystemPromptOptions(command, commandOptions),
+      );
+      const rawMode = commandOptions.mode ?? rootOpts.mode;
+      const resolvedMode = rawMode !== undefined ? resolveCliTaskMode(rawMode) : undefined;
+      const explicitPtc = inheritPtcOption(command, commandOptions);
+      const ptc = explicitPtc !== undefined ? explicitPtc : resolvedMode?.ptc;
+      const explicitPrompt = commandOptions.prompt ?? rootOpts.prompt;
+      const effectivePrompt =
+        explicitPrompt ??
+        (resolvedMode?.prompt !== undefined && resolvedMode.prompt !== 'full'
+          ? resolvedMode.prompt
+          : undefined);
+      const profile = activeProfile;
+      const noDaemon = commandOptions.daemon === false;
+      const noBuiltinTools = commandOptions.builtinTools === false;
+      const sessionMcpOnly = commandOptions.sessionMcpOnly === true;
+      const mergedStrategyBase = mergeContextStrategyCliOptions(commandOptions, rootOpts);
+      const mergedStrategyOptions: RawContextStrategyCliOptions = {
+        ...mergedStrategyBase,
+        ...(mergedStrategyBase.advisor === undefined && resolvedMode?.advisor !== undefined
+          ? { advisor: resolvedMode.advisor }
+          : {}),
+        ...(mergedStrategyBase.advisorEffort === undefined &&
+        mergedStrategyBase.advisor === undefined &&
+        resolvedMode?.advisorEffort !== undefined
+          ? { advisorEffort: resolvedMode.advisorEffort }
+          : {}),
+        ...(mergedStrategyBase.advisorMode === undefined &&
+        mergedStrategyBase.advisor === undefined &&
+        resolvedMode?.advisorMode !== undefined
+          ? { advisorMode: resolvedMode.advisorMode }
+          : {}),
+      };
+      const contextStrategyPayload = buildContextStrategyPayloadFromCli(mergedStrategyOptions);
+      const acpLaunchOverrides: AcpLaunchOverrides | undefined =
+        resolvedMode !== undefined ||
+        effectivePrompt !== undefined ||
+        commandOptions.config !== undefined
+          ? {
+              ...(resolvedMode !== undefined ? { mode: resolvedMode.id } : {}),
+              ...(effectivePrompt !== undefined ? { prompt: effectivePrompt } : {}),
+              ...(commandOptions.config !== undefined ? { configPath: commandOptions.config } : {}),
+              ...(resolvedMode?.model ? { defaultModel: resolvedMode.model } : {}),
+              ...(resolvedMode?.effort ? { defaultEffort: resolvedMode.effort } : {}),
+              ...(resolvedMode?.contextLimit !== undefined
+                ? { defaultContextLimit: resolvedMode.contextLimit }
+                : {}),
+            }
+          : undefined;
+      if (acpLaunchOverrides !== undefined) {
+        return runAcp(
+          activeLane,
+          systemPromptOverrides,
+          ptc,
+          profile,
+          noDaemon,
+          noBuiltinTools,
+          sessionMcpOnly,
+          contextStrategyPayload,
+          acpLaunchOverrides,
         );
-        const rawMode = commandOptions.mode ?? rootOpts.mode;
-        const resolvedMode = rawMode !== undefined ? resolveCliTaskMode(rawMode) : undefined;
-        const explicitPtc = inheritPtcOption(command, commandOptions);
-        const ptc = explicitPtc !== undefined ? explicitPtc : resolvedMode?.ptc;
-        const explicitPrompt = commandOptions.prompt ?? rootOpts.prompt;
-        const effectivePrompt =
-          explicitPrompt ??
-          (resolvedMode?.prompt !== undefined && resolvedMode.prompt !== 'full'
-            ? resolvedMode.prompt
-            : undefined);
-        const profile = activeProfile ?? commandOptions.profile;
-        const noDaemon = commandOptions.daemon === false;
-        const noBuiltinTools = commandOptions.builtinTools === false;
-        const sessionMcpOnly = commandOptions.sessionMcpOnly === true;
-        const mergedStrategyBase = mergeContextStrategyCliOptions(commandOptions, rootOpts);
-        const mergedStrategyOptions: RawContextStrategyCliOptions = {
-          ...mergedStrategyBase,
-          ...(mergedStrategyBase.advisor === undefined && resolvedMode?.advisor !== undefined
-            ? { advisor: resolvedMode.advisor }
-            : {}),
-          ...(mergedStrategyBase.advisorEffort === undefined &&
-          mergedStrategyBase.advisor === undefined &&
-          resolvedMode?.advisorEffort !== undefined
-            ? { advisorEffort: resolvedMode.advisorEffort }
-            : {}),
-          ...(mergedStrategyBase.advisorMode === undefined &&
-          mergedStrategyBase.advisor === undefined &&
-          resolvedMode?.advisorMode !== undefined
-            ? { advisorMode: resolvedMode.advisorMode }
-            : {}),
-        };
-        const contextStrategyPayload = buildContextStrategyPayloadFromCli(mergedStrategyOptions);
-        const acpLaunchOverrides: AcpLaunchOverrides | undefined =
-          resolvedMode !== undefined ||
-          effectivePrompt !== undefined ||
-          commandOptions.config !== undefined
-            ? {
-                ...(resolvedMode !== undefined ? { mode: resolvedMode.id } : {}),
-                ...(effectivePrompt !== undefined ? { prompt: effectivePrompt } : {}),
-                ...(resolvedMode?.model ? { defaultModel: resolvedMode.model } : {}),
-                ...(resolvedMode?.effort ? { defaultEffort: resolvedMode.effort } : {}),
-                ...(resolvedMode?.contextLimit !== undefined
-                  ? { defaultContextLimit: resolvedMode.contextLimit }
-                  : {}),
-                ...(commandOptions.config !== undefined
-                  ? { configPath: commandOptions.config }
-                  : {}),
-              }
-            : undefined;
-        if (acpLaunchOverrides !== undefined) {
-          return runAcp(
-            activeLane,
-            systemPromptOverrides,
-            ptc,
-            profile,
-            noDaemon,
-            noBuiltinTools,
-            sessionMcpOnly,
-            contextStrategyPayload,
-            acpLaunchOverrides,
-          );
-        }
-        if (hasExtendedContextStrategyFields(contextStrategyPayload)) {
-          return runAcp(
-            activeLane,
-            systemPromptOverrides,
-            ptc,
-            profile,
-            noDaemon,
-            noBuiltinTools,
-            sessionMcpOnly,
-            contextStrategyPayload,
-          );
-        }
-        if (noDaemon || noBuiltinTools || sessionMcpOnly) {
-          return runAcp(
-            activeLane,
-            systemPromptOverrides,
-            ptc,
-            profile,
-            noDaemon,
-            noBuiltinTools,
-            sessionMcpOnly,
-          );
-        }
-        if (profile !== undefined) {
-          return runAcp(activeLane, systemPromptOverrides, ptc, profile);
-        }
-        if (ptc !== undefined) return runAcp(activeLane, systemPromptOverrides, ptc);
-        if (systemPromptOverrides) return runAcp(activeLane, systemPromptOverrides);
-        return activeLane ? runAcp(activeLane) : runAcp();
-      },
-    );
+      }
+      if (hasExtendedContextStrategyFields(contextStrategyPayload)) {
+        return runAcp(
+          activeLane,
+          systemPromptOverrides,
+          ptc,
+          profile,
+          noDaemon,
+          noBuiltinTools,
+          sessionMcpOnly,
+          contextStrategyPayload,
+        );
+      }
+      if (noDaemon || noBuiltinTools || sessionMcpOnly) {
+        return runAcp(
+          activeLane,
+          systemPromptOverrides,
+          ptc,
+          profile,
+          noDaemon,
+          noBuiltinTools,
+          sessionMcpOnly,
+        );
+      }
+      if (profile !== undefined) {
+        return runAcp(activeLane, systemPromptOverrides, ptc, profile);
+      }
+      if (ptc !== undefined) return runAcp(activeLane, systemPromptOverrides, ptc);
+      if (systemPromptOverrides) return runAcp(activeLane, systemPromptOverrides);
+      return activeLane ? runAcp(activeLane) : runAcp();
+    },
+  );
 
   applyProfileCliOption(acp.command('login').description('Sign in to use NCode Agent features'))
     .option('--region <region>', 'account region: cn or global', parseLoginRegion)
     .option('--no-browser', 'print the authorization URL without opening a browser')
     .allowExcessArguments(false)
-    .action((commandOptions: { region?: MavisRegion; browser?: boolean; profile?: string }) =>
-      activeLane
-        ? options.runLogin(
-            commandOptions.region,
-            commandOptions.browser !== false,
-            activeLane,
-            activeProfile ?? commandOptions.profile,
-          )
-        : options.runLogin(
-            commandOptions.region,
-            commandOptions.browser !== false,
-            undefined,
-            activeProfile ?? commandOptions.profile,
-          ),
+    .action((commandOptions: { region?: MavisRegion; browser?: boolean }) =>
+      options.runLogin(
+        commandOptions.region,
+        commandOptions.browser !== false,
+        undefined,
+        activeProfile,
+      ),
     );
 
   applyProfileCliOption(program.command('login').description('Sign in to use NCode Agent features'))
     .option('--region <region>', 'account region: cn or global', parseLoginRegion)
     .option('--no-browser', 'print the authorization URL without opening a browser')
     .allowExcessArguments(false)
-    .action((commandOptions: { region?: MavisRegion; browser?: boolean; profile?: string }) =>
-      activeLane
-        ? options.runLogin(
-            commandOptions.region,
-            commandOptions.browser !== false,
-            activeLane,
-            activeProfile ?? commandOptions.profile,
-          )
-        : options.runLogin(
-            commandOptions.region,
-            commandOptions.browser !== false,
-            undefined,
-            activeProfile ?? commandOptions.profile,
-          ),
+    .action((commandOptions: { region?: MavisRegion; browser?: boolean }) =>
+      options.runLogin(
+        commandOptions.region,
+        commandOptions.browser !== false,
+        { lane: activeLane },
+        activeProfile,
+      ),
     );
 
   applyProfileCliOption(
@@ -428,7 +409,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     .option('--region <region>', 'account region: cn or global', parseLoginRegion)
     .allowExcessArguments(false)
     .action((commandOptions: { region?: MavisRegion; profile?: string }) =>
-      options.runLogout(commandOptions.region, activeProfile ?? commandOptions.profile),
+      options.runLogout(commandOptions.region, activeProfile),
     );
 
   program
@@ -480,8 +461,16 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     )
     .option('--model <id>', 'model ID (repeatable)', collectOptionValue, [])
     .option('--api-key-env <name>', 'environment variable containing the API key')
-    .option('--context-limit <tokens>', 'context limit for every listed model', parsePositiveSafeInteger)
-    .option('--output-limit <tokens>', 'output limit for every listed model', parsePositiveSafeInteger)
+    .option(
+      '--context-limit <tokens>',
+      'context limit for every listed model',
+      parsePositiveSafeInteger,
+    )
+    .option(
+      '--output-limit <tokens>',
+      'output limit for every listed model',
+      parsePositiveSafeInteger,
+    )
     .option('--support-image', 'declare image input support for every listed model')
     .option(
       '--effort-levels <levels>',
@@ -590,7 +579,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
   plugin
     .command('list')
     .description('List installed or available Plugins')
-    .option('-m, --marketplace <marketplace>', 'official or local', parsePluginMarketplace)
+    .option('-m, --marketplace <marketplace>', PLUGIN_MARKETPLACE_HELP, parsePluginMarketplace)
     .option('--available', 'include uninstalled Plugins')
     .option('--json', 'print a JSON document')
     .action(
@@ -612,7 +601,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       .command(action)
       .description(`${pluginActionLabel(action)} a Plugin`)
       .argument('<plugin[@marketplace]>', 'Plugin selector')
-      .option('-m, --marketplace <marketplace>', 'official or local', parsePluginMarketplace)
+      .option('-m, --marketplace <marketplace>', PLUGIN_MARKETPLACE_HELP, parsePluginMarketplace)
       .option('--json', 'print a JSON document')
       .action(
         (
@@ -628,25 +617,58 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       );
   }
 
-  const marketplace = plugin
-    .command('marketplace')
-    .description('List or refresh NCode Plugin sources');
+  const marketplace = plugin.command('marketplace').description('Manage Plugin marketplaces');
 
   marketplace
     .command('list')
-    .description('List Plugin sources')
+    .description('List Plugin marketplaces')
     .option('--json', 'print a JSON document')
     .action((commandOptions: { json?: boolean }) =>
       runPlugin({ action: 'marketplace-list', json: commandOptions.json }),
     );
 
   marketplace
-    .command('upgrade')
-    .description('Refresh all Plugin source snapshots')
+    .command('add')
+    .description('Add a Plugin marketplace from a Git repository or local folder')
+    .argument(
+      '<source>',
+      'owner/repo[@ref], Git URL, or local folder path',
+      requiredText('a marketplace source'),
+    )
+    .option('--ref <ref>', 'Git branch, tag, or commit', requiredText('a Git ref'))
+    .option('--sparse <path...>', 'sparse-checkout paths in the repository', collectSparsePath, [])
     .option('--json', 'print a JSON document')
-    .action((commandOptions: { json?: boolean }) =>
+    .action((source: string, commandOptions: { ref?: string; sparse: string[]; json?: boolean }) =>
       runPlugin({
-        action: 'marketplace-upgrade',
+        action: 'marketplace-add',
+        source,
+        ref: commandOptions.ref,
+        ...(commandOptions.sparse.length ? { sparsePaths: commandOptions.sparse } : {}),
+        json: commandOptions.json,
+      }),
+    );
+
+  marketplace
+    .command('refresh')
+    .alias('upgrade')
+    .description('Refresh Plugin marketplace catalogs; all of them when no name is given')
+    .argument('[name]', 'marketplace name', parsePluginMarketplace)
+    .option('--json', 'print a JSON document')
+    .action((name: McodePluginMarketplace | undefined, commandOptions: { json?: boolean }) =>
+      runPlugin({ action: 'marketplace-refresh', name, json: commandOptions.json }),
+    );
+
+  marketplace
+    .command('remove')
+    .description('Remove a Plugin marketplace and uninstall its Plugins')
+    .argument('<name>', 'marketplace name', parsePluginMarketplace)
+    .option('--yes', 'confirm removal and uninstalling its Plugins')
+    .option('--json', 'print a JSON document')
+    .action((name: McodePluginMarketplace, commandOptions: { yes?: boolean; json?: boolean }) =>
+      runPlugin({
+        action: 'marketplace-remove',
+        name,
+        confirmed: Boolean(commandOptions.yes),
         json: commandOptions.json,
       }),
     );
@@ -688,7 +710,11 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     .option('--data-dir <dir>', 'serve this data directory instead of the profile default')
     .allowExcessArguments(false)
     .action((commandOptions: { dataDir?: string }, command: Command) =>
-      runDaemon({ action: 'run', dataDir: commandOptions.dataDir, profile: profileOf(command) }),
+      runDaemon({
+        action: 'run',
+        dataDir: commandOptions.dataDir,
+        profile: inheritProfileOption(command),
+      }),
     );
 
   daemon
@@ -697,7 +723,11 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     .option('--json', 'print a JSON document')
     .allowExcessArguments(false)
     .action((commandOptions: { json?: boolean }, command: Command) =>
-      runDaemon({ action: 'status', json: commandOptions.json, profile: profileOf(command) }),
+      runDaemon({
+        action: 'status',
+        json: commandOptions.json,
+        profile: inheritProfileOption(command),
+      }),
     );
 
   daemon
@@ -706,7 +736,11 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     .option('--force', 'stop even with active runs (they are killed)')
     .allowExcessArguments(false)
     .action((commandOptions: { force?: boolean }, command: Command) =>
-      runDaemon({ action: 'stop', force: commandOptions.force, profile: profileOf(command) }),
+      runDaemon({
+        action: 'stop',
+        force: commandOptions.force,
+        profile: inheritProfileOption(command),
+      }),
     );
 
   daemon
@@ -715,7 +749,11 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     .option('--force', 'restart even with active runs (they are killed)')
     .allowExcessArguments(false)
     .action((commandOptions: { force?: boolean }, command: Command) =>
-      runDaemon({ action: 'restart', force: commandOptions.force, profile: profileOf(command) }),
+      runDaemon({
+        action: 'restart',
+        force: commandOptions.force,
+        profile: inheritProfileOption(command),
+      }),
     );
 
   daemon
@@ -725,7 +763,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     )
     .allowExcessArguments(false)
     .action((_options: unknown, command: Command) =>
-      runDaemon({ action: 'recover', profile: profileOf(command) }),
+      runDaemon({ action: 'recover', profile: inheritProfileOption(command) }),
     );
 
   const mcp = program
@@ -733,55 +771,6 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
     .description('Manage MCP server authorization')
     .allowExcessArguments(false)
     .action(() => options.launchTui(withLane({ initialPrompt: '/mcp' })));
-
-  mcp
-    .command('list')
-    .description('List project MCP servers and their approval status')
-    .option('--project [dir]', "project directory containing .mcp.json (default: current directory)")
-    .allowExcessArguments(false)
-    .action((commandOptions: { project?: string | true }) =>
-      runMcp({
-        action: 'list',
-        ...(commandOptions.project !== undefined
-          ? { projectDir: resolve(commandOptions.project === true ? '.' : commandOptions.project) }
-          : {}),
-      }),
-    );
-
-  mcp
-    .command('approve')
-    .description('Approve a project .mcp.json server by its current configuration digest')
-    .argument('<name>', 'MCP server name', requiredText('an MCP server name'))
-    .option('--project [dir]', "project directory containing .mcp.json (default: current directory)")
-    .option('-y, --yes', 'approve without interactive confirmation')
-    .allowExcessArguments(false)
-    .action((name: string, commandOptions: { project?: string | true; yes?: boolean }) =>
-      runMcp({
-        action: 'approve',
-        serverName: name,
-        ...(commandOptions.project !== undefined
-          ? { projectDir: resolve(commandOptions.project === true ? '.' : commandOptions.project) }
-          : {}),
-        yes: Boolean(commandOptions.yes),
-      }),
-    );
-
-  mcp
-    .command('revoke')
-    .alias('deny')
-    .description('Revoke approval for a project .mcp.json server and invalidate stored OAuth tokens')
-    .argument('<name>', 'MCP server name', requiredText('an MCP server name'))
-    .option('--project [dir]', "project directory containing .mcp.json (default: current directory)")
-    .allowExcessArguments(false)
-    .action((name: string, commandOptions: { project?: string | true }) =>
-      runMcp({
-        action: 'revoke',
-        serverName: name,
-        ...(commandOptions.project !== undefined
-          ? { projectDir: resolve(commandOptions.project === true ? '.' : commandOptions.project) }
-          : {}),
-      }),
-    );
 
   mcp
     .command('login')
@@ -824,6 +813,58 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       runMcp({ action: 'logout', ...mcpTarget(name, commandOptions) }),
     );
 
+  mcp
+    .command('approve')
+    .description("Approve a project's .mcp.json server for this local profile")
+    .argument('<name>', 'MCP server name', requiredText('an MCP server name'))
+    .option(
+      '--project [dir]',
+      'project directory containing .mcp.json (default: current directory)',
+    )
+    .option('-y, --yes', 'confirm approval without an interactive prompt')
+    .allowExcessArguments(false)
+    .action((name: string, commandOptions: { project?: string | true; yes?: boolean }) =>
+      runMcp({
+        action: 'approve',
+        serverName: name,
+        projectDir: resolveProjectDirOption(commandOptions.project),
+        confirmed: Boolean(commandOptions.yes),
+      }),
+    );
+
+  mcp
+    .command('revoke')
+    .alias('deny')
+    .description("Revoke local approval for a project's .mcp.json server")
+    .argument('<name>', 'MCP server name', requiredText('an MCP server name'))
+    .option(
+      '--project [dir]',
+      'project directory containing .mcp.json (default: current directory)',
+    )
+    .allowExcessArguments(false)
+    .action((name: string, commandOptions: { project?: string | true }) =>
+      runMcp({
+        action: 'revoke',
+        serverName: name,
+        projectDir: resolveProjectDirOption(commandOptions.project),
+      }),
+    );
+
+  mcp
+    .command('list')
+    .description("List a project's .mcp.json servers and their local approval status")
+    .option(
+      '--project [dir]',
+      'project directory containing .mcp.json (default: current directory)',
+    )
+    .allowExcessArguments(false)
+    .action((commandOptions: { project?: string | true }) =>
+      runMcp({
+        action: 'list',
+        projectDir: resolveProjectDirOption(commandOptions.project),
+      }),
+    );
+
   const contributionRegistry = new TuiContributionRegistry<TuiCliCommandContribution>();
   contributionRegistry.registerAll(options.commandContributions ?? []);
   for (const contribution of contributionRegistry.freeze()) {
@@ -848,21 +889,6 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
  * commands too. The root already carries the option from
  * `applyInteractiveCliContract`, hence the guard.
  */
-/**
- * The nearest `--profile` on the command chain: the subcommand's own flag,
- * then its groups', then the root's. `--profile` is declared on every command,
- * so `mcode --profile default daemon status` and `mcode daemon status
- * --profile default` land on different commands; reading only the group lost
- * both, and `MINIMAX_PROFILE` won over an explicit flag.
- */
-function profileOf(command: Command): string | undefined {
-  for (let current: Command | null = command; current; current = current.parent) {
-    const profile = current.opts<{ profile?: string }>().profile;
-    if (profile !== undefined) return profile;
-  }
-  return undefined;
-}
-
 function applyProfileOptionToEveryCommand(command: Command): void {
   const declared = command.options.some((option) => option.attributeName() === 'profile');
   if (!declared) applyProfileCliOption(command);
@@ -891,6 +917,20 @@ function resolveExecReviewOptions(exec: Command, review: Command): RawTuiExecOpt
     }
   }
   return options;
+}
+
+/**
+ * The flag the user typed for `option`'s value. A `--x` / `--no-x` pair shares one attribute, so
+ * the first of the two found would otherwise name the flag the user did not pass.
+ */
+function passedFlag(command: Command, option: Option): string | undefined {
+  const value = command.getOptionValue(option.attributeName());
+  const passed = command.options.find(
+    (candidate) =>
+      candidate.attributeName() === option.attributeName() &&
+      candidate.negate === (value === false),
+  );
+  return (passed ?? option).long;
 }
 
 function collectOptionValue(value: string, previous: string[]): string[] {
@@ -923,9 +963,11 @@ function parseProviderSource(value: string): 'token_plan' | 'minimax_api_key' {
 }
 
 function parsePluginMarketplace(value: string): McodePluginMarketplace {
-  const normalized = value.trim().toLocaleLowerCase();
-  if (normalized === 'official' || normalized === 'local') return normalized;
-  throw new InvalidArgumentError('expected "official" or "local"');
+  const marketplace = normalizeMcodePluginMarketplace(value);
+  if (marketplace) return marketplace;
+  throw new InvalidArgumentError(
+    'expected "official", "local", or a marketplace name (lowercase letters, digits, ".", "_", "-")',
+  );
 }
 
 interface McpTargetOptions {
@@ -943,10 +985,15 @@ function mcpTarget(
   return {
     serverName,
     ...(commandOptions.plugin ? { plugin: commandOptions.plugin } : {}),
+    // Resolved here like `mcode init`: relative paths follow the invoking directory.
     ...(commandOptions.project !== undefined
-      ? { projectDir: resolve(commandOptions.project === true ? '.' : commandOptions.project) }
+      ? { projectDir: resolveProjectDirOption(commandOptions.project) }
       : {}),
   };
+}
+
+function resolveProjectDirOption(project?: string | true): string {
+  return resolve(project === undefined || project === true ? '.' : project);
 }
 
 function parseMcpPluginSelector(value: string): McodeMcpPluginSelector {
@@ -962,6 +1009,10 @@ function requiredText(label: string): (value: string) => string {
     if (!trimmed) throw new InvalidArgumentError(`expected ${label}`);
     return trimmed;
   };
+}
+
+function collectSparsePath(value: string, previous: string[]): string[] {
+  return [...previous, requiredText('a sparse-checkout path')(value)];
 }
 
 function pluginActionLabel(action: 'add' | 'remove' | 'enable' | 'disable'): string {
@@ -1016,14 +1067,4 @@ function parsePositiveSafeInteger(value: string): number {
     throw new InvalidArgumentError('expected a positive safe integer');
   }
   return number;
-}
-
-function passedFlag(command: Command, option: Option): string | undefined {
-  const value = command.getOptionValue(option.attributeName());
-  const passed = command.options.find(
-    (candidate) =>
-      candidate.attributeName() === option.attributeName() &&
-      candidate.negate === (value === false),
-  );
-  return (passed ?? option).long;
 }

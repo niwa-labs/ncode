@@ -9,6 +9,7 @@ import {
   type LoginOptions,
   type LoginResult,
   type LogoutResult,
+  type MCodeOAuthCore,
 } from '@mavis/oauth-core';
 
 import type {
@@ -17,13 +18,10 @@ import type {
   McodeLoginFailReason,
   McodeLoginSource,
 } from '../analytics/business-telemetry.js';
-import {
-  TuiMatrixAccountClient,
-  type TuiAccountHoldStatus,
-} from '../account/matrix-account-client.js';
 import { resolveMcodeAuthEnvironment } from './environment.js';
-import { clearCliAuthContext, readCliAuthContext } from './storage.js';
+import { clearCliAuthContext } from './storage.js';
 import { persistLoginIdentityCache } from './login-auth-context.js';
+import { readLoginAccountHoldNotice } from './account-hold-notice.js';
 import { buildMcodeLogoutUrl } from './logout-url.js';
 
 export type McodeAuthProgress = {
@@ -35,7 +33,6 @@ export interface McodeAuthResult {
   readonly message: string;
   readonly restartRequired?: boolean;
   readonly logoutUrl?: string;
-  readonly accountHold?: TuiAccountHoldStatus;
 }
 
 export interface McodeAuthPort {
@@ -46,7 +43,7 @@ export interface McodeAuthPort {
   logout(): Promise<McodeAuthResult>;
 }
 
-export interface McodeSharedAuthCore {
+export interface McodeSharedAuthCore extends Pick<MCodeOAuthCore, 'getAccessToken'> {
   getStatus(): Promise<AuthStatusSnapshot>;
   login(options?: LoginOptions): Promise<LoginResult>;
   logout(options: { revoke: boolean }): Promise<LogoutResult>;
@@ -106,12 +103,9 @@ export class McodeAuthApplication implements McodeAuthPort {
       });
       this.persistRegionPreference(requestedScope);
       const alreadyAuthenticated = wasAuthenticated && !deviceFlowStarted;
-      const accessToken = alreadyAuthenticated
-        ? this.readCachedAccessToken(requestedScope)
-        : await this.projectLoginIdentityCache(requestedScope, sharedAuthCore);
-      const accountHold = accessToken
-        ? await this.checkPostLoginAccountHold(requestedScope, accessToken)
-        : undefined;
+      if (!alreadyAuthenticated) {
+        await this.projectLoginIdentityCache(requestedScope, sharedAuthCore);
+      }
       const result = {
         state: alreadyAuthenticated
           ? ('already-authenticated' as const)
@@ -124,7 +118,6 @@ export class McodeAuthApplication implements McodeAuthPort {
             ? `Signed in with ${formatRegion(requestedScope.region)}.`
             : 'Signed in with MiniMax.',
         ...(switchesRegion ? { restartRequired: true as const } : {}),
-        ...(accountHold?.onHold ? { accountHold } : {}),
       };
       this.trackLoginResult('1', '');
       return result;
@@ -132,6 +125,10 @@ export class McodeAuthApplication implements McodeAuthPort {
       this.trackLoginResult('2', classifyLoginFailure(error));
       throw error;
     }
+  }
+
+  readAccountHoldNotice(lane?: string): Promise<string | undefined> {
+    return readLoginAccountHoldNotice(this.options.sharedAuthCore, this.scope, lane);
   }
 
   async logout(): Promise<McodeAuthResult> {
@@ -197,15 +194,14 @@ export class McodeAuthApplication implements McodeAuthPort {
   private async projectLoginIdentityCache(
     scope: { region: MavisRegion; buildEnv: MavisBuildEnv },
     sharedAuthCore: McodeSharedAuthCore,
-  ): Promise<string | undefined> {
-    let accessToken: string | undefined;
+  ): Promise<void> {
     try {
       const lease = await sharedAuthCore.getAccessToken({
         requiredScopes: [...MCODE_OAUTH_SCOPES],
         minValidityMs: 0,
       });
-      accessToken = lease.accessToken.trim() || undefined;
-      if (!accessToken) return undefined;
+      const accessToken = lease.accessToken.trim();
+      if (!accessToken) return;
       await persistLoginIdentityCache({
         dataDir: this.options.dataDir,
         scope,
@@ -216,39 +212,6 @@ export class McodeAuthApplication implements McodeAuthPort {
       // The identity cache is a login bonus (fail-open, like the rest of the
       // product): an unreachable core or identity API leaves the cache stale or
       // token-only and never fails the login it decorates.
-    }
-    return accessToken;
-  }
-
-  private readCachedAccessToken(scope: {
-    region: MavisRegion;
-    buildEnv: MavisBuildEnv;
-  }): string | undefined {
-    try {
-      return readCliAuthContext(this.options.dataDir, scope)?.accessToken?.trim() || undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  private async checkPostLoginAccountHold(
-    scope: { region: MavisRegion; buildEnv: MavisBuildEnv },
-    accessToken: string,
-  ): Promise<TuiAccountHoldStatus | undefined> {
-    try {
-      const accountClient = new TuiMatrixAccountClient({
-        authContextGetter: () => ({ accessToken }),
-        region: scope.region,
-        buildEnv: scope.buildEnv,
-        ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
-      });
-      const hold = await accountClient.checkAccountHold(undefined, {
-        authMode: 'managed-login',
-        forceRefresh: true,
-      });
-      return hold?.onHold ? hold : undefined;
-    } catch {
-      return undefined;
     }
   }
 

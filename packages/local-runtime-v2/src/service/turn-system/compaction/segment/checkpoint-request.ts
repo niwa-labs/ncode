@@ -1,6 +1,7 @@
 import type { StreamFn, ThinkingLevel } from '@earendil-works/pi-agent-core';
 import {
   normalizeContext,
+  type Api,
   type AssistantMessage,
   type CacheRetention,
   type SimpleStreamOptions,
@@ -10,20 +11,17 @@ import {
   createSessionRequestTemplate,
   deriveForkedRequest,
   deriveIsolatedRequest,
-  isLLMContextOverflowMessage,
-  isLLMImageLimitMessage,
-  isLLMRequestTooLargeMessage,
   omitUnsampleableVideosForModel,
   projectAgentMessagesForModel,
-  RequestForkIneligibleError,
   type DerivedLLMRequest,
   type SessionRequestTemplate,
 } from '@mavis/agent-core/pi-turn-runner';
 
 import type { CheckpointSharedPrefix } from '@mavis/harness/compaction';
 import type { SegmentRecord, SegmentRecordFacts } from './algorithm/contracts.js';
+import { parseSegmentCheckpoint } from './algorithm/output-parser.js';
 import {
-  SEGMENT_PROTOCOL,
+  resolveSegmentProtocol,
   buildSegmentControlText,
   buildSegmentSharedPrefixControlText,
   type SegmentControlInput,
@@ -42,6 +40,23 @@ import {
  * so its result can still be committed at a later Turn start.
  */
 const SEGMENT_CHECKPOINT_TIMEOUT_MS = 300_000;
+
+/**
+ * Isolated fallback effort: when the shared-prefix request at the session's own
+ * effort fails (tool call, empty/incomplete summary, length truncation, timeout
+ * or upstream error), the fallback isolated request lowers effort to `low` so a
+ * forced-thinking model writes the handoff directly instead of exhausting its
+ * output budget inside reasoning.
+ */
+const SEGMENT_CHECKPOINT_EFFORT = 'low';
+const AT_OR_BELOW_CHECKPOINT_EFFORT = new Set([
+  'none',
+  'minimal',
+  SEGMENT_CHECKPOINT_EFFORT,
+  'NONE',
+  'MINIMAL',
+  'LOW',
+]);
 
 type SegmentCheckpointShape = 'shared_prefix' | 'isolated';
 
@@ -109,47 +124,83 @@ interface SentRequest {
 }
 
 /**
- * One Bunny compaction model call. With a main-request snapshot it sends a
- * prefix-sharing request via `deriveForkedRequest` preserving the exact session
- * effort, thinking config, cache retention, session ID, system prompt, tools,
- * headers, and payload transform. A tool call or fork-ineligibility error
- * falls back cleanly once to `deriveIsolatedRequest`.
+ * One Bunny compaction model call. When `sharedPrefix` is available, first sends
+ * the `shared_prefix` shape keeping the main conversation's exact `thinkingLevel`
+ * / effort, `systemPrompt` and `tools` so prefix cache hits even on reasoning
+ * models. If that attempt fails with `tool_call`, `empty` (or incomplete
+ * 5-section summary), `stopReason === 'length'`, timeout or non-abort provider
+ * error, immediately falls back once to `'low'`-effort `isolated`. External
+ * cancellation (`input.signal.aborted`) aborts directly without falling back.
  */
 export async function requestSegmentCheckpoint(
   input: SegmentCheckpointRequestInput,
 ): Promise<SegmentCheckpointResponse> {
-  const timeout = AbortSignal.timeout(input.timeoutMs ?? SEGMENT_CHECKPOINT_TIMEOUT_MS);
-  const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
-  const allowShared = input.requestShape !== 'isolated' && Boolean(input.sharedPrefix);
-  if (allowShared && input.sharedPrefix) {
-    try {
-      const template = buildTemplate(input, input.sharedPrefix);
-      const context = buildSharedContext(input, input.sharedPrefix);
-      let sent: RequestFingerprint | undefined;
-      const derived = deriveForkedRequest(template, {
-        purpose: 'compaction',
-        context,
-        maxTokens: input.maxOutputTokens,
-        signal,
-        turnPhase: 'compaction',
-        onPayload: (payload) => {
-          sent = fingerprintRequest(payload);
-          return undefined;
-        },
-      });
-      const shared = await sendDerived(derived, signal, timeout, () => sent);
-      if (!hasToolCall(shared.final)) return toResponse(input, shared, 'shared_prefix');
-    } catch (error) {
-      if (!shouldFallbackToIsolated(error)) throw error;
-    }
+  const timeoutMs = input.timeoutMs ?? SEGMENT_CHECKPOINT_TIMEOUT_MS;
+  if (input.signal?.aborted) {
+    throw new SegmentCheckpointRequestError('aborted', 'Bunny compaction was aborted.', {
+      cause: input.signal.reason,
+    });
   }
-  const isolatedContext = buildIsolatedContext(input);
+  if (input.requestShape !== 'isolated' && input.sharedPrefix) {
+    const sharedResponse = await trySharedPrefixCheckpoint(input, input.sharedPrefix, timeoutMs);
+    if (sharedResponse) return sharedResponse;
+  }
+  return await requestIsolatedCheckpoint(input, timeoutMs);
+}
+
+/** Forks the main request, so the provider reads back the prefix the main conversation cached. */
+async function trySharedPrefixCheckpoint(
+  input: SegmentCheckpointRequestInput,
+  prefix: CheckpointSharedPrefix,
+  timeoutMs: number,
+): Promise<SegmentCheckpointResponse | undefined> {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+  let sent: RequestFingerprint | undefined;
+  try {
+    const derived = deriveForkedRequest(buildTemplate(input, prefix), {
+      purpose: 'compaction',
+      context: buildSharedContext(input, prefix),
+      maxTokens: input.maxOutputTokens,
+      signal,
+      turnPhase: 'compaction',
+      onPayload: (payload) => {
+        sent = fingerprintRequest(payload);
+        return undefined;
+      },
+    });
+    const shared = await sendDerived(derived, {
+      external: input.signal,
+      signal,
+      timeout,
+      readSent: () => sent,
+    });
+    if (shared.final.stopReason === 'length') return undefined;
+    const response = toResponse(input, shared, 'shared_prefix');
+    parseSegmentCheckpoint(response.text);
+    return response;
+  } catch (error) {
+    if (isExternalAbortError(input.signal, error)) throw toAbortedCheckpointError(error);
+    return undefined;
+  }
+}
+
+/** A request of its own, outside the main conversation's cache and at a lowered effort. */
+async function requestIsolatedCheckpoint(
+  input: SegmentCheckpointRequestInput,
+  timeoutMs: number,
+): Promise<SegmentCheckpointResponse> {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+  const forbiddenSessionId = input.sharedPrefix?.sessionId ?? input.sessionId;
   let sent: RequestFingerprint | undefined;
   const isolated = deriveIsolatedRequest(
     {
       model: input.model,
       streamFn: input.streamFn,
-      thinkingLevel: input.thinkingLevel,
+      thinkingLevel: checkpointLowersEffort(input)
+        ? SEGMENT_CHECKPOINT_EFFORT
+        : input.thinkingLevel,
       ...(input.thinkingBudgets === undefined ? {} : { thinkingBudgets: input.thinkingBudgets }),
       ...(input.thinkingRequestPatch === undefined
         ? {}
@@ -163,25 +214,39 @@ export async function requestSegmentCheckpoint(
     {
       purpose: 'compaction',
       cacheRetention: 'none',
-      ...(input.sharedPrefix?.sessionId ?? input.sessionId
-        ? { forbiddenSessionId: input.sharedPrefix?.sessionId ?? input.sessionId }
-        : {}),
-      context: isolatedContext,
+      ...(forbiddenSessionId ? { forbiddenSessionId } : {}),
+      context: buildIsolatedContext(input),
       maxTokens: input.maxOutputTokens,
       signal,
       streamFn: input.streamFn,
       turnPhase: 'compaction',
-      onPayload: (payload) => {
+      onPayload: (payload, model) => {
+        const lowered = lowerEffort(payload, model.api);
         sent = fingerprintRequest(payload);
-        return undefined;
+        return lowered ? payload : undefined;
       },
     },
   );
   return toResponse(
     input,
-    await sendDerived(isolated, signal, timeout, () => sent),
+    await sendDerived(isolated, { external: input.signal, signal, timeout, readSent: () => sent }),
     'isolated',
   );
+}
+
+function isExternalAbortError(signal: AbortSignal | undefined, error: unknown): boolean {
+  return Boolean(
+    signal?.aborted ||
+    (error instanceof SegmentCheckpointRequestError && error.reason === 'aborted'),
+  );
+}
+
+function toAbortedCheckpointError(error: unknown): SegmentCheckpointRequestError {
+  return error instanceof SegmentCheckpointRequestError
+    ? error
+    : new SegmentCheckpointRequestError('aborted', 'Bunny compaction was aborted.', {
+        cause: error,
+      });
 }
 
 function buildTemplate(
@@ -236,7 +301,7 @@ function buildIsolatedContext(
     input.model,
   ).messages;
   return normalizeContext({
-    systemPrompt: SEGMENT_PROTOCOL,
+    systemPrompt: resolveSegmentProtocol(),
     messages: [...projected, controlMessage(buildSegmentControlText(input.control), projected)],
   });
 }
@@ -254,9 +319,13 @@ function controlMessage(
 
 async function sendDerived(
   derived: DerivedLLMRequest,
-  signal: AbortSignal,
-  timeout: AbortSignal,
-  readSent: () => RequestFingerprint | undefined,
+  call: {
+    /** The caller's own signal: only its abort ends the checkpoint without the fallback. */
+    readonly external: AbortSignal | undefined;
+    readonly signal: AbortSignal;
+    readonly timeout: AbortSignal;
+    readonly readSent: () => RequestFingerprint | undefined;
+  },
 ): Promise<SentRequest> {
   let final: AssistantMessage;
   const request = await withSampleableVideos(derived.context!, derived.model);
@@ -264,11 +333,10 @@ async function sendDerived(
     const stream = await derived.streamFn(derived.model, request, derived.options);
     final = await stream.result();
   } catch (error) {
-    if (error instanceof RequestForkIneligibleError) throw error;
-    throw requestError(error, signal, timeout);
+    throw requestError(error, call.external, call.signal, call.timeout);
   }
-  if (final.stopReason === 'aborted' || signal.aborted) {
-    throw requestError(final.errorMessage, signal, timeout);
+  if (final.stopReason === 'aborted' || call.signal.aborted) {
+    throw requestError(final.errorMessage, call.external, call.signal, call.timeout);
   }
   if (final.stopReason === 'error') {
     throw new SegmentCheckpointRequestError(
@@ -276,7 +344,7 @@ async function sendDerived(
       final.errorMessage ?? 'provider error',
     );
   }
-  return { final, sent: readSent() };
+  return { final, sent: call.readSent() };
 }
 
 /**
@@ -293,28 +361,67 @@ async function withSampleableVideos(
   return { ...context, messages: sampled.messages };
 }
 
-function shouldFallbackToIsolated(error: unknown): boolean {
-  if (error instanceof RequestForkIneligibleError) return true;
-  if (error instanceof SegmentCheckpointRequestError && error.reason === 'provider_error') {
-    const message = error.message;
-    return (
-      isLLMContextOverflowMessage(message) ||
-      isLLMRequestTooLargeMessage(message) ||
-      isLLMImageLimitMessage(message)
-    );
+function lowerContentsThinkingLevel(payload: Record<string, unknown>): boolean {
+  if (!isRecord(payload.generationConfig) || !isRecord(payload.generationConfig.thinkingConfig)) {
+    return false;
   }
-  return false;
+  const thinkingConfig = payload.generationConfig.thinkingConfig;
+  const level = thinkingConfig.thinkingLevel;
+  if (typeof level !== 'string' || !aboveCheckpointEffort(level)) return false;
+  thinkingConfig.thinkingLevel =
+    level === level.toUpperCase()
+      ? SEGMENT_CHECKPOINT_EFFORT.toUpperCase()
+      : SEGMENT_CHECKPOINT_EFFORT;
+  return true;
+}
+
+function lowerEffort(payload: unknown, api: Api): boolean {
+  if (!isRecord(payload)) return false;
+  if (api === 'openai-completions') {
+    if (!aboveCheckpointEffort(payload.reasoning_effort)) return false;
+    payload.reasoning_effort = SEGMENT_CHECKPOINT_EFFORT;
+    return true;
+  }
+  if (isRecord(payload.generationConfig)) {
+    return lowerContentsThinkingLevel(payload);
+  }
+  const holder = api === 'anthropic-messages' ? payload.output_config : payload.reasoning;
+  if (!isRecord(holder) || !aboveCheckpointEffort(holder.effort)) return false;
+  holder.effort = SEGMENT_CHECKPOINT_EFFORT;
+  return true;
+}
+
+function checkpointLowersEffort(
+  input: Pick<SegmentCheckpointRequestInput, 'model' | 'thinkingLevel'>,
+): boolean {
+  return (
+    input.model.reasoning === true &&
+    input.thinkingLevel !== 'off' &&
+    aboveCheckpointEffort(input.thinkingLevel)
+  );
+}
+
+function aboveCheckpointEffort(effort: unknown): boolean {
+  return typeof effort === 'string' && !AT_OR_BELOW_CHECKPOINT_EFFORT.has(effort);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function requestError(
   cause: unknown,
-  signal: AbortSignal,
+  externalSignal: AbortSignal | undefined,
+  combinedSignal: AbortSignal,
   timeout: AbortSignal,
 ): SegmentCheckpointRequestError {
+  if (externalSignal?.aborted) {
+    return new SegmentCheckpointRequestError('aborted', 'Bunny compaction was aborted.', { cause });
+  }
   if (timeout.aborted) {
     return new SegmentCheckpointRequestError('timeout', 'Bunny compaction timed out.', { cause });
   }
-  if (signal.aborted) {
+  if (combinedSignal.aborted) {
     return new SegmentCheckpointRequestError('aborted', 'Bunny compaction was aborted.', { cause });
   }
   return new SegmentCheckpointRequestError(

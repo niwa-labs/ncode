@@ -322,7 +322,7 @@ export class ThreadGoalVerificationDispatcher {
       );
       const images =
         attempt.backend === 'evaluator' && resources.length
-          ? await loadUserImages(resources)
+          ? await loadUserImages(resources as any)
           : undefined;
       controller.signal.throwIfAborted();
       const objectiveImages = images?.flatMap((image) =>

@@ -25,7 +25,11 @@ export const LOCAL_SKILL_CATALOG_MAX_BUDGET_TOKENS = 5_000;
 export const SKILL_DESCRIPTION_MAX_CODE_POINTS = 480;
 export const SKILL_DESCRIPTION_MAX_TOKENS = 128;
 export const SKILL_TITLE_MAX_CODE_POINTS = 64;
-const PROTECTED_SKILL_NAMES = new Set(['mcode-tools-master', 'minimax-code-product']);
+export const PROTECTED_SKILL_NAMES: ReadonlySet<string> = new Set([
+  'mcode-tools-master',
+  'minimax-code-product',
+  'visualize',
+]);
 /**
  * Official Office plugin Skills replaced the bundled `docx` / `xlsx` / `pdf` /
  * `pptx` Skills. Hosts project plugin Skills as non-builtin, so keep these four
@@ -190,11 +194,14 @@ export interface LocalSkillsCatalogRenderResult {
 
 interface PreparedSkill {
   readonly name: string;
+  readonly renderedName: string;
   /** Normalized distinct title, or undefined when absent or redundant with `name`. */
   readonly title: string | undefined;
   /** Normalized and, unless protected, greedily block-packed within the cap. */
   readonly description: string;
   readonly group: SkillCatalogGroup;
+  /** XML-escaped description as rendered inside `<available_skills>`. */
+  readonly renderedDescription: string;
   readonly protected: boolean;
   readonly builtinTier: boolean;
 }
@@ -231,9 +238,40 @@ export function resolveSkillCatalogBudgetTokens(contextWindowTokens?: number): n
   return Math.min(Math.floor(contextWindowTokens * 0.02), LOCAL_SKILL_CATALOG_MAX_BUDGET_TOKENS);
 }
 
-/** A description as the catalog shows it before any cap: whitespace collapsed and trimmed. */
+/** A description as the catalog shows it before any cap: control chars and whitespace collapsed and trimmed. */
 export function normalizeSkillCatalogDescription(description: string): string {
-  return description.replace(/\s+/gu, ' ').trim();
+  return description.replace(/[\u0000-\u001f\u007f-\u009f\s]+/gu, ' ').trim();
+}
+
+/**
+ * Escapes XML delimiter characters and strips line-break / control characters in a
+ * Skill name while preserving internal ASCII spaces verbatim so the shown name
+ * matches `readSkillByName`.
+ */
+export function escapeSkillCatalogName(value: string): string {
+  return value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/gu, ' ')
+    .trim()
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;');
+}
+
+/** Escapes XML delimiter characters and collapses control/newline characters for single-line catalog descriptions. */
+export function escapeSkillCatalogText(value: string): string {
+  return value
+    .replace(/[\u0000-\u001f\u007f-\u009f\s]+/gu, ' ')
+    .trim()
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;');
+}
+
+/** Only genuine builtin Skills with a protected name receive uncapped, top-pinned catalog treatment. */
+export function isProtectedSkillEntry(
+  entry: Pick<LocalSkillsCatalogEntry, 'name'> & { readonly builtin?: boolean },
+): boolean {
+  return entry.builtin === true && PROTECTED_SKILL_NAMES.has(normalizeSkillUsageKey(entry.name));
 }
 
 /**
@@ -384,14 +422,14 @@ export function packSkillCatalogDescription(
 
 /**
  * The description as catalog lines, signatures and updates show it: normalized,
- * whole for protected Skills, greedily block-packed within 480 code points and
+ * whole for protected builtin Skills, greedily block-packed within 480 code points and
  * 128 tokens for the others.
  */
 export function skillCatalogDescription(
-  entry: Pick<LocalSkillsCatalogEntry, 'name' | 'description'>,
+  entry: Pick<LocalSkillsCatalogEntry, 'name' | 'description'> & { readonly builtin?: boolean },
 ): string {
   const normalized = normalizeSkillCatalogDescription(entry.description);
-  if (isProtectedSkill(entry.name)) return normalized;
+  if (isProtectedSkillEntry(entry)) return normalized;
   return packSkillCatalogDescriptionResult(entry.description).description;
 }
 
@@ -533,7 +571,7 @@ export function renderLocalSkillsCatalogResult(
 
   const everyIndex = new Set(prepared.keys());
   const droppable = prepared.flatMap((skill, index) =>
-    !skill.protected && skill.description ? [index] : [],
+    !skill.protected && skill.renderedDescription ? [index] : [],
   );
   if (tokensOf(everyIndex) <= budgetTokens || droppable.length === 0) {
     return result(renderCatalog(prepared, everyIndex), new Set());
@@ -544,7 +582,7 @@ export function renderLocalSkillsCatalogResult(
   let remaining = budgetTokens - tokensOf(described);
   const added: number[] = [];
   for (const index of keepOrder(prepared, droppable, options)) {
-    const cost = estimator.estimateTextTokens(`: ${prepared[index]!.description}`);
+    const cost = estimator.estimateTextTokens(`: ${prepared[index]!.renderedDescription}`);
     if (cost > remaining) continue;
     remaining -= cost;
     described.add(index);
@@ -595,7 +633,7 @@ export function measureSkillCatalogDescriptionTokens(
   return descriptionTokens(prepared, indexes, options.tokenEstimator ?? DEFAULT_TOKEN_ESTIMATOR);
 }
 
-/** Listing order: cache-stable group order, then protected Skills first, then by name. */
+/** Listing order: cache-stable group order, then protected builtin Skills first, then by name. */
 function prepareSkills(skills: readonly LocalSkillsCatalogEntry[]): {
   prepared: PreparedSkill[];
   descriptionCapTruncated: boolean;
@@ -603,15 +641,17 @@ function prepareSkills(skills: readonly LocalSkillsCatalogEntry[]): {
   let descriptionCapTruncated = false;
   const prepared = skills
     .map((skill): PreparedSkill => {
-      const protectedSkill = isProtectedSkill(skill.name);
+      const protectedSkill = isProtectedSkillEntry(skill);
       const packed = protectedSkill
         ? { description: normalizeSkillCatalogDescription(skill.description), truncated: false }
         : packSkillCatalogDescriptionResult(skill.description);
       if (packed.truncated) descriptionCapTruncated = true;
       return {
         name: skill.name,
+        renderedName: escapeSkillCatalogName(skill.name),
         title: skillCatalogTitle(skill),
         description: packed.description,
+        renderedDescription: packed.description ? escapeSkillCatalogText(packed.description) : '',
         group: resolveSkillCatalogGroup(skill),
         protected: protectedSkill,
         builtinTier: isBuiltinTierSkill(skill),
@@ -677,10 +717,6 @@ function isNewSkill(firstSeenAtMs: number | undefined, nowMs: number | undefined
   );
 }
 
-function isProtectedSkill(name: string): boolean {
-  return PROTECTED_SKILL_NAMES.has(name);
-}
-
 function renderCatalog(
   skills: readonly PreparedSkill[],
   described: ReadonlySet<number>,
@@ -705,9 +741,13 @@ function renderCatalog(
       currentGroupKey = skill.group.key;
       currentLines.push(`## ${skill.group.label}`);
     }
-    const label = skill.title ? `${skill.name} (${skill.title})` : skill.name;
+    const label = skill.title
+      ? `${skill.renderedName} (${escapeSkillCatalogText(skill.title)})`
+      : skill.renderedName;
     currentLines.push(
-      described.has(index) && skill.description ? `- ${label}: ${skill.description}` : `- ${label}`,
+      described.has(index) && skill.renderedDescription
+        ? `- ${label}: ${skill.renderedDescription}`
+        : `- ${label}`,
     );
   }
   flushGroup();
@@ -732,8 +772,7 @@ function isCjkJoin(previous: string, next: string): boolean {
   return (
     /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}。！？，、；：」』”’）】》]$/u.test(
       previous,
-    ) &&
-    /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}「『“‘（【《]/u.test(next)
+    ) && /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}「『“‘（【《]/u.test(next)
   );
 }
 
@@ -853,9 +892,7 @@ function splitParagraphIntoSentences(text: string): string[] {
             nextWordStart += 1;
           }
           const embeddedQuotedContinuation =
-            consumedQuote &&
-            nextWordStart < length &&
-            /^\p{Ll}/u.test(text[nextWordStart]!);
+            consumedQuote && nextWordStart < length && /^\p{Ll}/u.test(text[nextWordStart]!);
           if (
             !embeddedQuotedContinuation &&
             (ch !== '.' || !isNonTerminatingPeriod(text, index, nextWordStart < length))
@@ -992,10 +1029,24 @@ function collectClauseBoundaries(text: string): number[] {
   for (let i = 0; i < length; i += 1) {
     if (baseMask[i] || quoteMask[i]) continue;
     const ch = text[i]!;
-    if (ch === ',' && i > 0 && i + 1 < length && /\d/u.test(text[i - 1]!) && /\d/u.test(text[i + 1]!)) {
+    if (
+      ch === ',' &&
+      i > 0 &&
+      i + 1 < length &&
+      /\d/u.test(text[i - 1]!) &&
+      /\d/u.test(text[i + 1]!)
+    ) {
       continue;
     }
-    if (ch === ';' || ch === '；' || ch === ',' || ch === '，' || ch === '、' || ch === '—' || ch === '–') {
+    if (
+      ch === ';' ||
+      ch === '；' ||
+      ch === ',' ||
+      ch === '，' ||
+      ch === '、' ||
+      ch === '—' ||
+      ch === '–'
+    ) {
       ends.push(i);
     }
   }

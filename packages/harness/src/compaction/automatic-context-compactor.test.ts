@@ -7,7 +7,6 @@ import {
 } from '@earendil-works/pi-ai';
 import { resolveCompactionTokenBudget } from '@mavis/context-manager';
 import { wrapInternalContext } from '@mavis/goal';
-import type { PromptReadSnapshot } from '@mavis/agent-runtime';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -159,8 +158,9 @@ describe('AutomaticContextCompactor', () => {
         .shouldStart,
     ).toBe(true);
     expect(
-      automaticCompactor(undefined, undefined, undefined, { disableContextTriggers: true })
-        .probeBeforeLlm(probeInput).shouldStart,
+      automaticCompactor(undefined, undefined, undefined, {
+        disableContextTriggers: true,
+      }).probeBeforeLlm(probeInput).shouldStart,
     ).toBe(false);
   });
 
@@ -570,6 +570,192 @@ describe('AutomaticContextCompactor request media', () => {
   });
 });
 
+describe('AutomaticContextCompactor projected request media footprint', () => {
+  const model = mediaModel;
+  const baseInput = mediaInput;
+
+  it('does not start byte compaction on historical images that request-media-guard omits', async () => {
+    const png1080p = `iVBORw0KGgoAAAANSUhEUgAAB4AAAAQ4CAYAAAAAAAAAAAAA${'A'.repeat(3_450_000)}`;
+    const maxSerializedInputBytes = 67_108_864; // 64 MiB
+    const largeWindowModel: Model<'anthropic-messages'> = {
+      ...model,
+      id: 'MiniMax-M4',
+      provider: 'minimax',
+      contextWindow: 1_000_000,
+      maxTokens: 128_000,
+    };
+    const messages: AgentMessage[] = [
+      {
+        role: 'user',
+        content: [{ type: 'text', text: 'Inspect rendered MV frames' }],
+        timestamp: 1,
+      },
+      ...Array.from({ length: 24 }, (_, index): AgentMessage[] => {
+        const id = `frame-${String(index)}`;
+        const isAnchored = index === 22;
+        return [
+          {
+            role: 'assistant',
+            content: [{ type: 'toolCall', id, name: 'read', arguments: { path: `/${id}.png` } }],
+            provider: largeWindowModel.provider,
+            api: largeWindowModel.api,
+            model: largeWindowModel.id,
+            ...(isAnchored
+              ? {
+                  responseId: 'resp-m4-anchor',
+                  usage: {
+                    input: 5_000,
+                    cacheRead: 326_683,
+                    cacheWrite: 0,
+                    output: 300,
+                    totalTokens: 331_983,
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                  },
+                }
+              : {}),
+            stopReason: 'toolUse',
+            timestamp: index * 2 + 2,
+          } as unknown as AgentMessage,
+          {
+            role: 'toolResult',
+            toolCallId: id,
+            toolName: 'read',
+            content: [{ type: 'image', data: png1080p, mimeType: 'image/png' }],
+            isError: false,
+            timestamp: index * 2 + 3,
+          } as AgentMessage,
+        ];
+      }).flat(),
+    ];
+
+    // Precondition: unguarded 20-image model projection exceeds 64 MiB (> 69 MB),
+    // while request-media-guard keeps images within 2/3 of 64 MiB (dropping to ~24 MB).
+    expect(
+      createLocalContextFootprintMeasurer({ model: largeWindowModel }).measure(messages)
+        .serializedBytes,
+    ).toBeGreaterThan(maxSerializedInputBytes);
+
+    const anchorState = new ContextUsageAnchorState();
+    anchorState.bind({
+      scope: 'session-1m',
+      provider: largeWindowModel.provider,
+      api: largeWindowModel.api,
+      model: largeWindowModel.id,
+      tools: baseInput.tools,
+    });
+    expect(anchorState.recordBound('session-1m', messages)).toBe(true);
+
+    const debug = vi.fn();
+    const anchoredCompactor = automaticCompactor(
+      anchorState,
+      undefined,
+      { debug },
+      {
+        mainRequestMessages: createMainRequestProjection().project,
+      },
+    );
+    const anchoredInput = {
+      ...baseInput,
+      sessionId: 'session-1m',
+      model: largeWindowModel,
+      messages,
+      maxSerializedInputBytes,
+    };
+
+    expect(anchoredCompactor.probeBeforeLlm(anchoredInput)).toEqual({ shouldStart: false });
+    await expect(anchoredCompactor.compactBeforeLlm(anchoredInput)).resolves.toEqual({
+      status: 'unchanged',
+      reason: 'nothing-to-compact',
+    });
+    const logged = debug.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(logged.should_start).toBe(false);
+    expect(logged.serialized_bytes as number).toBeLessThanOrEqual(maxSerializedInputBytes);
+
+    // Unanchored fallback (e.g. after abort or restart) also measures the media-guarded request.
+    const unanchoredCompactor = automaticCompactor();
+    expect(unanchoredCompactor.probeBeforeLlm(anchoredInput)).toEqual({ shouldStart: false });
+  });
+
+  it('still starts token compaction on a cross-model downsize switch when mainRequestMessages trims pre-switch bloat', () => {
+    const downsizedModel: Model<'anthropic-messages'> = {
+      ...model,
+      id: 'MiniMax-M4',
+      provider: 'minimax',
+      contextWindow: 100_000,
+      maxTokens: 8_192,
+    };
+    const foreignRounds = Array.from({ length: 12 }, (_, index): AgentMessage[] => {
+      const id = `foreign-${String(index)}`;
+      return [
+        {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id, name: 'read', arguments: { path: `/${id}.ts` } }],
+          provider: 'custom_provider:external-large',
+          api: 'openai-completions',
+          model: 'external-1m-model',
+          stopReason: 'toolUse',
+          timestamp: index * 2 + 2,
+        } as unknown as AgentMessage,
+        {
+          role: 'toolResult',
+          toolCallId: id,
+          toolName: 'read',
+          content: [{ type: 'text', text: 'code line '.repeat(4_500) }],
+          isError: false,
+          timestamp: index * 2 + 3,
+        } as AgentMessage,
+      ];
+    }).flat();
+    const messages: AgentMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'start on 1M model' }], timestamp: 1 },
+      ...foreignRounds,
+      { role: 'user', content: [{ type: 'text', text: 'continue on 100K model' }], timestamp: 99 },
+    ];
+    const compactor = automaticCompactor(undefined, undefined, undefined, {
+      mainRequestMessages: createMainRequestProjection().project,
+    });
+
+    expect(
+      compactor.probeBeforeLlm({
+        ...baseInput,
+        model: downsizedModel,
+        messages,
+        maxSerializedInputBytes: 67_108_864,
+      }),
+    ).toEqual({ shouldStart: true });
+  });
+
+  it('starts byte compaction when mainRequestMessages turnContext pushes the request past maxSerializedInputBytes', () => {
+    const messages: AgentMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'hello' }], timestamp: 1 },
+    ];
+    const baseBytes = createLocalContextFootprintMeasurer({
+      model,
+      tools: baseInput.tools,
+    }).measure(messages).serializedBytes;
+    const catalogMarker: AgentMessage = {
+      role: 'user',
+      content: `<deferred-tool-catalog>${'t'.repeat(2_000)}</deferred-tool-catalog>`,
+      timestamp: 0,
+    };
+    const withTurnContext = createMainRequestProjection(undefined, (_sessionId, current) => [
+      catalogMarker,
+      ...current,
+    ]).project;
+    const compactor = automaticCompactor(undefined, undefined, undefined, {
+      mainRequestMessages: withTurnContext,
+    });
+
+    expect(
+      compactor.probeBeforeLlm({
+        ...baseInput,
+        messages,
+        maxSerializedInputBytes: baseBytes + 100,
+      }),
+    ).toEqual({ shouldStart: true });
+  });
+});
+
 describe('AutomaticContextCompactor prefix-bound compaction', () => {
   const model = mediaModel;
   const baseInput = mediaInput;
@@ -900,17 +1086,9 @@ describe('AutomaticContextCompactor checkpoint transport', () => {
     }));
     const onCheckpointAttemptSettled = vi.fn();
     const onCheckpointGenerated = vi.fn();
-    const promptSnapshot = {} as PromptReadSnapshot;
-    const managedCheckpointPrompt = `${CHECKPOINT_SYSTEM_PROMPT}\nManaged checkpoint extension.`;
-    const promptSnapshots = {
-      capture: vi.fn(async () => promptSnapshot),
-      captureBuiltin: vi.fn(async () => promptSnapshot),
-      read: vi.fn(async () => ({ kind: 'found' as const, content: managedCheckpointPrompt })),
-    };
     const snapshot = structuredClone({ messages, systemPrompt, tools, headers });
 
     const result = await automaticCompactor(undefined, { captureSubagents }, undefined, {
-      promptSnapshots,
       checkpointReminder: (sessionId, timestamp) =>
         sessionId === 'session-1' ? createSideChatModeMessage(timestamp) : undefined,
     }).compactBeforeLlm(
@@ -957,8 +1135,8 @@ describe('AutomaticContextCompactor checkpoint transport', () => {
     const [calledModel, context, options] = vi.mocked(streamFn).mock.calls[0] ?? [];
     expect(calledModel).toBe(model);
     expect(context).toEqual({
+      systemPrompt: CHECKPOINT_SYSTEM_PROMPT,
       messages: [
-        { role: 'system', content: managedCheckpointPrompt, timestamp: 0 },
         messages[0],
         messages[1],
         messages[2],
@@ -970,8 +1148,6 @@ describe('AutomaticContextCompactor checkpoint transport', () => {
       ],
     });
     expect(JSON.stringify(context)).toContain('past');
-    expect(promptSnapshots.capture).toHaveBeenCalledOnce();
-    expect(promptSnapshots.read).toHaveBeenCalledOnce();
     expect(options).toMatchObject({
       apiKey: 'provider-key',
       headers,
@@ -980,10 +1156,15 @@ describe('AutomaticContextCompactor checkpoint transport', () => {
       maxTokens: checkpointMaxOutputTokens(16_384, model.maxTokens, model.contextWindow),
       signal: controller.signal,
     });
-    expect(Reflect.get(options as object, Symbol.for('mavis.llm.requestPurpose'))).toBe('compaction');
+    expect(Reflect.get(options as object, Symbol.for('mavis.llm.requestPurpose'))).toBe(
+      'compaction',
+    );
     expect((options as { onPayload?: unknown }).onPayload).toBeTypeOf('function');
     // Isolated payload transform still invokes the caller's payloadTransform verbatim.
-    await (options as { onPayload: (p: unknown, m: unknown) => unknown }).onPayload({ ok: true }, model);
+    await (options as { onPayload: (p: unknown, m: unknown) => unknown }).onPayload(
+      { ok: true },
+      model,
+    );
     expect(payloadTransform).toHaveBeenCalledOnce();
     expect({ messages, systemPrompt, tools, headers }).toEqual(snapshot);
 
@@ -995,7 +1176,7 @@ describe('AutomaticContextCompactor checkpoint transport', () => {
 });
 
 describe('AutomaticContextCompactor shared-prefix checkpoint', () => {
-  it('sends the Host-selected shared prefix with the Apollo checkpoint protocol in the control message', async () => {
+  it('sends the Host-selected shared prefix with the checkpoint protocol in the control message', async () => {
     const messages: AgentMessage[] = [
       {
         role: 'user',
@@ -1049,17 +1230,9 @@ describe('AutomaticContextCompactor shared-prefix checkpoint', () => {
         timestamp: 3,
       }),
     );
-    const managedCheckpointPrompt = `${CHECKPOINT_SYSTEM_PROMPT}\nManaged checkpoint extension.`;
-    const promptSnapshot = {} as PromptReadSnapshot;
     const onCheckpointGenerated = vi.fn();
 
-    const result = await automaticCompactor(undefined, undefined, undefined, {
-      promptSnapshots: {
-        capture: vi.fn(async () => promptSnapshot),
-        captureBuiltin: vi.fn(async () => promptSnapshot),
-        read: vi.fn(async () => ({ kind: 'found' as const, content: managedCheckpointPrompt })),
-      },
-    }).compactBeforeLlm(
+    const result = await automaticCompactor().compactBeforeLlm(
       {
         sessionId: 'session-shared',
         phase: 'initial',
@@ -1077,18 +1250,15 @@ describe('AutomaticContextCompactor shared-prefix checkpoint', () => {
     expect(result).toMatchObject({ status: 'completed', method: 'llm_checkpoint' });
     expect(streamFn).toHaveBeenCalledOnce();
     const [, context, options] = vi.mocked(streamFn).mock.calls[0] ?? [];
-    expect(context?.messages[0]).toMatchObject({
-      role: 'system',
-      content: systemPrompt,
-      toolsAdded: tools,
-    });
-    expect(context?.messages.slice(1, 1 + messages.length)).toEqual(messages);
+    expect(context?.systemPrompt).toBe(systemPrompt);
+    expect(context?.tools).toEqual(tools);
+    expect(context?.messages.slice(0, messages.length)).toEqual(messages);
     expect(context?.messages.at(-1)).toEqual({
       role: 'user',
       content: [
         {
           type: 'text',
-          text: buildSharedPrefixCheckpointControl(managedCheckpointPrompt),
+          text: buildSharedPrefixCheckpointControl(CHECKPOINT_SYSTEM_PROMPT),
         },
       ],
       timestamp: 2,
@@ -1411,11 +1581,7 @@ async function expectBuiltinCheckpointPrompt(
       thinkingLevel: 'off',
     }),
   ).resolves.toMatchObject({ status: 'completed', method: 'llm_checkpoint' });
-  const builtinCtx = vi.mocked(streamFn).mock.calls[0]?.[1];
-  const builtinSystem = builtinCtx?.messages.find((m) => m.role === 'system');
-  expect(
-    typeof builtinSystem?.content === 'string' ? builtinSystem.content : builtinCtx?.systemPrompt,
-  ).toBe(CHECKPOINT_SYSTEM_PROMPT);
+  expect(vi.mocked(streamFn).mock.calls[0]?.[1]?.systemPrompt).toBe(CHECKPOINT_SYSTEM_PROMPT);
 }
 
 describe('AutomaticContextCompactor byte failure protection', () => {

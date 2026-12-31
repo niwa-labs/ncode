@@ -84,6 +84,7 @@ export function rowToThreadGoalState(
     verifyTimeoutSeconds: positiveOrNull(row.verify_timeout_seconds),
     verificationMode: readVerificationMode(row.verification_mode, row.goal_id),
     replyFingerprint: typeof row.reply_fingerprint === 'string' ? row.reply_fingerprint : null,
+    usageRecoveryAtMs: null,
     noProgressStreak: numericOrZero(row.no_progress_streak),
     noToolStreak: numericOrZero(row.no_tool_streak),
     lastVerification: readLastVerification(row.last_verification, row.goal_id),

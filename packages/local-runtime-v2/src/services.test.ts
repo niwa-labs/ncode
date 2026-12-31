@@ -497,6 +497,9 @@ const mocked = vi.hoisted(() => {
       marker: "shared-agent-preparation",
       bindSessionModelRepair: vi.fn(),
       bindTaskSessionBindings: vi.fn(),
+      bindCoordinatorScope: vi.fn(),
+      bindPromptOverride: vi.fn(),
+      bindAdditionalWorkspaceRoots: vi.fn(),
     },
     createSessionModelRepair: vi.fn(() => ({ repairSessionModel: vi.fn() })),
     agentService: createAgentServiceMock(vi),
@@ -508,6 +511,11 @@ const mocked = vi.hoisted(() => {
     ...createSessionAndTurnSystemMocks(vi, events),
     plugin: { marker: "plugin-service" },
     hostConnectorGateway: { marker: "host-connector-gateway" },
+    miniAppGrants: {
+      subscribe: vi.fn(() => () => undefined),
+      list: vi.fn(() => []),
+      get: vi.fn(() => undefined),
+    },
     mcp: {
       marker: "mcp-service",
       disposeSession: vi.fn(async () => undefined),
@@ -526,6 +534,7 @@ const mocked = vi.hoisted(() => {
     miniAppOptions: undefined as Record<string, unknown> | undefined,
     materializeMiniAppRuntimePackage: vi.fn(async () => undefined),
     miniAppSupervisor: {
+      onRunEnded: vi.fn(() => () => undefined),
       ready: vi.fn(async () => {
         events.push("miniapp:ready");
       }),
@@ -599,8 +608,10 @@ vi.mock("./service/plugin-system/index.js", async (importOriginal) => ({
       mcp: mocked.mcp,
       skill: mocked.skill,
       hostConnectorGateway: mocked.hostConnectorGateway,
+      miniAppGrants: mocked.miniAppGrants,
       attachMiniAppPublication: () =>
         mocked.events.push("plugin:attach-miniapp"),
+      bindMiniAppMemory: vi.fn(),
       restartMiniApp: async () => mocked.events.push("plugin:restart-miniapp"),
       verifyMiniAppCandidate: async () => true,
       materializeMiniAppRuntimePackage: mocked.materializeMiniAppRuntimePackage,
@@ -1382,6 +1393,7 @@ async function assertGoalQueueReadsPlanFence(): Promise<void> {
   expect(getPending).toHaveBeenCalledWith({
     agentName: "mavis",
     sessionId: "session-1",
+    legacyOnly: true,
   });
   expect(classifyGoalItem).toHaveBeenCalledWith(item, expect.any(Function));
   expect(planFenceReads).toEqual(["false"]);
@@ -1473,6 +1485,7 @@ async function assertAskUserGateDefersQueueClassification(): Promise<void> {
   expect(getPending).toHaveBeenCalledWith({
     agentName: "mavis",
     sessionId: "session-1",
+    legacyOnly: true,
   });
   expect(classifyGoalItem).not.toHaveBeenCalled();
 
@@ -1660,13 +1673,6 @@ describe("runtime services composition", () => {
     expect(mocked.events.indexOf("plugin:attach-miniapp")).toBeLessThan(
       mocked.events.indexOf("turn:create"),
     );
-    expect(
-      (
-        mocked.agentHostOptions?.["normalExtensions"] as readonly {
-          readonly id: string;
-        }[]
-      ).map(({ id }) => id),
-    ).toContain("miniapp-control");
     expect(
       (
         mocked.agentHostOptions?.["product"] as {
@@ -1942,8 +1948,9 @@ async function assertRuntimeServicesComposition() {
     safety: services.safety,
   });
   expect(mocked.createSessionModelRepair).toHaveBeenCalledWith(
-    mocked.sessionSystem.sessions.records,
+    expect.objectContaining({ mutateSession: expect.any(Function) }),
     noopLogger,
+    expect.any(Function),
   );
   expect(mocked.cronOptions).toEqual({
     db,
@@ -1971,7 +1978,9 @@ async function assertRuntimeServicesComposition() {
   const directSend = mocked.conversationApplicationOptions?.["directSend"] as {
     readonly options: Record<string, unknown>;
   };
-  expect(directSend.options).not.toHaveProperty("workspaceGate");
+  expect(directSend.options).toMatchObject({
+    workspaceGate: { prepareForSessionStart: expect.any(Function) },
+  });
   // preview_train moved content-safety review out of ConversationApplication into
   // the turn-system production composition; this guard keeps it from creeping back.
   expect(mocked.conversationApplicationOptions).not.toHaveProperty("safety");
@@ -2057,30 +2066,6 @@ function assertProcessLocalMiniAppComposition(): void {
   });
 }
 describe("runtime services CLI composition", () => {
-  it.each([true, false])(
-    "keeps Electron prompts local with autoUpdate=%s",
-    async (autoUpdate) => {
-      const compatibility = defaultCompatibility();
-      Object.assign(compatibility, { promptConfig: { autoUpdate } });
-      const services = await createRuntimeServices({
-        db: {} as AppDb,
-        dataDir: "/data/prompt-update-disabled",
-        logger: noopLogger,
-        scheduler: {} as SchedulerClient,
-        eventBus: new EventBus<GlobalEvent>(),
-        compatibility,
-        agentService: localAgentService,
-        runtimeOwnerKind: "electron",
-      });
-
-      expect(mocked.agentService.bindPromptConfig).not.toHaveBeenCalled();
-      expect(compatibility.promptSnapshots.bind).toHaveBeenCalledWith(
-        undefined,
-      );
-      await services.close();
-    },
-  );
-
   it("composes the CLI core without Channel or Cron owners and keeps ready ordering explicit", async () => {
     const services = await createRuntimeServices({
       db: {} as AppDb,
@@ -2953,6 +2938,7 @@ describe("runtime services Cron composition", () => {
       input: { text: "inspect the build" },
       producerId: "cron:cron-1",
       idempotencyKey: "run-1",
+      preDelivery: { accept: expect.any(Function) },
       provenance: {
         source: "cron",
         routingFingerprint: "cron:cron-1:run-1",
@@ -3086,7 +3072,7 @@ describe("runtime Session Application composition", () => {
       maintenance: mocked.turnSystem.maintenance,
       facts: mocked.applicationFactPorts,
     });
-    expect(mocked.applicationFactOptions).toEqual({
+    expect(mocked.applicationFactOptions).toMatchObject({
       publish: expect.any(Function),
     });
     expect(mocked.applicationOptions).toMatchObject({
@@ -4636,7 +4622,7 @@ describe("0.8.5 PTC and Bunny composition wiring", () => {
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
     const { resolveBuiltinPromptAssetsDir } = await import(
-      "./service/prompt-config/managed-desktop-prompts.js"
+      "./service/agent/index.js"
     );
 
     const prevCwd = process.cwd();

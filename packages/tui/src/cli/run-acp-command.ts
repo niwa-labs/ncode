@@ -13,7 +13,6 @@ import {
   resolveBetaFeature,
   SESSION_MCP_ONLY_ENV,
   sessionMcpOnlyFromEnv,
-  type Config,
   type MavisRegion,
 } from '@mavis/config';
 
@@ -23,8 +22,7 @@ import { takeAcpAuthApiKeyFromEnvironment } from '../acp/agent.js';
 import { serveTuiAcpStdio } from '../acp/stdio.js';
 import { resolveMcodeAuthEnvironment } from '../auth/environment.js';
 import { writeTuiRegionPreference } from '../auth/region-preference.js';
-import { loadTuiRuntimeConfig } from '../headless/config.js';
-import { resolveConfigFilePath } from '../headless/invocation.js';
+import { loadTuiRuntimeConfig, resolveTuiRuntimeConfigPath } from '../headless/config.js';
 import {
   hasLiveMismatchedDaemonManifest,
   prepareTuiDataDir,
@@ -54,11 +52,11 @@ export interface RunTuiAcpCommandDependencies {
   readonly processRef?: TuiAcpProcess;
   readonly workspaceDir?: () => string;
   readonly prepareDataDir?: typeof prepareTuiDataDir;
-  readonly loadConfig?: typeof loadTuiRuntimeConfig;
-  readonly resolveConfigPath?: typeof resolveConfigFilePath;
   readonly inspectConfigIssues?: typeof inspectConfigIssues;
   readonly resetConfig?: typeof resetConfig;
   readonly writeRegionPreference?: typeof writeTuiRegionPreference;
+  readonly resolveConfigPath?: typeof resolveTuiRuntimeConfigPath;
+  readonly loadConfig?: typeof loadTuiRuntimeConfig;
   readonly createRuntime?: typeof createTuiRuntime;
   readonly shutdownRuntime?: typeof shutdownTuiRuntime;
   readonly serve?: typeof serveTuiAcpStdio;
@@ -96,6 +94,7 @@ export async function runTuiAcpCommand(
   const cancel = () => controller.abort(new Error('ACP process is stopping.'));
   const restoreConsole = redirectConsoleOutputToStderr(processRef.stderr);
   let runtime: CreatedTuiRuntime | undefined;
+  let activeAdapter: TuiAcpRuntime | undefined;
   let shutdownRuntime = dependencies.shutdownRuntime;
   let pendingRegionSwitch: Promise<unknown> = Promise.resolve();
   let serveSettled = false;
@@ -107,89 +106,87 @@ export async function runTuiAcpCommand(
     // environment: a client may pass the key at every start even when it never calls authenticate.
     const authApiKey = takeAcpAuthApiKeyFromEnvironment();
     const activeProfile = resolveActiveTuiProfile(profile, process.env);
+    const workspaceDir = (dependencies.workspaceDir ?? (() => process.cwd()))();
+    const resolveConfigPath = dependencies.resolveConfigPath ?? resolveTuiRuntimeConfigPath;
+    const loadConfig = dependencies.loadConfig ?? loadTuiRuntimeConfig;
+    const configPath =
+      acpLaunchOverrides?.configPath === undefined
+        ? undefined
+        : await resolveConfigPath(acpLaunchOverrides.configPath, workspaceDir);
     const dataDir = await (dependencies.prepareDataDir
       ? dependencies.prepareDataDir()
       : prepareTuiDataDir(activeProfile !== undefined ? { profile: activeProfile } : {}));
-    const workspaceDir = (dependencies.workspaceDir ?? (() => process.cwd()))();
-    const loadConfig = dependencies.loadConfig ?? loadTuiRuntimeConfig;
-    const resolveConfigPath = dependencies.resolveConfigPath ?? resolveConfigFilePath;
-    const explicitConfigPath =
-      acpLaunchOverrides?.configPath !== undefined
-        ? await resolveConfigPath(acpLaunchOverrides.configPath, workspaceDir)
-        : undefined;
-    let loadedExplicitConfig = explicitConfigPath
-      ? await loadConfig(explicitConfigPath, { dataDir })
-      : undefined;
-    let explicitOverlay:
+    let explicitConfig = configPath ? await loadConfig(configPath, { dataDir }) : undefined;
+    let minimaxApiAuthOverlay:
       | {
-          apiKey?: string;
-          modelSource?: 'token_plan' | 'minimax_api_key';
+          readonly apiKey?: string;
+          readonly modelSource?: 'token_plan' | 'minimax_api_key';
         }
       | undefined;
-    const readExplicitConfig = (): Config => {
-      const base = loadedExplicitConfig!;
-      if (!explicitOverlay) return base;
+    const readExplicitRuntimeConfig = () => {
+      if (!explicitConfig) {
+        throw new Error('Explicit ACP Runtime config is unavailable.');
+      }
+      if (!minimaxApiAuthOverlay) return explicitConfig;
       return {
-        ...base,
-        ...(explicitOverlay.modelSource !== undefined
-          ? { minimaxModelSource: explicitOverlay.modelSource }
-          : {}),
-        ...(explicitOverlay.apiKey !== undefined
+        ...explicitConfig,
+        ...(minimaxApiAuthOverlay.apiKey !== undefined
           ? {
               minimax_api: {
-                ...base.minimax_api,
-                apiKey: explicitOverlay.apiKey,
+                ...explicitConfig.minimax_api,
+                apiKey: minimaxApiAuthOverlay.apiKey,
               },
             }
           : {}),
+        ...(minimaxApiAuthOverlay.modelSource !== undefined
+          ? { minimaxModelSource: minimaxApiAuthOverlay.modelSource }
+          : {}),
       };
     };
-    const wrapExplicitAdapter = <T extends TuiAcpRuntime>(adapter: T): T =>
-      new Proxy(adapter, {
-        get(target, prop, receiver) {
-          if (prop === 'upsertMiniMaxApiKey') {
-            return async (input: { apiKey: string; saveAndUse?: boolean }) => {
-              const result = await target.upsertMiniMaxApiKey(input);
-              explicitOverlay = {
-                ...explicitOverlay,
+    const withExplicitConfigAuthOverlay = (adapter: TuiAcpRuntime): TuiAcpRuntime => {
+      if (!configPath) return adapter;
+      return new Proxy(adapter, {
+        get(target, property, receiver) {
+          if (property === 'upsertMiniMaxApiKey') {
+            return async (input: { readonly apiKey: string; readonly saveAndUse?: boolean }) => {
+              await target.upsertMiniMaxApiKey(input);
+              minimaxApiAuthOverlay = {
                 apiKey: input.apiKey.trim(),
-                ...(input.saveAndUse === true
-                  ? { modelSource: 'minimax_api_key' as const }
-                  : {}),
+                modelSource:
+                  input.saveAndUse === true
+                    ? 'minimax_api_key'
+                    : minimaxApiAuthOverlay?.modelSource,
               };
-              return result;
             };
           }
-          if (prop === 'setMiniMaxModelSource') {
+          if (property === 'setMiniMaxModelSource') {
             return async (source: 'token_plan' | 'minimax_api_key') => {
-              const result = await target.setMiniMaxModelSource(source);
-              explicitOverlay = {
-                ...explicitOverlay,
-                modelSource: result,
+              const applied = await target.setMiniMaxModelSource(source);
+              minimaxApiAuthOverlay = {
+                ...minimaxApiAuthOverlay,
+                modelSource: applied,
               };
-              return result;
+              return applied;
             };
           }
-          const value = Reflect.get(target, prop, receiver);
+          const value = Reflect.get(target, property, receiver) as unknown;
           return typeof value === 'function' ? value.bind(target) : value;
         },
       });
-    const runtimeDependencies = explicitConfigPath
-      ? {
-          getConfig: readExplicitConfig,
-          configSource: 'explicit' as const,
-        }
-      : undefined;
-    if (!explicitConfigPath) {
+    };
+    if (!configPath) {
       // stdout is the protocol channel, so the notice goes to stderr. It is
       // advisory: reading it must never stop the adapter.
       try {
-        const configPath = path.join(dataDir, 'config.yaml');
-        const issues = (dependencies.inspectConfigIssues ?? inspectConfigIssues)(configPath, dataDir);
-        const notice = formatConfigIssueNotice(issues, configPath);
+        const defaultConfigPath = path.join(dataDir, 'config.yaml');
+        const issues = (dependencies.inspectConfigIssues ?? inspectConfigIssues)(
+          defaultConfigPath,
+          dataDir,
+        );
+        const notice = formatConfigIssueNotice(issues, defaultConfigPath);
         if (notice) {
           processRef.stderr.write(`${notice}\n`);
-          acknowledgeConfigIssues(configPath, issues);
+          acknowledgeConfigIssues(defaultConfigPath, issues);
         }
       } catch {
         // Ignore a failing reader or writer.
@@ -231,14 +228,14 @@ export async function runTuiAcpCommand(
       noDaemon === true ||
       externalToolsOnly ||
       systemPromptOverrides !== undefined ||
-      explicitConfigPath !== undefined ||
+      configPath !== undefined ||
       (contextMode !== undefined && contextMode !== 'full') ||
       defaultModelOverride !== undefined;
     const runtimeOptions = {
       dataDir,
       workspaceDir,
       version,
-      ...(explicitConfigPath ? { configPath: explicitConfigPath } : {}),
+      ...(configPath ? { configPath } : {}),
       surface: 'acp' as const,
       ...(contextMode === 'mini' && ptc !== true ? {} : { ptcDefaultOn: true }),
       ...(ptc !== undefined ? { ptcLaunchOverride: ptc } : {}),
@@ -250,11 +247,16 @@ export async function runTuiAcpCommand(
       ...(hostInProcess ? { noDaemon: true } : {}),
       ...(contextMode ? { contextMode } : {}),
       ...(defaultModelOverride ? { defaultModelOverride } : {}),
-      ...(contextStrategyPayload
-        ? { contextStrategyPayload }
-        : {}),
+      ...(contextStrategyPayload ? { contextStrategyPayload } : {}),
       ...(systemPromptOverrides ? { systemPromptOverrides } : {}),
     };
+    const createConfiguredRuntime = (lifecycle: ResolvedRuntimeLifecycle) =>
+      explicitConfig
+        ? lifecycle.createTuiRuntime(runtimeOptions, {
+            getConfig: readExplicitRuntimeConfig,
+            configSource: 'explicit',
+          })
+        : lifecycle.createTuiRuntime(runtimeOptions);
 
     let loadedLifecycle: ResolvedRuntimeLifecycle | undefined =
       dependencies.createRuntime && dependencies.shutdownRuntime
@@ -287,10 +289,9 @@ export async function runTuiAcpCommand(
       if (serveSettled && !dependencies.createRuntime) {
         throw new Error('ACP connection closed before Runtime initialization started.');
       }
-      runtime = runtimeDependencies
-        ? await lifecycle.createTuiRuntime(runtimeOptions, runtimeDependencies)
-        : await lifecycle.createTuiRuntime(runtimeOptions);
-      return explicitConfigPath ? wrapExplicitAdapter(runtime.adapter) : runtime.adapter;
+      runtime = await createConfiguredRuntime(lifecycle);
+      activeAdapter = withExplicitConfigAuthOverlay(runtime.adapter);
+      return activeAdapter;
     })();
     void initialAdapterPromise.catch(() => undefined);
     pendingRegionSwitch = initialAdapterPromise.catch(() => undefined);
@@ -300,8 +301,12 @@ export async function runTuiAcpCommand(
     // Serialized after initial startup so concurrent authenticate requests cannot stop or start a Runtime twice.
     const switchRegion = (region: MavisRegion): Promise<TuiAcpRuntime> => {
       const next = pendingRegionSwitch.then(async () => {
-        if (runtime && (process.env.NCODE_REGION ?? process.env.MAVIS_REGION) === region) {
-          return explicitConfigPath ? wrapExplicitAdapter(runtime.adapter) : runtime.adapter;
+        if (
+          runtime &&
+          activeAdapter &&
+          (process.env.NCODE_REGION ?? process.env.MAVIS_REGION) === region
+        ) {
+          return activeAdapter;
         }
         const lifecycle = loadedLifecycle ?? (await resolveLifecycle());
         const stopRuntime = shutdownRuntime ?? lifecycle.shutdownTuiRuntime;
@@ -309,6 +314,7 @@ export async function runTuiAcpCommand(
         const previousRuntime = runtime;
         // A failed rebuild must not leave the stopped Runtime for a retry or the final shutdown.
         runtime = undefined;
+        activeAdapter = undefined;
         if (previousRuntime) await stopRuntime(previousRuntime);
         if (!hostInProcess) {
           const stopOptions = {
@@ -323,7 +329,8 @@ export async function runTuiAcpCommand(
             const stopMismatchedDaemon =
               dependencies.stopMismatchedDaemon ??
               (async (opts) => {
-                const { stopIdleDaemonIfRegionMismatched } = await import('./run-daemon-command.js');
+                const { stopIdleDaemonIfRegionMismatched } =
+                  await import('./run-daemon-command.js');
                 return stopIdleDaemonIfRegionMismatched(opts);
               });
             try {
@@ -337,13 +344,12 @@ export async function runTuiAcpCommand(
         process.env.MAVIS_REGION = region;
         // Config caches region-derived defaults such as the managed MiniMax gateway.
         resetRuntimeConfig();
-        if (explicitConfigPath) {
-          loadedExplicitConfig = await loadConfig(explicitConfigPath, { dataDir });
+        if (configPath) {
+          explicitConfig = await loadConfig(configPath, { dataDir });
         }
-        runtime = runtimeDependencies
-          ? await lifecycle.createTuiRuntime(runtimeOptions, runtimeDependencies)
-          : await lifecycle.createTuiRuntime(runtimeOptions);
-        return explicitConfigPath ? wrapExplicitAdapter(runtime.adapter) : runtime.adapter;
+        runtime = await createConfiguredRuntime(lifecycle);
+        activeAdapter = withExplicitConfigAuthOverlay(runtime.adapter);
+        return activeAdapter;
       });
       pendingRegionSwitch = next.catch(() => undefined);
       return next;
@@ -368,8 +374,8 @@ export async function runTuiAcpCommand(
     const deferredRuntime = createDeferredTuiRuntime(initialAdapterPromise, {
       isGoalEnabled: () => {
         try {
-          const config = loadedExplicitConfig ? readExplicitConfig() : getConfig();
-          return resolveBetaFeature('threadGoal', config.beta?.threadGoal, {
+          const activeConfig = explicitConfig ?? getConfig();
+          return resolveBetaFeature('threadGoal', activeConfig.beta?.threadGoal, {
             internalBuild: process.env.__MAVIS_BUILD_INTERNAL === 'true',
           });
         } catch {
@@ -389,9 +395,7 @@ export async function runTuiAcpCommand(
         rememberRegion,
         ...(authApiKey ? { authApiKey } : {}),
         ...(activeProfile !== undefined ? { profile: activeProfile } : {}),
-        ...(contextStrategyPayload
-          ? { defaultContextStrategy: contextStrategyPayload }
-          : {}),
+        ...(contextStrategyPayload ? { defaultContextStrategy: contextStrategyPayload } : {}),
       });
     } finally {
       serveSettled = true;
@@ -441,8 +445,7 @@ async function replyStartupFailureToInitialize(
   },
   startupError: unknown,
 ): Promise<void> {
-  const cause =
-    startupError instanceof Error ? startupError.message : String(startupError);
+  const cause = startupError instanceof Error ? startupError.message : String(startupError);
   try {
     // process.stdin is paused until something reads it: resume explicitly or
     // the 'data' event never fires and the bounded wait always times out.

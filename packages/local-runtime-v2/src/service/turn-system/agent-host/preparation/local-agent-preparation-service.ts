@@ -9,13 +9,20 @@ import {
   resolveAdvisorReviewEverySteps,
   type AdvisorMode,
   type AdvisorSource,
+  resolveAdvisorReviewIntervalMs,
+  resolveAdvisorTimeoutMs,
 } from '@mavis/config';
 import type { IAgentConfig } from '@mavis/protocol';
 
 import {
+  isApiKeyProvider,
+  MIN_MODEL_CONTEXT_WINDOW,
+  ModelContextWindowTooSmallError,
+  parseProviderId,
   readAdvisorSelection,
   readStoredAdvisorSelection,
   type AdvisorModelSelectionInput,
+  type LocalConversationRuntimeConfig,
   type LocalModelResolverLike,
   type LocalModelResolveInput,
   type LocalResolvedModelConfig,
@@ -133,7 +140,6 @@ export class LocalAgentPreparationService
       ...(input.desktopCapabilities ? { desktopCapabilities: input.desktopCapabilities } : {}),
       ...(model ? { model } : {}),
       ...(input.request.clientIntent ? { clientIntent: input.request.clientIntent } : {}),
-      ...(input.promptRead ? { promptRead: input.promptRead } : {}),
       // A continuation resumes the last Turn without a new user message, so it has
       // nowhere to carry a skill-availability update: it only reads the window.
       commitSkillCatalog: input.request.executionMode !== 'continuation',
@@ -141,6 +147,7 @@ export class LocalAgentPreparationService
         messagesHaveSkillAvailabilityNotice(input.history.messages),
       // Only a real Turn may pin the Session's model; compaction and side builds never do.
       sessionModelPin: sessionModelPinRequest(input.history.messages),
+      enforceCustomModelContextFloor: true,
     });
   }
 
@@ -165,7 +172,6 @@ export class LocalAgentPreparationService
     readonly isSessionFirstTurn?: boolean;
     readonly desktopCapabilities?: LocalTurnPreparationInput['desktopCapabilities'];
     readonly clientIntent?: string;
-    readonly promptRead?: LocalTurnPreparationInput['promptRead'];
   }): Promise<IAgentConfig> {
     return this.options.configBuilder.build({
       ...input,
@@ -180,6 +186,10 @@ export class LocalAgentPreparationService
 
   resolveModel(input: LocalModelResolveInput) {
     return this.options.modelResolver.resolveModel(input);
+  }
+
+  modelAccessBindingState(providerKey: string) {
+    return this.options.modelResolver.modelAccessBindingState?.(providerKey);
   }
 
   async credential(model: ResolvedModelConfig): Promise<ModelCredential> {
@@ -199,25 +209,37 @@ export class LocalAgentPreparationService
     readonly interactiveSurface?: boolean;
     readonly desktopCapabilities?: LocalTurnPreparationInput['desktopCapabilities'];
     readonly clientIntent?: string;
-    readonly promptRead?: LocalTurnPreparationInput['promptRead'];
     readonly commitSkillCatalog?: boolean;
     readonly skillCatalogHistoryHasNotice?: () => boolean;
     readonly sessionModelPin?: SessionModelPinRequest;
+    readonly enforceCustomModelContextFloor?: boolean;
   }): Promise<LocalTurnPreparation> {
     const built = await this.options.configBuilder.buildPrepared(input);
     const builtAgentConfig = built.agentConfig;
     const agentConfig = Object.freeze({ ...builtAgentConfig });
     const advisor = this.bindAdvisor(input, agentConfig);
-    const resolved = await this.resolveModel({
+    const boundModel = await this.resolveModel({
       sessionId: input.session.sessionId,
       turnId: input.turnId,
       agentConfig: builtAgentConfig,
     });
-    const { llm, credential } = splitModelCredential(
-      isBtwSideSession(input.session)
-        ? { ...resolved, cacheRetention: 'none' as const }
-        : resolved,
-    );
+    const resolvedModel = isBtwSideSession(input.session)
+      ? { ...boundModel, cacheRetention: 'none' as const }
+      : boundModel;
+    if (input.enforceCustomModelContextFloor) {
+      const runtimeConfig = this.options.configBuilder.readRuntimeConfig();
+      const resolvedPiModel = resolvedModel.model as
+        { readonly baseUrl?: string; readonly contextWindow?: number } | undefined;
+      assertConversationModelContextWindow(
+        isEditableCustomProviderModel(
+          runtimeConfig,
+          builtAgentConfig.model?.provider,
+          resolvedPiModel?.baseUrl,
+        ),
+        resolvedPiModel?.contextWindow,
+      );
+    }
+    const { llm, credential } = splitModelCredential(resolvedModel);
     this.credentials.set(llm, credential);
     return {
       agentConfig,
@@ -227,7 +249,6 @@ export class LocalAgentPreparationService
       ...(built.retryContinuationPrompt
         ? { retryContinuationPrompt: built.retryContinuationPrompt }
         : {}),
-      ...(built.promptRead ? { promptRead: built.promptRead } : {}),
       ...(built.additionalWorkspaceRoots
         ? { additionalWorkspaceRoots: built.additionalWorkspaceRoots }
         : {}),
@@ -249,10 +270,7 @@ export class LocalAgentPreparationService
     if (input.session.sessionKind === 'channel') return undefined;
     const sessionOverride = this.options.sessionContextStrategies?.get(input.session.sessionId);
     const overrideModelRaw = sessionOverride?.advisorModel?.trim();
-    if (
-      sessionOverride?.advisorMode === 'off' ||
-      overrideModelRaw?.toLowerCase() === 'off'
-    ) {
+    if (sessionOverride?.advisorMode === 'off' || overrideModelRaw?.toLowerCase() === 'off') {
       return undefined;
     }
 
@@ -268,8 +286,7 @@ export class LocalAgentPreparationService
 
     const config = this.options.configBuilder.readRuntimeConfig();
     const effectiveMode: AdvisorMode =
-      normalizeAdvisorMode(overrideMode) ??
-      resolveAdvisorJoin(config.advisor, undefined).mode;
+      normalizeAdvisorMode(overrideMode) ?? resolveAdvisorJoin(config.advisor, undefined).mode;
 
     const effectiveModel =
       (overrideModelRaw && overrideModelRaw.toLowerCase() !== 'off'
@@ -294,13 +311,15 @@ export class LocalAgentPreparationService
       : readAdvisorSelection(config, effectiveSelection);
     this.reportAdvisorRead(input, read);
     if (!read.advisor) return undefined;
-
-    let reviewEverySteps: number | undefined;
-    if (effectiveMode === 'proactive') {
-      reviewEverySteps = isAdvisorReviewEverySteps(sessionOverride?.advisorEverySteps)
+    // Proactive mode reviews every N steps or on a time schedule; a Session step override wins.
+    const effectiveConfig = { advisor: { ...config.advisor, mode: effectiveMode } };
+    const sessionEverySteps =
+      effectiveMode === 'proactive' && isAdvisorReviewEverySteps(sessionOverride?.advisorEverySteps)
         ? sessionOverride.advisorEverySteps
-        : (resolveAdvisorReviewEverySteps(config) ?? ADVISOR_REVIEW_DEFAULT_EVERY_STEPS);
-    }
+        : undefined;
+    const reviewEverySteps = sessionEverySteps ?? resolveAdvisorReviewEverySteps(effectiveConfig);
+    const reviewIntervalMs =
+      sessionEverySteps === undefined ? resolveAdvisorReviewIntervalMs(effectiveConfig) : undefined;
 
     const effectiveCooldownSteps: number | undefined = isAdvisorCooldownSteps(
       sessionOverride?.advisorCooldownSteps,
@@ -349,6 +368,8 @@ export class LocalAgentPreparationService
       ...read.advisor,
       mode: effectiveMode,
       ...(reviewEverySteps !== undefined ? { reviewEverySteps } : {}),
+      ...(reviewIntervalMs !== undefined ? { reviewIntervalMs } : {}),
+      timeoutMs: resolveAdvisorTimeoutMs(config),
       ...(effectiveCooldownSteps !== undefined ? { cooldownSteps: effectiveCooldownSteps } : {}),
       ...(effectiveSource !== undefined ? { source: effectiveSource } : {}),
       ...(effectiveHorizonSteps !== undefined ? { horizonSteps: effectiveHorizonSteps } : {}),
@@ -376,6 +397,33 @@ export class LocalAgentPreparationService
         ? '[advisor] the stored advisor model cannot be used; this Turn runs without the advisor'
         : '[advisor] the stored advisor settings no longer apply; this Turn uses the model defaults',
     );
+  }
+}
+
+function isEditableCustomProviderModel(
+  config: LocalConversationRuntimeConfig,
+  providerId: string | undefined,
+  resolvedBaseUrl: string | undefined,
+): boolean {
+  const parsed = providerId ? parseProviderId(providerId) : undefined;
+  if (parsed?.source !== 'custom_provider') return false;
+  if (resolvedBaseUrl === 'https://model-access.invalid') return false;
+  const provider = config.custom_provider?.[parsed.providerKey];
+  return Boolean(provider && isApiKeyProvider(provider));
+}
+
+function assertConversationModelContextWindow(
+  isCustomProvider: boolean,
+  contextWindow: number | undefined,
+): void {
+  if (!isCustomProvider) return;
+  if (
+    typeof contextWindow === 'number' &&
+    Number.isFinite(contextWindow) &&
+    contextWindow > 0 &&
+    contextWindow < MIN_MODEL_CONTEXT_WINDOW
+  ) {
+    throw new ModelContextWindowTooSmallError(contextWindow);
   }
 }
 

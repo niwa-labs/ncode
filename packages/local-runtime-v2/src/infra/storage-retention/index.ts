@@ -9,7 +9,7 @@ export {
   type StorageRetentionRunControls,
   type StorageRetentionSettings,
 } from './contracts.js';
-export { createLogRetentionPolicy, pruneTransientStorage } from './log-retention.js';
+export { createLogRetentionPolicy } from './log-retention.js';
 export {
   createStorageRetentionRunner,
   type StorageRetentionPolicyReport,

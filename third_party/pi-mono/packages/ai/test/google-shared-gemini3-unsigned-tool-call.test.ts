@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { convertMessages, requiresToolCallId } from "../src/api/google-shared.ts";
-import type { Context, Model } from "../src/types.ts";
-import { normalizeContext } from "../src/utils/transcript.ts";
+import { convertMessages } from "../src/api/google-shared.ts";
+import type { AssistantMessage, Context, Model } from "../src/types.ts";
 
 function makeGemini3Model<TApi extends "google-generative-ai" | "google-vertex">(
 	api: TApi,
@@ -58,66 +57,46 @@ function makeContext(model: { api: string; provider: string; id: string }, thoug
 				stopReason: "toolUse",
 				timestamp: now,
 			},
-			{
-				role: "toolResult",
-				toolCallId: "call_1",
-				toolName: "bash",
-				content: [{ type: "text", text: "hi" }],
-				isError: false,
-				timestamp: now,
-			},
-			{
-				role: "toolResult",
-				toolCallId: "call_2",
-				toolName: "bash",
-				content: [{ type: "text", text: "files" }],
-				isError: false,
-				timestamp: now,
-			},
 		],
 	};
 }
 
 describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () => {
-	it.each([
-		makeGemini3Model("google-generative-ai", "google"),
-		makeGemini3Model("google-generative-ai", "google", "gemini-3.6-flash"),
-		makeGemini3Model("google-vertex", "google-vertex"),
-	])("preserves tool call IDs for $id via $api history", (model) => {
-		const context = makeContext(model);
-		const contents = convertMessages(model, normalizeContext(context));
-		const functionCallIds = contents
-			.flatMap((content) => content.parts ?? [])
-			.flatMap((part) => (part.functionCall?.id ? [part.functionCall.id] : []));
-		const functionResponseIds = contents
-			.flatMap((content) => content.parts ?? [])
-			.flatMap((part) => (part.functionResponse?.id ? [part.functionResponse.id] : []));
-
-		expect(functionCallIds).toEqual(["call_1", "call_2"]);
-		expect(functionResponseIds).toEqual(["call_1", "call_2"]);
-	});
-
-	it("does not add skip_thought_signature_validator for unsigned Google Gen AI tool calls", () => {
+	// Gemini 3+ rejects the request with 400 when the first function call of a current-turn step
+	// is unsigned; the Gemini Developer API accepts the documented placeholder instead.
+	it("signs only the first unsigned current-turn call with the placeholder for Google Gen AI", () => {
 		const model = makeGemini3Model("google-generative-ai", "google");
-		const contents = convertMessages(model, normalizeContext(makeContext({ ...model, id: "other-model" })));
+		const contents = convertMessages(model, makeContext({ ...model, id: "other-model" }));
 
 		const modelTurn = contents.find((c) => c.role === "model");
-		expect(modelTurn).toBeTruthy();
-
 		const functionCallParts = modelTurn?.parts?.filter((p) => p.functionCall !== undefined) ?? [];
 		expect(functionCallParts).toHaveLength(2);
-		expect(functionCallParts[0]?.thoughtSignature).toBeUndefined();
+		expect(functionCallParts[0]?.thoughtSignature).toBe("skip_thought_signature_validator");
 		expect(functionCallParts[1]?.thoughtSignature).toBeUndefined();
-		expect(JSON.stringify(modelTurn)).not.toContain("skip_thought_signature_validator");
 
 		const textParts = modelTurn?.parts?.filter((p) => p.text !== undefined) ?? [];
 		const historicalText = textParts.filter((p) => p.text?.includes("Historical context"));
 		expect(historicalText).toHaveLength(0);
 	});
 
+	it("leaves unsigned calls of earlier turns untouched for Google Gen AI", () => {
+		const model = makeGemini3Model("google-generative-ai", "google");
+		const context = makeContext({ ...model, id: "other-model" });
+		const toolCallTurn = context.messages[1] as AssistantMessage;
+		context.messages.push(
+			{ role: "toolResult", toolCallId: "call_1", toolName: "bash", content: [], isError: false, timestamp: 1 },
+			{ role: "toolResult", toolCallId: "call_2", toolName: "bash", content: [], isError: false, timestamp: 1 },
+			{ ...toolCallTurn, content: [{ type: "text", text: "Done" }], stopReason: "stop" },
+			{ role: "user", content: "Next question", timestamp: 2 },
+		);
+		const contents = convertMessages(model, context);
+
+		expect(JSON.stringify(contents)).not.toContain("skip_thought_signature_validator");
+	});
+
 	it("does not add skip_thought_signature_validator for unsigned Vertex tool calls", () => {
 		const model = makeGemini3Model("google-vertex", "google-vertex");
-		const contents = convertMessages(model, normalizeContext(makeContext(model)));
+		const contents = convertMessages(model, makeContext(model));
 		const modelTurn = contents.find((c) => c.role === "model");
 		const functionCallParts = modelTurn?.parts?.filter((p) => p.functionCall !== undefined) ?? [];
 
@@ -130,7 +109,7 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 	it("preserves valid thoughtSignature when present for the same provider and model", () => {
 		const model = makeGemini3Model("google-generative-ai", "google");
 		const validSig = "AAAAAAAAAAAAAAAAAAAAAA==";
-		const contents = convertMessages(model, normalizeContext(makeContext(model, validSig)));
+		const contents = convertMessages(model, makeContext(model, validSig));
 		const modelTurn = contents.find((c) => c.role === "model");
 		const functionCallParts = modelTurn?.parts?.filter((p) => p.functionCall !== undefined) ?? [];
 
@@ -139,43 +118,13 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		expect(functionCallParts[1]?.thoughtSignature).toBeUndefined();
 	});
 
-	it("preserves URL-safe base64 thoughtSignature for the same provider and model", () => {
-		// #12637
-		const model = makeGemini3Model("google-generative-ai", "google");
-		const urlSafeSig = "AY89a18tFAnVDb0ig_7rIyoV";
-		const contents = convertMessages(model, normalizeContext(makeContext(model, urlSafeSig)));
-		const modelTurn = contents.find((c) => c.role === "model");
-		const functionCallParts = modelTurn?.parts?.filter((p) => p.functionCall !== undefined) ?? [];
-
-		expect(functionCallParts[0]?.thoughtSignature).toBe(urlSafeSig);
-	});
-
 	it("does not add a thoughtSignature for non-Gemini-3 models", () => {
 		const model = makeGemini3Model("google-generative-ai", "google", "gemini-2.5-flash");
-		const contents = convertMessages(model, normalizeContext(makeContext({ ...model, id: "other-model" })));
+		const contents = convertMessages(model, makeContext({ ...model, id: "other-model" }));
 		const modelTurn = contents.find((c) => c.role === "model");
-		const functionCallParts = modelTurn?.parts?.filter((part) => part.functionCall !== undefined) ?? [];
-		const functionResponseParts = contents
-			.flatMap((content) => content.parts ?? [])
-			.filter((part) => part.functionResponse !== undefined);
+		const fcPart = modelTurn?.parts?.find((p) => p.functionCall !== undefined);
 
-		expect(functionCallParts).toHaveLength(2);
-		expect(functionCallParts.every((part) => part.functionCall?.id === undefined)).toBe(true);
-		expect(functionCallParts.every((part) => part.thoughtSignature === undefined)).toBe(true);
-		expect(functionResponseParts).toHaveLength(2);
-		expect(functionResponseParts.every((part) => part.functionResponse?.id === undefined)).toBe(true);
-	});
-});
-
-describe("requiresToolCallId", () => {
-	it.each([
-		[false, "gemini-2.5-flash"],
-		[true, "gemini-3.6-flash"],
-		[true, "randomprefix-gemini-4-argon"], // #12321
-		[false, "vendor-gemini-2.5-flash"],
-		[true, "claude-sonnet-4-5"],
-		[true, "gpt-oss-120b"],
-	] as const)("returns %s for %s", (expected, modelId) => {
-		expect(requiresToolCallId(modelId)).toBe(expected);
+		expect(fcPart).toBeTruthy();
+		expect(fcPart?.thoughtSignature).toBeUndefined();
 	});
 });

@@ -335,7 +335,7 @@ export class TuiSessionFlow {
     readonly workspaceDir: string;
   }): Promise<TuiSession | undefined> {
     if (this.isSideModeActive()) {
-      // Normally unreachable because the catalog rejects /btw in side mode;
+      // Normally unreachable because the catalog rejects /side in side mode;
       // kept as a defensive guard for non-catalog callers.
       this.options.append(
         'A side conversation is already open. Press Ctrl+C to return before starting another.',
@@ -349,7 +349,7 @@ export class TuiSessionFlow {
     const probe = this.options.runtime.getSessionForkOptions;
     if (!probe) {
       this.options.append(
-        'This Runtime does not support side sessions; update Runtime to use /btw.',
+        'This Runtime does not support side sessions; update Runtime to use /side.',
         'warning',
       );
       this.options.onChanged();
@@ -602,10 +602,10 @@ export class TuiSessionFlow {
     }
     if (this.stopped) return;
     this.options.featureFlow.resetSessionState();
-    void this.options.featureFlow.syncSkillCommandsScope?.();
     this.options.queueFlow.reset();
     this.options.delegationFlow.reset();
     this.options.goalFlow?.reset();
+    await this.options.featureFlow.syncSkillCommandsScope?.();
   }
 
   private async resolveSessionReference(reference: string): Promise<TuiSession | undefined> {

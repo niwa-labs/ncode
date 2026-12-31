@@ -98,9 +98,7 @@ export interface CreateTuiIncidentReporterOptions {
   readonly region: MavisRegion;
   readonly buildEnv: MavisBuildEnv;
   readonly resolveAuthContext?: () =>
-    | TuiIncidentAuthContext
-    | undefined
-    | Promise<TuiIncidentAuthContext | undefined>;
+    TuiIncidentAuthContext | undefined | Promise<TuiIncidentAuthContext | undefined>;
   readonly fetchImpl?: typeof fetch;
   readonly nowMs?: () => number;
   readonly pid?: number;
@@ -671,8 +669,17 @@ function ownValue(value: unknown, key: string): unknown {
 function snapshotError(value: unknown): TuiIncidentErrorSnapshot {
   const name =
     allowedString(ownValue(value, 'name'), ERROR_NAMES) ??
-    ([AggregateError, TypeError, RangeError, SyntaxError, ReferenceError, URIError, EvalError, Error]
-      .find((constructor) => value instanceof constructor)?.name ?? 'unknown');
+    [
+      AggregateError,
+      TypeError,
+      RangeError,
+      SyntaxError,
+      ReferenceError,
+      URIError,
+      EvalError,
+      Error,
+    ].find((constructor) => value instanceof constructor)?.name ??
+    'unknown';
   const code = allowedString(ownValue(value, 'code'), ERROR_CODES);
   const status = ownValue(value, 'status') ?? ownValue(value, 'statusCode');
   return {

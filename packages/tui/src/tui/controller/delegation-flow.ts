@@ -11,6 +11,7 @@ import type {
   TuiBackgroundTaskCapability,
   TuiBunnyPort,
 } from '../../runtime/port.js';
+import { writeTuiAutomationDiagnostic } from '../../application/automation-diagnostics.js';
 import type { ExecResultV1 } from '../../application/exec-result.js';
 import { isActiveTuiDelegatedAgent, isTuiDelegatedSession } from '../../runtime/delegation.js';
 import { TuiAgentTeamProjection, type TuiAgentTeamSnapshot } from '../agent-team/model.js';
@@ -213,8 +214,7 @@ export class TuiDelegationFlow {
     const unsettled = this.backgroundTasks.filter(
       (task) =>
         !task.foreground &&
-        (isActiveTaskStatus(task.status) ||
-          (task.kind !== 'subagent' && owesNotification(task))),
+        (isActiveTaskStatus(task.status) || (task.kind !== 'subagent' && owesNotification(task))),
     ).length;
     return this.backgroundTaskListBarrier === undefined ? unsettled : Math.max(unsettled, 1);
   }
@@ -957,6 +957,13 @@ export class TuiDelegationFlow {
           const oldest = this.observedRootTurnIds.values().next().value;
           if (oldest === undefined) break;
           this.observedRootTurnIds.delete(oldest);
+        }
+        if (this.options.machineStatus) {
+          writeTuiAutomationDiagnostic(
+            `[mcode-tui] automation status: notification handoff expired without Turn start ` +
+              `after ${nowMs - recordedAtMs}ms (limit ${NOTIFICATION_HANDOFF_EXPIRY_MS}ms, ` +
+              `session=${this.rootSessionId ?? 'none'}, deliveryTurn=${turnId})`,
+          );
         }
         pruned = true;
       }

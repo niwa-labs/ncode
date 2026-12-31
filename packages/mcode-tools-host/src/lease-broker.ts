@@ -66,14 +66,9 @@ export async function startMcodeToolsAuthLeaseBroker(
   let minimumGeneration = 0;
   let pendingGeneration: number | undefined;
   let statusRevision = 0;
-  const DEFAULT_LEASE_WAIT_TIMEOUT_MS = 35_000;
-  const MAX_LEASE_WAIT_TIMEOUT_MS = 40_000;
-  const waitTimeoutMs = options.leaseWaitTimeoutMs ?? DEFAULT_LEASE_WAIT_TIMEOUT_MS;
-  if (
-    !Number.isSafeInteger(waitTimeoutMs) ||
-    waitTimeoutMs <= 0 ||
-    waitTimeoutMs > MAX_LEASE_WAIT_TIMEOUT_MS
-  ) {
+  // Bound only this caller. A rotation may already have consumed the previous token.
+  const waitTimeoutMs = options.leaseWaitTimeoutMs ?? 35_000;
+  if (!Number.isSafeInteger(waitTimeoutMs) || waitTimeoutMs <= 0 || waitTimeoutMs > 40_000) {
     throw new TypeError('Invalid auth lease wait timeout.');
   }
   let admissionOpen = true;
@@ -212,6 +207,8 @@ export async function startMcodeToolsAuthLeaseBroker(
     server = await startNodeAuthLeaseServer({
       endpoint: endpoint.endpoint,
       capability,
+      // Keep the transport idle timeout above waitTimeoutMs so a slow 30-40s refresh
+      // chain inside acquireLease is never severed at the server's 30s default.
       idleTimeoutMs: Math.max(30_000, waitTimeoutMs + 5_000),
       handler: async (request) => {
         try {

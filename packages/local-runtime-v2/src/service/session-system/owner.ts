@@ -1,3 +1,4 @@
+import type { GlobalEventPublisher } from '@mavis/shared/global-events';
 import type { AppDb } from '../../infra/db/client.js';
 import type { AgentSurfacePolicy } from './contracts.js';
 import type { StorageRetentionPolicy } from '../../infra/storage-retention/index.js';
@@ -24,6 +25,7 @@ import {
   type LegacyImportedAssetPort,
 } from './legacy-migration/index.js';
 import { createLegacySessionMigrationRepository } from './legacy-migration/repo/migration-repository.js';
+import { createOrphanBlobSweepMaintenance } from './messages/repo/blob-store/orphan-sweep.js';
 import {
   createReleasedSessionHistoryReader,
   createSessionHistoryActivity,
@@ -133,21 +135,21 @@ import {
 import {
   SessionTitleReviewService,
   SessionTitleService,
+  sweepStaleEmptyRootSessions,
   type SessionFactSink,
   type SessionRecordServiceDeps,
   type SessionTitleReviewOptions,
   type SessionTitleServiceOptions,
+  type StaleEmptySessionSweepDiagnostics,
 } from './sessions/index.js';
 import { SessionStreamService } from './stream/session-stream-service.js';
+import { createSessionStreamProjection } from './stream/projection-writer.js';
 import { createSessionUsageRepository } from './usage/repo/drizzle.js';
 import { recordCommittedPiUsage } from './usage/pi-usage.js';
 import { SessionUsageService } from './usage/service.js';
 import { createSessionUsageCommitSignal } from './usage/commit-signal.js';
 import { SessionLlmCallReportStore, SessionReportService } from '@mavis/session-report';
-import {
-  createSessionStorageRetention,
-  createTurnDiffsRetentionPolicy,
-} from './storage-retention.js';
+import { createTurnDiffsRetentionPolicy } from './storage-retention.js';
 import { createLegacyHistoryRetentionPolicy } from './retention/legacy-history-retention.js';
 import { formatRuntimeModelIdentity } from '../model-system/index.js';
 import {
@@ -195,12 +197,13 @@ export interface InitializeSessionSystemOptions {
     typeof createSessionSystemAgentProjection
   >[0]['compactionMetrics'];
   readonly toolCallMode?: SessionToolCallModePolicy;
+  /** Fallback global event publisher for terminal failures outside normal TURN_TERMINAL. */
+  readonly publishGlobalEvent?: GlobalEventPublisher;
   readonly title: Pick<
     SessionTitleServiceOptions,
-    'model' | 'promptSnapshots' | 'locale' | 'onOutcome' | 'onFailure'
+    'model' | 'locale' | 'onOutcome' | 'onFailure'
   > & {
     readonly onReviewOutcome?: SessionTitleReviewOptions['onOutcome'];
-    readonly reviewPromptSnapshots?: SessionTitleReviewOptions['promptSnapshots'];
   };
   readonly queueFacts: QueueCommittedFactSink;
   readonly resolveQueueModel?: QueueServiceOptions['resolveModel'];
@@ -221,6 +224,12 @@ export interface InitializeSessionSystemOptions {
    * pinned through the pinned order.
    */
   readonly pinnedProjectIds?: () => Promise<readonly number[]>;
+  /** Pinned session ids from the Pin owner, excluded from startup empty-session cleanup. */
+  readonly pinnedSessionIds?: () => Promise<readonly string[]>;
+  /** Main database booted in safe-mode; startup sweeps skip mutating persisted sessions. */
+  readonly mainDatabaseSafeMode?: boolean;
+  /** False for quarantined clones that skip startup recovery of persisted state. */
+  readonly recoverPersistedState?: boolean;
   readonly makeSessionId?: () => string;
   readonly appVersion?: string;
   readonly nowMs?: () => number;
@@ -237,6 +246,8 @@ export interface InitializeSessionSystemOptions {
   readonly legacyDefaultProjectHistoryRepairDiagnostics?: LegacyDefaultProjectHistoryRepairDiagnostics;
   /** One-time baseline that keeps already-vanished archived projects out of the sidebar. */
   readonly archivedProjectSidebarBaselineDiagnostics?: ArchivedProjectSidebarBaselineDiagnostics;
+  /** Best-effort startup cleanup of stale 0-message unnamed conversation shells. */
+  readonly staleEmptySessionSweepDiagnostics?: StaleEmptySessionSweepDiagnostics;
   /** Existing Agent config read used to prove Custom root incarnations during startup repair. */
   readonly getAgentOwnerIdentity?: Parameters<
     typeof repairLegacyDefaultProjectHistory
@@ -293,6 +304,7 @@ function createSessionMessages(
   const writeObservers = new MessageWriteObservers(options.messageWriteObservers);
   const messages = createMessageRepository({
     db: options.db,
+    dataDir: options.dataDir,
     writeObservers,
     sourceProjectionEnabled: options.sourceProjectionEnabled,
     nowMs,
@@ -374,11 +386,7 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
   });
   const query = new MessageQueryService({ messages, sessions, sideChats, readiness: legacy });
   const stream = new SessionStreamService({ messages: query, nowMs });
-  const storageRetention = createSessionStorageRetention({
-    ...options.storageRetention,
-    nowMs,
-  });
-  const storageRetentionPolicies = createStorageRetentionPolicies(options, ioLane);
+  const storageMaintenance = createSessionStorageMaintenance(options, ioLane);
   const records = createSessionRecordService({
     options,
     sessions,
@@ -400,12 +408,7 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     creation: records,
     legacyRoot: legacy,
   });
-  const activation = new SessionActivationService({
-    writer: {
-      reopenArchivedSession: (sessionId) => sessions.update(sessionId, { archived: false }),
-    },
-    facts: options.facts,
-  });
+  const activation = createSessionActivationService(sessions, options.facts);
   const { titles, titleReviews } = createSessionTitles(sessions, records, options);
   const sessionDomain = initializeSessionDomain({ repository: sessions, discovery: legacy });
   const projectDomain = initializeProjectDomain({ repository: projects, sessions, nowMs });
@@ -433,7 +436,7 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     reports: createSessionReportsOwner(historyLocations, sessions),
     snapshots: createSessionSnapshotsOwner(historyLocations, sessions),
   });
-  const { agentProjection, conversationActions } = createAgentCapabilities({
+  const { agentProjection, conversationActions, streamProjection } = createAgentCapabilities({
     options,
     sessions,
     messages,
@@ -515,21 +518,43 @@ export function initializeSessionSystem(options: InitializeSessionSystemOptions)
     reporting,
     llmCalls,
     agentProjection,
+    /** The stream projection's writer, which a capability owner may wrap (event-driven 6.4). */
+    streamProjection: { wrap: streamProjection.wrap },
     queryCollapse: { state: queryCollapseState },
-    ready: createSessionSystemReadyHandler(options, queryCollapseState),
-    runStorageMaintenance: () => storageRetention.run(),
-    storageRetentionPolicies,
+    ready: createSessionSystemReadyHandler(options, queryCollapseState, historyLocations),
+    ...storageMaintenance.exports,
     /** W1: the continuous durable→jsonl publisher; undefined in jsonl mode. */
     durableJsonlPublisher,
-    close: createSessionSystemCloser(
-      [titles, titleReviews],
+    close: createSessionSystemCloser({
+      titles: [titles, titleReviews],
       stream,
       artifactCatalog,
-      coordinatorOwnership.roster,
-      options.durableHistory,
+      roster: coordinatorOwnership.roster,
+      sessions,
+      closeMaintenance: storageMaintenance.close,
+      durableHistory: options.durableHistory,
       durableJsonlPublisher,
-    ),
+    }),
   };
+}
+
+function createSessionActivationService(
+  sessions: ReturnType<typeof createSessionRepository>,
+  facts: SessionFactSink,
+) {
+  return new SessionActivationService({
+    writer: {
+      reopenArchivedSession: async (sessionId) => {
+        const previous = await sessions.get(sessionId);
+        const updated = await sessions.update(sessionId, { archived: false });
+        if (updated && (previous?.visibility ?? 'visible') !== (updated.visibility ?? 'visible')) {
+          facts.handle({ kind: 'visibility-updated', session: updated });
+        }
+        return updated;
+      },
+    },
+    facts,
+  });
 }
 
 function createSessionUsageCapability(
@@ -551,10 +576,12 @@ function createSessionProjectRepository(options: InitializeSessionSystemOptions)
 function createSessionSystemReadyHandler(
   options: InitializeSessionSystemOptions,
   queryCollapseState: ReturnType<typeof createQueryCollapseState>,
+  historyLocations: SessionHistoryLocationResolver,
 ): () => Promise<void> {
   let rootProjectHistoryRepair: Promise<unknown> | undefined;
   let legacyDefaultProjectHistoryRepair: Promise<unknown> | undefined;
   let archivedProjectSidebarBaselineChecked = false;
+  let staleEmptySessionSweep: Promise<unknown> | undefined;
   return async () => {
     rootProjectHistoryRepair ??= repairRootProjectHistory({
       db: options.db,
@@ -589,7 +616,31 @@ function createSessionSystemReadyHandler(
       });
     }
     await queryCollapseState.recoverUnfinished();
+    staleEmptySessionSweep ??= runStartupStaleEmptySessionSweep(options, historyLocations);
+    await staleEmptySessionSweep;
   };
+}
+
+function runStartupStaleEmptySessionSweep(
+  options: InitializeSessionSystemOptions,
+  historyLocations: SessionHistoryLocationResolver,
+) {
+  return sweepStaleEmptyRootSessions({
+    db: options.db,
+    historyLocations,
+    nowMs: options.nowMs ?? Date.now,
+    guard: {
+      mainDatabaseSafeMode: options.mainDatabaseSafeMode === true,
+      persistedStateRecovered: options.recoverPersistedState !== false,
+    },
+    agentInternalWorkspaceDir: (agentName) =>
+      path.join(options.dataDir, 'agents', agentName, 'workspace'),
+    rootAgents: options.rootAgents,
+    ...(options.pinnedSessionIds ? { pinnedSessionIds: options.pinnedSessionIds } : {}),
+    ...(options.staleEmptySessionSweepDiagnostics
+      ? { diagnostics: options.staleEmptySessionSweepDiagnostics }
+      : {}),
+  });
 }
 
 function createSessionRecordService(input: {
@@ -647,6 +698,7 @@ function createSessionMetadataCapabilities(
   const sessions = createSessionRepository({
     db: options.db,
     nowMs,
+    readonlyDatabasePath: path.join(options.dataDir, 'v2', 'sqlite', 'runtime-state.sqlite'),
     agentInternalWorkspaceDir: (agentName) =>
       path.join(options.dataDir, 'agents', agentName, 'workspace'),
   });
@@ -663,7 +715,6 @@ function createSessionMetadataCapabilities(
   });
   return { sessions, historyLocations, interactionMode, planDocuments };
 }
-
 
 function createSessionSnapshotsOwner(
   historyLocations: SessionHistoryLocationResolver,
@@ -822,7 +873,9 @@ function createSessionHistoryCapabilities(
           // Wave 2 (canon 05 §2.5, item 2.1): every append offloads inline
           // image blocks into `<dataDir>/artifacts/<sha256>.<ext>` — the log
           // stores the reference blocks and `offload` events, never base64.
-          imageArtifacts: new ImageArtifactStore({ artifactsDir: resolveArtifactsDir(options.dataDir) }),
+          imageArtifacts: new ImageArtifactStore({
+            artifactsDir: resolveArtifactsDir(options.dataDir),
+          }),
           ...(durablePublisherFactory ? { publisherFactory: durablePublisherFactory } : {}),
         })
       : undefined;
@@ -880,18 +933,38 @@ function createSessionHistoryCapabilities(
   };
 }
 
-/** Session-owned storage retention; the Runtime runner applies config, limits and metrics. */
-function createStorageRetentionPolicies(
-  options: Pick<InitializeSessionSystemOptions, 'db' | 'dataDir' | 'storageRetention'>,
+/** Session-owned storage retention and post-ready background maintenance tasks. */
+function createSessionStorageMaintenance(
+  options: Pick<
+    InitializeSessionSystemOptions,
+    | 'db'
+    | 'dataDir'
+    | 'nowMs'
+    | 'storageRetention'
+    | 'mainDatabaseSafeMode'
+    | 'recoverPersistedState'
+  >,
   ioLane: SessionHistoryIoLane,
-): readonly StorageRetentionPolicy[] {
-  return [
+) {
+  const orphanBlobSweep = createOrphanBlobSweepMaintenance(options);
+  const storageRetentionPolicies: readonly StorageRetentionPolicy[] = [
     ...(options.storageRetention?.pruneTurnDiffs
-      ? [createTurnDiffsRetentionPolicy({ pruneTurnDiffs: options.storageRetention.pruneTurnDiffs })]
+      ? [
+          createTurnDiffsRetentionPolicy({
+            pruneTurnDiffs: options.storageRetention.pruneTurnDiffs,
+          }),
+        ]
       : []),
     createHistoryMutationReceiptRetentionPolicy({ dataDir: options.dataDir, ioLane }),
     createLegacyHistoryRetentionPolicy({ db: options.db, dataDir: options.dataDir }),
   ];
+  return {
+    exports: {
+      storageRetentionPolicies,
+      backgroundMaintenance: orphanBlobSweep.maintenance,
+    },
+    close: orphanBlobSweep.close,
+  };
 }
 
 function queueRuntimeOwnerOptions(
@@ -992,6 +1065,7 @@ function createAgentCapabilities(input: {
     operations: input.operations,
     availability: input.conversationMutationState,
   });
+  const streamProjection = createSessionStreamProjection(input.stream);
   const agentProjection = createSessionSystemAgentProjection({
     subagentExecutions: createSubagentExecutionEvents({
       sessions: input.sessions,
@@ -1003,6 +1077,7 @@ function createAgentCapabilities(input: {
     sessions: input.sessions,
     messages: input.messages,
     stream: input.stream,
+    projectionStream: streamProjection.writer,
     conversationActions,
     conversationFacts: input.options.conversationFacts,
     ...createQueryCollapseAgentProjectionOptions(
@@ -1021,9 +1096,12 @@ function createAgentCapabilities(input: {
     ...(input.options.toolCallMode
       ? { toolCallMode: { policy: input.options.toolCallMode, sessions: input.sessions } }
       : {}),
+    ...(input.options.publishGlobalEvent
+      ? { publishGlobalEvent: input.options.publishGlobalEvent }
+      : {}),
     nowMs: input.nowMs,
   });
-  return { agentProjection, conversationActions };
+  return { agentProjection, conversationActions, streamProjection };
 }
 
 function composeCompactionFactSink(
@@ -1169,20 +1247,26 @@ function createOwnership(
   });
 }
 
-function createSessionSystemCloser(
-  titles: readonly Pick<SessionTitleService, 'close'>[],
-  stream: Pick<SessionStreamService, 'dispose'>,
-  artifactCatalog: Pick<SessionArtifactsService, 'close'>,
-  roster: Pick<CoordinatorRoster, 'close'>,
-  durableHistory?: DurableHistoryStorage,
-  durableJsonlPublisher?: DurableJsonlPublisher,
-): () => Promise<void> {
+function createSessionSystemCloser(deps: {
+  readonly titles: readonly Pick<SessionTitleService, 'close'>[];
+  readonly stream: Pick<SessionStreamService, 'dispose'>;
+  readonly artifactCatalog: Pick<SessionArtifactsService, 'close'>;
+  readonly roster: Pick<CoordinatorRoster, 'close'>;
+  readonly sessions: { close?(): Promise<void> };
+  readonly closeMaintenance: () => Promise<void>;
+  readonly durableHistory?: DurableHistoryStorage;
+  readonly durableJsonlPublisher?: DurableJsonlPublisher;
+}): () => Promise<void> {
   let closePromise: Promise<void> | undefined;
+  const { titles, stream, artifactCatalog, roster, sessions, closeMaintenance } = deps;
+  const { durableHistory, durableJsonlPublisher } = deps;
   async function close(): Promise<void> {
     roster.close?.();
     const results = await Promise.allSettled([
       ...titles.map((service) => service.close()),
       artifactCatalog.close(),
+      sessions.close?.() ?? Promise.resolve(),
+      closeMaintenance(),
     ]);
     stream.dispose();
     // W1: drain the jsonl publisher (flush dirty sessions) while the worker is
@@ -1232,12 +1316,9 @@ function createSessionTitles(
     commitTitle: createTitleCommitter(records, options.facts),
     ...options.title,
   });
-  const reviewPromptSnapshots =
-    options.title.reviewPromptSnapshots ?? options.title.promptSnapshots;
   const titleReviews = new SessionTitleReviewService({
     sessions,
     model: options.title.model,
-    ...(reviewPromptSnapshots ? { promptSnapshots: reviewPromptSnapshots } : {}),
     ...(options.title.locale ? { locale: options.title.locale } : {}),
     waitForGeneration: (sessionId) => titles.waitForGeneration(sessionId),
     commitTitle: async (sessionId, title, expected) => {

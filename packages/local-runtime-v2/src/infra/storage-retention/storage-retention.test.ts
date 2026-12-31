@@ -13,11 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import {
-  parseSmartCleanupConfig,
-  parseStorageRetentionConfig,
-  resetConfig,
-} from '@mavis/config';
+import { parseSmartCleanupConfig, parseStorageRetentionConfig, resetConfig } from '@mavis/config';
 import {
   FsLocalTaskOutputStore,
   SqliteLocalBackgroundTaskStore,
@@ -27,11 +23,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createBackgroundRuntime } from '../../background-runtime.js';
-import {
-  createDatabaseBackupIfPending,
-  createSqliteBackupPreviewer,
-  createSqliteBackupsRetentionPolicy,
-} from '../db/backup.js';
+import { createDatabaseBackupIfPending } from '../db/backup.js';
 import { DatabaseClient } from '../db/client.js';
 import { initializeDatabase } from '../db/initialize.js';
 import { fileHistoryMigrations, legacyPiHistoryRows } from '../db/schema/legacy-session.js';
@@ -49,6 +41,11 @@ import {
   validateProtectedSessionIds,
   type StorageRetentionPolicy,
 } from './index.js';
+
+import {
+  createSqliteBackupRetentionPolicy,
+  createStorageSmartCleanupService,
+} from './sqlite-backup-expiry.js';
 
 const HOUR_MS = 60 * 60 * 1_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -82,11 +79,15 @@ describe('config parsing and mutable update rules for smartCleanup & storageRete
   });
 
   it('parses storageRetention without throwing and marks invalid fields NaN', () => {
-    expect(parseStorageRetentionConfig({ storageRetention: { logsDays: 14, turnDiffsDays: 3 } })).toEqual({
+    expect(
+      parseStorageRetentionConfig({ storageRetention: { logsDays: 14, turnDiffsDays: 3 } }),
+    ).toEqual({
       logsDays: 14,
       turnDiffsDays: 3,
     });
-    const invalidLeaf = parseStorageRetentionConfig({ storageRetention: { logsDays: '7', turnDiffsDays: 5 } });
+    const invalidLeaf = parseStorageRetentionConfig({
+      storageRetention: { logsDays: '7', turnDiffsDays: 5 },
+    });
     expect(Number.isNaN(invalidLeaf?.logsDays)).toBe(true);
     expect(invalidLeaf?.turnDiffsDays).toBe(5);
 
@@ -117,13 +118,13 @@ describe('config parsing and mutable update rules for smartCleanup & storageRete
     const updated = await updateLocalConfigFile({ smartCleanup: { enabled: false } });
     expect(updated.config.smartCleanup).toEqual({ enabled: false });
 
-    await expect(
-      updateLocalConfigFile({ smartCleanup: { enabled: 'false' } }),
-    ).rejects.toThrow('smartCleanup.enabled must be a boolean');
+    await expect(updateLocalConfigFile({ smartCleanup: { enabled: 'false' } })).rejects.toThrow(
+      'smartCleanup.enabled must be a boolean',
+    );
 
-    await expect(
-      updateLocalConfigFile({ storageRetention: { logsDays: 3 } }),
-    ).rejects.toThrow('Local runtime cannot update config field "storageRetention"');
+    await expect(updateLocalConfigFile({ storageRetention: { logsDays: 3 } })).rejects.toThrow(
+      'Local runtime cannot update config field "storageRetention"',
+    );
   });
 });
 
@@ -176,7 +177,13 @@ describe('storage retention registry', () => {
     const summaries = await registry.run();
     expect(ran).toEqual([`turn_diffs:${String(NOW_MS - 5 * DAY_MS)}`]);
     expect(summaries).toEqual([
-      { policy: 'logs', outcome: 'invalid_config', deletedEntries: 0, deletedBytes: 0, durationMs: 0 },
+      {
+        policy: 'logs',
+        outcome: 'invalid_config',
+        deletedEntries: 0,
+        deletedBytes: 0,
+        durationMs: 0,
+      },
       { policy: 'turn_diffs', outcome: 'ok', deletedEntries: 2, deletedBytes: 512, durationMs: 0 },
     ]);
     expect(warnings).toContainEqual({
@@ -184,9 +191,21 @@ describe('storage retention registry', () => {
       message: 'storage retention setting is invalid; policy skipped',
     });
     expect(reclaimSpace).toHaveBeenCalledTimes(1);
-    expect(metrics.some((m) => m.name === 'storage_retention_runs_total' && m.labels?.outcome === 'invalid_config')).toBe(true);
-    expect(metrics.some((m) => m.name === 'storage_retention_freed_total' && m.labels?.freed_bucket === 'lt_10mib')).toBe(true);
-    expect(metrics.some((m) => m.name === 'storage_space_reclaim_total' && m.labels?.outcome === 'reclaimed')).toBe(true);
+    expect(
+      metrics.some(
+        (m) => m.name === 'storage_retention_runs_total' && m.labels?.outcome === 'invalid_config',
+      ),
+    ).toBe(true);
+    expect(
+      metrics.some(
+        (m) => m.name === 'storage_retention_freed_total' && m.labels?.freed_bucket === 'lt_10mib',
+      ),
+    ).toBe(true);
+    expect(
+      metrics.some(
+        (m) => m.name === 'storage_space_reclaim_total' && m.labels?.outcome === 'reclaimed',
+      ),
+    ).toBe(true);
     expect(infos.some((i) => i.message === 'local-runtime-v2 storage space reclaimed')).toBe(true);
 
     // Manual mode skips age settings, uses cutoffMs = nowMs, and runs manual policies.
@@ -246,7 +265,13 @@ describe('storage retention registry', () => {
     const summaries = await registry.run(controller.signal, 'manual');
     expect(summaries).toEqual([
       { policy: 'logs', outcome: 'partial', deletedEntries: 1, deletedBytes: 10, durationMs: 0 },
-      { policy: 'turn_diffs', outcome: 'partial', deletedEntries: 0, deletedBytes: 0, durationMs: 0 },
+      {
+        policy: 'turn_diffs',
+        outcome: 'partial',
+        deletedEntries: 0,
+        deletedBytes: 0,
+        durationMs: 0,
+      },
     ]);
     expect(secondRun).not.toHaveBeenCalled();
     expect(reclaimSpace).not.toHaveBeenCalled();
@@ -316,7 +341,7 @@ describe('sqlite_backups retention policy and preview', () => {
     await setMtime(join(backupDir, newerOldId), NOW_MS - 4 * DAY_MS);
     await setMtime(join(backupDir, youngUnverifiedId), NOW_MS - 1 * DAY_MS);
 
-    const previewer = createSqliteBackupPreviewer({
+    const previewer = createStorageSmartCleanupService({
       dataDir,
       nowMs: () => NOW_MS,
     });
@@ -326,7 +351,7 @@ describe('sqlite_backups retention policy and preview', () => {
     expect(preview.removableBytes).toBeGreaterThan(0);
 
     const registry = createStorageRetentionRunner({ nowMs: () => NOW_MS });
-    registry.register(createSqliteBackupsRetentionPolicy({ dataDir }));
+    registry.register(createSqliteBackupRetentionPolicy({ dataDir }));
     const autoRun = await registry.run();
     expect(autoRun[0]?.outcome).toBe('ok');
     expect(autoRun[0]?.deletedEntries).toBe(2); // oldId and newerOldId removed; youngUnverifiedId is newest & recent
@@ -349,7 +374,7 @@ describe('sqlite_backups retention policy and preview', () => {
     if (!verified.created) throw new Error('expected backup');
 
     const manualRegistry = createStorageRetentionRunner({ nowMs: () => Date.now() + 1_000 });
-    manualRegistry.register(createSqliteBackupsRetentionPolicy({ dataDir }));
+    manualRegistry.register(createSqliteBackupRetentionPolicy({ dataDir }));
     const manualRun = await manualRegistry.run(undefined, 'manual');
     expect(manualRun[0]?.outcome).toBe('ok');
     expect(manualRun[0]?.deletedEntries).toBe(1); // verified backup removed; youngUnverifiedId skipped as in_use
@@ -498,7 +523,15 @@ describe('history_mutation_receipts and legacy_history retention policies', () =
       published: boolean,
       mtimeMs: number,
     ) => {
-      const sessionDir = join(dataDir, 'v2', 'sessions', '2026', '11', '28', `10-00-00-000-${sessionId}`);
+      const sessionDir = join(
+        dataDir,
+        'v2',
+        'sessions',
+        '2026',
+        '11',
+        '28',
+        `10-00-00-000-${sessionId}`,
+      );
       const stagingDir = join(sessionDir, `.history-mutation-${opId}`);
       await mkdir(stagingDir, { recursive: true });
       await writeFile(
@@ -662,8 +695,8 @@ describe('background-runtime smartCleanup integration', () => {
     expect(preview.removable).toEqual([]);
     const manual = await background.storageSmartCleanup!.run();
     expect(ran).toHaveBeenCalledTimes(1);
-    expect(manual.some((summary) => summary.policy === 'llm_inspector' && summary.outcome === 'ok')).toBe(
-      true,
-    );
+    expect(
+      manual.some((summary) => summary.policy === 'llm_inspector' && summary.outcome === 'ok'),
+    ).toBe(true);
   });
 });

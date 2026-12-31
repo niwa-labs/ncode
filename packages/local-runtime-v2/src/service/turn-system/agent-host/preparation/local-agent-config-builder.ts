@@ -2,9 +2,8 @@ import {
   composeSystemPromptSections,
   isTrustedHostCapabilityPlugin,
   planPromptSkillCatalog,
+  DEFAULT_OUTPUT_REVISION_INSTRUCTION,
   DEFAULT_RETRY_CONTINUATION_PROMPT,
-  readOutputRevisionInstruction,
-  RETRY_CONTINUATION_PROMPT_KEY,
   rootSessionContextMode,
   type AgentExecutionSnapshot,
   type LocalAgentExecutionProfile,
@@ -31,15 +30,9 @@ import {
   type ResolvedAgentCapabilities,
 } from '@mavis/config';
 import type { IAgentConfig } from '@mavis/protocol';
-import { isCoordinatorAgent } from '@mavis/shared/agent-coordination';
+import { isBrowserUseHostCapability, isCoordinatorAgent } from '@mavis/shared/agent-coordination';
 import { isForkedTaskSession } from '@mavis/shared';
 import { isTrustedBuiltinCreationSource } from '@mavis/agent-tools/desktop/subagent-roles';
-import {
-  isPromptSnapshotInvalidError,
-  PromptSnapshotInvalidError,
-  type PromptReadScope,
-  type PromptSnapshotSource,
-} from '@mavis/agent-runtime';
 import {
   isPtcStoreEnabled,
   isRunCodeEnabled,
@@ -164,8 +157,6 @@ export interface LocalAgentConfigBuilderOptions {
   readonly sessionToolPolicy?: {
     get(sessionId: string): { readonly allow: ReadonlySet<string> } | undefined;
   };
-  /** Captures the single prompt snapshot used by profile and extension assembly. */
-  readonly promptSnapshots?: PromptSnapshotSource;
   /** Applied to every surface except hidden task children; never persisted. */
   readonly systemPromptOverrides?: SystemPromptOverrides;
   readonly logger?: LocalAgentConfigBuilderLogger;
@@ -290,61 +281,29 @@ export class LocalAgentConfigBuilder {
     readonly agentConfig: IAgentConfig;
     readonly outputRevisionInstruction: string;
     readonly retryContinuationPrompt?: string;
-    readonly promptRead?: PromptReadScope;
     readonly additionalWorkspaceRoots?: readonly string[];
     readonly skillAvailabilityNotice?: string;
   }> {
     const agentShell = await this.resolveAgentShell?.(input.session.sessionId);
     const scoped = await this.workspaceRoots.scope(input);
-    const source = this.options.promptSnapshots;
-    const promptRead =
-      input.promptRead ?? (source ? { source, snapshot: await source.capture() } : undefined);
-    return this.withBuiltinSnapshotFallback(promptRead, (scope) =>
-      this.buildPreparedForPromptScope(scoped, scope, agentShell),
-    );
-  }
-
-  /** An invalid prompt snapshot falls back to the builtin one, for a Turn and a preview alike. */
-  private async withBuiltinSnapshotFallback<T>(
-    promptRead: PromptReadScope | undefined,
-    build: (promptRead: PromptReadScope | undefined) => Promise<T>,
-  ): Promise<T> {
-    const source = this.options.promptSnapshots;
-    try {
-      return await build(promptRead);
-    } catch (error) {
-      if (!source || !promptRead || !isPromptSnapshotInvalidError(error)) throw error;
-      return build({ source, snapshot: await source.captureBuiltin() });
-    }
-  }
-
-  private async buildPreparedForPromptScope(
-    input: AgentConfigBuildInput & { readonly additionalWorkspaceRoots?: readonly string[] },
-    promptRead: PromptReadScope | undefined,
-    agentShell: ResolvedAgentShell | undefined,
-  ) {
-    const outputRevisionInstruction = await readOutputRevisionInstruction(promptRead);
-    const retryContinuationPrompt = await readRetryContinuationPrompt(promptRead, input);
-    await validateWorkflowPromptScope(promptRead);
-    const built = await this.buildForPromptScope(input, promptRead, agentShell);
+    const retryContinuationPrompt = readRetryContinuationPrompt(scoped);
+    const built = await this.buildForPromptScope(scoped, agentShell);
     return {
       agentConfig: built.agentConfig,
       ...(built.skillAvailabilityNotice
         ? { skillAvailabilityNotice: built.skillAvailabilityNotice }
         : {}),
       ...(agentShell ? { agentShell } : {}),
-      outputRevisionInstruction,
+      outputRevisionInstruction: DEFAULT_OUTPUT_REVISION_INSTRUCTION,
       ...(retryContinuationPrompt ? { retryContinuationPrompt } : {}),
-      ...(promptRead ? { promptRead } : {}),
-      ...(input.additionalWorkspaceRoots
-        ? { additionalWorkspaceRoots: input.additionalWorkspaceRoots }
+      ...(scoped.additionalWorkspaceRoots
+        ? { additionalWorkspaceRoots: scoped.additionalWorkspaceRoots }
         : {}),
     };
   }
 
   private async buildForPromptScope(
     input: AgentConfigBuildInput & { readonly additionalWorkspaceRoots?: readonly string[] },
-    promptRead?: PromptReadScope,
     shell?: ResolvedAgentShell,
   ): Promise<{
     readonly agentConfig: IAgentConfig;
@@ -375,7 +334,6 @@ export class LocalAgentConfigBuilder {
         (sessionPtcMode === true && isPtcStoreEnabled(effectiveBeta)));
     const profileAndBinding = await this.renderProfileForTurn({
       ...input,
-      ...(promptRead ? { promptRead } : {}),
       ptcRequested: runtimeFacts.ptcEnabled,
       ptcStoreRequested,
     });
@@ -575,14 +533,10 @@ export class LocalAgentConfigBuilder {
       preview: { override: null },
     };
     const scoped = input.unsavedSession ? buildInput : await this.workspaceRoots.scope(buildInput);
-    const source = this.options.promptSnapshots;
-    const promptRead = source ? { source, snapshot: await source.capture() } : undefined;
     const shell = input.unsavedSession
       ? undefined
       : await this.resolveAgentShell?.(input.session.sessionId);
-    const built = await this.withBuiltinSnapshotFallback(promptRead, (scope) =>
-      this.buildForPromptScope(scoped, scope, shell),
-    );
+    const built = await this.buildForPromptScope(scoped, shell);
     const defaultPrompt = composeSystemPromptSections(built.composeFacts);
     if (!input.override) {
       return { systemPrompt: defaultPrompt.text, sections: defaultPrompt.sections, defaultPrompt };
@@ -661,7 +615,6 @@ export class LocalAgentConfigBuilder {
     readonly session: SessionContext;
     readonly agent: AgentExecutionSnapshot;
     readonly isSessionFirstTurn: boolean;
-    readonly promptRead?: PromptReadScope;
     readonly ptcRequested?: boolean;
     readonly ptcStoreRequested?: boolean;
   }): Promise<{
@@ -682,11 +635,7 @@ export class LocalAgentConfigBuilder {
     const ptcStoreRequested = noBuiltinTools
       ? false
       : (input.ptcStoreRequested ?? (ptcRequested && isPtcStoreEnabled(effectiveBeta)));
-    const {
-      ptcRequested: _ignoredPtc,
-      ptcStoreRequested: _ignoredPtcStore,
-      ...restInput
-    } = input;
+    const { ptcRequested: _ignoredPtc, ptcStoreRequested: _ignoredPtcStore, ...restInput } = input;
     const profile = await source.render({
       ...restInput,
       ...ptcRequestedField({ ptcEnabled: ptcRequested }),
@@ -733,8 +682,6 @@ type AgentConfigBuildInput = {
   readonly interactiveSurface?: boolean;
   readonly desktopCapabilities?: AgentHostTurnCapabilityView;
   readonly clientIntent?: string;
-  /** Internal Greeting scope captured before its content was rendered. */
-  readonly promptRead?: PromptReadScope;
   /**
    * A real Turn: may start or advance the Session's skill catalog window. Side builds
    * (manual compaction, title, advisor, Context Debug) only read it.
@@ -751,30 +698,10 @@ type AgentConfigBuildInput = {
   readonly preview?: { readonly override: SystemPromptOverrideFacts | null };
 };
 
-const PLAN_MODE_WORKFLOW_PROMPT_KEYS = ['workflow/plan-mode/agent-entry.md'] as const;
-
-async function validateWorkflowPromptScope(scope: PromptReadScope | undefined): Promise<void> {
-  if (!scope) return;
-  for (const key of PLAN_MODE_WORKFLOW_PROMPT_KEYS) {
-    const result = await scope.source.read(scope.snapshot, key);
-    if (result.kind === 'invalid') {
-      throw new PromptSnapshotInvalidError(`Workflow prompt cannot be read: ${key}`);
-    }
-  }
-}
-
-async function readRetryContinuationPrompt(
-  scope: PromptReadScope | undefined,
-  input: AgentConfigBuildInput,
-): Promise<string | undefined> {
-  if (input.clientIntent !== 'retry-continuation') return undefined;
-  if (!scope) return DEFAULT_RETRY_CONTINUATION_PROMPT;
-  const result = await scope.source.read(scope.snapshot, RETRY_CONTINUATION_PROMPT_KEY);
-  if (result.kind === 'found') return result.content;
-  if (result.kind === 'missing') return DEFAULT_RETRY_CONTINUATION_PROMPT;
-  throw new PromptSnapshotInvalidError(
-    `Desktop task prompt cannot be read: ${RETRY_CONTINUATION_PROMPT_KEY}`,
-  );
+function readRetryContinuationPrompt(input: AgentConfigBuildInput): string | undefined {
+  return input.clientIntent === 'retry-continuation'
+    ? DEFAULT_RETRY_CONTINUATION_PROMPT
+    : undefined;
 }
 
 /**
@@ -842,11 +769,17 @@ async function loadPromptLayers(parameters: {
   const sessionPolicy = options.sessionToolPolicy?.get(input.session.sessionId);
   const staticIdentity = profile
     ? Promise.resolve({ basePrompt: '', sessionPrompt: '' })
-    : readStaticIdentity(input, runtimeFacts, staticPrompts, capabilityOptions, {
-      ...(sessionPolicy ? { builtinToolAllowlist: sessionPolicy.allow } : {}),
-      externalToolsOnly: noBuiltinToolsFromEnv(process.env),
-      advisorBound: input.session.advisor?.enabled === true,
-    });
+    : readStaticIdentity({
+        input,
+        runtimeFacts,
+        staticPrompts,
+        capabilityOptions,
+        admission: {
+          ...(sessionPolicy ? { builtinToolAllowlist: sessionPolicy.allow } : {}),
+          externalToolsOnly: noBuiltinToolsFromEnv(process.env),
+          advisorBound: input.session.advisor?.enabled === true,
+        },
+      });
   const loaded = await Promise.all([
     staticIdentity,
     isCoordinatorProfile(profile)
@@ -880,12 +813,17 @@ async function loadPromptLayers(parameters: {
     input.desktopCapabilities,
     skillFacts,
   );
+  const operatorBlockedPlugins = browserUsePluginsUnderOperatorBlock(
+    profile,
+    input.desktopCapabilities,
+  );
   const desktopSkills = (input.desktopCapabilities?.skills ?? []).filter((skill) => {
     const name = normalizedSkillName(skill.name);
     return (
       !(hideCodeReviewSkill && name === CODE_REVIEW_SKILL_NAME) &&
       !standaloneNames.has(name) &&
-      !inactiveHostCapabilityPlugins.has(skill.pluginName)
+      !inactiveHostCapabilityPlugins.has(skill.pluginName) &&
+      !operatorBlockedPlugins.has(normalizedSkillName(skill.pluginName))
     );
   });
   return {
@@ -1017,9 +955,7 @@ function createPromptCapabilityOptions(
     isLegacyMemoryRecallEnabled(config.memory, runtimeFacts.resourceAgentName) &&
     (memoryReadEnabled || memoryWriteEnabled);
   return {
-    ...(agent.builtinCapabilities
-      ? { builtinCapabilities: runtimeFacts.builtinCapabilities }
-      : {}),
+    ...(agent.builtinCapabilities ? { builtinCapabilities: runtimeFacts.builtinCapabilities } : {}),
     memoryEnabled,
     memoryReadEnabled,
     memoryWriteEnabled,
@@ -1049,6 +985,24 @@ function inactiveComputerUsePlugins(
     capabilities.plugins
       .filter((plugin) => isTrustedHostCapabilityPlugin(plugin, 'computer-use'))
       .map((plugin) => plugin.name),
+  );
+}
+
+/**
+ * Plugins whose Host Binding is Browser Use, for a trusted profile with `blockOperatorTools`
+ * (Bunny): the tool catalog removes `browser` / `mcp_browser` from its own Turns whatever the
+ * Browser state is, so the Skill that only describes them is not listed either. Its tasks keep
+ * both. Mirrors the operator-tool filter in harness `local-turn-tool-authority.ts`.
+ */
+function browserUsePluginsUnderOperatorBlock(
+  profile: LocalAgentExecutionProfile | undefined,
+  capabilities: AgentHostTurnCapabilityView | undefined,
+): ReadonlySet<string> {
+  if (trustedProfileCoordination(profile)?.blockOperatorTools !== true) return new Set();
+  return new Set(
+    (capabilities?.hostBindings ?? [])
+      .filter((binding) => isBrowserUseHostCapability(binding.hostCapability))
+      .map((binding) => normalizedSkillName(binding.pluginName)),
   );
 }
 
@@ -1083,25 +1037,26 @@ function toResolvedAgentCapabilities(
   };
 }
 
-async function readStaticIdentity(
-  input: {
+async function readStaticIdentity(parameters: {
+  readonly input: {
     readonly session: SessionContext;
     readonly agent: AgentExecutionSnapshot;
-  },
-  runtimeFacts: AgentRuntimeFacts,
-  staticPrompts: LocalStaticPromptReader,
-  capabilityOptions: {
+  };
+  readonly runtimeFacts: AgentRuntimeFacts;
+  readonly staticPrompts: LocalStaticPromptReader;
+  readonly capabilityOptions: {
     readonly builtinCapabilities?: ResolvedAgentCapabilities;
     readonly memoryEnabled: boolean;
     readonly memoryReadEnabled: boolean;
     readonly memoryWriteEnabled: boolean;
-  },
-  admission: {
+  };
+  readonly admission: {
     readonly builtinToolAllowlist?: ReadonlySet<string>;
     readonly externalToolsOnly?: boolean;
     readonly advisorBound?: boolean;
-  },
-): Promise<{ readonly basePrompt: string; readonly sessionPrompt: string }> {
+  };
+}): Promise<{ readonly basePrompt: string; readonly sessionPrompt: string }> {
+  const { input, runtimeFacts, staticPrompts, capabilityOptions, admission } = parameters;
   const surface = resolveAgentPromptSurface(input.session, undefined);
   const metadata = input.agent.metadata;
   const trustedBuiltin = isTrustedBuiltinCreationSource(metadata?.creationSource);
@@ -1180,6 +1135,7 @@ function loadMemoryFacts(input: {
       config.memory?.enabled !== false &&
       writeEnabled &&
       profile?.surface !== 'task-child',
+    memoryV2: isMemoryV2Enabled(config.memory),
   });
 }
 

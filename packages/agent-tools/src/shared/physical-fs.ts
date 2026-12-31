@@ -19,8 +19,8 @@ const physicalFs: typeof fs = process.versions.electron
   : fs;
 const physicalPromises = process.versions.electron ? physicalFs.promises : fsPromises;
 
-export const { existsSync, statSync } = physicalFs;
-export const { access, mkdir, open, readdir, readFile, realpath, stat, unlink, writeFile } =
+export const { existsSync, realpathSync, statSync } = physicalFs;
+export const { access, lstat, mkdir, open, readdir, readFile, realpath, stat, unlink, writeFile } =
   physicalPromises;
 
 /** The core tool fs port backed by the physical filesystem (desktop and v1 cloud default). */

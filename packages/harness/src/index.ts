@@ -4,21 +4,15 @@ export * from './context-usage/index.js';
 export * from './contracts/session.js';
 export * from './engine/index.js';
 export * from './agent-host/runner/input-safety.js';
+export * from './agent-host/runner/gateway/safety-withdrawal.js';
 export {
   type HostCapabilityAdapter,
   type HostCapabilityResolver,
 } from './agent-host/assembly/host-capability/contracts.js';
 export {
   getHostCapabilityTarget,
-  getHostToolDiscoverySkills,
   HostCapabilityRegistry,
-  type OnDemandHostToolDefinition,
 } from './agent-host/assembly/host-capability/registry.js';
-export {
-  createHostSkillContractsDedupHook,
-  HOST_SKILL_CONTRACTS_SYMBOL,
-  withHostSkillContracts,
-} from './agent-host/assembly/host-capability/skill-disclosure.js';
 export {
   prepareSteeringTeardownCanonicalInput,
   type BackgroundReminderFacts,
@@ -40,10 +34,12 @@ export {
 } from '@mavis/plugin-hooks';
 export {
   createLocalTurnToolCatalogInput,
+  isPtcEnabledInAgentConfig,
   readAdvisorBinding,
   readAdvisorToolBinding,
   readAgentProfile,
   readTrustedAgentCoordination,
+  resolveAdmittedThreadGoalToolNames,
   type LocalTurnToolCatalogBuildInput,
   type LocalTurnToolCatalogSource,
 } from './agent-host/assembly/local-turn-tool-catalog-source.js';
@@ -142,8 +138,6 @@ export { agentShellInstructions } from './agent-host/preparation/config/agent-sh
 export {
   DEFAULT_OUTPUT_REVISION_INSTRUCTION,
   DEFAULT_RETRY_CONTINUATION_PROMPT,
-  readOutputRevisionInstruction,
-  RETRY_CONTINUATION_PROMPT_KEY,
 } from './agent-host/preparation/config/prompt-templates.js';
 export {
   type ContextUsagePromptRange,
@@ -172,9 +166,7 @@ export {
   type PromptOverrideTurnFacts,
   type PromptOverrideTurnFields,
 } from './agent-host/preparation/prompt-override-turn-fields.js';
-export {
-  rootSessionContextMode,
-} from './agent-host/preparation/session-read.js';
+export { rootSessionContextMode } from './agent-host/preparation/session-read.js';
 export {
   CORE_ALLOWED_TOOL_NAMES,
   CORE_OPT_IN_TOOL_NAMES,
@@ -236,9 +228,11 @@ export {
 } from './agent-host/runner/prompt-suggestion/prompt-suggestion-policy.js';
 export {
   createPromptSuggestionService,
+  type PromptSuggestionAttemptContext,
   type PromptSuggestionReadResult,
   type PromptSuggestionReadStatus,
   type PromptSuggestionResult,
+  type PromptSuggestionServiceOptions,
   type PromptSuggestionTurnPort,
 } from './agent-host/runner/prompt-suggestion/prompt-suggestion-service.js';
 export { defaultPtcWorkerUrl } from './agent-host/assembly/local-turn-tool-ptc-catalog.js';
@@ -252,6 +246,10 @@ export {
   hasVisibleAssistantText,
   type AssistantReplyProgress,
 } from './agent-host/runner/output/send-to-user-display-projection.js';
+export {
+  sendToUserCalls,
+  type SendToUserCallFact,
+} from './agent-host/runner/output/send-to-user-call-ledger.js';
 export {
   type HarnessSafetyConfig,
   type SafetyCheck,

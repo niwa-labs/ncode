@@ -176,12 +176,7 @@ export interface ConfiguredMcpConnectionTestResult {
 }
 
 type LocalMcpPublicStatus =
-  | 'pending_approval'
-  | 'available'
-  | 'configured'
-  | 'disabled'
-  | 'error'
-  | 'unavailable';
+  'available' | 'configured' | 'pending_approval' | 'disabled' | 'error' | 'unavailable';
 
 export interface LocalMcpPublicServerStatus {
   name: string;
@@ -198,6 +193,12 @@ export interface LocalMcpPublicServerCapability extends LocalMcpPublicServerStat
   sourceScope?: 'project' | 'session';
   managed: boolean;
   tools: Array<{ name: string; description?: string }>;
+  /** Command (stdio) or origin (remote) for project servers; never exposes args, env values, headers, or URL query. */
+  target?: string;
+  /** Canonical unexpanded entry digest for optimistic approval binding. */
+  entryDigest?: string;
+  /** Host environment variable names referenced via `${VAR}` by a project server. */
+  referencedEnvVars?: string[];
 }
 
 /** Public alias retained for local-runtime callers; MCP owns the wire shape. */
@@ -296,34 +297,40 @@ export interface McpRuntimeCapability {
   }): Promise<McpToolEntry[]>;
 }
 
+export type ProjectMcpServerStatus =
+  'pending_approval' | 'configured' | 'available' | 'disabled' | 'error';
+
+export interface ProjectMcpServerPreview {
+  name: string;
+  transport: string;
+  target: string;
+  status: ProjectMcpServerStatus;
+  approved: boolean;
+  /** An earlier configuration of this server was approved; the current one is not. */
+  configChanged?: boolean;
+  entryDigest?: string;
+  referencedEnvVars: string[];
+  error?: string;
+}
+
 /** Process-local project configuration inspection; never includes credentials. */
 export interface ProjectMcpPreview {
-  root: string;
+  root?: string;
   path: string;
   digest: string;
   error?: string;
-  servers: Array<{
-    name: string;
-    transport: string;
-    target: string;
-    status: 'pending_approval' | 'configured' | 'available' | 'disabled' | 'error';
-    referencedEnvVars: string[];
-    entryDigest?: string;
-    /** True when a different digest was previously approved and `.mcp.json` changed. */
-    configChanged?: boolean;
-    error?: string;
-  }>;
+  servers: ProjectMcpServerPreview[];
 }
 
-export interface ProjectMcpApproveInput {
-  sessionId?: string;
+export interface ProjectMcpApprovalInput {
   workspaceRoot: string;
   serverName: string;
+  sessionId?: string;
+  /** When provided, approval fails if the current `.mcp.json` entry digest differs from the previewed one. */
   expectedEntryDigest?: string;
 }
 
-export interface ProjectMcpRevokeInput {
-  sessionId?: string;
-  workspaceRoot: string;
-  serverName: string;
+export interface ProjectMcpRevokeResult {
+  revoked: boolean;
+  server?: ProjectMcpServerPreview;
 }

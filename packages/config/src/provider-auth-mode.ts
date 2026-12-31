@@ -1,3 +1,8 @@
+import {
+  isLegacyManagedMinimaxCustomProvider,
+  isManagedMinimaxBaseUrl,
+} from '@mavis/shared/byok-model-policy';
+
 export type ProviderAuthMode = 'managed-login' | 'api-key' | 'oauth';
 
 export type ProviderAuthModeSource = 'explicit' | 'inferred-managed-base-url' | 'default-api-key';
@@ -16,17 +21,6 @@ export interface ResolvedProviderAuthMode {
   warnings: string[];
 }
 
-const MANAGED_PROVIDER_HOSTS = [
-  'code.minimax.io',
-  'code.minimax.cn',
-  'agent.minimax.io',
-  'agent.minimax.cn',
-  // Retain the historical China origin so existing user config migrates as managed.
-  'agent.minimaxi.com',
-] as const;
-
-const MANAGED_PROVIDER_ORIGINS = new Set(MANAGED_PROVIDER_HOSTS.map((host) => `https://${host}`));
-
 export type UnifiedModelProviderKind = 'minimax-managed' | 'minimax-api-key' | 'oauth' | 'custom';
 
 export interface ResolveCustomProviderKindInput {
@@ -44,10 +38,7 @@ export interface ResolveBuiltinProviderKindInput {
 
 /** Recognizes generated MiniMax aliases (both prefixed and bare keys), including dangling refs, while preserving custom endpoints. */
 export function isLegacyManagedMinimaxProvider(providerId: string, baseURL?: string): boolean {
-  return (
-    /^(?:custom_provider:)?minimax-legacy(?:-\d+)?$/u.test(providerId) &&
-    (!baseURL || isManagedProviderBaseUrl(baseURL))
-  );
+  return isLegacyManagedMinimaxCustomProvider(providerId, baseURL);
 }
 
 /**
@@ -84,16 +75,7 @@ export function resolveBuiltinProviderKind(
 }
 
 export function isManagedProviderBaseUrl(baseURL: string): boolean {
-  try {
-    const parsed = new URL(baseURL);
-    // URL credentials change the authority string the user intended to trust.
-    // Treat them as untrusted even when the host portion matches an allowlisted
-    // managed MiniMax origin, matching the preview opencode plugin contract.
-    if (parsed.username || parsed.password) return false;
-    return MANAGED_PROVIDER_ORIGINS.has(parsed.origin.toLowerCase());
-  } catch {
-    return false;
-  }
+  return isManagedMinimaxBaseUrl(baseURL);
 }
 
 function parseExplicitAuthMode(value: unknown): ProviderAuthMode | undefined {

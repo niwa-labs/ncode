@@ -73,7 +73,9 @@ interface LayoutScrollSnapshot {
   readonly width: number;
   readonly height: number;
   anchorAt(row: number, col?: number): TranscriptViewAnchor | undefined;
-  positionOf(anchor: TranscriptViewAnchor): { readonly row: number; readonly col: number } | undefined;
+  positionOf(
+    anchor: TranscriptViewAnchor,
+  ): { readonly row: number; readonly col: number } | undefined;
 }
 
 interface FullscreenBodyComponent extends MouseAwareComponent {
@@ -101,12 +103,13 @@ export class TuiChatLayout implements Component {
     return rows;
   }
 
+  /** Rebuild the transcript prefix when the terminal has erased native history. */
   resetNativeHistory(): void {
-    if (isStableRowsAwareComponent(this.parts.transcript)) {
-      this.parts.transcript.resetNativeHistory?.();
-    }
+    const transcript = this.parts.transcript;
+    if (isStableRowsAwareComponent(transcript)) transcript.resetNativeHistory?.();
     this.documentPreludeRows = 0;
     this.discardedRows = 0;
+    this.cachedInsetTranscript = undefined;
   }
 
   getViewportLayoutKey(): string | undefined {
@@ -115,11 +118,9 @@ export class TuiChatLayout implements Component {
   readonly fullscreenLayoutRoot: Component;
   private readonly fullscreenBodyViewport: ScrollView;
   private pendingFullscreenFrame:
-    | { readonly width: number; readonly frame: FullscreenChatFrame }
-    | undefined;
+    { readonly width: number; readonly frame: FullscreenChatFrame } | undefined;
   private fullscreenFooterFrame:
-    | { readonly width: number; readonly frame: FullscreenChatFrame }
-    | undefined;
+    { readonly width: number; readonly frame: FullscreenChatFrame } | undefined;
   private fullscreenBodyMouseTarget: Component | undefined;
   private fullscreenBodyHorizontalPadding = 0;
   private fullscreenBodyMouseRange: ChatFrameRange | undefined;
@@ -311,8 +312,15 @@ export class TuiChatLayout implements Component {
     // Activity/transcript updates may preserve host scrolling. Every transient
     // section participates here so new controls cannot silently leave blank rows.
     const viewportLayout = [
-      surface, interactionActive, interaction.length, composer.length, followUp.length,
-      goal.length, notice.length, tasks.length, status.length,
+      surface,
+      interactionActive,
+      interaction.length,
+      composer.length,
+      followUp.length,
+      goal.length,
+      notice.length,
+      tasks.length,
+      status.length,
     ];
     if (surface === 'welcome') {
       this.recordFlightState({
@@ -496,7 +504,13 @@ export class TuiChatLayout implements Component {
   }
 
   private renderFullscreenBody(width: number): string[] {
-    const frame = this.resolveFullscreenFrame(width);
+    // Footer measurement owns the full frame; the ScrollView passes the narrower
+    // content width here. Reuse that frame instead of rendering the footer again.
+    const pending = this.pendingFullscreenFrame ?? this.fullscreenFooterFrame;
+    const frame =
+      pending && this.fullscreenBodyViewport.getContentWidth(pending.width) === width
+        ? pending.frame
+        : this.resolveFullscreenFrame(width);
     this.pendingFullscreenFrame = undefined;
     this.fullscreenBodyMouseTarget = frame.bodyMouseTarget;
     this.fullscreenBodyHorizontalPadding = frame.horizontalPadding;
@@ -556,9 +570,16 @@ export class TuiChatLayout implements Component {
   // gutter. Rendering history for both widths thrashes every transcript cache.
   private composeFullscreenFrame(width: number, includeBody = true): FullscreenChatFrame {
     const frame = resolveChatFrame(width, this.terminal.rows);
+    const bodyFrame = resolveChatFrame(
+      this.fullscreenBodyViewport.getContentWidth(width),
+      this.terminal.rows,
+    );
     const surface = this.getSurface();
     const renderPart = (component: Component): string[] => [
       ...insetLines(component.render(frame.contentWidth), frame.horizontalPadding),
+    ];
+    const renderBody = (component: Component): string[] => [
+      ...insetLines(component.render(bodyFrame.contentWidth), bodyFrame.horizontalPadding),
     ];
     const activity = renderPart(this.parts.activity);
     const interactionMounted = isActiveAwareComponent(this.parts.interaction)
@@ -571,7 +592,7 @@ export class TuiChatLayout implements Component {
         ? this.parts.interaction
         : undefined;
     const fullInteraction =
-      interactionMounted === false || viewportInteraction ? [] : renderPart(this.parts.interaction);
+      interactionMounted === false || viewportInteraction ? [] : renderBody(this.parts.interaction);
     const interactionActive = interactionMounted ?? fullInteraction.length > 0;
     if (includeBody) {
       this.recordFlightState({
@@ -594,18 +615,20 @@ export class TuiChatLayout implements Component {
       const interaction = viewportInteraction
         ? insetLines(
             viewportInteraction.renderViewport(
-              frame.contentWidth,
+              bodyFrame.contentWidth,
               Math.max(1, (this.terminal.rows || 24) - activity.length - status.length),
             ),
-            frame.horizontalPadding,
+            bodyFrame.horizontalPadding,
           )
         : fullInteraction;
-      if (!includeBody) return {
-        body: [], footerSections: [[], [], [], activity, [], status],
-        horizontalPadding: frame.horizontalPadding,
-      };
-      const welcome = renderPart(this.parts.welcome);
-      const transcript = renderPart(this.parts.transcript);
+      if (!includeBody)
+        return {
+          body: [],
+          footerSections: [[], [], [], activity, [], status],
+          horizontalPadding: frame.horizontalPadding,
+        };
+      const welcome = renderBody(this.parts.welcome);
+      const transcript = renderBody(this.parts.transcript);
       const welcomeAndTranscript = joinWelcomeAndTranscript(welcome, transcript);
       const prelude = [
         ...welcomeAndTranscript,
@@ -617,12 +640,12 @@ export class TuiChatLayout implements Component {
         footerSections: [[], [], [], activity, [], status],
         bodyMouseTarget: this.parts.interaction,
         bodyMouseRange: { start: prelude.length, end: prelude.length + interaction.length },
-        horizontalPadding: frame.horizontalPadding,
+        horizontalPadding: bodyFrame.horizontalPadding,
         bodySnapshot: createBodyRowSnapshot(
           getTranscriptRowMap(this.parts.transcript),
           transcript,
           welcomeAndTranscript.length - transcript.length,
-          frame.horizontalPadding,
+          bodyFrame.horizontalPadding,
           width,
           body.length,
         ),
@@ -632,7 +655,7 @@ export class TuiChatLayout implements Component {
     const goal = this.parts.goal ? renderPart(this.parts.goal) : [];
     const followUp = renderPart(this.parts.followUp);
     const composer = renderPart(this.parts.composer);
-    const notice = surface === 'welcome' && this.parts.notice ? renderPart(this.parts.notice) : [];
+    const notice = surface === 'welcome' && this.parts.notice ? renderBody(this.parts.notice) : [];
     const status = this.renderStatus(
       frame,
       goal.length + followUp.length + activity.length + composer.length + notice.length + 1,
@@ -642,10 +665,12 @@ export class TuiChatLayout implements Component {
       goal.length + followUp.length + activity.length + composer.length + status.length,
       surface === 'conversation' ? 1 : Math.max(1, notice.length + 1),
     );
-    if (!includeBody) return {
-      body: [], footerSections: [goal, followUp, tasks, activity, composer, status],
-      horizontalPadding: frame.horizontalPadding,
-    };
+    if (!includeBody)
+      return {
+        body: [],
+        footerSections: [goal, followUp, tasks, activity, composer, status],
+        horizontalPadding: frame.horizontalPadding,
+      };
     const availableRows = Math.max(
       1,
       (this.terminal.rows || 24) -
@@ -659,36 +684,36 @@ export class TuiChatLayout implements Component {
     if (surface === 'welcome') {
       const welcome = isHeightAwareComponent(this.parts.welcome)
         ? insetLines(
-            this.parts.welcome.renderViewport(frame.contentWidth, availableRows),
-            frame.horizontalPadding,
+            this.parts.welcome.renderViewport(bodyFrame.contentWidth, availableRows),
+            bodyFrame.horizontalPadding,
           )
-        : renderPart(this.parts.welcome);
+        : renderBody(this.parts.welcome);
       return {
         body: [...welcome, ...notice],
         footerSections: [goal, followUp, tasks, activity, composer, status],
-        horizontalPadding: frame.horizontalPadding,
+        horizontalPadding: bodyFrame.horizontalPadding,
       };
     }
 
-    const transcript = renderPart(this.parts.transcript);
+    const transcript = renderBody(this.parts.transcript);
     const welcome =
       transcript.length === 0 && isHeightAwareComponent(this.parts.welcome)
         ? insetLines(
-            this.parts.welcome.renderViewport(frame.contentWidth, availableRows),
-            frame.horizontalPadding,
+            this.parts.welcome.renderViewport(bodyFrame.contentWidth, availableRows),
+            bodyFrame.horizontalPadding,
           )
-        : renderPart(this.parts.welcome);
+        : renderBody(this.parts.welcome);
     const joined = joinWelcomeAndTranscript(welcome, transcript);
     const body = [...joined, ...(transcript.length > 0 ? [''] : [])];
     return {
       body,
       footerSections: [goal, followUp, tasks, activity, composer, status],
-      horizontalPadding: frame.horizontalPadding,
+      horizontalPadding: bodyFrame.horizontalPadding,
       bodySnapshot: createBodyRowSnapshot(
         getTranscriptRowMap(this.parts.transcript),
         transcript,
         joined.length - transcript.length,
-        frame.horizontalPadding,
+        bodyFrame.horizontalPadding,
         width,
         body.length,
       ),
@@ -826,9 +851,7 @@ function renderHeldRowsNotice(hiddenRows: number, width: number, hint?: string):
   );
 }
 
-function isStableRowsAwareComponent(
-  component: Component,
-): component is StableRowsAwareComponent {
+function isStableRowsAwareComponent(component: Component): component is StableRowsAwareComponent {
   return 'getStableRowCount' in component && typeof component.getStableRowCount === 'function';
 }
 
@@ -866,8 +889,11 @@ function createBodyRowSnapshot(
     width,
     height: bodyHeight,
     anchorAt(row, col = 0) {
-      if (!Number.isInteger(row) || row < transcriptOffset || row >= transcriptEnd) return undefined;
-      const contentCol = Number.isFinite(col) ? Math.max(0, Math.floor(col) - horizontalPadding) : 0;
+      if (!Number.isInteger(row) || row < transcriptOffset || row >= transcriptEnd)
+        return undefined;
+      const contentCol = Number.isFinite(col)
+        ? Math.max(0, Math.floor(col) - horizontalPadding)
+        : 0;
       return rowMap.anchorAt(row - transcriptOffset, contentCol);
     },
     positionOf(anchor) {

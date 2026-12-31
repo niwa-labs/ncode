@@ -45,6 +45,22 @@ export const GLOBAL_EVENT_ROUTES = {
 	'notification.read': 'catalog',
 	'notification.refresh': 'catalog',
 	'rotation.completed': 'catalog',
+	// UI-wide state of the product, not of one session's conversation view
+	'miniapp.launchpad.updated': 'catalog',
+	'quota.auto_resume.updated': 'catalog',
+	'bunny.permission_mode.changed': 'catalog',
+	'bunny.read_state.updated': 'catalog',
+	'bunny.alert.updated': 'catalog',
+	'bunny.extension.navigate': 'catalog',
+	'cron.created': 'catalog',
+	'cron.updated': 'catalog',
+	'cron.deleted': 'catalog',
+	'model_access.dev_requests_updated': 'catalog',
+	'project.icon_updated': 'catalog',
+	'project.metadata_updated': 'catalog',
+	'sidebar.changed': 'catalog',
+	'session.workspace_updated': 'catalog',
+	'channel.binding_updated': 'catalog',
 	// session-runtime: only windows attached to the event's session
 	'session.interaction_mode.changed': 'session',
 	'session.start': 'session',
@@ -79,6 +95,11 @@ export const GLOBAL_EVENT_ROUTES = {
 	'mcp.auth_updated': 'catalog',
 	'mcp.project_updated': 'catalog',
 	'content.review.slow': 'session',
+	'ui.request': 'session',
+	'ui.request.cancelled': 'session',
+	'session.background_task_wait': 'session',
+	'workspace.worktree.progress': 'session',
+	'merge_request.updated': 'session',
 } as const satisfies Record<GlobalEventType, GlobalEventRoute>;
 
 /** Classify one event type; `'unknown'` types follow the fail-open rule. */

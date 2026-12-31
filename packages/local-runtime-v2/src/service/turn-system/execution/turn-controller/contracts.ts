@@ -1,6 +1,5 @@
 import type { SessionBackgroundTaskWait } from '@mavis/shared/global-events';
 import type { AgentHostSteeringMessage } from '@mavis/harness';
-import type { BackgroundTaskDrainPort } from '../../contracts.js';
 
 /** Why a Turn hands its unconsumed steering over (Decision v5 discriminator). */
 export type SteeringDiscardCause = 'abort' | 'abnormal-seal' | 'exit-close';
@@ -17,8 +16,6 @@ export interface TurnControllerOptions {
   ) => void;
   /** Observes the number of in-process Turns; must not change Turn behavior. */
   readonly onActiveTurnCountChanged?: (count: number) => void;
-  /** Optional process-drain hook to check active background tasks and close admission on drain. */
-  readonly backgroundTasks?: BackgroundTaskDrainPort;
   readonly renew: (input: {
     readonly sessionId: string;
     readonly leaseId: string;
@@ -58,6 +55,34 @@ export interface TurnControllerOptions {
   };
   /** Transfers pending Queue cancellation to the registered in-process owner. */
   readonly onRegister?: (sessionId: string, turnId: string) => string | undefined;
+  readonly nowMs?: () => number;
   readonly abortTimeoutMs?: number;
   readonly renewalIntervalMs?: number;
+}
+
+interface RuntimeProcessDrain {
+  readonly activeTurnCount: number;
+  readonly pendingAdmissionCount: number;
+  readonly idle: Promise<void>;
+}
+
+type RuntimeIdleDrainAttempt =
+  | { readonly acquired: true; readonly drain: RuntimeProcessDrain }
+  | {
+      readonly acquired: false;
+      readonly activeTurnCount: number;
+      readonly pendingAdmissionCount: number;
+    };
+
+/** Process shutdown admission gate owned by TurnController. */
+export interface TurnProcessLifecycle {
+  /** Read-only snapshot of active and pending Turn counts without closing admission. */
+  counts(): {
+    readonly activeTurnCount: number;
+    readonly pendingAdmissionCount: number;
+  };
+  /** Prevents new admissions and resolves after admitted/running work becomes idle. */
+  beginDrain(): RuntimeProcessDrain;
+  /** Atomically begins draining only when no admission or Turn is active. */
+  tryBeginDrainIfIdle(): RuntimeIdleDrainAttempt;
 }

@@ -174,12 +174,23 @@ export interface TuiMessageAttachment {
 export type TuiStreamEvent = (
   | { type: 'heartbeat'; turnId?: string }
   | { type: 'done'; turnId?: string }
-  | { type: 'error'; message: string; turnId?: string }
+  | {
+      type: 'error';
+      message: string;
+      /**
+       * 运行时把终止帧投影成 `type: 'error'` 时带的平台错误码。
+       * 不读它就会把封控（40321）降级成普通的可重试运行时错误。
+       */
+      errorCode?: number | string;
+      turnId?: string;
+    }
   | { type: 'message'; message: TuiMessage }
   | {
       type: 'session-status';
       status: 'idle' | 'started' | 'finished' | 'error' | 'aborted' | 'interrupted';
       message?: string;
+      /** 失败事件 `payload.error` 上的平台错误码；数字和字符串都原样保留。 */
+      errorCode?: number | string;
       turnId?: string;
     }
   | {
@@ -260,6 +271,7 @@ export function projectTuiSessionStreamFrame(
     projected = {
       type: 'error',
       message: readString(event, ['error', 'message']) ?? 'Runtime stream failed',
+      errorCode: readPlatformErrorCode(readRecord(event.error) ?? event),
       turnId,
     };
   } else if (type === 'session_status') {
@@ -369,6 +381,10 @@ function projectLegacySessionStatus(
         type: 'session-status' as const,
         status,
         message: readString(payload, ['message']),
+        // 运行时把 turn-terminal 降级成 legacy 帧时，平台错误码平铺在
+        // `session_status` 上（`session-stream-delivery.ts` 的 terminalSessionStatus）。
+        // 不读它，本地判定的封控就会退化成普通的可重试失败。
+        errorCode: readPlatformErrorCode(payload),
         turnId,
       })
     : undefined;
@@ -407,7 +423,8 @@ function projectRuntimeDebugTrace(
 function projectRuntimeSessionStatus(
   event: Record<string, unknown>,
   turnId: string | undefined,
-): TuiStreamEvent | undefined {  const payload = readRecord(event.payload) ?? {};
+): TuiStreamEvent | undefined {
+  const payload = readRecord(event.payload) ?? {};
   const status = runtimeProjectedSessionStatus(readNumber(payload, ['status']));
   if (!status) return undefined;
   const error = readRecord(payload.error);
@@ -415,8 +432,22 @@ function projectRuntimeSessionStatus(
     type: 'session-status' as const,
     status,
     message: readString(error ?? payload, ['message', 'detail']),
+    errorCode: readPlatformErrorCode(error),
     turnId,
   });
+}
+
+/** 失败事件的平台错误码写在 `payload.error.code`；数字和字符串都原样带出去。 */
+function readPlatformErrorCode(
+  error: Record<string, unknown> | undefined,
+): number | string | undefined {
+  if (!error) return undefined;
+  for (const key of ['code', 'errorCode', 'error_code']) {
+    const value = error[key];
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return undefined;
 }
 
 function normalizeProjectedSessionStatus(
@@ -483,8 +514,12 @@ function normalizeMessage(message: Record<string, unknown>, fallbackTurnId?: str
   return compact({
     id: readString(message, ['msg_id', 'msgId', 'id']),
     turnId: readString(message, ['turn_id', 'turnId']) ?? fallbackTurnId,
-    role: isCompactionSummary ? 'assistant' : (normalizeRole(readString(message, ['role'])) ?? 'unknown'),
-    kind: normalizeMessageKind(readString(message, ['kind'])) ?? (isCompactionSummary ? 'compaction' : undefined),
+    role: isCompactionSummary
+      ? 'assistant'
+      : (normalizeRole(readString(message, ['role'])) ?? 'unknown'),
+    kind:
+      normalizeMessageKind(readString(message, ['kind'])) ??
+      (isCompactionSummary ? 'compaction' : undefined),
     customType: readString(message, ['customType', 'custom_type', 'eventType', 'event_type']),
     source: readString(message, ['source']),
     origin: parseJsonValue(message.origin ?? message.originJson ?? message.origin_json),
@@ -785,13 +820,7 @@ function readParentToolCallId(record: Record<string, unknown>): string | undefin
   return value !== undefined && value.trim().length > 0 ? value : undefined;
 }
 
-const PERMISSION_MARK_DECIDED_BY = new Set([
-  'classifier',
-  'rule',
-  'mode',
-  'hook',
-  'user',
-]);
+const PERMISSION_MARK_DECIDED_BY = new Set(['classifier', 'rule', 'mode', 'hook', 'user']);
 const PERMISSION_MARK_RULE_KIND = new Set(['builtin', 'session', 'agent', 'global']);
 const PERMISSION_MARK_MODE = new Set([
   'default',
@@ -817,7 +846,10 @@ function readPermissionMark(value: unknown): TuiPermissionMark | undefined {
   const reason = record.reason;
   if (decision !== 'allow' && decision !== 'deny') return undefined;
   if (typeof decidedBy !== 'string' || !PERMISSION_MARK_DECIDED_BY.has(decidedBy)) return undefined;
-  if (ruleKind !== null && (typeof ruleKind !== 'string' || !PERMISSION_MARK_RULE_KIND.has(ruleKind))) {
+  if (
+    ruleKind !== null &&
+    (typeof ruleKind !== 'string' || !PERMISSION_MARK_RULE_KIND.has(ruleKind))
+  ) {
     return undefined;
   }
   if (typeof mode !== 'string' || !PERMISSION_MARK_MODE.has(mode)) return undefined;

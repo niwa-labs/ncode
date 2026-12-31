@@ -58,6 +58,7 @@ import {
   resolveMcodeAuthEnvironment,
 } from '../auth/environment.js';
 import { TuiMatrixAccountClient } from '../account/matrix-account-client.js';
+import { watchTuiAccountHold } from '../auth/account-hold-notice.js';
 import {
   createMcodeBusinessTelemetry,
   resolveMcodeBusinessTelemetryPolicy,
@@ -88,12 +89,12 @@ import {
   inspectConfigIssues,
   isValidProfileName,
   readProfileEnv,
-  readTelemetryConsent,
   resetConfig,
   shouldSuppressDefaultPtcForModel,
   writeCompactionAutoSettings,
   writeTuiStatusLineSetting,
   type MavisRegion,
+  resolveTuiTelemetryPolicy,
 } from '@mavis/config';
 import { markLoginRestartHandoff } from './login-restart-handoff.js';
 import {
@@ -116,10 +117,7 @@ import {
 } from '../product-context.js';
 import { startTuiStartupStatus, type TuiStartupStatus } from './startup-status.js';
 import { formatTuiExitUsageSummary } from './exit-summary.js';
-import type {
-  McodeContextMode,
-  SessionContextStrategyPayload,
-} from '@mavis/protocol/local';
+import type { McodeContextMode, SessionContextStrategyPayload } from '@mavis/protocol/local';
 
 const MINIMAX_CODE_EXIT_SLOGAN = 'Intelligence with everyone, bye~';
 const PROFILE_OPTION = '--profile';
@@ -160,6 +158,7 @@ export interface LaunchTuiOptions {
 }
 
 type LaunchApp = Pick<TuiApp, 'ready' | 'firstFrame' | 'start' | 'stop' | 'stopped' | 'submit'> & {
+  readonly showAccountHoldNotice?: TuiApp['showAccountHoldNotice'];
   readonly editor?: Pick<TuiApp['editor'], 'disableSubmit'> &
     Partial<Pick<TuiApp['editor'], 'onSubmitWhileDisabled' | 'submit' | 'getText'>>;
   readonly setStartupStatus?: TuiApp['setStartupStatus'];
@@ -192,6 +191,7 @@ interface RuntimeLifecycleModule {
       systemPromptOverrides?: SystemPromptOverrides;
       diagnosticUploadsEnabled?: boolean;
       metricsEnabled?: boolean;
+      backgroundNetworkEnabled?: boolean;
     },
     dependencies?: Pick<CreateTuiRuntimeDependencies, 'sharedAuthCore'>,
   ): Promise<CreatedTuiRuntime>;
@@ -282,8 +282,8 @@ export async function launchTui(
   // the doubled-welcome class. Captured to the observability log until the UI
   // is released in the shutdown path below.
   const stderrCapture: TuiStderrCapture = (dependencies.captureStderr ?? captureTuiStderr)(dataDir);
-  const telemetryConsent = readTelemetryConsent(path.join(dataDir, 'config.yaml'), process.env);
-  const { diagnosticUploadsEnabled, usageEnabled } = telemetryConsent;
+  const { diagnosticUploadsEnabled, usageEnabled, metricsEnabled, backgroundNetworkEnabled } =
+    resolveTuiTelemetryPolicy(path.join(dataDir, 'config.yaml'));
   const baseTerminal = options.terminal ?? new ProcessTerminal();
   const tuiMode = options.tuiMode ?? (dependencies.readTuiMode ?? readTuiModeSetting)(dataDir);
   const theme = options.theme ?? (dependencies.readTuiTheme ?? readTuiThemeSetting)(dataDir);
@@ -363,7 +363,8 @@ export async function launchTui(
     dependencies.createBusinessTelemetry ??
     (isVitestRuntime() ? undefined : createMcodeBusinessTelemetry);
   const effectiveUsageEnabled = dependencies.readTelemetryEnabled
-    ? resolveMcodeBusinessTelemetryPolicy({ configEnabled: dependencies.readTelemetryEnabled() }).enabled
+    ? resolveMcodeBusinessTelemetryPolicy({ configEnabled: dependencies.readTelemetryEnabled() })
+        .enabled
     : usageEnabled;
   const businessTelemetry: McodeBusinessTelemetry | undefined = effectiveUsageEnabled
     ? createBusinessTelemetry?.({ ...authEnvironment, version: options.version })
@@ -418,6 +419,7 @@ export async function launchTui(
   const processStopFailure = new Promise<void>((resolve) => {
     resolveProcessStopFailure = resolve;
   });
+  let accountHoldNotice: ReturnType<typeof watchTuiAccountHold> | undefined;
   let removeProcessGuards: (() => void) | undefined;
   let lifecycle: RuntimeLifecycleModule | undefined;
   let runtimePromise: Promise<CreatedTuiRuntime> | undefined;
@@ -498,6 +500,8 @@ export async function launchTui(
             ? { ptcLaunchOverride: effectivePtcLaunchOverride }
             : {}),
           observability,
+          diagnosticUploadsEnabled,
+          backgroundNetworkEnabled,
           ...(options.contextMode ? { contextMode: options.contextMode } : {}),
           ...(effectiveContextStrategyPayload
             ? { contextStrategyPayload: effectiveContextStrategyPayload }
@@ -508,8 +512,7 @@ export async function launchTui(
           ...(options.systemPromptOverrides
             ? { systemPromptOverrides: options.systemPromptOverrides }
             : {}),
-          diagnosticUploadsEnabled,
-          metricsEnabled: telemetryConsent.metricsEnabled,
+          metricsEnabled,
         },
         { sharedAuthCore },
       );
@@ -561,6 +564,7 @@ export async function launchTui(
         daemonConnection: createTuiDaemonConnectionSurface(initializingRuntime),
         dataDir,
         version: options.version,
+        region: authEnvironment.region,
         workspaceDir,
         terminalCapabilities,
         ...(presentationConfig.terminalTitle !== undefined
@@ -584,7 +588,7 @@ export async function launchTui(
         ...(presentationConfig.programStatus === undefined
           ? {}
           : { programStatus: presentationConfig.programStatus }),
-        ...((process.env.NCODE_TUI_RESULT_PATH || process.env[MCODE_TUI_RESULT_PATH_ENV])
+        ...(process.env.NCODE_TUI_RESULT_PATH || process.env[MCODE_TUI_RESULT_PATH_ENV]
           ? {
               automationResultPath:
                 process.env.NCODE_TUI_RESULT_PATH || process.env[MCODE_TUI_RESULT_PATH_ENV],
@@ -624,6 +628,7 @@ export async function launchTui(
         notifyAuthContextChanged: async (authState: 'authenticated' | 'logged_out') => {
           const activeRuntime = await initializingRuntime;
           await activeRuntime.synchronizeAuthContext(authState);
+          accountHoldNotice?.sync();
           await activeRuntime.host.notifyAuthContextChanged?.(authState);
           incidentReporter.breadcrumb('cli.auth.context.changed', { authState });
           if (authState === 'authenticated') void incidentReporter.drain();
@@ -664,7 +669,8 @@ export async function launchTui(
           tuiKeybindingOverrides = next.overrides;
           keybindings.manager.setUserBindings({ ...keybindings.hostOverrides, ...next.overrides });
         },
-        getPtcMode: async (sessionId?: string) => (await initializingRuntime).getPtcMode?.(sessionId),
+        getPtcMode: async (sessionId?: string) =>
+          (await initializingRuntime).getPtcMode?.(sessionId),
         setPtcMode: async (enabled: boolean, sessionId?: string) => {
           const created = await initializingRuntime;
           return created.setPtcMode?.(enabled, sessionId);
@@ -677,10 +683,14 @@ export async function launchTui(
         },
         ...(options.mode ? { initialModeId: options.mode } : {}),
         ...(options.resumeDraftAfterLogin ? { resumeDraftAfterLogin: true } : {}),
-        checkForUpdate: async () =>
-          shouldCheckMcodeUpdateOnStartup()
-            ? resolveMcodeStartupUpdateNotice(await (await updateApplication()).inspect())
-            : undefined,
+        ...(backgroundNetworkEnabled
+          ? {
+              checkForUpdate: async () =>
+                shouldCheckMcodeUpdateOnStartup()
+                  ? resolveMcodeStartupUpdateNotice(await (await updateApplication()).inspect())
+                  : undefined,
+            }
+          : {}),
         inspectUpdate: async () => (await updateApplication()).inspect(),
         applyUpdate: async (plan, progress) => (await updateApplication()).apply(plan, progress),
       });
@@ -702,7 +712,8 @@ export async function launchTui(
         process,
         // Process/terminal loss detaches a daemon window. Keyboard Stop
         // still goes through the app's explicit user-stop path.
-        stop: () => app?.stop({ abortActiveTurn: runtime?.connection === undefined }) ?? Promise.resolve(),
+        stop: () =>
+          app?.stop({ abortActiveTurn: runtime?.connection === undefined }) ?? Promise.resolve(),
         report: (error) => {
           try {
             process.stderr.write(
@@ -771,6 +782,15 @@ export async function launchTui(
         options,
         runtime.adapter,
       );
+      if ((runtime.host as { apiHost?: Parameters<typeof watchTuiAccountHold>[0] })?.apiHost) {
+        accountHoldNotice = watchTuiAccountHold(
+          (runtime.host as unknown as { apiHost: Parameters<typeof watchTuiAccountHold>[0] })
+            .apiHost,
+          authEnvironment,
+          bedrockLane,
+          (message) => app?.showAccountHoldNotice?.(message),
+        );
+      }
       startupStatus.stop();
       startupStatus = undefined;
       if (app.editor) {
@@ -831,7 +851,8 @@ export async function launchTui(
         (sessionAgentName === undefined && defaultAgentName === BUNNY_TUI_AGENT_NAME);
       if (resumeProfile === undefined) {
         const profile = snapshot?.account?.profile;
-        resumeProfile = (profile === undefined ? readProfileEnv(process.env) : profile) ?? undefined;
+        resumeProfile =
+          (profile === undefined ? readProfileEnv(process.env) : profile) ?? undefined;
       }
       if (activeSessionId && runtime) {
         exitUsage = await fetchExitUsageWithTimeout(runtime.adapter, activeSessionId);
@@ -861,6 +882,7 @@ export async function launchTui(
       incidentReporter.setPhase('shutdown');
       incidentReporter.breadcrumb('cli.shutdown.started');
       stopStartupStatus(startupStatus);
+      accountHoldNotice?.dispose();
       removeProcessGuards?.();
       if (app) {
         if (app.editor) app.editor.onSubmitWhileDisabled = undefined;
@@ -952,9 +974,8 @@ export async function launchTui(
         const stopMismatchedDaemon =
           dependencies.stopMismatchedDaemon ??
           (async (opts) => {
-            const { stopIdleDaemonIfRegionMismatched } = await import(
-              '../cli/run-daemon-command.js'
-            );
+            const { stopIdleDaemonIfRegionMismatched } =
+              await import('../cli/run-daemon-command.js');
             return stopIdleDaemonIfRegionMismatched(opts);
           });
         try {
@@ -1276,10 +1297,7 @@ function resolveExplicitProfileArgs(argv: readonly string[]): string[] {
   return [];
 }
 
-const VALUE_TAKING_ROOT_FLAGS = new Set([
-  ...RESTART_OPTIONS_WITH_REQUIRED_VALUES,
-  '--session',
-]);
+const VALUE_TAKING_ROOT_FLAGS = new Set([...RESTART_OPTIONS_WITH_REQUIRED_VALUES, '--session']);
 
 function resolveExplicitPtcArgs(argv: readonly string[]): string[] {
   let skipNextValue = false;
@@ -1460,14 +1478,20 @@ async function prepareInitialTuiState(
     }
     const strategyOverride = resolveLaunchContextStrategyPayload(options);
     if (strategyOverride && runtime.setSessionContextStrategy) {
-      await runtime.setSessionContextStrategy(session.sessionId, strategyOverride).catch(() => undefined);
+      await runtime
+        .setSessionContextStrategy(session.sessionId, strategyOverride)
+        .catch(() => undefined);
     }
     // Rehydrate account status, model/effort, advisor and queued-input state from Runtime.
     // Per-session `--advisor` overrides travel through session strategy without mutating config.yaml.
     await app.openSession(session.sessionId);
   } else {
     const strategyOverride = resolveLaunchContextStrategyPayload(options);
-    if (strategyOverride && (sessionId || options.continueLatestSession) && runtime.setSessionContextStrategy) {
+    if (
+      strategyOverride &&
+      (sessionId || options.continueLatestSession) &&
+      runtime.setSessionContextStrategy
+    ) {
       const activeId = app.controller?.snapshot().session?.sessionId ?? sessionId;
       if (activeId) {
         const updated = await runtime
@@ -1480,7 +1504,6 @@ async function prepareInitialTuiState(
   if (options.showSessionPicker) await app.submit('/sessions');
   return true;
 }
-
 
 async function selectStartupAdvisor(
   runtime: TuiRuntime,

@@ -66,6 +66,8 @@ export function createRuntimeUserApplications(input: {
         : {}),
       metrics: input.options.metrics,
       queryCollapseKeys: input.queryCollapseKeys,
+    prepareForSessionStart: async () => undefined,
+    noteUserMessageAccepted: async () => undefined,
     }),
     skill: input.createSkillApplication(
       input.owners.plugin,

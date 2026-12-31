@@ -12,7 +12,7 @@ import {
 	type Edit,
 	normalizeToLF,
 } from "./edit-diff.ts";
-import { withFileMutationQueue } from "./file-mutation-queue.ts";
+import { type RealpathFn, withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -88,6 +88,8 @@ export interface EditOperations {
 	writeFile: (absolutePath: string, content: string) => Promise<void>;
 	/** Check if file is readable and writable (throw if not) */
 	access: (absolutePath: string) => Promise<void>;
+	/** Resolve an absolute path to its canonical form for queue selection. Defaults to `node:fs/promises.realpath`. */
+	realpath?: RealpathFn;
 }
 
 const defaultEditOperations: EditOperations = {
@@ -233,7 +235,7 @@ export function createEditToolDefinition(
 						patchOmitted,
 					},
 				};
-			});
+			}, ops.realpath?.bind(ops));
 		},
 		...editRenderers,
 	};

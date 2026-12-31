@@ -1,7 +1,5 @@
-import type {
-  PromptSuggestionRemotePolicy,
-  RunawayGuardOverride,
-} from '@mavis/config';
+import type { ProductBuildEnvironment } from '@mavis/shared';
+import type { PromptSuggestionRemotePolicy, RunawayGuardOverride } from '@mavis/config';
 import type {
   CreateLocalRuntimeHostOptions as V1CreateLocalRuntimeHostOptions,
   CreatedLocalRuntimeHost as V1CreatedLocalRuntimeHost,
@@ -66,12 +64,27 @@ interface LocalRuntimeProductHostOptions extends V1LocalRuntimeProductHostOption
    */
   readonly promptSuggestionSurface?: boolean;
   readonly partialStreamRecoverySurface?: boolean;
+  readonly mergeRequestSurface?: boolean;
+  readonly workspaceEvalTurnCaptures?: boolean;
+  readonly diagnosticUploadsEnabled?: boolean;
+  readonly internalDefaultMarketplaceSources?: readonly string[];
+  readonly subscribeBunnyPolicyChanges?: (listener: () => void) => () => void;
+  readonly buildIdentity?: {
+    readonly isInternalBuild: boolean;
+    readonly isInsideBuild?: boolean;
+    readonly buildEnv?: ProductBuildEnvironment;
+  };
   readonly bunnyBuildVariant?: { readonly internalBuild?: boolean; readonly insideBuild?: boolean };
   getToolResultCompactionConfig?: () => ToolResultCompactionConfig | undefined;
-  promptConfigKey?: Uint8Array;
+  /** Selects a complete package-local mode template and freezes prompt assets for this process. */
+  promptMode?: 'tui' | 'coding' | 'work';
   /** Launch-scoped main-Agent prompt overrides; held in process memory and never persisted. */
   systemPromptOverrides?: LocalRuntimeSystemPromptOverrides;
-  readonly subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number; wait?: boolean } | undefined>;
+  readonly subscriptionQuota?: (input: {
+    provider: string;
+    modelId: string;
+    signal?: AbortSignal;
+  }) => Promise<{ resetAtMs?: number; wait?: boolean } | undefined>;
 }
 
 /** Runtime V2 host options after process-local compatibility wiring. */
@@ -95,18 +108,35 @@ interface CreateLocalRuntimeHostOptions extends V1CreateLocalRuntimeHostOptions 
    */
   readonly promptSuggestionUngated?: boolean;
   readonly partialStreamRecoverySurface?: boolean;
+  readonly mergeRequestSurface?: boolean;
+  readonly workspaceEvalTurnCaptures?: boolean;
+  readonly diagnosticUploadsEnabled?: boolean;
+  readonly internalDefaultMarketplaceSources?: readonly string[];
+  readonly subscribeBunnyPolicyChanges?: (listener: () => void) => () => void;
+  readonly buildIdentity?: {
+    readonly isInternalBuild: boolean;
+    readonly isInsideBuild?: boolean;
+    readonly buildEnv?: ProductBuildEnvironment;
+  };
   readonly bunnyBuildVariant?: { readonly internalBuild?: boolean; readonly insideBuild?: boolean };
   getToolResultCompactionConfig?: () => ToolResultCompactionConfig | undefined;
-  promptConfigKey?: Uint8Array;
+  /** Selects a complete package-local mode template and freezes prompt assets for this process. */
+  promptMode?: 'tui' | 'coding' | 'work';
   /** Launch-scoped main-Agent prompt overrides; held in process memory and never persisted. */
   systemPromptOverrides?: LocalRuntimeSystemPromptOverrides;
-  readonly subscriptionQuota?: (input: { provider: string; modelId: string; signal?: AbortSignal }) => Promise<{ resetAtMs?: number; wait?: boolean } | undefined>;
+  readonly subscriptionQuota?: (input: {
+    provider: string;
+    modelId: string;
+    signal?: AbortSignal;
+  }) => Promise<{ resetAtMs?: number; wait?: boolean } | undefined>;
 }
 
 /** Runtime V2 owner host with its process-local application facade. */
 interface CreatedLocalRuntimeHost extends V1CreatedLocalRuntimeHost {
   application?: LocalRuntimeApplication;
   cliService?: import('./cli-service.js').CliService;
+  readonly startupStageTimings?: Readonly<Record<string, number>>;
+  readonly startPostReadyWork?: () => void;
 }
 
 export type {

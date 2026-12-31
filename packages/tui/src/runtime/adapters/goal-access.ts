@@ -1,6 +1,7 @@
 import type { GlobalThreadGoal } from '@mavis/shared/global-events';
 import type { TuiAttachment } from '../../types/invocation.js';
 import type { TuiRuntimeAccessContext } from './access-context.js';
+import type { TuiGoalResume } from '../port.js';
 
 export class TuiGoalAccess {
   constructor(private readonly context: TuiRuntimeAccessContext) {}
@@ -37,9 +38,7 @@ export class TuiGoalAccess {
       ...(input.verifyTimeoutSeconds !== undefined
         ? { verifyTimeoutSeconds: input.verifyTimeoutSeconds }
         : {}),
-      ...(input.verificationMode !== undefined
-        ? { verificationMode: input.verificationMode }
-        : {}),
+      ...(input.verificationMode !== undefined ? { verificationMode: input.verificationMode } : {}),
       ...(input.deferKickoff !== undefined ? { deferKickoff: input.deferKickoff } : {}),
       ...(input.attachments?.length
         ? {
@@ -70,8 +69,16 @@ export class TuiGoalAccess {
     return this.context.service('goal.patch').patchGoal(sessionId, patch);
   }
 
+  resume(sessionId: string): Promise<TuiGoalResume> {
+    return this.context.service('goal.resume').resumeGoal(sessionId);
+  }
+
   clear(sessionId: string): Promise<boolean> {
     return this.context.service('goal.clear').clearGoal(sessionId);
+  }
+
+  runningTurnId(sessionId: string): string | undefined {
+    return this.context.service('goal.running-turn').getRunningGoalTurnId(sessionId);
   }
 
   async recoverOnSessionAttach(sessionId: string): Promise<GlobalThreadGoal | undefined> {

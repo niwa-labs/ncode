@@ -105,8 +105,12 @@ interface SessionStreamState {
   /** Last emitted terminal identity survives frame eviction and cursor filtering. */
   lastTerminalTurnId?: string;
   reservationCount: number;
+  lastActiveAtMs: number;
   deleted: boolean;
 }
+
+const IDLE_SESSION_RING_TTL_MS = 10 * 60_000;
+const MAX_IDLE_SESSION_RINGS = 8;
 
 type SessionRingEntry = RingEntry<RetainedSessionFrame>;
 type SessionResyncReason = 'evicted' | 'invalid-cursor' | 'missing-message-anchor';
@@ -128,13 +132,16 @@ export class SessionStreamService implements SessionStreamWriter {
   }
 
   write(input: SessionFrameInput): SessionFrameWriteResult {
+    const now = this.nowMs();
+    this.evictIdleStates(now);
     const state = this.state(input.sessionId);
+    state.lastActiveAtMs = now;
     const value: UnsequencedSessionFrame = {
       identity: input.identity,
       sessionId: input.sessionId,
       kind: input.kind,
       data: input.data,
-      createdAtMs: input.createdAtMs ?? this.nowMs(),
+      createdAtMs: input.createdAtMs ?? now,
       ...(input.turnId ? { turnId: input.turnId } : {}),
       ...(input.sessionEventType ? { sessionEventType: input.sessionEventType } : {}),
       ...(input.messageActionDeltas ? { messageActionDeltas: input.messageActionDeltas } : {}),
@@ -219,11 +226,35 @@ export class SessionStreamService implements SessionStreamWriter {
     this.states.clear();
   }
 
+  private evictIdleStates(now: number): void {
+    const idleRings: Array<{ state: SessionStreamState; lastActiveAtMs: number }> = [];
+    for (const st of this.states.values()) {
+      if (st.reservationCount > 0 || st.readers.size > 0 || st.ring.retainedByteSize === 0) {
+        continue;
+      }
+      if (now - st.lastActiveAtMs >= IDLE_SESSION_RING_TTL_MS) {
+        st.ring.evictAll();
+      } else {
+        idleRings.push({ state: st, lastActiveAtMs: st.lastActiveAtMs });
+      }
+    }
+    if (idleRings.length > MAX_IDLE_SESSION_RINGS) {
+      idleRings.sort((a, b) => a.lastActiveAtMs - b.lastActiveAtMs);
+      const excessCount = idleRings.length - MAX_IDLE_SESSION_RINGS;
+      for (const item of idleRings.slice(0, excessCount)) {
+        item.state.ring.evictAll();
+      }
+    }
+  }
+
   private state(sessionId: string): SessionStreamState {
     const existing = this.states.get(sessionId);
-    if (existing) return existing;
+    if (existing) {
+      existing.lastActiveAtMs = this.nowMs();
+      return existing;
+    }
     const retention = new SessionFrameRetention();
-    const created = {
+    const created: SessionStreamState = {
       sessionId,
       ring: new BoundedRing<RetainedSessionFrame>(
         {
@@ -237,6 +268,7 @@ export class SessionStreamService implements SessionStreamWriter {
       measure: this.options.ring?.measure ?? measureValue,
       hasFrames: false,
       reservationCount: 0,
+      lastActiveAtMs: this.nowMs(),
       deleted: false,
     };
     this.states.set(sessionId, created);
@@ -270,10 +302,7 @@ class SessionLiveReader implements AsyncIterableIterator<SessionFrame> {
   }
 
   next(): Promise<IteratorResult<SessionFrame>> {
-    if (this.pending)
-      return Promise.reject(
-        new Error('Concurrent subscription reads are invalid'),
-      );
+    if (this.pending) return Promise.reject(new Error('Concurrent subscription reads are invalid'));
     const available = this.read();
     if (available) return Promise.resolve(available);
     return new Promise((resolve) => {
@@ -286,8 +315,7 @@ class SessionLiveReader implements AsyncIterableIterator<SessionFrame> {
   }
 
   skipThrough(cursor: string | undefined): void {
-    if (cursor && this.state.ring.isAfter(cursor, this.cursor))
-      this.cursor = cursor;
+    if (cursor && this.state.ring.isAfter(cursor, this.cursor)) this.cursor = cursor;
   }
 
   wake(): void {
@@ -334,15 +362,11 @@ class SessionLiveReader implements AsyncIterableIterator<SessionFrame> {
       };
     }
     for (const entry of replay.entries) {
-      if (
-        this.completedCursor &&
-        this.state.ring.isAfter(entry.cursor, this.completedCursor)
-      )
+      if (this.completedCursor && this.state.ring.isAfter(entry.cursor, this.completedCursor))
         return done();
       this.cursor = entry.cursor;
       const frame = { ...entry.value.frame, cursor: entry.cursor };
-      if (!this.filter || this.filter(frame))
-        return { done: false, value: frame };
+      if (!this.filter || this.filter(frame)) return { done: false, value: frame };
     }
     return this.completed ? done() : undefined;
   }
@@ -637,7 +661,10 @@ function stitchDurableReplay(input: StitchDurableReplayInput): SessionFrame[] {
   const restoredIds = new Set(messages.map(({ msg_id }) => msg_id));
   // A restored message already includes its text, thinking, and tool calls.
   // Replaying that message's retained chunks would append them again.
-  for (const { cursor, value: { frame } } of captured.slice(lastBoundary + 1)) {
+  for (const {
+    cursor,
+    value: { frame },
+  } of captured.slice(lastBoundary + 1)) {
     const chunk =
       frame.kind === 'runtime-event'
         ? parseRecord(parseRecord(frame.data)?.agent_message_chunk)

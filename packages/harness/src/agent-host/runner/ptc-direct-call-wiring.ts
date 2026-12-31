@@ -1,8 +1,8 @@
 /**
- * PTC direct-call wiring for a Turn's tool config: the run_code children the
- * model called by their real name. Split out of `local-agent-turn-runner.ts`
- * for the layout budget; the runner still owns attempt ordering and the safety
- * writer.
+ * PTC direct-call wiring for a Turn's tool config: the names a PTC Turn's
+ * catalog keeps out of the top level are answered, never run. Split out of
+ * `local-agent-turn-runner.ts` for the layout budget; the runner still owns
+ * attempt ordering and the safety writer.
  *
  * The non-PTC Tool Search `directCall` wiring lives in
  * `policy/deferred-tool-direct-call-policy.ts`, which also chains the two
@@ -24,12 +24,13 @@ import {
 type PiRunTurnInput = RunTurnInput<LocalRuntimeTurnToolContext>;
 
 /**
- * PTC-Turn wiring for direct calls of run_code children: refuses hidden tool
- * calls immediately without running them or prompting for permission, and
- * answers `mcp_invoke` with where its targets went.
+ * PTC-Turn wiring for direct calls of run_code children: every name the
+ * catalog keeps inside run_code is answered with a refusal that names the
+ * program call form and runs nothing. Empty hooks: a refused call needs no
+ * after-tool reminder, because the result already says the call did not run.
  */
 export function directPtcChildCallWiring(
-  _input: LocalRuntimeTurnRunnerInput,
+  input: LocalRuntimeTurnRunnerInput,
   ptcTools: readonly RuntimeTool[] | undefined,
   context: LocalRuntimeTurnToolContext,
   metrics: PiTurnRunnerOptions['metricsClient'],
@@ -50,27 +51,32 @@ export function directPtcChildCallWiring(
     toolConfig: {
       ptcTools,
       resolveMissingTool: (toolCall) =>
-        resolveDirectPtcChildTool(toolCall, ptcTools, context, { metrics }),
+        resolveDirectPtcChildTool(toolCall, ptcTools, context, metrics),
     },
   };
 }
 
 /**
- * A top-level call to a tool hidden inside `run_code` is immediately refused
- * with a synthetic tool marked `answersWithoutRunning: true` so it never runs
- * and never triggers a permission prompt.
+ * The top-level catalog is the only place that says which names this Turn
+ * offers, so a child it omits is not a tool here: the call gets an error result
+ * naming the run_code form and nothing runs. Running it as the native tool
+ * instead made an invalid call succeed, and the successes it left in the
+ * context outweighed any reminder to use run_code afterwards. Events name the
+ * tool and the call only, never arguments or content.
  */
 function resolveDirectPtcChildTool(
   toolCall: { readonly id: string; readonly name: string; readonly arguments: unknown },
   childTools: readonly RuntimeTool[],
   context: LocalRuntimeTurnToolContext,
-  deps: {
-    readonly metrics: PiTurnRunnerOptions['metricsClient'];
-  },
+  metrics: PiTurnRunnerOptions['metricsClient'],
 ): RuntimeTool | undefined {
-  const { metrics } = deps;
   const tool = childTools.find((candidate) => candidate.def.name === toolCall.name);
   if (!tool) {
+    // The composite `mavis` is in no Desktop catalog, so a top-level legacy
+    // `mavis({ command })` call lands here with no tool. Answer it exactly as the
+    // non-PTC resolver does: the moved refusal names the tool that replaced the
+    // command, and a coordinator reads the assignment tool to use instead. Pi's
+    // missing-tool error names neither.
     const legacy = legacyMavisToolRefusal(toolCall.name, metrics, context.coordination);
     if (legacy) {
       writePtcDirectCallEvent(context, 'ptc mavis called directly', {
@@ -79,6 +85,8 @@ function resolveDirectPtcChildTool(
       });
       return legacy;
     }
+    // A PTC Turn has no gateway, so the other name left without a tool here is
+    // answered with where its targets went instead of Pi's missing-tool error.
     if (toolCall.name !== 'mcp_invoke') return undefined;
     writePtcDirectCallEvent(context, 'ptc mcp_invoke called directly', {
       tool: toolCall.name,
@@ -86,9 +94,11 @@ function resolveDirectPtcChildTool(
     });
     return ptcMcpInvokeRefusalTool();
   }
-  const call = { tool: toolCall.name, tool_call_id: toolCall.id };
-  writePtcDirectCallEvent(context, 'ptc hidden tool called directly', call);
-  context.ptcObserver?.directCallRefused?.(toolCall.name);
+  writePtcDirectCallEvent(context, 'ptc hidden tool called directly', {
+    tool: toolCall.name,
+    tool_call_id: toolCall.id,
+  });
+  context.ptcObserver?.directCallRefused(toolCall.name);
   return ptcHiddenToolRefusalTool(toolCall.name);
 }
 

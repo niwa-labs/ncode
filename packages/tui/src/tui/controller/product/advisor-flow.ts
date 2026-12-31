@@ -8,6 +8,7 @@ import type {
 import type { Component } from '../../rendering/component.js';
 import type { TuiInteractionSurface } from '../../shell/interaction-surface.js';
 import { TuiModelPicker, type TuiAdvisorPickerMode } from '../../features/model/picker.js';
+import { contextWindowOptions } from '../../features/model/context-window.js';
 import { normalizeTuiEffortOptions } from '../../features/model/effort.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
 
@@ -483,9 +484,8 @@ function storedSelection(advisor: TuiAdvisor): TuiAdvisorSelection {
 
 /**
  * The `/model` roster seen from the advisor. Rows start from the advisor's own stored effort
- * rather than the main model's, the advisor's model is the selected row only while it is on,
- * manual context-window picking is removed (the advisor automatically uses the model's maximum
- * window), and the Thinking switch is fixed at the model's default.
+ * rather than the main model's, run at the model's largest declared context window without a
+ * manual window toggle, and fix the Thinking switch at the model's default.
  */
 export function projectAdvisorRoster(
   models: readonly TuiModel[],
@@ -493,14 +493,14 @@ export function projectAdvisorRoster(
 ): TuiModel[] {
   return models.map((model) => {
     const row: TuiModel = { ...model };
+    const windows = contextWindowOptions(model);
     delete row.selected;
     delete row.variant;
     delete row.supportedVariants;
     delete row.thinking;
     delete row.contextWindowOptions;
     delete row.contextWindowOptionHints;
-    delete row.contextLimit;
-    delete row.defaultContextLimit;
+    if (windows.length > 0) row.contextLimit = Math.max(...windows);
     fixAdvisorThinking(row);
     if (advisor?.providerId !== model.providerId || advisor.modelId !== model.modelId) return row;
     if (advisor.enabled) row.selected = true;

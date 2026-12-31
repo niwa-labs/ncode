@@ -53,22 +53,29 @@ export function fingerprintRequest(payload: unknown): RequestFingerprint | undef
 function sectionDigests(payload: unknown): RequestFingerprint {
   const body = isRecord(payload) ? payload : {};
   const listed = messageList(body);
-  const separate = body.system ?? body.instructions;
+  const separate = body.system ?? body.instructions ?? body.systemInstruction;
   const leading = listed.findIndex((message) => !isSystemMessage(message));
   // Without a separate system prompt, the leading system messages are it.
   const systemCount = separate !== undefined || leading < 0 ? 0 : leading;
+  const nativeThinkingConfig = isRecord(body.generationConfig)
+    ? body.generationConfig.thinkingConfig
+    : undefined;
   return {
     systemPrompt: digest(separate ?? listed.slice(0, systemCount)),
     tools: digest(body.tools ?? []),
-    thinking: digest(Object.fromEntries(THINKING_KEYS.map((key) => [key, body[key] ?? null]))),
+    thinking: digest({
+      ...Object.fromEntries(THINKING_KEYS.map((key) => [key, body[key] ?? null])),
+      ...(nativeThinkingConfig !== undefined ? { thinkingConfig: nativeThinkingConfig } : {}),
+    }),
     messages: listed.slice(systemCount).map(digest),
   };
 }
 
-/** `messages` in chat-style and Messages protocol bodies, `input` in responses-style ones. */
+/** `messages` in chat/Messages bodies, `input` in responses bodies, `contents` in native contents bodies. */
 function messageList(body: Record<string, unknown>): readonly unknown[] {
   if (Array.isArray(body.messages)) return body.messages;
-  return Array.isArray(body.input) ? body.input : [];
+  if (Array.isArray(body.input)) return body.input;
+  return Array.isArray(body.contents) ? body.contents : [];
 }
 
 /** The first section of `compaction` that differs from `main`; messages are compared in order. */
@@ -95,128 +102,20 @@ function isSystemMessage(message: unknown): boolean {
 }
 
 function digest(value: unknown): string {
-  const hash = createHash('sha256');
-  const write = (chunk: string) => {
-    hash.update(chunk, 'utf8');
-  };
-  writeCanonicalJson(value, '', new Set<object>(), false, write);
-  return hash.digest('hex').slice(0, 32);
+  return createHash('sha256').update(canonicalJson(value)).digest('hex').slice(0, 32);
 }
 
-const STRING_HASH_CHUNK_CHARS = 16_384;
-
-/**
- * Streams JSON with sorted keys and without `cache_control` directly into the
- * SHA-256 hash so large payloads never allocate a single giant string.
- */
-function writeCanonicalJson(
-  value: unknown,
-  key: string,
-  ancestors: Set<object>,
-  inArray: boolean,
-  write: (chunk: string) => void,
-  allowToJson: boolean = true,
-): boolean {
-  if (allowToJson && hasCallableToJson(value)) {
-    return writeCanonicalJson(value.toJSON(key), '', ancestors, inArray, write, false);
-  }
-  if (value === null) {
-    write('null');
-    return true;
-  }
-  const kind = typeof value;
-  if (kind === 'undefined' || kind === 'symbol' || kind === 'function') {
-    if (inArray) {
-      write('null');
-      return true;
-    }
-    return false;
-  }
-  if (kind === 'boolean' || kind === 'number') {
-    write(JSON.stringify(value));
-    return true;
-  }
-  if (kind === 'string') {
-    writeChunkedJsonString(value as string, write);
-    return true;
-  }
-  if (kind === 'bigint') {
-    throw new TypeError('Do not know how to serialize a BigInt');
-  }
-  const obj = value as object;
-  if (obj instanceof Number || obj instanceof String || obj instanceof Boolean) {
-    return writeCanonicalJson(obj.valueOf(), '', ancestors, inArray, write);
-  }
-  if (ancestors.has(obj)) {
-    throw new TypeError('Converting circular structure to JSON');
-  }
-  ancestors.add(obj);
-  try {
-    if (Array.isArray(obj)) {
-      write('[');
-      for (let index = 0; index < obj.length; index += 1) {
-        if (index > 0) write(',');
-        writeCanonicalJson(obj[index], String(index), ancestors, true, write);
-      }
-      write(']');
-      return true;
-    }
-    const record = obj as Record<string, unknown>;
-    write('{');
-    let emitted = 0;
-    const keys = Object.keys(record)
-      .filter((name) => name !== 'cache_control')
-      .sort();
-    for (const name of keys) {
-      const raw = record[name];
-      const resolved = hasCallableToJson(raw) ? raw.toJSON(name) : raw;
-      if (resolved === undefined || typeof resolved === 'symbol' || typeof resolved === 'function') {
-        continue;
-      }
-      if (emitted > 0) write(',');
-      write(`${JSON.stringify(name)}:`);
-      writeCanonicalJson(resolved, '', ancestors, false, write, false);
-      emitted += 1;
-    }
-    write('}');
-    return true;
-  } finally {
-    ancestors.delete(obj);
-  }
-}
-
-function writeChunkedJsonString(text: string, write: (chunk: string) => void): void {
-  if (text.length <= STRING_HASH_CHUNK_CHARS) {
-    write(JSON.stringify(text));
-    return;
-  }
-  write('"');
-  let offset = 0;
-  while (offset < text.length) {
-    let end = Math.min(text.length, offset + STRING_HASH_CHUNK_CHARS);
-    if (
-      end < text.length &&
-      text.charCodeAt(end - 1) >= 0xd800 &&
-      text.charCodeAt(end - 1) <= 0xdbff &&
-      text.charCodeAt(end) >= 0xdc00 &&
-      text.charCodeAt(end) <= 0xdfff
-    ) {
-      end -= 1;
-    }
-    const escaped = JSON.stringify(text.slice(offset, end));
-    write(escaped.slice(1, -1));
-    offset = end;
-  }
-  write('"');
-}
-
-function hasCallableToJson(value: unknown): value is { toJSON(key: string): unknown } {
-  return (
-    (typeof value === 'object' || typeof value === 'function') &&
-    value !== null &&
-    'toJSON' in value &&
-    typeof Reflect.get(value, 'toJSON') === 'function'
-  );
+/** JSON with sorted keys and without `cache_control`, so equal content digests equally. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (!isRecord(item)) return item;
+    return Object.fromEntries(
+      Object.keys(item)
+        .filter((name) => name !== 'cache_control')
+        .sort()
+        .map((name) => [name, item[name]]),
+    );
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

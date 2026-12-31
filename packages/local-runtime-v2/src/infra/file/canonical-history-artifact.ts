@@ -5,10 +5,8 @@ export interface CanonicalHistoryArtifact {
   readonly schemaVersion: 1;
   readonly generation: number;
   /**
-   * Wave 3 (canon 05 §2.2, item 3.2): `deterministic_fallback` — the
-   * breaker-open compaction produced WITHOUT a provider call (the cline
-   * `basic` shape). Same cut shape as `llm_checkpoint`; only the producer is
-   * honest about the summary's origin.
+   * `deterministic_fallback`: the breaker-open compaction produced without a provider call,
+   * same cut shape as `llm_checkpoint`. Segment checkpoints are written as `llm_checkpoint` too.
    */
   readonly producedBy: 'tool_archive' | 'tool_trim' | 'llm_checkpoint' | 'deterministic_fallback';
   readonly parentSnapshot: {

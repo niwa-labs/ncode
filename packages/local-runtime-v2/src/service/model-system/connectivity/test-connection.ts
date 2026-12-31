@@ -308,7 +308,7 @@ function geminiProbeThinkingConfig(
   maxTokens: number,
 ): Record<string, unknown> | undefined {
   const thinking = resolveModelThinkingProtocol(target.api, target.effort, target.modelId);
-  if (!thinking) return undefined;
+  if (!thinking || thinking.providerDefault) return undefined;
   const enabled = thinking.enabled !== false;
   const isLegacyBudget = isLegacyGeminiBudgetModelId(target.modelId);
   const hasExplicitLevelMap = Boolean(

@@ -2,10 +2,7 @@ import {
   isTrustedBuiltinCreationSource,
   toAgentRequestRef,
 } from '@mavis/agent-tools/desktop/subagent-roles';
-import {
-  resolveAdmittedPromptToolNames,
-  type PromptToolAdmissionInput,
-} from '@mavis/harness';
+import { resolveAdmittedPromptToolNames, type PromptToolAdmissionInput } from '@mavis/harness';
 
 import {
   resolveCanonicalCapabilities,
@@ -48,6 +45,27 @@ export interface AgentProfileRenderContext {
   readonly coordination?: BuiltinAgentDefinition['coordination'];
 }
 
+function bunnyRenderSwitches(
+  input: AgentProfileRequest,
+): Pick<
+  BuiltinRenderInput,
+  'bunnyHelperAgents' | 'bunnyMemory' | 'bunnyVerdictGate' | 'bunnyNonZhLocale'
+> {
+  return {
+    ...(input.bunnyHelperAgents === true ? { bunnyHelperAgents: true } : {}),
+    ...(input.bunnyMemory === true ? { bunnyMemory: true } : {}),
+    ...(input.bunnyVerdictGate === true ? { bunnyVerdictGate: true } : {}),
+    ...(input.bunnyNonZhLocale === true ? { bunnyNonZhLocale: true } : {}),
+  };
+}
+
+function isPromptMemoryEnabled(context: AgentProfileRenderContext): boolean {
+  return (
+    context.memoryReadAgentNames.length > 0 &&
+    context.surface !== 'task-child' &&
+    context.input.memoryEnabled === true
+  );
+}
 export function toBuiltinRenderInput(
   context: AgentProfileRenderContext,
   resolveLocale: () => string,
@@ -55,8 +73,7 @@ export function toBuiltinRenderInput(
 ): BuiltinRenderInput {
   const { input } = context;
   const admission = promptToolAdmission(context, options.configSelection);
-  const admittedToolNames =
-    input.admittedToolNames ?? resolveAdmittedPromptToolNames(admission);
+  const admittedToolNames = input.admittedToolNames ?? resolveAdmittedPromptToolNames(admission);
   return {
     agentName: context.canonicalViewName,
     surface: context.surface,
@@ -71,7 +88,7 @@ export function toBuiltinRenderInput(
     capabilities: context.capabilities,
     admittedToolNames,
     ...(input.isForkedTask === true ? { isForkedTask: true } : {}),
-    memoryEnabled: input.memoryEnabled,
+    memoryEnabled: isPromptMemoryEnabled(context),
     ...(input.memoryReadEnabled === undefined
       ? {}
       : { memoryReadEnabled: input.memoryReadEnabled }),
@@ -79,9 +96,7 @@ export function toBuiltinRenderInput(
       ? {}
       : { memoryWriteEnabled: input.memoryWriteEnabled }),
     cronEnabled: input.cronEnabled,
-    ...(input.bunnyHelperAgents === true ? { bunnyHelperAgents: true } : {}),
-    ...(input.bunnyMemory === true ? { bunnyMemory: true } : {}),
-    ...(input.bunnyVerdictGate === true ? { bunnyVerdictGate: true } : {}),
+    ...bunnyRenderSwitches(input),
     ...(input.inlineActions === true ? { inlineActions: true } : {}),
     ...(input.dataDirToken === undefined ? {} : { dataDirToken: input.dataDirToken }),
   };
@@ -96,8 +111,7 @@ function promptToolAdmission(
     capabilities: context.capabilities,
     surface: context.surface,
     trustedBuiltin:
-      context.canonicalBuiltin &&
-      isTrustedBuiltinCreationSource(context.meta.creationSource),
+      context.canonicalBuiltin && isTrustedBuiltinCreationSource(context.meta.creationSource),
     ...(context.canonicalBuiltin ? { canonicalRole: context.canonicalViewName } : {}),
     ...(context.coordination ? { coordination: context.coordination } : {}),
     ...(configSelection ? { configSelection } : {}),
@@ -188,6 +202,19 @@ export async function readAgentViewReferences(
   return { identity, config, canonicalOwner };
 }
 
+function resolveAgentViewDescription(
+  builtin: boolean,
+  identity: Awaited<ReturnType<AgentStorePort['getIdentity']>>,
+  definition?: BuiltinAgentDefinition,
+): string | undefined {
+  const stored = identity?.description;
+  const builtinDefault = definition?.identity.description;
+  if (builtin && (!stored || definition?.defaultDescriptions?.includes(stored))) {
+    return builtinDefault ?? stored;
+  }
+  return stored ?? builtinDefault;
+}
+
 function toAgentViewOptionalFields(input: {
   readonly meta: AgentStoreMeta;
   readonly canonical: string;
@@ -205,7 +232,7 @@ function toAgentViewOptionalFields(input: {
     ...(meta.rootSessionId ? { rootSessionId: meta.rootSessionId } : {}),
     ...toOptionalTextField(
       'description',
-      identity?.description ?? definition?.identity.description,
+      resolveAgentViewDescription(builtin, identity, definition),
     ),
     ...toOptionalTextField('avatar', identity?.avatar ?? definition?.identity.avatar),
     ...(config?.defaultWorkspaceDir ? { defaultWorkspaceDir: config.defaultWorkspaceDir } : {}),

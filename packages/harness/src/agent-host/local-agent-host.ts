@@ -58,6 +58,7 @@ import {
 import { buildHostFailedEvent } from './events/host-failed-event.js';
 import { isBtwSideSession } from './runner/policy/tool-call-gate/side-session-approval.js';
 import type { CanonicalHistorySnapshot } from './history/contracts.js';
+import { copyCanonicalHistoryForPiCompatibility } from './history/canonical-history-validation.js';
 import { AgentHostCommittedHistoryWriter } from './history/committed-history-writer.js';
 import { createBackgroundTaskReadSettlement } from './history/background/task-read-settlement.js';
 import { AgentHistoryOperationIdentityError } from './history/history-operation-replay.js';
@@ -72,6 +73,8 @@ import {
   AgentExecutionSnapshotNotFoundError,
   TurnPreflight,
   observeAgentTurnSetupStage,
+  planReadOnlyChildField,
+  withoutPreflightHistory,
   type TurnPreflightResult,
 } from './preparation/turn-preflight.js';
 import type { AgentHostTurnCapabilityLease } from './assembly/turn-capability-lifecycle.js';
@@ -94,8 +97,10 @@ import {
   createAgentEventContext,
   createBaseAgentEventContext,
   describeAgentHostFailure,
+  executionModelFields,
   failedOutcomeFailures,
   flattenFailure,
+  settlePreflightFailure,
   runTurnStartHandlers,
   scopeTurnControl,
   settleCapturedExecution,
@@ -242,6 +247,9 @@ export class LocalAgentHost<
         ...(dependencies.resolvePluginHookRuntimeContext
           ? { resolvePluginHookRuntimeContext: dependencies.resolvePluginHookRuntimeContext }
           : {}),
+        ...(dependencies.turnRuntimeFacts
+          ? { turnRuntimeFacts: dependencies.turnRuntimeFacts }
+          : {}),
         pluginHooks: this.pluginHooks,
         ...(dependencies.compaction ? { compaction: dependencies.compaction } : {}),
         ...(dependencies.logger ? { logger: dependencies.logger } : {}),
@@ -344,10 +352,10 @@ export class LocalAgentHost<
           setupLogContext,
           'runtime_assembly',
           () =>
-            capabilityLease?.capabilities
+            prepared.desktopCapabilities
               ? this.dependencies.agentRuntimes.normal.assembleTurn(
                   prepared.assemblyContext,
-                  capabilityLease.capabilities,
+                  prepared.desktopCapabilities,
                 )
               : this.dependencies.agentRuntimes.normal.assembleTurn(prepared.assemblyContext),
         );
@@ -371,12 +379,20 @@ export class LocalAgentHost<
       } catch (error) {
         return settleSegmentTurn(
           segmentTurn,
-          await this.fail({
+          await settlePreflightFailure({
+            error,
             context,
             control,
-            pipeline: undefined,
-            failures: [error],
-            message: 'Agent preflight failed.',
+            signal: lease.signal,
+            events: this.dependencies.events,
+            fail: (failure) =>
+              this.fail({
+                context,
+                control,
+                pipeline: undefined,
+                failures: [failure],
+                message: 'Agent preflight failed.',
+              }),
           }),
         );
       }
@@ -426,11 +442,15 @@ export class LocalAgentHost<
           }),
         );
       }
+      const preflightHolder: { preflight?: AgentHostPreflight<TAgent> } = { preflight };
+      preflight = withoutPreflightHistory(preflight);
       const outcome = await this.execute(
+
         { ...acceptedInput, session: preflight.session },
         {
           context: executionContext,
-          preflight,
+          preflightHolder,
+          postPreflight: preflight,
           control,
           configHooks,
           turnTiming: {
@@ -438,7 +458,7 @@ export class LocalAgentHost<
             hostStartedAtMs,
             assembledAtMs: Date.now(),
           },
-          ...(capabilityLease?.capabilities ? { capabilities: capabilityLease.capabilities } : {}),
+          ...(preflight.desktopCapabilities ? { capabilities: preflight.desktopCapabilities } : {}),
           segmentTurn,
         },
       );
@@ -496,10 +516,11 @@ export class LocalAgentHost<
     preflight: AgentHostPreflight<TAgent>,
     toolCallContent?: TurnToolCallContent,
   ): TurnCommitPipeline {
+    const { assemblyContext, canonicalUserInput, history: initialHistory } = preflight;
     return new TurnCommitPipeline({
       context,
       lease: input.lease,
-      initialHistory: preflight.history,
+      initialHistory,
       events: this.dependencies.events,
       committedHistory: this.committedHistory,
       ...(input.request.userMessageId ? { primaryUserMessageId: input.request.userMessageId } : {}),
@@ -513,10 +534,17 @@ export class LocalAgentHost<
         : undefined,
       isRuntimeErrorRetryable: this.dependencies.isRuntimeErrorRetryable ?? (() => false),
       ...(this.dependencies.alignAssistantMessageIds ? { alignAssistantMessageIds: true } : {}),
+      onHistoryReplaced: (messages) => {
+        (
+          assemblyContext as {
+            history: typeof assemblyContext.history;
+          }
+        ).history = copyCanonicalHistoryForPiCompatibility(messages);
+      },
       ...(toolCallContent
         ? {
             observedContent: {
-              userInput: () => preflight.canonicalUserInput,
+              userInput: () => canonicalUserInput,
               toolCall: (toolCallId) => toolCallContent.get(toolCallId),
               release: (toolCallId) => toolCallContent.release(toolCallId),
             },
@@ -525,11 +553,43 @@ export class LocalAgentHost<
     });
   }
 
+  private launchExecutor(
+    input: ResolvedAgentHostRunInput,
+    scope: {
+      readonly context: AgentEventContext;
+      readonly preflightHolder: { preflight?: AgentHostPreflight<TAgent> };
+      readonly control: AgentHostScopedTurnControl;
+      readonly configHooks: AgentHostPluginHooks;
+      readonly capabilities?: AgentHostTurnCapabilityLease['capabilities'];
+      readonly turnTiming?: PiTurnTiming;
+      readonly segmentTurn?: SegmentCompactionTurn;
+    },
+    toolCallContent?: TurnToolCallContent,
+  ): {
+    readonly pipeline: TurnCommitPipeline;
+    readonly executionPromise: Promise<AgentHostTurnOutcome>;
+  } {
+    const preflight = scope.preflightHolder.preflight!;
+    delete scope.preflightHolder.preflight;
+    const pipeline = this.createCommitPipeline(input, scope.context, preflight, toolCallContent);
+    const executionInput = this.createExecutionInput(
+      input,
+      { ...scope, preflight },
+      pipeline,
+      toolCallContent,
+    );
+    return {
+      pipeline,
+      executionPromise: this.dependencies.executor.execute(executionInput),
+    };
+  }
+
   private async execute(
     input: ResolvedAgentHostRunInput,
     scope: {
       readonly context: AgentEventContext;
-      readonly preflight: AgentHostPreflight<TAgent>;
+      readonly preflightHolder: { preflight?: AgentHostPreflight<TAgent> };
+      readonly postPreflight: AgentHostPreflight<TAgent>;
       readonly control: AgentHostScopedTurnControl;
       readonly configHooks: AgentHostPluginHooks;
       readonly capabilities?: AgentHostTurnCapabilityLease['capabilities'];
@@ -544,14 +604,8 @@ export class LocalAgentHost<
       ? new TurnToolCallContent()
       : undefined;
     try {
-      const pipeline = this.createCommitPipeline(
-        input,
-        scope.context,
-        scope.preflight,
-        toolCallContent,
-      );
-      const executionInput = this.createExecutionInput(input, scope, pipeline, toolCallContent);
-      const runnerResult = await capture(() => this.dependencies.executor.execute(executionInput));
+      const { pipeline, executionPromise } = this.launchExecutor(input, scope, toolCallContent);
+      const runnerResult = await capture(() => executionPromise);
       const laneResult = await capture(() => pipeline.drain());
       const execution = settleCapturedExecution(runnerResult, laneResult);
       // A yielded run settles nothing: no turn_end handler, terminal or post-commit work.
@@ -559,10 +613,15 @@ export class LocalAgentHost<
         ? this.turnYield?.yielded(String(pipeline.deliveredEventCount))
         : undefined;
       if (yielded) return yielded;
-      const outcome = await this.settleExecution(scope, pipeline, execution);
+      const postScope = {
+        context: scope.context,
+        preflight: scope.postPreflight,
+        control: scope.control,
+      };
+      const outcome = await this.settleExecution(postScope, pipeline, execution);
       if (scope.segmentTurn && outcome.status !== 'failed') {
         endSegmentTurn(this.dependencies.compaction?.segments, scope.context, () =>
-          this.segmentRoute(scope),
+          this.segmentRoute(postScope),
         );
       }
       const settled = settleSegmentTurn(scope.segmentTurn, outcome);
@@ -570,6 +629,7 @@ export class LocalAgentHost<
         ? { ...settled, continuationHint: continuationHintOf(pipeline.committedMessages) }
         : settled;
     } finally {
+      delete scope.preflightHolder.preflight;
       toolCallContent?.close();
     }
   }
@@ -655,14 +715,14 @@ export class LocalAgentHost<
       }),
     });
     const yieldStop = this.yieldStopFields(input, preflight);
-    const executionInput: LocalTurnExecutionInput<TAgent> = {
+    return {
       lease: kernel.lease,
       request: input.request,
-      session: input.session,
       agent: preflight.agent,
-      preparation: preflight.preparation,
+      ...executionModelFields(this.dependencies.sessions, preflight),
       ...turnTimingField(scope.turnTiming),
       assemblyContext: preflight.assemblyContext,
+      ...planReadOnlyChildField(preflight.planReadOnlyChild),
       assembly: preflight.assembly,
       history: preflight.history,
       runnerHistory: preflight.runnerHistory,
@@ -686,8 +746,10 @@ export class LocalAgentHost<
       rearmPrimaryUserMessageIdAfterOutputRecall:
         pipeline.rearmPrimaryUserMessageIdAfterOutputRecall,
       // A run the continuation finishes writes no terminal; execute() returns its yielded outcome.
-      resolveTerminalOutcome: (reconcile) =>
-        yieldStop.isYieldStopped?.() ? { status: 'aborted' } : pipeline.resolveOutcome(reconcile),
+      resolveTerminalOutcome: (reconcile, safetyWithdrawal) =>
+        yieldStop.isYieldStopped?.()
+          ? { status: 'aborted' }
+          : pipeline.resolveOutcome(reconcile, safetyWithdrawal),
       ...yieldStop,
       ...(kernel.contextCompactionHook
         ? { contextCompactionHook: kernel.contextCompactionHook }
@@ -695,21 +757,8 @@ export class LocalAgentHost<
       ...segmentMainRequestObserver(this.dependencies, scope.segmentTurn),
       ...preemptionObserverOption(this.dependencies.turnTiming),
       ...segmentTurnFailureHook(scope.segmentTurn),
-      onInitialHistoryConsumed: () => {
-        // Release pre-turn history arrays from preflight/input closures so
-        // multi-MB image histories can be garbage-collected mid-turn.
-        const emptyHistory: CanonicalHistorySnapshot = {
-          revision: preflight.history.revision,
-          messages: [],
-        };
-        (preflight as { history: CanonicalHistorySnapshot }).history = emptyHistory;
-        delete (preflight as { runnerHistory?: CanonicalHistorySnapshot }).runnerHistory;
-        (executionInput as { history: CanonicalHistorySnapshot }).history = emptyHistory;
-        delete (executionInput as { runnerHistory?: CanonicalHistorySnapshot }).runnerHistory;
-      },
       control,
     };
-    return executionInput;
   }
 
   /**
@@ -1138,7 +1187,7 @@ export class LocalAgentHost<
     const originalError = plan.failures[0];
     const event =
       plan.pipeline?.failedEvent(originalError) ??
-      buildHostFailedEvent(plan.context, originalError);
+      buildHostFailedEvent(plan.context, originalError, this.dependencies.terminalProtocolError);
     const finalization = await capture(() =>
       plan.pipeline
         ? plan.pipeline.commitFailedTerminal(plan.control, event)

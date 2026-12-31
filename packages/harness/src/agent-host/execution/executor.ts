@@ -1,4 +1,5 @@
 import { CommittedReplyRelay } from './turn-state-layer/committed-reply.js';
+import { createContextTaskReads } from './task-output-read.js';
 import {
   hasSendToUserTool,
   createBunnyReplyOriginTracker,
@@ -13,13 +14,7 @@ import {
   preparePlainSteering,
   userSteeringToolContext,
   withGenuineQueryProvenance,
-  type SteeringModelSelection,
 } from './user-input-control.js';
-import { reconcileBackgroundTaskSteering } from './background-task-steering-dedup.js';
-import {
-  createContextTaskReadsTracker,
-  type ContextTaskReadsTracker,
-} from './task-output-read.js';
 import { createTurnSideEventRouter } from '../events/turn-side-event-router.js';
 import { writeTurnFaultLateOutput } from '../events/turn-fault-late-output.js';
 import {
@@ -32,8 +27,9 @@ import {
   type LLMModelConfig,
   type PiAfterLlmCallHook,
   type PiBeforeLlmCallHook,
+  type PiOnHistoryChangedHook,
+  type PiOnLlmCallPreparedHook,
   type PiEventWriter,
-  type PiTurnHooks,
   type RunTurnAgentKind,
   type RunTurnCaller,
   type RunTurnInput,
@@ -51,22 +47,18 @@ import {
   isForkedTaskSession,
   textContainsForkBoilerplate,
 } from '@mavis/shared';
-import {
-  readAdvisorToolBinding,
-  readTrustedAgentCoordination,
-} from '../assembly/local-turn-tool-catalog-source.js';
-import { createHostSkillContractsDedupHook } from '../assembly/host-capability/skill-disclosure.js';
+import { readAdvisorToolBinding } from '../assembly/local-turn-tool-catalog-source.js';
 import { restoreSkillPreloadReceiptsFromHistory } from '../assembly/skill-preload-receipts.js';
 import { buildCompletedTerminalStatusEvent } from '@mavis/agent-core/event-bridge';
 import type { SavedPtcScriptSink } from './ptc/saved-script-record.js';
 import type { PtcTurnObserver } from '../runner/ptc/ptc-observability.js';
-import { isNativeTaskOutputTool, readAuthorizedTurnTools } from './ptc/catalog.js';
+import { readAuthorizedTurnTools } from './ptc/catalog.js';
 import {
   createPtcTurnCompactionReminder,
   observePtcTurnAdmission,
   preparePtcExecution,
 } from './ptc/turn-preparation.js';
-import { createToolSearchContextHook, createToolSearchResponseHook } from '../tools/tool-search.js';
+import { createToolSearchResponseHook } from '../tools/tool-search.js';
 import {
   createSkillCatalogContextHook,
   createSkillCatalogResponseHook,
@@ -106,7 +98,6 @@ import {
   buildTurnPayloadTransforms,
   resolveCoordinatorGenuineUserQueryText,
 } from '../assembly/payload/local-turn-payload-transform.js';
-import { AgentHostDependencyUnavailableError } from '../empty-dependencies.js';
 import {
   createLocalTurnEventWriter,
   type LocalTurnEventWriter,
@@ -114,36 +105,31 @@ import {
 import { inputReviewRunnerOptions } from '../runner/policy/input-review-runner-options.js';
 import { isBtwSideSession } from '../runner/policy/tool-call-gate/side-session-approval.js';
 import { createLocalCuScreenshotPruner } from '../runner/local-cu-screenshot-pruner.js';
-import { applyProcessLocalToolResultPolicy } from '../runner/policy/process-local-tool-result-policy.js';
-import { checkpointBeforeLlmCallHook, withCheckpointPolicy } from './turn-checkpoint-policy.js';
-import { createTurnLlmCallObservation, type TurnLlmCallObservation } from './llm-logging.js';
+import { withCheckpointPolicy } from './turn-checkpoint-policy.js';
+import { createTurnLlmCallObservation } from './llm-logging.js';
 import type {
   LocalEvalSessionFields,
   LocalContextUsagePromptRange,
   LocalRuntimeTurnExecutorOptions,
-  LocalRuntimeTurnRunnerInput,
   LocalRuntimeTurnRunnerResult,
   LocalTurnBashToolsPreparer,
-  LocalTurnHookMergeOptions,
   LocalTurnPermissionResolution,
   PreparedSteeringUserMessage,
 } from './contracts.js';
 import {
-  filterToolsForContextMode,
   joinUserPrompt,
-  readPreparedSystemPrompt,
+  prepareRequestProviderContext,
   readPreparedSystemPromptSections,
   renderAgentRuntimeReminders,
-  resolveProviderContextMode,
+  resolveTurnUserPrefixFacts,
   rootSessionContextMode,
-  sentSystemPrompt,
-  turnUserPromptPrefix,
 } from './prompt.js';
 import { type AgentHostPluginHookTranscript } from '../tools/index.js';
-import { RESUMED_TASKS_REMINDER_TAG } from '../history/background/resumed-task-reminder.js';
 import { withPluginAutomaticCompactionLifecycle } from './model-hooks/plugin-hook-compaction-lifecycle.js';
-import { createControlledToolHooks } from './plugin-hook-tool-lifecycle.js';
-import { toolSearchContextHooks } from './model-hooks/tool-search-context.js';
+import {
+  buildRequestPrefixHooks,
+  inheritStaticFirstMessageHooks,
+} from './model-hooks/static-first-user-message.js';
 import { createRequestOnlyReminderHook } from './model-hooks/request-only-reminders.js';
 import { createProductRequestHooks } from './model-hooks/product-request-hooks.js';
 import { prepareTurnReminders } from './model-hooks/execution-reminders.js';
@@ -163,26 +149,32 @@ import {
 import { withExecutionObservability } from './model-hooks/execution-observability.js';
 import { withProviderRequestDiagnostics } from '../runner/observability/provider-request-diagnostics.js';
 import {
-  ackCommittedToolResultTailClaims,
   attachCommittedFacts,
   attachWaitingForUser,
+  continuationLeaseOf,
   continuationRunMode,
   contentReviewOptions,
   createInitialHookInput,
   describeUnknownError,
   hostOutputTokenCap,
+  isTurnUserMessage,
+  mergeTurnHooks,
+  outputAttemptRecallOption,
+  preparedContextUsageRunnerOptions,
+  preparedMessageRunnerOptions,
   preparedTurnTiming,
+  productRequestTurn,
   providerHistory,
   reconcileIntent,
+  reconcileSteeringOption,
   requestControlledRunOptions,
+  toolCallContentOption,
+  toRunnerLlmConfig,
   turnYieldRunOptions,
   userTypedTurnField,
+  withoutInitialHistoryMessages,
 } from './turn-execution-policy.js';
-import {
-  validateOptions,
-  validateResolvedInput,
-  validateRoutedTurnTools,
-} from './executor-validation.js';
+import { validateOptions, validateResolvedInput } from './executor-validation.js';
 
 export type {
   LocalRuntimeTurnExecutorOptions,
@@ -254,87 +246,120 @@ export class LocalRuntimeTurnExecutor<
     this.ptcPrefixBaselines = options.ptcPrefixBaselines ?? new PtcPrefixBaselines();
     this.prepareBashTools = options.prepareBashTools ?? ((tools) => tools);
   }
-  async execute(input: LocalTurnExecutionInput<TAgent>): Promise<AgentHostTurnOutcome> {
-    let unboundPluginHookTranscriptCleanup: (() => Promise<void>) | undefined;
+  execute(rawInput: LocalTurnExecutionInput<TAgent>): Promise<AgentHostTurnOutcome> {
+    const holder: { input?: LocalTurnExecutionInput<TAgent> } = { input: rawInput };
+    return this.executeWithConsumableInput(holder, rawInput.lease);
+  }
+
+  private async executeWithConsumableInput(
+    holder: { input?: LocalTurnExecutionInput<TAgent> },
+    { sessionId, turnId }: Pick<LocalTurnExecutionInput['lease'], 'sessionId' | 'turnId'>,
+  ): Promise<AgentHostTurnOutcome> {
+    const cleanupHolder: { cleanup?: () => Promise<void> } = {};
     try {
-      const eventWriter = createLocalTurnEventWriter(input, this.options.projectRuntimeEvent);
-      const pluginHookEventReporter = createLocalPluginHookEventReporter({
-        writer: eventWriter,
+      const admitted = await this.admitAndPrepareTurn(holder, cleanupHolder);
+      if ('outcome' in admitted) return admitted.outcome;
+      return await this.executePreparedTurn(admitted);
+    } catch (error) {
+      this.options.skillReceipts?.settlePreloadReceipts(sessionId, turnId, false);
+      throw error;
+    } finally {
+      delete holder.input;
+      this.options.activeTurnPrefixes?.unregister(sessionId, turnId);
+      await cleanupPluginHookTranscriptBestEffort(cleanupHolder.cleanup);
+      this.pluginHooks.coordinator.resumeIdleCountdown(sessionId);
+    }
+  }
+
+  private async admitAndPrepareTurn(
+    holder: { input?: LocalTurnExecutionInput<TAgent> },
+    cleanupHolder: { cleanup?: () => Promise<void> },
+  ): Promise<
+    | { readonly outcome: AgentHostTurnOutcome }
+    | {
+        readonly input: LocalTurnExecutionInput<TAgent>;
+        readonly prepared: PreparedRunnerInput<TContext>;
+        readonly runMode: ReturnType<typeof continuationRunMode>;
+        readonly eventWriter: LocalTurnEventWriter;
+      }
+  > {
+    const input = holder.input!;
+    delete holder.input;
+    const eventWriter = createLocalTurnEventWriter(input, this.options.projectRuntimeEvent);
+    const pluginHookEventReporter = createLocalPluginHookEventReporter({
+      writer: eventWriter,
+      sessionId: input.lease.sessionId,
+      turnId: input.lease.turnId,
+      ...continuationLeaseOf(input),
+      ...(this.options.tuiProductPolicy === true
+        ? { terminalSequenceSurface: 'tui' as const }
+        : {}),
+    });
+    const pluginHookProjection = input.pluginHooks?.length
+      ? await this.resolvePluginHookProjection(input)
+      : { runtimeContext: this.resolvePluginHookRuntimeContext(input) };
+    const pluginHookTranscriptWriter = pluginHookProjection.writer;
+    cleanupHolder.cleanup = pluginHookTranscriptCleanup(pluginHookTranscriptWriter);
+    const pluginHookRuntimeContext = pluginHookProjection.runtimeContext;
+    const contextualInput = input.pluginHooks?.length
+      ? {
+          ...input,
+          pluginHookRuntimeContext,
+          pluginHookEventReporter,
+          ...(pluginHookTranscriptWriter ? { pluginHookTranscriptWriter } : {}),
+        }
+      : { ...input, pluginHookEventReporter };
+    const clearPluginHookSessionPermissions = this.options.clearPluginHookSessionPermissions;
+    const sessionOwnershipClaim = resolvePluginHookSessionOwnershipClaim(
+      this.options.preparePluginHookSessionOwnership,
+      input.lease.leaseId,
+    );
+    if (sessionOwnershipClaim) {
+      await this.options.preparePluginHookSessionOwnership?.({
         sessionId: input.lease.sessionId,
         turnId: input.lease.turnId,
-        ...continuationLeaseOf(input),
-        ...(this.options.tuiProductPolicy === true
-          ? { terminalSequenceSurface: 'tui' as const }
-          : {}),
+        ownershipClaimId: sessionOwnershipClaim,
       });
-      const pluginHookProjection = input.pluginHooks?.length
-        ? await this.resolvePluginHookProjection(input)
-        : { runtimeContext: this.resolvePluginHookRuntimeContext(input) };
-      const pluginHookTranscriptWriter = pluginHookProjection.writer;
-      unboundPluginHookTranscriptCleanup = pluginHookTranscriptCleanup(pluginHookTranscriptWriter);
-      const pluginHookRuntimeContext = pluginHookProjection.runtimeContext;
-      const contextualInput = input.pluginHooks?.length
+    }
+    const admission = await this.pluginHooks.beginTurn(contextualInput, {
+      ...pluginHookRuntimeContext,
+      ...(pluginHookTranscriptWriter
+        ? { transcriptCleanup: () => pluginHookTranscriptWriter.cleanup() }
+        : {}),
+      ...(clearPluginHookSessionPermissions
         ? {
-            ...input,
-            pluginHookRuntimeContext,
-            pluginHookEventReporter,
-            ...(pluginHookTranscriptWriter ? { pluginHookTranscriptWriter } : {}),
+            sessionEndCleanup: () => clearPluginHookSessionPermissions(input.lease.sessionId),
           }
-        : { ...input, pluginHookEventReporter };
-      const clearPluginHookSessionPermissions = this.options.clearPluginHookSessionPermissions;
-      const sessionOwnershipClaim = resolvePluginHookSessionOwnershipClaim(
-        this.options.preparePluginHookSessionOwnership,
-        input.lease.leaseId,
-      );
-      if (sessionOwnershipClaim) {
-        await this.options.preparePluginHookSessionOwnership?.({
-          sessionId: input.lease.sessionId,
-          turnId: input.lease.turnId,
-          ownershipClaimId: sessionOwnershipClaim,
-        });
-      }
-      const admission = await this.pluginHooks.beginTurn(contextualInput, {
-        ...pluginHookRuntimeContext,
-        ...(pluginHookTranscriptWriter
-          ? { transcriptCleanup: () => pluginHookTranscriptWriter.cleanup() }
-          : {}),
-        ...(clearPluginHookSessionPermissions
-          ? {
-              sessionEndCleanup: () => clearPluginHookSessionPermissions(input.lease.sessionId),
-            }
-          : {}),
-      });
-      unboundPluginHookTranscriptCleanup = undefined;
-      await this.commitPluginHookAdmission(input, admission.transaction, sessionOwnershipClaim);
-      if (admission.kind !== 'continue') {
-        this.options.skillReceipts?.settlePreloadReceipts(
-          input.lease.sessionId,
-          input.lease.turnId,
-          false,
-        );
-        if (admission.kind === 'deny') throw new Error(admission.reason);
-        await eventWriter.pushRuntime(
-          buildCompletedTerminalStatusEvent({
-            sessionId: input.lease.sessionId,
-            turnId: input.lease.turnId,
-            statusEventId: `${input.lease.turnId}:plugin-hook-stop`,
-          }),
-        );
-        return input.resolveTerminalOutcome();
-      }
-      return await this.executeTurn(admission.input, eventWriter);
-    } catch (error) {
+        : {}),
+    });
+    cleanupHolder.cleanup = undefined;
+    await this.commitPluginHookAdmission(input, admission.transaction, sessionOwnershipClaim);
+    if (admission.kind !== 'continue') {
       this.options.skillReceipts?.settlePreloadReceipts(
         input.lease.sessionId,
         input.lease.turnId,
         false,
       );
-      throw error;
-    } finally {
-      this.options.activeTurnPrefixes?.unregister(input.lease.sessionId, input.lease.turnId);
-      await cleanupPluginHookTranscriptBestEffort(unboundPluginHookTranscriptCleanup);
-      this.pluginHooks.coordinator.resumeIdleCountdown(input.lease.sessionId);
+      if (admission.kind === 'deny') throw new Error(admission.reason);
+      await eventWriter.pushRuntime(
+        buildCompletedTerminalStatusEvent({
+          sessionId: input.lease.sessionId,
+          turnId: input.lease.turnId,
+          statusEventId: `${input.lease.turnId}:plugin-hook-stop`,
+        }),
+      );
+      return { outcome: input.resolveTerminalOutcome() };
     }
+    const prepareStartedAtMs = performance.now();
+    const prepared = await this.prepareRunnerInput(admission.input, eventWriter);
+    logTurnPhase(input.lease.sessionId, input.lease.turnId, 'prepare', prepareStartedAtMs);
+    const runMode = continuationRunMode(admission.input);
+    return {
+      input: withoutInitialHistoryMessages(admission.input),
+      prepared,
+      runMode,
+      eventWriter,
+    };
   }
 
   private async commitPluginHookAdmission(
@@ -440,13 +465,13 @@ export class LocalRuntimeTurnExecutor<
     };
   }
 
-  private async executeTurn(
-    input: LocalTurnExecutionInput<TAgent>,
-    eventWriter: LocalTurnEventWriter,
-  ): Promise<AgentHostTurnOutcome> {
-    const prepareStartedAtMs = performance.now();
-    const prepared = await this.prepareRunnerInput(input, eventWriter);
-    logTurnPhase(input.lease.sessionId, input.lease.turnId, 'prepare', prepareStartedAtMs);
+  private async executePreparedTurn(admitted: {
+    readonly input: LocalTurnExecutionInput<TAgent>;
+    readonly prepared: PreparedRunnerInput<TContext>;
+    readonly runMode: ReturnType<typeof continuationRunMode>;
+    readonly eventWriter: LocalTurnEventWriter;
+  }): Promise<AgentHostTurnOutcome> {
+    const { input } = admitted;
     // Verification-only (S14#4): an abort here ends the Turn cancelled before any history write.
     const late = await this.options.turnFaults?.holdBeforeHistory(input.lease);
     // Verification-only (Bunny context reset S03): output a Turn writes after it was ended by force.
@@ -460,7 +485,7 @@ export class LocalRuntimeTurnExecutor<
     await this.beginFileChanges(input);
     let settled: SettledRuntimeTurn<TContext>;
     try {
-      settled = await this.runPreparedTurn(input, prepared, eventWriter, outputContract);
+      settled = await this.runPreparedTurn(admitted, outputContract);
     } catch (error) {
       return this.throwWithFileFailure(input, error);
     }
@@ -468,11 +493,15 @@ export class LocalRuntimeTurnExecutor<
   }
 
   private async runPreparedTurn(
-    input: LocalTurnExecutionInput<TAgent>,
-    prepared: PreparedRunnerInput<TContext>,
-    eventWriter: LocalTurnEventWriter,
+    admitted: {
+      readonly input: LocalTurnExecutionInput<TAgent>;
+      readonly prepared: PreparedRunnerInput<TContext>;
+      readonly runMode: ReturnType<typeof continuationRunMode>;
+      readonly eventWriter: LocalTurnEventWriter;
+    },
     outputContract: TurnOutputContract | undefined,
   ): Promise<SettledRuntimeTurn<TContext>> {
+    const { input, prepared, runMode, eventWriter } = admitted;
     const runtimeStartedAtMs = performance.now();
     const cacheBreakTelemetry = this.options.isCacheBreakTelemetryEnabled?.(input.lease.sessionId);
     const llmObservation = createTurnLlmCallObservation({
@@ -488,16 +517,8 @@ export class LocalRuntimeTurnExecutor<
     );
     const pendingToolResultTailClaims = new Set<string>();
     const readTaskOutputTaskIds = prepared.readTaskOutputTaskIds;
-    const contextTaskReads = prepared.contextTaskReads;
     const savedPtcScripts = prepared.savedPtcScripts;
-    const terminalTaskOutputReadIds = prepared.terminalTaskOutputReadIds;
-    const steeringModelChanged =
-      input.session.sessionKind === 'conversation'
-        ? createSteeringModelChangedDetector(
-            input,
-            this.options.resolveSessionEffectiveModel,
-          )
-        : undefined;
+    const contextTaskReads = createContextTaskReads();
     const repliesThroughSendToUser = hasSendToUserTool(prepared.tools);
     const replies = createBunnyReplyOriginTracker(input.request, repliesThroughSendToUser);
     const replyGuard = createSendToUserReplyGuard(
@@ -518,14 +539,7 @@ export class LocalRuntimeTurnExecutor<
         replyToSteeringThroughSendToUser: replyGuard !== undefined,
         ...coordinatorSteeringOptions(input, prepared, this.options.turnStateLayer?.()),
         onAcceptedInput: replies?.accept,
-        reconcileSteering: (message) =>
-          reconcileBackgroundTaskSteering({
-            sessionId: input.lease.sessionId,
-            turnId: input.lease.turnId,
-            message,
-            seenTaskIds: contextTaskReads.seenTaskIds(),
-          }),
-        ...(steeringModelChanged ? { steeringModelChanged } : {}),
+        ...reconcileSteeringOption(this.options.reconcileSteering, input.lease, contextTaskReads),
       },
     );
     const toolSafetyGuard = this.options.createTurnToolSafetyGuard?.();
@@ -544,10 +558,9 @@ export class LocalRuntimeTurnExecutor<
     const preemption = startUserSteeringPreemption(input, this.options.logger, sideEventRouter);
     let runnerResult: LocalRuntimeTurnRunnerResult | void;
     const evalSessionFields = this.projectEvalSessionFields(input.session, input.lease.sessionId);
-    const initialHistory = prepared.history;
     const controlledRunOptions = await this.resolveControlledRunOptions(input);
     try {
-      const runPromise = this.options.runtime.runTurn({
+      runnerResult = await this.options.runtime.runTurn({
         sessionId: input.lease.sessionId,
         turnId: input.lease.turnId,
         workspaceDir: input.session.workspaceDir,
@@ -557,16 +570,13 @@ export class LocalRuntimeTurnExecutor<
         promptMetadata: prepared.promptMetadata,
         userMessage: prepared.userMessage,
         replyOrigin: replies?.current,
-        ...(prepared.beforeUserMessages.length > 0
-          ? { beforeUserMessages: prepared.beforeUserMessages }
-          : {}),
+        ...preparedMessageRunnerOptions(prepared),
         outputRevisionInstruction: input.preparation.outputRevisionInstruction,
-        ...continuationRunMode(input),
+        ...runMode,
         ...turnYieldRunOptions(input),
         ...userTypedTurnField(input),
         ...inputReviewRunnerOptions(input, this.options.onInputReviewResolved),
         ...contentReviewOptions(input, this.options),
-        ...(this.options.tuiProductPolicy === true ? { deferInputReviewResolution: true } : {}),
         llm: {
           ...prepared.llm,
           ...hostOutputTokenCap(this.options.outputTokenCap, input),
@@ -582,7 +592,7 @@ export class LocalRuntimeTurnExecutor<
         eventIdGenerator: input.pluginHookEventReporter?.nextEventId,
         runtimeSeqGenerator: input.pluginHookEventReporter?.nextRuntimeSeq,
         sideEventRouter,
-        history: initialHistory,
+        history: consumePreparedHistory(prepared),
         ...(prepared.contextWire ? { contextWire: prepared.contextWire } : {}),
         signal: input.lease.signal,
         tools: prepared.tools,
@@ -594,8 +604,9 @@ export class LocalRuntimeTurnExecutor<
           : {}),
         hooks: withExecutionObservability(
           withPromptSuggestionHooks(
-            mergeHooks({
+            mergeTurnHooks({
               input,
+              effectiveTurnTools: prepared.tools,
               pluginHookCoordinator: this.pluginHooks.coordinator,
               toolResolution: prepared.toolResolution,
               pendingToolResultTailClaims,
@@ -610,22 +621,24 @@ export class LocalRuntimeTurnExecutor<
                 : {}),
               ...(this.options.contextWire ? { contextWire: this.options.contextWire } : {}),
               llmObservation,
+              productOnHistoryChangedHooks: prepared.productHistoryHooks,
+              productOnLlmCallPreparedHooks: [
+                ...prepared.productPreparedHooks,
+              ],
               readTaskOutputTaskIds,
               contextTaskReads,
               savedPtcScripts,
               ptcObserver: prepared.ptcObserver,
-              terminalTaskOutputReadIds,
               toolsDisabled: this.options.disableTools === true,
               toolSafetyGuard,
               toolPolicyGuard: this.options.toolPolicyGuard,
               finalizeToolResultForHistory: this.options.finalizeToolResultForHistory,
               ptcFactCollector: prepared.ptcFactCollector,
-              reportCommittedHistory: (messages) => {
-                contextTaskReads.onHistoryCommitted(messages);
-                this.reportUserMessageSubmitted(input, prepared.userMessage, messages);
-              },
+              reportCommittedHistory: (messages) =>
+                this.reportUserMessageSubmitted(input, prepared.userMessage, messages),
               toolContentReview: this.options.toolContentReview,
               deferredExecutionReason: this.pluginHooks.deferredExecutionReason,
+              logger: this.options.logger,
             }),
             promptSuggestion?.capture,
           ),
@@ -645,7 +658,7 @@ export class LocalRuntimeTurnExecutor<
             const messages = (await continuation.getSteeringMessages?.(steeringContext)) ?? [];
             const notice = await childBash?.poll({
               wait: waitsForChildBash(context, messages.length, continuation),
-              readTaskIds: terminalTaskOutputReadIds,
+              readTaskIds: contextTaskReads.seenTaskIds(),
               onWaitingChanged: input.control.setBackgroundTaskWaiting,
               ...(steeringSignal ? { steeringSignal } : {}),
             });
@@ -669,23 +682,10 @@ export class LocalRuntimeTurnExecutor<
         ...(this.options.cliProductPolicy !== true || this.options.tuiProductPolicy === true
           ? { includeDetailedUsage: true }
           : {}),
-        ...(prepared.contextUsagePromptRanges !== undefined
-          ? {
-              contextUsagePromptRanges: prepared.contextUsagePromptRanges,
-              contextUsageRequiresProviderAnchor: prepared.contextUsageRequiresProviderAnchor,
-            }
-          : {}),
-        recallOutputAttemptHistory: async (attempt) => {
-          if (!input.recallOutputAttemptHistory) {
-            throw new AgentHostDependencyUnavailableError('history-retract-turn');
-          }
-          await input.recallOutputAttemptHistory(attempt);
-          contextTaskReads.reset();
-          readTaskOutputTaskIds.clear();
-          terminalTaskOutputReadIds.clear();
-          this.options.contextWire?.markStale(input.lease.sessionId);
-          input.rearmPrimaryUserMessageIdAfterOutputRecall();
-        },
+        ...preparedContextUsageRunnerOptions(prepared),
+        ...outputAttemptRecallOption(input, contextTaskReads, readTaskOutputTaskIds, () =>
+          this.options.contextWire?.markStale(input.lease.sessionId),
+        ),
         onOutputRecall: (recall) => {
           this.options.contextWire?.markStale(input.lease.sessionId);
           return this.options.attemptRecall.recallAssistantAttempt({
@@ -697,21 +697,19 @@ export class LocalRuntimeTurnExecutor<
         ...(this.options.captureToolTiming?.(input) ? { captureToolTiming: true } : {}),
         ...preemptionRunOption(preemption),
       });
-      releaseConsumedInitialHistory(input, prepared);
-      runnerResult = await runPromise;
     } finally {
+      prepared.closeProductHooks?.();
       preemption?.close();
       await childBash?.close();
       logTurnPhase(input.lease.sessionId, input.lease.turnId, 'runtime', runtimeStartedAtMs);
     }
     return {
       outcome: attachWaitingForUser(
-        input.resolveTerminalOutcome(reconcileIntent(runnerResult)),
+        input.resolveTerminalOutcome(reconcileIntent(runnerResult), runnerResult?.safetyWithdrawal),
         runnerResult?.outcome?.waitingForUser === true,
       ),
       prepared,
-      readTaskOutputTaskIds,
-      contextTaskReads,
+      deliveredTaskOutputTaskIds: contextTaskReads.deliveredTaskIds(),
       savedPtcScripts,
       runnerResult,
       promptSuggestion: readPromptSuggestionScope(
@@ -761,7 +759,7 @@ export class LocalRuntimeTurnExecutor<
           : {}),
       });
       const committed = attachCommittedFacts(settled.outcome, observation, {
-        backgroundTaskReadCandidates: settled.contextTaskReads.deliveredTaskIds(),
+        backgroundTaskReadCandidates: settled.deliveredTaskOutputTaskIds,
         savedPtcScripts: settled.savedPtcScripts,
         resumedTaskReminderIds: settled.prepared.resumedTaskReminderIds,
       });
@@ -814,9 +812,8 @@ export class LocalRuntimeTurnExecutor<
     const llm = btwSideSession
       ? { ...toRunnerLlmConfig(input.preparation.llm), cacheRetention: 'none' as const }
       : toRunnerLlmConfig(input.preparation.llm);
-    const baseSystemPrompt = readPreparedSystemPrompt(input.preparation.agentConfig);
     const contextMode = rootSessionContextMode(input.session);
-    const leanCodingMode =
+    const lightweightMode =
       contextMode === 'mini' || contextMode === 'core' || contextMode === 'deep';
     const interactiveSurface = input.request.provenance.sourceContext?.surface === 'interactive';
     const advisorToolActive = Boolean(
@@ -824,44 +821,27 @@ export class LocalRuntimeTurnExecutor<
     );
     const ptcActive =
       input.preparation.agentConfig.ptc_enabled === true || input.session.toolCallMode === 'ptc';
-    const toolFilterOptions = { advisorActive: advisorToolActive, ptcActive };
     const preparedExecution = await this.options.executionPreparation.prepare({
       execution: input,
       eventWriter,
       pluginHookCoordinator: this.pluginHooks.coordinator,
     });
     const readTaskOutputTaskIds = new Set<string>();
-    const contextTaskReads = createContextTaskReadsTracker();
-    const terminalTaskOutputReadIds = new Set<string>();
     const savedPtcScripts: SavedPtcScriptSink = new Map();
+    const strippedInput = withoutInitialHistoryMessages(input);
     const toolResolution = preparedExecution.toolResolution;
-    const rawAdmittedTools = applyProcessLocalToolResultPolicy(
-      validateRoutedTurnTools(input.assembly.tools),
-      this.options.cliProductPolicy === true,
-    );
-    const admittedTools = filterToolsForContextMode(
-      contextMode,
-      rawAdmittedTools,
-      toolFilterOptions,
-    );
-    const ptc = preparePtcExecution(
-      admittedTools.some((tool) => tool.def.name === 'run_code') ? input.assembly.tools : [],
-      admittedTools,
-      this.options,
-      input,
-    );
-    const filteredPtcTools = ptc.ptcTools
-      ? filterToolsForContextMode(contextMode, ptc.ptcTools, toolFilterOptions)
-      : undefined;
-    const canConsumeNativeTaskOutput = (filteredPtcTools ?? admittedTools).some(
-      isNativeTaskOutputTool,
-    );
-    const preparedStandardTools = this.prepareBashTools(
-      admittedTools,
-      canConsumeNativeTaskOutput,
-      this.options.nativeDelete?.() === true,
-      input.preparation.agentShell,
-    );
+    const request = prepareRequestProviderContext({
+      session: input.session,
+      preparation: strippedInput.preparation,
+      assembly: strippedInput.assembly,
+      policy: {
+        cliProductPolicy: this.options.cliProductPolicy,
+        nativeDelete: this.options.nativeDelete,
+        prepareBashTools: this.prepareBashTools,
+      },
+      contextMode: { advisorActive: advisorToolActive, ptcActive, interactiveSurface },
+    });
+    const { canConsumeNativeTaskOutput } = request;
     // SE-SW-002: every tool effect of the turn runs under the checkpoint
     // policy — abort signal gate always, plus checkpoint barrier when composed.
     const checkpointPolicyOptions = {
@@ -871,18 +851,17 @@ export class LocalRuntimeTurnExecutor<
         ? { allowAfterUnknownOutcome: true }
         : {}),
     };
-    const standardTools = withCheckpointPolicy(preparedStandardTools, checkpointPolicyOptions);
-    const preparedPtcTools = filteredPtcTools
-      ? withCheckpointPolicy(
-          this.prepareBashTools(
-            filteredPtcTools,
-            canConsumeNativeTaskOutput,
-            this.options.nativeDelete?.() === true,
-            input.preparation.agentShell,
-          ),
-          checkpointPolicyOptions,
-        )
-      : undefined;
+    const providerContext = {
+      ...request.providerContext,
+      tools: withCheckpointPolicy(request.providerContext.tools, checkpointPolicyOptions),
+    };
+    const ptc = preparePtcExecution(
+      request.ptcTools
+        ? withCheckpointPolicy(request.ptcTools, checkpointPolicyOptions)
+        : undefined,
+      this.options,
+      strippedInput,
+    );
     const isForkChild = isForkedTaskSession(input.session);
     const rawHistory = providerHistory(input);
     const forkBoilerplateInHistory =
@@ -890,7 +869,7 @@ export class LocalRuntimeTurnExecutor<
       textContainsForkBoilerplate(preparedExecution.promptText ?? input.canonicalUserInput.text);
     const toolContext = {
       ...toolResolution.context,
-      ...pluginToolContext(input, this.pluginHooks.coordinator),
+      ...pluginToolContext(strippedInput, this.pluginHooks.coordinator),
       ...userSteeringToolContext(input.control),
       // Use admitted tools, including frozen selectors and final routing. A
       // configured/MCP namesake cannot read the native background task store.
@@ -903,25 +882,6 @@ export class LocalRuntimeTurnExecutor<
       ...ptc.context,
     } as TContext;
     const caller = preparedExecution.caller;
-    const providerContext = resolveProviderContextMode(
-      input.session,
-      {
-        ...sentSystemPrompt(
-          input.preparation.agentConfig,
-          input.assembly.systemPromptPrefix,
-          baseSystemPrompt,
-        ),
-        tools: standardTools,
-      },
-      'turn',
-      {
-        agentConfig: input.preparation.agentConfig,
-        systemPromptPrefix: input.assembly.systemPromptPrefix,
-        advisorActive: advisorToolActive,
-        ptcActive,
-        interactiveSurface,
-      },
-    );
     const genuineUserQueryText = resolveCoordinatorGenuineUserQueryText(
       input,
       preparedExecution.genuineUserQueryText ?? input.request.genuineUserQueryText,
@@ -934,12 +894,8 @@ export class LocalRuntimeTurnExecutor<
       contextUsagePromptRanges,
       deltaBlocks,
       pinnedParentPrefix,
-    } = await resolveTurnPrefix(
-      input,
-      this.options,
-      providerContext,
-      genuineUserQueryText,
-    );
+      stateLayerApplied,
+    } = await resolveTurnPrefix(input, this.options, providerContext, genuineUserQueryText);
     const systemPromptSections = pinnedParentPrefix
       ? pinnedParentPrefix.systemPromptSections
       : readPreparedSystemPromptSections(
@@ -985,10 +941,7 @@ export class LocalRuntimeTurnExecutor<
       });
     }
     const ptcObservation = { ...this.options, prefixBaselines: this.ptcPrefixBaselines };
-    observePtcTurnAdmission(input, { ptcTools: filteredPtcTools }, ptcObservation, {
-      systemPrompt,
-      tools,
-    });
+    observePtcTurnAdmission(input, ptc, ptcObservation, { systemPrompt, tools });
     observePromptSectionChange(
       {
         sessionId: input.lease.sessionId,
@@ -1032,7 +985,8 @@ export class LocalRuntimeTurnExecutor<
               llm.model.provider === pinnedParentPrefix.llm.provider &&
               llm.model.id === pinnedParentPrefix.llm.modelId,
             thinking_level_match:
-              (llm.thinkingLevel ?? undefined) === (pinnedParentPrefix.llm.thinkingLevel ?? undefined),
+              (llm.thinkingLevel ?? undefined) ===
+              (pinnedParentPrefix.llm.thinkingLevel ?? undefined),
           },
           '[local-runtime-v2] forked task Turn 1 prefix parity',
         );
@@ -1040,17 +994,6 @@ export class LocalRuntimeTurnExecutor<
         // Diagnostics must not affect the Turn.
       }
     }
-    const emitStaticFirstMessage =
-      !isForkedChildFirstTurn &&
-      !leanCodingMode &&
-      Boolean(preparedExecution.staticReminderBlock) &&
-      this.options.useStaticFirstMessage !== false &&
-      history.length === 0 &&
-      input.request.executionMode !== 'continuation';
-    const staticFirstMessages =
-      emitStaticFirstMessage && preparedExecution.staticReminderBlock
-        ? [toPiUserMessage({ text: preparedExecution.staticReminderBlock })]
-        : [];
     const canDeliverPromptNotice =
       !isForkedChildFirstTurn && input.request.executionMode !== 'continuation';
     const promptSectionChange =
@@ -1067,11 +1010,6 @@ export class LocalRuntimeTurnExecutor<
     const promptSectionDeltaNotice = promptSectionChange
       ? renderPromptSectionDeltaNotice(promptSectionChange)
       : undefined;
-    const baseReminderBlocks = leanCodingMode
-      ? preparedExecution.reminderBlocks
-      : !emitStaticFirstMessage && preparedExecution.staticReminderBlock
-        ? [preparedExecution.staticReminderBlock, ...preparedExecution.reminderBlocks]
-        : preparedExecution.reminderBlocks;
     const isGoalBudgetSummaryTurn = isAuthoritativeGoalBudgetSummaryTurn(input);
     const staleGoalOrigin = canDeliverPromptNotice ? readStaleSparseGoalOrigin(input) : undefined;
     const currentEpoch = staleGoalOrigin
@@ -1095,23 +1033,31 @@ export class LocalRuntimeTurnExecutor<
           ? this.options.claimGoalExitNotice(input.lease.sessionId, input.lease.turnId)
           : this.options.consumeGoalExitNotice?.(input.lease.sessionId)
         : undefined;
-    const effectiveReminderBlocks =
-      promptSectionDeltaNotice || goalExitNotice || staleGoalContractNotice
-        ? [
-            ...baseReminderBlocks,
-            ...(staleGoalContractNotice ? [staleGoalContractNotice] : []),
-            ...(promptSectionDeltaNotice ? [promptSectionDeltaNotice] : []),
-            ...(goalExitNotice ? [goalExitNotice] : []),
-          ]
-        : baseReminderBlocks;
-    const userPromptPrefix = isForkedChildFirstTurn
-      ? ''
-      : turnUserPromptPrefix(input, effectiveReminderBlocks, { finalTools: tools });
-    // A round may only be marked announced once its block really reached this
-    // Turn's user message, so an unplaced block yields no confirmation candidates.
-    const resumedTaskReminderIds = userPromptPrefix.includes(RESUMED_TASKS_REMINDER_TAG)
-      ? (preparedExecution.resumedTaskReminderIds ?? [])
-      : [];
+    // A forked child's first Turn repeats its parent's request: no reminders of its own.
+    const prefixFacts = isForkedChildFirstTurn
+      ? {
+          staticReminderBlocks: [],
+          staticPtcReminder: undefined,
+          userPromptPrefix: '',
+          resumedTaskReminderIds: [],
+          pluginAgentsRoster: undefined,
+        }
+      : resolveTurnUserPrefixFacts(
+          input,
+          {
+            ...preparedExecution,
+            reminderBlocks: [
+              ...preparedExecution.reminderBlocks,
+              ...(staleGoalContractNotice ? [staleGoalContractNotice] : []),
+              ...(promptSectionDeltaNotice ? [promptSectionDeltaNotice] : []),
+              ...(goalExitNotice ? [goalExitNotice] : []),
+            ],
+          },
+          lightweightMode,
+          tools,
+        );
+    const { staticReminderBlocks, staticPtcReminder, userPromptPrefix, resumedTaskReminderIds } =
+      prefixFacts;
     let userMessage = withGenuineQueryProvenance(
       {
         ...preparedExecution.userMessage,
@@ -1154,12 +1100,7 @@ export class LocalRuntimeTurnExecutor<
     );
     const beforeBatchMessages = batchMessages.slice(0, -1).map(toPiUserMessage);
     userMessage = batchMessages.at(-1)!;
-    const canonicalMessages = [
-      ...history,
-      ...staticFirstMessages,
-      ...beforeBatchMessages,
-      toPiUserMessage(userMessage),
-    ];
+    const canonicalMessages = [...history, ...beforeBatchMessages, toPiUserMessage(userMessage)];
     const initialHookInput = createInitialHookInput({
       sessionId: input.lease.sessionId,
       turnId: input.lease.turnId,
@@ -1183,51 +1124,70 @@ export class LocalRuntimeTurnExecutor<
             hookInput: initialHookInput,
             loadFacts: preparedExecution.loadBackgroundReminder,
             hasSuccessfulTaskOutputRead: () => readTaskOutputTaskIds.size > 0,
-            readTaskIds: () => terminalTaskOutputReadIds,
           },
           contextMode,
+          pluginAgentsRoster: prefixFacts.pluginAgentsRoster,
           suppressed: suppressExecutionReminders,
           executionDeadlineAtMs: input.request.executionDeadlineAtMs,
         });
     // Request-only; its initial-phase hook runs after every placing reminder (see
     // ToolSearchContextHooks); the shared-prefix checkpoint repeats it
-    // (`projectTurnRequestContext`). Non-standard modes emit no MCP/deferred catalog.
-    const toolSearchContext = isForkedChildFirstTurn
-      ? undefined
-      : toolSearchContextHooks(
-          createToolSearchContextHook({
-            tools: contextMode === 'full' ? input.assembly.tools : [],
+    // (`projectTurnRequestContext`). Non-full modes: no MCP catalog, no static message.
+    // A forked child repeats the parent's static first message while its window lasts.
+    const inheritedPrefix = isForkChild
+      ? inheritStaticFirstMessageHooks(input.session.parentSessionId, input.lease.sessionId)
+      : undefined;
+    const toolSearchContext =
+      inheritedPrefix ??
+      (isForkedChildFirstTurn
+        ? undefined
+        : buildRequestPrefixHooks({
             sessionId: input.lease.sessionId,
+            tools: input.assembly.tools,
+            lightweightMode,
+            staticPtcReminder,
+            staticReminderBlocks,
             logger: this.options.logger,
             canAppend: this.options.canAppendExecutionBudgetReminder,
-          }),
-        );
-    const { beforeLlmCallHooks, productResponseHooks } = await this.resolveBeforeLlmCallHooks(
-      input,
-      // Tool Search's iteration hook only rewrites the request and goes first.
-      isForkedChildFirstTurn
-        ? []
-        : [
-            toolSearchContext!.iteration,
-            ...(contextMode === 'full'
-              ? [createSkillCatalogContextHook({ sessionId: input.lease.sessionId })]
-              : []),
-            ...reminders.hooks,
-          ],
-      suppressExecutionReminders,
-      toolSearchContext?.initial,
-      isForkedChildFirstTurn || leanCodingMode,
-      tools,
-    );
-    validateResolvedInput({
-      input,
-      llm,
-      systemPrompt,
-      userMessage,
-      tools: toolResolution,
-      toolContext,
+          }));
+    const {
       beforeLlmCallHooks,
-    });
+      productResponseHooks,
+      productHistoryHooks,
+      productPreparedHooks,
+      closeProductHooks,
+    } = await this.resolveBeforeLlmCallHooks(
+      strippedInput,
+      // Tool Search's iteration hook only rewrites the request and goes first.
+      [
+        ...(toolSearchContext ? [toolSearchContext.iteration] : []),
+        ...(contextMode === 'full' && !isForkedChildFirstTurn
+          ? [createSkillCatalogContextHook({ sessionId: strippedInput.lease.sessionId })]
+          : []),
+        ...reminders.hooks,
+      ],
+      suppressExecutionReminders,
+      {
+        lastHook: toolSearchContext?.initial,
+        ptcReminderInStaticFirstMessage: staticPtcReminder !== undefined,
+        suppressRequestOnlyReminders: isForkedChildFirstTurn || lightweightMode,
+        activeTools: tools,
+      },
+    );
+    try {
+      validateResolvedInput({
+        input: strippedInput,
+        llm,
+        systemPrompt,
+        userMessage,
+        tools: toolResolution,
+        toolContext,
+        beforeLlmCallHooks,
+      });
+    } catch (error) {
+      closeProductHooks?.();
+      throw error;
+    }
     return {
       llm,
       systemPrompt,
@@ -1237,14 +1197,14 @@ export class LocalRuntimeTurnExecutor<
       history,
       ...(contextWireProjection ? { contextWire: contextWireProjection } : {}),
       beforeUserMessages: [
-        ...staticFirstMessages,
         ...reminders.beforeUserMessages,
         // Right before the Turn's first user or event message (spec 9.1).
-        ...deltaBlocks,
+        ...(input.request.executionMode === 'continuation' ? [] : deltaBlocks),
         ...beforeBatchMessages,
       ],
+      continuationMessages: input.request.executionMode === 'continuation' ? deltaBlocks : [],
       tools,
-      ...(preparedPtcTools ? { ptcTools: preparedPtcTools } : {}),
+      ...(ptc.ptcTools ? { ptcTools: ptc.ptcTools } : {}),
       toolResolution,
       toolContext,
       beforeLlmCallHooks,
@@ -1252,11 +1212,14 @@ export class LocalRuntimeTurnExecutor<
       afterLlmCallHooks:
         contextMode === 'full'
           ? [
-              createToolSearchResponseHook({ sessionId: input.lease.sessionId }),
-              createSkillCatalogResponseHook({ sessionId: input.lease.sessionId }),
+              createToolSearchResponseHook({ sessionId: strippedInput.lease.sessionId }),
+              createSkillCatalogResponseHook({ sessionId: strippedInput.lease.sessionId }),
             ]
           : [],
       productResponseHooks,
+      productHistoryHooks,
+      productPreparedHooks,
+      ...(closeProductHooks ? { closeProductHooks } : {}),
       caller,
       ...agentKindField(preparedExecution.agentKind),
       ...wakeField(preparedExecution.wake),
@@ -1267,14 +1230,12 @@ export class LocalRuntimeTurnExecutor<
           }
         : {}),
       readTaskOutputTaskIds,
-      contextTaskReads,
-      terminalTaskOutputReadIds,
       savedPtcScripts,
       resumedTaskReminderIds,
       ptcObserver: ptc.context.ptcObserver,
       ptcFactCollector: ptc.ptcFactCollector,
       prepareSteering: preparedExecution.prepareSteering ?? preparePlainSteering,
-      stateLayerApplied: deltaBlocks.length > 0,
+      stateLayerApplied,
     };
   }
 
@@ -1301,12 +1262,18 @@ export class LocalRuntimeTurnExecutor<
     input: LocalTurnExecutionInput<TAgent>,
     afterCompactionHooks: readonly PiBeforeLlmCallHook[],
     suppressExecutionReminders: boolean,
-    lastHook: PiBeforeLlmCallHook | undefined,
-    suppressRequestOnlyReminders = false,
-    activeTools: readonly RuntimeTool[] = input.assembly.tools,
+    tail: {
+      readonly lastHook: PiBeforeLlmCallHook | undefined;
+      readonly ptcReminderInStaticFirstMessage: boolean;
+      readonly suppressRequestOnlyReminders: boolean;
+      readonly activeTools: readonly RuntimeTool[];
+    },
   ): Promise<{
     readonly beforeLlmCallHooks: readonly PiBeforeLlmCallHook[];
     readonly productResponseHooks: readonly PiAfterLlmCallHook[];
+    readonly productHistoryHooks: readonly PiOnHistoryChangedHook[];
+    readonly productPreparedHooks: readonly PiOnLlmCallPreparedHook[];
+    readonly closeProductHooks: (() => void) | undefined;
   }> {
     const isWorkClosed = this.options.resolveTurnRequestControl?.({
       sessionId: input.lease.sessionId,
@@ -1317,10 +1284,13 @@ export class LocalRuntimeTurnExecutor<
       this.options,
       productRequestTurn(input, isWorkClosed),
     );
-    const ptcCompactionReminder = activeTools.some((tool) => tool.def.name === 'run_code')
-      ? createPtcTurnCompactionReminder(input, this.options)
+    const ptcCompactionReminder = tail.activeTools.some((tool) => tool.def.name === 'run_code')
+      ? createPtcTurnCompactionReminder(input, {
+          ...this.options,
+          reminderInStaticFirstMessage: tail.ptcReminderInStaticFirstMessage,
+        })
       : undefined;
-    const hasCuScreenshotTool = activeTools.some(
+    const hasCuScreenshotTool = tail.activeTools.some(
       (tool) =>
         tool.def.name === 'desktop_screenshot' ||
         tool.def.name === 'desktop_screenshot_region' ||
@@ -1344,7 +1314,7 @@ export class LocalRuntimeTurnExecutor<
       ...(suppressExecutionReminders ? [] : (this.options.genericExecutionReminderHooks ?? [])),
       ...(ptcCompactionReminder ? [ptcCompactionReminder.afterCompaction] : []),
       ...product.beforeLlmCall,
-      ...(!suppressRequestOnlyReminders &&
+      ...(!tail.suppressRequestOnlyReminders &&
       input.assembly.reminders.some(({ reminder }) => reminder.requestOnly)
         ? [
             createRequestOnlyReminderHook(
@@ -1354,9 +1324,15 @@ export class LocalRuntimeTurnExecutor<
             ),
           ]
         : []),
-      ...(lastHook ? [lastHook] : []),
+      ...(tail.lastHook ? [tail.lastHook] : []),
     ];
-    return { beforeLlmCallHooks, productResponseHooks: product.afterLlmCall };
+    return {
+      beforeLlmCallHooks,
+      productResponseHooks: product.afterLlmCall,
+      productHistoryHooks: product.onHistoryChanged,
+      productPreparedHooks: product.onLlmCallPrepared,
+      closeProductHooks: product.close,
+    };
   }
 
   private async beginFileChanges(input: LocalTurnExecutionInput<TAgent>): Promise<void> {
@@ -1426,16 +1402,25 @@ export class LocalRuntimeTurnExecutor<
   }
 }
 
+function consumePreparedHistory<TContext extends ToolExecutionContext>(
+  prepared: PreparedRunnerInput<TContext>,
+): PiAgentMessage[] {
+  const history = prepared.history;
+  prepared.history = [];
+  return history;
+}
+
 interface PreparedRunnerInput<TContext extends ToolExecutionContext> {
   readonly llm: LLMModelConfig;
   readonly systemPrompt: string;
   readonly systemPromptSections?: Readonly<Record<string, string>>;
   readonly promptMetadata?: Readonly<Record<string, unknown>>;
   readonly userMessage: UserMessageInput;
-  readonly history: PiAgentMessage[];
+  history: PiAgentMessage[];
   /** Context-wire projection of this turn; absent keeps the legacy conversion. */
   readonly contextWire?: ContextWireProjection;
   readonly beforeUserMessages: NonNullable<RunTurnInput['beforeUserMessages']>;
+  readonly continuationMessages: NonNullable<RunTurnInput['continuationMessages']>;
   readonly tools: readonly RuntimeTool[];
   readonly ptcTools?: readonly RuntimeTool[];
   readonly toolResolution: LocalTurnPermissionResolution<TContext>;
@@ -1444,6 +1429,9 @@ interface PreparedRunnerInput<TContext extends ToolExecutionContext> {
   readonly afterLlmCallHooks: readonly PiAfterLlmCallHook[];
   /** Run after every other after-LLM hook; see `mergeLlmCallHooks`. */
   readonly productResponseHooks: readonly PiAfterLlmCallHook[];
+  readonly productHistoryHooks: readonly PiOnHistoryChangedHook[];
+  readonly productPreparedHooks: readonly PiOnLlmCallPreparedHook[];
+  readonly closeProductHooks?: () => void;
   readonly caller: RunTurnCaller;
   readonly agentKind?: RunTurnAgentKind;
   readonly wake?: RunTurnWake;
@@ -1451,8 +1439,6 @@ interface PreparedRunnerInput<TContext extends ToolExecutionContext> {
   readonly contextUsagePromptRanges?: readonly LocalContextUsagePromptRange[];
   readonly contextUsageRequiresProviderAnchor?: boolean;
   readonly readTaskOutputTaskIds: Set<string>;
-  readonly contextTaskReads: ContextTaskReadsTracker;
-  readonly terminalTaskOutputReadIds: Set<string>;
   readonly savedPtcScripts: SavedPtcScriptSink;
   /** Rounds whose resumed-task reminder block reached this Turn's user message. */
   readonly resumedTaskReminderIds: readonly string[];
@@ -1462,222 +1448,17 @@ interface PreparedRunnerInput<TContext extends ToolExecutionContext> {
   readonly prepareSteering: (
     input: AgentHostSteeringMessage,
   ) => Promise<PreparedSteeringUserMessage>;
-  /** The Turn runs in Bunny's main conversation and got a delta block. */
+  /** The Turn runs in Bunny's main conversation with its state layer active. */
   readonly stateLayerApplied: boolean;
 }
 
 interface SettledRuntimeTurn<TContext extends ToolExecutionContext> {
   readonly outcome: AgentHostTurnOutcome;
   readonly prepared: PreparedRunnerInput<TContext>;
-  readonly readTaskOutputTaskIds: ReadonlySet<string>;
-  readonly contextTaskReads: ContextTaskReadsTracker;
+  readonly deliveredTaskOutputTaskIds: ReadonlySet<string>;
   readonly savedPtcScripts: ReadonlyMap<string, AgentHostSavedPtcScript>;
   readonly runnerResult: LocalRuntimeTurnRunnerResult | void;
   readonly promptSuggestion?: PromptSuggestionScope;
-}
-
-/** The Turn facts a product request hook gets (`ProductRequestTurn` without the admission). */
-function productRequestTurn<TAgent extends AgentExecutionSnapshot>(
-  input: LocalTurnExecutionInput<TAgent>,
-  isWorkClosed: (() => Promise<boolean>) | undefined,
-) {
-  return {
-    sessionId: input.lease.sessionId,
-    turnId: input.lease.turnId,
-    ...(input.preparation.advisor ? { advisor: input.preparation.advisor } : {}),
-    ...userSteeringToolContext(input.control),
-    ...(isWorkClosed ? { isWorkClosed } : {}),
-  };
-}
-
-/**
- * Assembly plus host LLM-call hooks, kept in their own function so `mergeHooks`
- * stays under the complexity limit. Both arrays keep the order they had inline.
- */
-function mergeLlmCallHooks(
-  assemblyHooks: PiTurnHooks,
-  hostBeforeLlmCallHooks: readonly PiBeforeLlmCallHook[],
-  hostAfterLlmCallHooks: readonly PiAfterLlmCallHook[],
-  productAfterLlmCallHooks: readonly PiAfterLlmCallHook[],
-  checkpointBarrier: LocalTurnHookMergeOptions<AgentExecutionSnapshot, ToolExecutionContext>['checkpointBarrier'],
-  llmObservation: TurnLlmCallObservation | undefined,
-): Pick<PiTurnHooks, 'beforeLlmCallHook' | 'afterLlmCallHook'> {
-  return {
-    beforeLlmCallHook: [
-      ...(checkpointBarrier ? [checkpointBeforeLlmCallHook(checkpointBarrier)] : []),
-      ...(assemblyHooks.beforeLlmCallHook ?? []),
-      ...hostBeforeLlmCallHooks,
-    ],
-    // Host observers first: a later hook that rejects the response cannot hide that it arrived.
-    // Product response hooks last: they may consult a model before the Turn goes on (the
-    // proactive advisor's review before delivery), so they run only on a response every other
-    // hook kept. A retry ends the chain before them.
-    afterLlmCallHook: [
-      ...(llmObservation ? [llmObservation.afterLlmCall] : []),
-      ...hostAfterLlmCallHooks,
-      ...(assemblyHooks.afterLlmCallHook ?? []),
-      ...productAfterLlmCallHooks,
-    ],
-  };
-}
-
-function mergeHooks<TAgent extends AgentExecutionSnapshot, TContext extends ToolExecutionContext>(
-  options: LocalTurnHookMergeOptions<TAgent, TContext>,
-): PiTurnHooks {
-  const {
-    input,
-    toolResolution,
-    pendingToolResultTailClaims,
-    hostBeforeLlmCallHooks,
-    hostAfterLlmCallHooks,
-    productAfterLlmCallHooks,
-    checkpointBarrier,
-    contextWire,
-    llmObservation,
-    readTaskOutputTaskIds,
-    contextTaskReads,
-    savedPtcScripts,
-    ptcObserver,
-    terminalTaskOutputReadIds,
-    toolsDisabled,
-    toolSafetyGuard,
-    toolPolicyGuard,
-    finalizeToolResultForHistory,
-    ptcFactCollector,
-    reportCommittedHistory,
-  } = options;
-  // The same trusted declaration the tool context carries, so a coordinator's
-  // legacy mavis call reads one refusal everywhere.
-  const coordination = readTrustedAgentCoordination(input.preparation.agentConfig);
-  const toolHooks = createControlledToolHooks({
-    input,
-    pluginHookCoordinator: options.pluginHookCoordinator,
-    permissionGuard: toolResolution.permissionGuard,
-    ...(coordination ? { coordination } : {}),
-    pendingToolResultTailClaims,
-    readTaskOutputTaskIds,
-    contextTaskReads,
-    savedPtcScripts,
-    ptcObserver,
-    terminalTaskOutputReadIds,
-    toolsDisabled,
-    toolSafetyGuard,
-    toolPolicyGuard,
-    finalizeToolResultForHistory,
-    deferredExecutionReason: options.deferredExecutionReason,
-    ...(ptcFactCollector ? { ptcFactCollector } : {}),
-    toolContentReview: options.toolContentReview,
-  });
-  const hostSkillContractsHook = createHostSkillContractsDedupHook(input.assembly.tools);
-  const onLlmCallPreparedHooks = [
-    ...(llmObservation ? [llmObservation.onLlmCallPrepared] : []),
-    ...(hostSkillContractsHook ? [hostSkillContractsHook] : []),
-    ...(input.assembly.hooks.onLlmCallPreparedHook ?? []),
-    ...(input.mainRequestObserver ? [input.mainRequestObserver] : []),
-  ];
-  return {
-    ...input.assembly.hooks,
-    ...toolHooks,
-    ...mergeLlmCallHooks(
-      input.assembly.hooks,
-      hostBeforeLlmCallHooks,
-      hostAfterLlmCallHooks,
-      productAfterLlmCallHooks,
-      checkpointBarrier,
-      llmObservation,
-    ),
-    onHistoryChangedHook: [
-      async (change) => {
-        if (contextWire) {
-          try {
-            contextWire.observeCommit({
-              sessionId: input.lease.sessionId,
-              reason: change.reason,
-              messages: change.messages as readonly CanonicalHistoryMessage[],
-            });
-          } catch {
-            // Unreachable (observeCommit is fail-safe); kept so a future
-            // refactor cannot make wire faults fail history delivery.
-          }
-        }
-        await input.onHistoryChanged(change);
-        reportCommittedHistory(change.messages);
-        await input.pluginHookTranscriptWriter?.apply(change);
-        await ackCommittedToolResultTailClaims(change.messages, pendingToolResultTailClaims, input);
-      },
-      ...(input.assembly.hooks.onHistoryChangedHook ?? []),
-    ],
-    onStepEndHook: input.assembly.hooks.onStepEndHook ?? [],
-    ...(onLlmCallPreparedHooks.length > 0
-      ? { onLlmCallPreparedHook: onLlmCallPreparedHooks }
-      : {}),
-    ...(input.turnFailureHook
-      ? {
-          turnFailureHook: [...(input.assembly.hooks.turnFailureHook ?? []), input.turnFailureHook],
-        }
-      : {}),
-  };
-}
-
-/**
- * Releases pre-turn history references from executor-owned copies once the
- * runner has received its initial history array, and notifies the host so
- * preflight closures can drop large pre-turn arrays for GC mid-turn.
- * Never mutates the original caller's input object or the array passed to runTurn.
- */
-function releaseConsumedInitialHistory<
-  TAgent extends AgentExecutionSnapshot,
-  TContext extends ToolExecutionContext,
->(input: LocalTurnExecutionInput<TAgent>, prepared: PreparedRunnerInput<TContext>): void {
-  (prepared as { history: PiAgentMessage[] }).history = [];
-  (input as { history: LocalTurnExecutionInput<TAgent>['history'] }).history = {
-    revision: input.history.revision,
-    messages: [],
-  };
-  delete (input as { runnerHistory?: LocalTurnExecutionInput<TAgent>['runnerHistory'] })
-    .runnerHistory;
-  try {
-    input.onInitialHistoryConsumed?.();
-  } catch {
-    // Best-effort GC release cannot fail an active Turn.
-  }
-}
-
-function isTurnUserMessage(message: PiAgentMessage, userMessage: UserMessageInput): boolean {
-  if (message.role !== 'user') return false;
-  const [first] = Array.isArray(message.content) ? message.content : [];
-  return first?.type === 'text' && first.text === userMessage.text;
-}
-
-function toRunnerLlmConfig(
-  prepared: LocalTurnExecutionInput<AgentExecutionSnapshot>['preparation']['llm'],
-): LLMModelConfig {
-  const { maxRequestBodyBytes, ...preparedLlm } = prepared;
-  return {
-    ...preparedLlm,
-    ...(maxRequestBodyBytes === undefined ? {} : { maxSerializedInputBytes: maxRequestBodyBytes }),
-  };
-}
-
-/** The Turn registry the event bridge fills for post-commit observers; absent in older callers. */
-function toolCallContentOption(
-  input: LocalTurnExecutionInput,
-): Pick<LocalRuntimeTurnRunnerInput, 'toolCallContent'> {
-  return input.toolCallContent ? { toolCallContent: input.toolCallContent } : {};
-}
-
-/**
- * A continuation run's event ids carry its lease, so they never repeat an
- * earlier run of the turn. Only a run that can yield needs it: its Host (cloud)
- * runs one turn over several runs under the same turn id. `isYieldStopped` is
- * wired only for such a run (yield armed, assistant ids aligned). Desktop runs
- * never yield and continue a turn in a turn of its own, whose id already keeps
- * the event ids apart, so they stay as they were.
- */
-function continuationLeaseOf(input: LocalTurnExecutionInput): { continuationLeaseId?: string } {
-  return input.request.executionMode === 'continuation' && input.isYieldStopped
-    ? { continuationLeaseId: input.lease.leaseId }
-    : {};
 }
 
 function requestedModelSelection(
@@ -1752,48 +1533,4 @@ function isAuthoritativeGoalBudgetSummaryTurn<TAgent extends AgentExecutionSnaps
   if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return false;
   const record = origin as Readonly<Record<string, unknown>>;
   return record.type === 'thread-goal-continuation' && record.kind === 'budget-limit';
-}
-
-function createSteeringModelChangedDetector<TAgent extends AgentExecutionSnapshot>(
-  input: LocalTurnExecutionInput<TAgent>,
-  resolveEffectiveModel:
-    | ((sessionId: string) => Promise<string | null | undefined>)
-    | undefined,
-): (selection?: SteeringModelSelection) => Promise<boolean> {
-  const agentModel = input.preparation.agentConfig.model as
-    | {
-        readonly provider_id?: string;
-        readonly providerId?: string;
-        readonly provider?: string;
-        readonly model_id?: string;
-        readonly modelId?: string;
-        readonly id?: string;
-      }
-    | undefined;
-  const llmModel = input.preparation.llm.model;
-  const turnProvider = String(
-    agentModel?.provider_id ??
-      agentModel?.providerId ??
-      agentModel?.provider ??
-      llmModel.provider ??
-      '',
-  ).trim();
-  const turnModelId = String(
-    agentModel?.model_id ?? agentModel?.modelId ?? agentModel?.id ?? llmModel.id ?? '',
-  ).trim();
-  const turnModelRef = `${turnProvider}/${turnModelId}`;
-  return async (selection?: SteeringModelSelection): Promise<boolean> => {
-    const providerId = selection?.providerId?.trim() ?? '';
-    const modelId = selection?.modelId?.trim() ?? '';
-    if (providerId || modelId) {
-      return providerId !== turnProvider || modelId !== turnModelId;
-    }
-    if (!resolveEffectiveModel) return false;
-    const latestEffectiveModel = await resolveEffectiveModel(input.session.sessionId);
-    return Boolean(
-      latestEffectiveModel &&
-        latestEffectiveModel !== input.session.effectiveModel &&
-        latestEffectiveModel !== turnModelRef,
-    );
-  };
 }

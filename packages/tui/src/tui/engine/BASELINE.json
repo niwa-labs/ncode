@@ -48,7 +48,7 @@
   },
   "sourceFileCount": 47,
   "upstreamTreeDigest": "e50aa89f68212b891ad5096e7956f610b24339e158cdd596b074f08612e5d424",
-  "adaptedTreeDigest": "41191a70133d56f5df00a466bbdaf97b33eb620ad5431e65e9fc44f01d69478d",
+  "adaptedTreeDigest": "cbb21b2274fd6db041016a038de8fc40e2382201bfce076041ce116ff3ec26fc",
   "localSourceFiles": [
     {
       "path": "public.ts",
@@ -93,7 +93,7 @@
     {
       "path": "components/editor.ts",
       "upstreamSha256": "54674cf84897f93e9eb260907cbcd1d8bfd4e853a1e17e6bf1998103e05544c2",
-      "adaptedSha256": "a260bec0540a53ef32603843af34fa269eafca360d748c3b1ae15578d07d7216"
+      "adaptedSha256": "090a86b74534f72412b276c3c33a880fc3807acb843e86eb9b604d00e9de6fc0"
     },
     {
       "path": "components/h-stack.ts",
@@ -108,7 +108,7 @@
     {
       "path": "components/input.ts",
       "upstreamSha256": "fa8bdc69c84826268cce415a4ffcd6d7fe5f763dfbc21f1792733340988e2702",
-      "adaptedSha256": "c9b02f040c7a0af5d39b0e1a912c538d67da90dfe55e3c6cde1196357d40a9bb"
+      "adaptedSha256": "576dafe107e15444f2dcc171c2b2ce0aa9c8e767e33c9bf232c3e0e4961bbff6"
     },
     {
       "path": "components/loader.ts",
@@ -198,7 +198,7 @@
     {
       "path": "latex.ts",
       "upstreamSha256": "c4ef99bef1d3a54c73006912c9a7fa67ef99412b4f6cd28d608cf0e07b38cece",
-      "adaptedSha256": "b4b4982ad3a5f10d05cecd4966c35032f2b5efedb4dc8cf7f819ceb614606d4c"
+      "adaptedSha256": "b833c24c8025263bb5f9accb155cce595d2d086cac1ff894d94c9847e8ab604e"
     },
     {
       "path": "layout-node.ts",
@@ -243,7 +243,7 @@
     {
       "path": "stdin-buffer.ts",
       "upstreamSha256": "c5197e4612a6f3d34861682948d8e914506ee801b4d2abd9835c33b4c458d788",
-      "adaptedSha256": "1576ef0c98f6fa5a57448fc061056768ea2cd3c2218625f37e87b5c388b43014"
+      "adaptedSha256": "abca7aaa2735ef3f542de36caa1b316aeb37e2d096c3d935b58bb2b342c04f04"
     },
     {
       "path": "terminal-colors.ts",

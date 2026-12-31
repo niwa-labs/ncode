@@ -122,6 +122,8 @@ export const AGENT_CAPABILITY_OWNED_SKILL_IDS = [
   'minimax-code-product',
   'miniapp-creator',
   'plugin-management',
+  'inline-terminal',
+  'visualize',
 ] as const;
 
 export interface AgentCapabilityConfig {

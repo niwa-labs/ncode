@@ -1,5 +1,10 @@
 import type { AdvisorSessionMode } from '@mavis/protocol/local';
-import { formatConfigIssueNotice, readConversationStopConfig } from '@mavis/config';
+import {
+  formatConfigIssueNotice,
+  getConfig,
+  readConversationStopConfig,
+  resolveAdvisorTimeoutMs,
+} from '@mavis/config';
 
 import { disposeComponents } from './rendering/component.js';
 import {
@@ -180,6 +185,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
   ];
   const bashFlow = new TuiBashFlow({
     transcript,
+    dataDir: options.dataDir,
     onChanged: () => {
       followChatBottom();
       if (!stopped) {
@@ -392,6 +398,15 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
   const runProjection = new TuiRunProjection();
   const { latestRuntimeTurnId, liveRunId } = createTuiRunIdentity(controller, runProjection);
   const hasLiveRun = () => Boolean(liveRunId() || controller.hasInProcessRun());
+  // Goal Turns are Runtime Turns; a response this TUI sent is never one. Runtime
+  // names the Goal Turn a pause or clear stops, however this TUI came to show
+  // the live Turn (its start event, opening a running Session, a reconnect).
+  const liveRunIsGoalTurn = () => {
+    const sessionId = controller.snapshot().session?.sessionId;
+    return Boolean(
+      sessionId && !controller.hasInProcessRun() && options.runtime.runningGoalTurnId(sessionId),
+    );
+  };
   const isTuiActive = (): boolean => started && !stopped && !suspended;
   let shouldResumeDraftAfterLogin = () => false;
   const { layout, surfaceHost, fullscreenLayout, themeRendering, interactionSurface } =
@@ -414,6 +429,9 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     });
   followChatBottom = () => layout.followBottom();
   renderer.setFullscreenLayoutRoot(fullscreenLayout);
+  // The library panel mounts on the surface host, which is composed after the Bunny space
+  // flow. `openSession` is created further down, so the handover reads it through a binding
+  // filled in there rather than capturing it before it exists.
   let openBunnyLibrarySession: ((sessionId: string) => Promise<void>) | undefined;
   const bunnyLibraryFlow = bunnyPort
     ? new TuiBunnyLibraryFlow({
@@ -447,10 +465,10 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     onBackgroundTasksChanged: (backgroundTasks) => tasks.setBackgroundTasks(backgroundTasks),
     machineStatus: agentStatusEnabled,
     bunny: defaultAgentName === BUNNY_TUI_AGENT_NAME,
-    adoptRuntimeTurn: (sessionId, turnId, acceptedAtMs) =>
-      runtimeEventFlow?.adoptRuntimeTurn(sessionId, turnId, acceptedAtMs),
     onChanged: updateChromeAndRequestRender,
     hasLiveRun,
+    adoptRuntimeTurn: (sessionId, turnId, acceptedAtMs) =>
+      runtimeEventFlow.adoptRuntimeTurn(sessionId, turnId, acceptedAtMs),
   });
   const goalComposition = createTuiGoalComposition({
     editAttachmentPlaceholders: () => sessionMutationFlow.retainedEditAttachments(),
@@ -466,9 +484,12 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     chrome: () => chromeFlow,
     isStopped: () => stopped,
     hasLiveRun,
+    liveRunIsGoalTurn,
     updateChrome: () => updateChrome(controller.snapshot()),
     onEditorChanged: () => activeRunFlow?.onEditorChanged(),
     requestRender: () => (started && !stopped ? tui.requestRender() : undefined),
+    adoptRuntimeTurn: (sessionId, turnId, acceptedAtMs) =>
+      runtimeEventFlow.adoptRuntimeTurn(sessionId, turnId, acceptedAtMs),
   });
   const composerDraft = goalComposition.composerDraft;
   widgets.imagePreview.setAttachmentSource(() => [
@@ -561,6 +582,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     dataDir: options.dataDir,
     runtime: options.runtime,
     version: options.version,
+    ...(options.region ? { region: options.region } : {}),
     planMode: () => planModeFlow.snapshot(),
     controller,
     surface: interactionSurface,
@@ -608,8 +630,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
   // composer that can show it.
   const promptSuggestions = new TuiPromptSuggestionStore();
   let pendingSuggestionSend:
-    | { readonly submissionToken: unknown; readonly reportSent: () => void }
-    | undefined;
+    { readonly submissionToken: unknown; readonly reportSent: () => void } | undefined;
   editor.onAutocompleteView = (suggestions) =>
     businessEventTracker?.trackAutocompleteView(suggestions);
   editor.onAutocompleteSelect = (suggestions, item) =>
@@ -920,8 +941,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     abortSessionRun: (sessionId) =>
       options.runtime.abortSession({ id: sessionId, reason: 'user_stop' }),
     currentRunId: liveRunId,
-    onSideSessionOpened: (input) =>
-      businessEventTracker?.trackBtwSessionOpened(input),
+    onSideSessionOpened: (input) => businessEventTracker?.trackBtwSessionOpened(input),
     onSideSessionClosed: (input) => businessEventTracker?.trackBtwSessionClosed(input),
     onSideConversationChanged: () => {
       updateChrome(controller.snapshot());
@@ -1013,10 +1033,25 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
           },
         }
       : undefined;
+  const readSubagentConcurrency = options.runtime.getSubagentConcurrencyLimit?.bind(
+    options.runtime,
+  );
+  const writeSubagentConcurrency = options.runtime.setSubagentConcurrencyLimit?.bind(
+    options.runtime,
+  );
+  const subagentConcurrencySetting =
+    readSubagentConcurrency && writeSubagentConcurrency
+      ? {
+          read: () => readSubagentConcurrency(),
+          write: (limit: number) => writeSubagentConcurrency(limit),
+        }
+      : undefined;
   commandFlow = new TuiCommandFlow({
     bashFlow,
     workspaceDir: options.workspaceDir,
+    ...(options.region ? { region: options.region } : {}),
     ...(commandContributions.length > 0 ? { contributions: commandContributions } : {}),
+    // Same condition as `/space`: only a TUI whose default Agent is Bunny has `/new-bunny`.
     ...(bunnyPort
       ? {
           bunnyContextReset: resolveTuiBunnyContextResetPort(options.runtime, defaultAgentName),
@@ -1049,6 +1084,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       : {}),
     ...(advisorSetting ? { advisorSetting } : {}),
     ...(ptcSetting ? { ptcSetting } : {}),
+    ...(subagentConcurrencySetting ? { subagentConcurrencySetting } : {}),
     ...(options.auth ? { auth: options.auth } : {}),
     openExternalTarget: options.openExternalTarget,
     interactionFlow,
@@ -1304,9 +1340,9 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       ? {
           agentCounts: () => delegationFlow.agentCounts(),
           backgroundTaskCount: () => delegationFlow.backgroundTaskCount(),
+          notificationHandoffPending: () => delegationFlow.hasNotificationHandoffPending(),
         }
       : {}),
-    notificationHandoffPending: () => delegationFlow.hasNotificationHandoffPending(),
     attachmentCount: () =>
       composerDraft.snapshot().attachments.length +
       sessionMutationFlow.retainedEditAttachments().length,
@@ -1321,6 +1357,13 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     pendingAdvisorEverySteps: () => currentModeAdvisorEverySteps,
     autoCompactSettings: () => currentAutoCompactSettings,
     activeMode: () => modeFlow.activeModeId(),
+    advisorTimeoutMs: () => {
+      try {
+        return resolveAdvisorTimeoutMs(getConfig());
+      } catch {
+        return undefined;
+      }
+    },
     permissionMode: () => permissionModeFlow.snapshot(),
     planMode: () => planModeFlow.snapshot(),
     // W4 (§4.6): the daemon state read at EVERY projection update; the
@@ -1365,6 +1408,11 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     await goalFlow?.refresh();
     void featureFlow.announceMcpAuthRequiredOnce(controller.snapshot().session?.sessionId);
   });
+  const promptProjectMcpTrust = () => {
+    void featureFlow
+      .promptProjectMcpTrustIfNeeded(controller.snapshot().session?.sessionId)
+      .catch(() => undefined);
+  };
   const { openSession: rawOpenSession, continueLatestSession: rawContinueLatestSession } =
     createTuiApplicationSessionActions({
       ready,
@@ -1373,13 +1421,12 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       append: appendLocalCell,
     });
   const openSession: typeof rawOpenSession = async (sessionId) => {
-    const result = await rawOpenSession(sessionId);
-    void featureFlow.promptProjectMcpTrustIfNeeded(controller.snapshot().session?.sessionId).catch(() => undefined);
-    return result;
+    await rawOpenSession(sessionId);
+    promptProjectMcpTrust();
   };
   const continueLatestSession: typeof rawContinueLatestSession = async () => {
     const result = await rawContinueLatestSession();
-    void featureFlow.promptProjectMcpTrustIfNeeded(controller.snapshot().session?.sessionId).catch(() => undefined);
+    promptProjectMcpTrust();
     return result;
   };
   openBunnyLibrarySession = openSession;
@@ -1483,6 +1530,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
     transcript,
     ready,
     firstFrame: renderer.firstFrame,
+    showAccountHoldNotice: (message) => appendLocalCell(message, 'warning'),
     stopped: stoppedPromise,
     getSurface: () => layout.getSurface(),
     start() {

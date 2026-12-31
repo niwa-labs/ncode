@@ -71,6 +71,8 @@ export interface SessionExtraData {
   readonly createdAppVersion?: string;
   /** Most recent Ncode version that ran a Turn on this Session. */
   readonly lastAppVersion?: string;
+  /** Marks a visible conversation hidden by startup stale-empty sweep so reopen restores it. */
+  readonly staleEmptyHidden?: true;
 }
 
 export function encodeSessionRow(
@@ -232,6 +234,7 @@ export function sessionExtraDataFromRecord(record: SessionRecord): SessionExtraD
     createdBySessionId: record.createdBySessionId,
     createdAppVersion: record.createdAppVersion,
     lastAppVersion: record.lastAppVersion,
+    staleEmptyHidden: record.staleEmptyHidden === true ? true : undefined,
   });
 }
 
@@ -322,6 +325,7 @@ export function parseSessionExtraData(raw: string): SessionExtraData {
     createdBySessionId: readOptionalString(record, 'createdBySessionId', 'extra_data_json'),
     createdAppVersion: readOptionalString(record, 'createdAppVersion', 'extra_data_json'),
     lastAppVersion: readOptionalString(record, 'lastAppVersion', 'extra_data_json'),
+    staleEmptyHidden: record.staleEmptyHidden === true ? true : undefined,
   });
 }
 

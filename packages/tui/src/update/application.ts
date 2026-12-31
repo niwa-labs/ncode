@@ -177,6 +177,7 @@ export class McodeUpdateApplication {
         dependencies.detectInstallSource ??
         (() =>
           detectMcodeInstallSource({
+            installRoot: this.entryFile ?? process.argv[1] ?? '',
             platform,
             packageRoot: () => resolveMcodePackageRoot(this.entryFile),
             prefixInstall: () => this.prefixInstall,
@@ -236,10 +237,10 @@ export class McodeUpdateApplication {
   async inspect(): Promise<McodeUpdatePlan> {
     if (isNiwaLabsSourceBuild(this.entryFile)) return { kind: 'source-build' };
     const source = await this.dependencies.detectInstallSource();
-    if (source === 'unsupported') {
+    if (source === 'unsupported' || source === 'managed-installer') {
       return {
         kind: 'manual',
-        source,
+        source: 'unsupported',
         currentVersion: this.currentVersion,
         command: buildMcodePackageManagerCommand(
           'npm-global',

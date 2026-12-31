@@ -66,7 +66,7 @@ export function publishThreadGoalEvent(
         verifyTimeoutSeconds: event.goal.verifyTimeoutSeconds,
         verificationMode: event.goal.verificationMode,
         statusReason: event.goal.statusReason,
-        executionWait: event.goal.executionWait,
+        executionWait: event.goal.executionWait as any,
         ...(event.goal.lastVerification !== undefined
           ? {
               lastVerification: {

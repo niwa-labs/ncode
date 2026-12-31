@@ -141,9 +141,7 @@ export interface TuiPreviewSummaryBlock {
 }
 
 export type TuiStructuredPreviewBlock =
-  | TuiDiffPreviewBlock
-  | TuiFilePreviewBlock
-  | TuiPreviewSummaryBlock;
+  TuiDiffPreviewBlock | TuiFilePreviewBlock | TuiPreviewSummaryBlock;
 
 export interface TuiStructuredPreview {
   schemaVersion: 1;
@@ -271,13 +269,25 @@ export interface TuiSkill {
   descriptions?: Record<string, string>;
   sourceKind?: string;
   enabled?: boolean;
-  /** True when the skill is contributed by an installed plugin and managed via `/plugins`. */
-  pluginManaged?: boolean;
 }
 
 export interface TuiSkillList {
   skills?: TuiSkill[];
   hasMore?: boolean;
+}
+
+export interface TuiSetSkillEnabledInput {
+  readonly skillName: string;
+  readonly enabled: boolean;
+  readonly locationUri?: string;
+  readonly agentName?: string;
+  readonly workspaceDir?: string;
+}
+
+export interface TuiSetSkillEnabledResult {
+  readonly ok: true;
+  readonly name: string;
+  readonly enabled: boolean;
 }
 
 export interface TuiMcpServer {
@@ -288,9 +298,12 @@ export interface TuiMcpServer {
   sourceKind?: 'builtin' | 'configured';
   sourceScope?: 'project' | 'session';
   managed?: boolean;
-  status?: 'pending_approval' | 'available' | 'configured' | 'disabled' | 'error' | 'unavailable';
+  status?: 'available' | 'configured' | 'pending_approval' | 'disabled' | 'error' | 'unavailable';
   available?: boolean;
   error?: string;
+  target?: string;
+  entryDigest?: string;
+  referencedEnvVars?: string[];
   tools?: Array<{ name: string; description?: string }>;
   configJson?: string;
 }

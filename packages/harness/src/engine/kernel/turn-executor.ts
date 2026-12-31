@@ -61,8 +61,6 @@ export function createTurnExecutor<TAgent extends AgentExecutionSnapshot>(
       ? { resolveOwnerInputGeneration: policy.resolveOwnerInputGeneration }
       : {}),
     ...(policy.resolveIsWorkClosed ? { resolveIsWorkClosed: policy.resolveIsWorkClosed } : {}),
-    resolveSessionEffectiveModel: async (sessionId) =>
-      (await host.session.get(sessionId))?.effectiveModel,
     ...(policy.checkpointAllowAfterUnknownOutcome
       ? { checkpointAllowAfterUnknownOutcome: policy.checkpointAllowAfterUnknownOutcome }
       : {}),

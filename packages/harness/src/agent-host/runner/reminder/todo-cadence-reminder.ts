@@ -15,6 +15,7 @@ import {
 import type { MainRequestProjection } from '../../../compaction/execution/request-projection/request-projection.js';
 import type { ContextUsageAnchorState } from '../../../compaction/execution/usage-anchor.js';
 import { fitsReminderInFinalRequest } from './reminder-admission.js';
+import { syncTodoWriteState } from './todo-write-state.js';
 
 /**
  * Periodic reminder derived only from durable canonical history.
@@ -37,6 +38,7 @@ export function createTodoCadenceReminderHook(
       hasPtcChildTodoWrite(input.sessionId);
     if (!todoWriteCallable) return undefined;
     const projection = projectTodoHistory(input.canonicalMessages);
+    syncTodoWriteState(input.sessionId, input.canonicalMessages, projection.todoState);
     if (!projection.todoState || !projection.todoCadence) return undefined;
     const summary = summarizeTodoStatuses(
       projection.todoState.map((todo) => ({ status: todo.status })),

@@ -7,17 +7,11 @@ import {
   type Config,
   type ConfigIssue,
 } from './config.js';
-import {
-  inspectPendingConfigFileIssues,
-  readConfigFileForResolve,
-} from './config-file-state.js';
-import { readTelemetryConsent } from './telemetry-policy.js';
+import { inspectPendingConfigFileIssues, readConfigFileForResolve } from './config-file-state.js';
+import { isBackgroundNetworkDisabled, readTelemetryConsent } from './telemetry-policy.js';
 
 export type ConfigFileErrorCode =
-  | 'CONFIG_READ_FAILED'
-  | 'CONFIG_PARSE_FAILED'
-  | 'CONFIG_ROOT_INVALID'
-  | 'CONFIG_SECTION_INVALID';
+  'CONFIG_READ_FAILED' | 'CONFIG_PARSE_FAILED' | 'CONFIG_ROOT_INVALID' | 'CONFIG_SECTION_INVALID';
 
 export class ConfigFileError extends Error {
   readonly code: ConfigFileErrorCode;
@@ -137,14 +131,69 @@ export function readExplicitBetaFeatureFromFile(
   return typeof configured === 'boolean' ? configured : undefined;
 }
 
-/** The environment opt-out applies to all interactive TUI upload channels; all channels are opt-in only. */
+export interface TuiTelemetryPolicy {
+  readonly usageEnabled: boolean;
+  readonly diagnosticUploadsEnabled: boolean;
+  readonly metricsEnabled: boolean;
+  readonly backgroundNetworkEnabled: boolean;
+}
+
+/** True when a telemetry, tracking or offline environment switch is set. */
+export function isTelemetryOptedOutByEnvironment(
+  environment: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return isBackgroundNetworkDisabled(environment);
+}
+
+export function isBackgroundTelemetryDisabled(
+  config?: { readonly offline?: boolean },
+  environment: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return isTelemetryOptedOutByEnvironment(environment) || config?.offline === true;
+}
+
+function isOfflineConfiguredInRawDocument(raw: Record<string, unknown>): boolean {
+  if (raw.offline === true) return true;
+  const { telemetry } = raw;
+  return (
+    telemetry != null &&
+    typeof telemetry === 'object' &&
+    !Array.isArray(telemetry) &&
+    Object.hasOwn(telemetry, 'offline') &&
+    (telemetry as Record<string, unknown>).offline === true
+  );
+}
+
+/**
+ * Resolves usage telemetry, diagnostic uploads, and non-essential background
+ * network fetches (startup update checks and background catalog refreshes).
+ * Every upload channel is opt-in only; offline mode closes all of them.
+ */
 export function resolveTuiTelemetryPolicy(
   configPath: string,
   environment: NodeJS.ProcessEnv = process.env,
-): { usageEnabled: boolean; diagnosticUploadsEnabled: boolean } {
+): TuiTelemetryPolicy {
+  const closed = {
+    usageEnabled: false,
+    diagnosticUploadsEnabled: false,
+    metricsEnabled: false,
+  };
+  if (isTelemetryOptedOutByEnvironment(environment)) {
+    return { ...closed, backgroundNetworkEnabled: false };
+  }
+  try {
+    if (isOfflineConfiguredInRawDocument(readConfigDocument(configPath))) {
+      return { ...closed, backgroundNetworkEnabled: false };
+    }
+  } catch {
+    // An unreadable config authorizes no upload; background fetches carry no user data.
+    return { ...closed, backgroundNetworkEnabled: true };
+  }
   const consent = readTelemetryConsent(configPath, environment);
   return {
     usageEnabled: consent.usageEnabled,
     diagnosticUploadsEnabled: consent.diagnosticUploadsEnabled,
+    metricsEnabled: consent.metricsEnabled,
+    backgroundNetworkEnabled: true,
   };
 }

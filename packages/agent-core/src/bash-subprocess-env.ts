@@ -28,9 +28,9 @@
 import { isAbsolute, resolve } from 'node:path';
 
 import {
-  SUBPROCESS_SECRET_SCRUB_KEYS,
+  SHARED_HOST_CREDENTIAL_SCRUB_KEYS,
+  expandWithGitHubActionInputAliases,
   stripRuntimeBoundaryKeysFrom,
-  stripSubprocessSecretKeysFrom,
 } from '@mavis/shared/runtime-boundary-env';
 
 export type BashEnvSanitizeMode = 'off' | 'scrub' | 'strict';
@@ -97,13 +97,19 @@ export interface BashEnvSanitizeResult {
  * bash subprocesses never legitimately do. Each entry also strips its
  * `INPUT_<NAME>` alias (GitHub Actions duplicates `with:` inputs that way).
  *
- * Re-exported from `@mavis/shared/runtime-boundary-env` so bash subprocesses
- * and stdio MCP servers share a single denylist.
- *
  * Deliberately NOT listed (CC parity — legitimate subprocess uses):
  * GH_TOKEN, GITHUB_TOKEN (gh CLI), NPM_TOKEN (private registry installs).
  */
-export const BASH_SUBPROCESS_SCRUB: readonly string[] = SUBPROCESS_SECRET_SCRUB_KEYS;
+export const BASH_SUBPROCESS_SCRUB: readonly string[] = [
+  // Provider / LLM auth — the runtime re-reads these per-request itself
+  'MCODE_PROVIDER_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'ANTHROPIC_FOUNDRY_API_KEY',
+  'ANTHROPIC_CUSTOM_HEADERS',
+  ...SHARED_HOST_CREDENTIAL_SCRUB_KEYS,
+];
 
 /**
  * Credential keyword core (regex source fragment, no anchors/flags) shared by
@@ -203,7 +209,10 @@ export function sanitizeBashSubprocessEnv(
 
   // Layer B — provider and integration secret scrub, gated by mode.
   if (policy.mode === 'scrub') {
-    removed.push(...stripSubprocessSecretKeysFrom(out));
+    for (const name of expandWithGitHubActionInputAliases(BASH_SUBPROCESS_SCRUB)) {
+      if (out[name] !== undefined) removed.push(name);
+      delete out[name];
+    }
   } else if (policy.mode === 'strict') {
     const allow = new Set((policy.allowlist ?? []).map((name) => name.toUpperCase()));
     for (const name of Object.keys(out)) {

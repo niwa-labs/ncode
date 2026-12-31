@@ -23,6 +23,10 @@ import type {
   SkillViewEntry,
 } from './types.js';
 
+// 保留存量 << 合并键及 js-yaml 内置的合并数量上限，无需开放二进制等扩展类型。
+const { types } = yaml as typeof yaml & { types: { merge: yaml.Type } };
+const YAML_SCHEMA = yaml.CORE_SCHEMA.extend({ implicit: [types.merge] });
+
 interface CachedSkillFile {
   key: string;
   entry?: SkillEntry;
@@ -98,18 +102,28 @@ const WATCH_MAX_WAIT_MS = 1000;
 const OPEN_SKILL_FILE_FLAGS =
   fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
 
-export function normalizeSkillKey(name: string): string {
+const INVALID_SKILL_NAME_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029<>]/u;
+
+function normalizeSkillKey(name: string): string {
   return name.trim().normalize('NFKC').toLocaleLowerCase('en-US');
 }
 
-function toNormalizedSkillKeySet(names: Iterable<string> | undefined): ReadonlySet<string> {
-  const keys = new Set<string>();
-  if (!names) return keys;
-  for (const name of names) {
-    const key = normalizeSkillKey(name);
-    if (key) keys.add(key);
-  }
-  return keys;
+function escapeCatalogName(value: string): string {
+  return value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/gu, ' ')
+    .trim()
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;');
+}
+
+function escapeCatalogField(value: string): string {
+  return value
+    .replace(/[\u0000-\u001f\u007f-\u009f\s]+/gu, ' ')
+    .trim()
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;');
 }
 
 export class SkillRegistry {
@@ -124,9 +138,13 @@ export class SkillRegistry {
     private readonly roots: SkillSourceRoot[],
     options: SkillRegistryOptions = {},
   ) {
-    this.lockedBuiltinKeys = toNormalizedSkillKeySet(options.lockedBuiltinNames);
-    this.reservedBuiltinKeys = toNormalizedSkillKeySet(options.reservedBuiltinNames);
-    this.disallowWorkspaceBuiltinOverride = options.disallowWorkspaceBuiltinOverride ?? true;
+    this.lockedBuiltinKeys = new Set(
+      [...(options.lockedBuiltinNames ?? [])].map(normalizeSkillKey).filter(Boolean),
+    );
+    this.reservedBuiltinKeys = new Set(
+      [...(options.reservedBuiltinNames ?? [])].map(normalizeSkillKey).filter(Boolean),
+    );
+    this.disallowWorkspaceBuiltinOverride = options.disallowWorkspaceBuiltinOverride !== false;
   }
 
   async refresh(): Promise<SkillSnapshot> {
@@ -182,7 +200,7 @@ export class SkillRegistry {
       }
     }
 
-    const { winners, losers } = resolvePrecedence(
+    const { acceptedEntries, winners, losers } = resolvePrecedence(
       entries,
       {
         lockedBuiltinKeys: this.lockedBuiltinKeys,
@@ -191,7 +209,7 @@ export class SkillRegistry {
       },
       diagnostics,
     );
-    metrics.entries = entries.length;
+    metrics.entries = acceptedEntries.length;
     metrics.winners = winners.length;
     metrics.losers = losers.length;
     metrics.diagnostics = diagnostics.length;
@@ -200,7 +218,7 @@ export class SkillRegistry {
       version: ++this.version,
       generatedAt: Date.now(),
       roots: canonicalRoots.map(({ canonicalPath: _canonicalPath, ...root }) => root),
-      entries: sortEntries(entries),
+      entries: sortEntries(acceptedEntries),
       winners,
       losers,
       diagnostics,
@@ -392,7 +410,7 @@ export class SkillRegistry {
 
 export async function createSkillRegistry(
   roots: SkillSourceRoot[],
-  options: SkillRegistryOptions = {},
+  options?: SkillRegistryOptions,
 ): Promise<SkillRegistry> {
   const registry = new SkillRegistry(roots, options);
   await registry.refresh();
@@ -419,10 +437,12 @@ export function renderAvailableSkillsCatalog(
 
   for (const entry of winners) {
     const compact = entry.sourceExternal;
-    const description = compact
+    const rawDescription = compact
       ? truncate(entry.firstDescriptionLine || entry.description, externalDescriptionChars)
       : entry.description;
-    const rendered = `- ${entry.name}: ${description}\n  location_uri: ${entry.locationUri}`;
+    const safeName = escapeCatalogName(entry.name);
+    const safeDescription = escapeCatalogField(rawDescription);
+    const rendered = `- ${safeName}: ${safeDescription}\n  location_uri: ${entry.locationUri}`;
     const projectedLength = joinCatalog(lines, rendered).length;
 
     if (projectedLength > budgetChars) {
@@ -758,6 +778,31 @@ async function parseSkillFile(
     });
     return { key, diagnostics };
   }
+  const normalizedName = name.normalize('NFKC');
+  if (INVALID_SKILL_NAME_CHARS_RE.test(name) || INVALID_SKILL_NAME_CHARS_RE.test(normalizedName)) {
+    diagnostics.push({
+      level: 'error',
+      code: 'invalid_skill_name',
+      rootId: root.id,
+      locationUri: locationUriFromFilePath(fileLocation),
+      message: 'Skill name must not contain control characters, line breaks, or XML angle brackets',
+    });
+    return { key, diagnostics };
+  }
+  if (
+    (root.kind === 'project' || root.kind === 'workspace') &&
+    (name.includes(':') || normalizedName.includes(':'))
+  ) {
+    diagnostics.push({
+      level: 'error',
+      code: 'invalid_skill_name',
+      rootId: root.id,
+      locationUri: locationUriFromFilePath(fileLocation),
+      message:
+        'Workspace skill name must not contain ":" (reserved for plugin-qualified skills and trusted user reservations)',
+    });
+    return { key, diagnostics };
+  }
 
   return {
     key,
@@ -938,7 +983,9 @@ function parseFrontmatter(
 
   let parsed: unknown;
   try {
-    parsed = yaml.load(rawFrontmatter);
+    if (Buffer.byteLength(rawFrontmatter) > 256 * 1024)
+      throw new Error('Frontmatter exceeds 256 KiB');
+    parsed = yaml.load(rawFrontmatter, { schema: YAML_SCHEMA });
   } catch (error) {
     diagnostics.push({
       level: 'warning',
@@ -1095,105 +1142,131 @@ function homeDirectories(): string[] {
   return Array.from(new Set(homes));
 }
 
-interface ResolvedPrecedencePolicy {
-  readonly lockedBuiltinKeys: ReadonlySet<string>;
-  readonly reservedBuiltinKeys: ReadonlySet<string>;
-  readonly disallowWorkspaceBuiltinOverride: boolean;
-}
-
 function resolvePrecedence(
   entries: SkillEntry[],
-  policy: ResolvedPrecedencePolicy,
+  policy: {
+    readonly lockedBuiltinKeys: ReadonlySet<string>;
+    readonly reservedBuiltinKeys: ReadonlySet<string>;
+    readonly disallowWorkspaceBuiltinOverride: boolean;
+  },
   diagnostics: SkillDiagnostic[],
 ): {
+  acceptedEntries: SkillEntry[];
   winners: SkillViewEntry[];
   losers: SkillLoser[];
 } {
-  const discoveredBuiltinKeys = new Set<string>();
+  const builtinByKey = new Map<string, SkillEntry[]>();
   for (const entry of entries) {
-    if (entry.rootKind === 'builtin') {
-      discoveredBuiltinKeys.add(normalizeSkillKey(entry.name));
-    }
+    if (entry.rootKind !== 'builtin') continue;
+    const key = normalizeSkillKey(entry.name);
+    const list = builtinByKey.get(key) ?? [];
+    list.push(entry);
+    builtinByKey.set(key, list);
   }
-  const byGroup = new Map<string, { normalizedKey: string; entries: SkillEntry[] }>();
+  const canonicalBuiltinNameByKey = new Map<string, string>();
+  for (const [key, group] of builtinByKey.entries()) {
+    const bestBuiltin = sortEntries(group)[0];
+    if (bestBuiltin) canonicalBuiltinNameByKey.set(key, bestBuiltin.name);
+  }
+
+  const acceptedEntries: SkillEntry[] = [];
+  const eligibleByGroupKey = new Map<string, SkillEntry[]>();
+  const blockedByGroupKey = new Map<string, Array<{ entry: SkillEntry; locked: boolean }>>();
+  const orphanLosers: SkillLoser[] = [];
+
   for (const entry of entries) {
     const normalizedKey = normalizeSkillKey(entry.name);
-    const usesBuiltinGroup =
-      entry.rootKind === 'builtin' ||
-      discoveredBuiltinKeys.has(normalizedKey) ||
-      policy.lockedBuiltinKeys.has(normalizedKey) ||
-      policy.reservedBuiltinKeys.has(normalizedKey);
-    const groupKey = usesBuiltinGroup ? `builtin:\0${normalizedKey}` : `name:\0${entry.name}`;
-    const existing = byGroup.get(groupKey);
-    if (existing) {
-      existing.entries.push(entry);
-    } else {
-      byGroup.set(groupKey, { normalizedKey, entries: [entry] });
+    const locked = policy.lockedBuiltinKeys.has(normalizedKey);
+    const canonicalBuiltinName = canonicalBuiltinNameByKey.get(normalizedKey);
+    const reservedBuiltin =
+      canonicalBuiltinName !== undefined || policy.reservedBuiltinKeys.has(normalizedKey);
+
+    if (entry.rootKind !== 'builtin' && locked) {
+      diagnostics.push({
+        level: 'warning',
+        code: 'protected_skill_override_blocked',
+        rootId: entry.rootId,
+        locationUri: entry.locationUri,
+        message: `Non-builtin ${entry.rootKind} skill "${entry.name}" cannot override or claim protected builtin skill`,
+      });
+      acceptedEntries.push(entry);
+      const groupKey = `builtin:\0${normalizedKey}`;
+      const blocked = blockedByGroupKey.get(groupKey) ?? [];
+      blocked.push({ entry, locked: true });
+      blockedByGroupKey.set(groupKey, blocked);
+      continue;
     }
+
+    if (
+      policy.disallowWorkspaceBuiltinOverride &&
+      (entry.rootKind === 'project' || entry.rootKind === 'workspace') &&
+      reservedBuiltin
+    ) {
+      diagnostics.push({
+        level: 'warning',
+        code: 'workspace_builtin_override_blocked',
+        rootId: entry.rootId,
+        locationUri: entry.locationUri,
+        message: `Workspace ${entry.rootKind} skill "${entry.name}" cannot override builtin skill`,
+      });
+      acceptedEntries.push(entry);
+      const groupKey = `builtin:\0${normalizedKey}`;
+      const blocked = blockedByGroupKey.get(groupKey) ?? [];
+      blocked.push({ entry, locked: false });
+      blockedByGroupKey.set(groupKey, blocked);
+      continue;
+    }
+
+    acceptedEntries.push(entry);
+    const groupKey = reservedBuiltin ? `builtin:\0${normalizedKey}` : `name:\0${entry.name}`;
+    const group = eligibleByGroupKey.get(groupKey) ?? [];
+    group.push(entry);
+    eligibleByGroupKey.set(groupKey, group);
   }
 
   const winners: SkillViewEntry[] = [];
   const losers: SkillLoser[] = [];
-  for (const { normalizedKey: key, entries: group } of byGroup.values()) {
-    const allowed: SkillEntry[] = [];
-    const blocked: Array<{ entry: SkillEntry; kind: 'protected' | 'workspace' }> = [];
-    for (const entry of sortEntries(group)) {
-      if (entry.rootKind !== 'builtin' && policy.lockedBuiltinKeys.has(key)) {
-        diagnostics.push({
-          level: 'warning',
-          code: 'protected_skill_override_blocked',
-          rootId: entry.rootId,
-          locationUri: entry.locationUri,
-          message: `Non-builtin ${entry.rootKind} skill "${entry.name}" cannot override or claim protected builtin skill`,
-        });
-        blocked.push({ entry, kind: 'protected' });
-        continue;
-      }
-      if (
-        policy.disallowWorkspaceBuiltinOverride &&
-        (entry.rootKind === 'project' || entry.rootKind === 'workspace') &&
-        (discoveredBuiltinKeys.has(key) || policy.reservedBuiltinKeys.has(key))
-      ) {
-        diagnostics.push({
-          level: 'warning',
-          code: 'workspace_builtin_override_blocked',
-          rootId: entry.rootId,
-          locationUri: entry.locationUri,
-          message: `Workspace ${entry.rootKind} skill "${entry.name}" cannot override builtin skill`,
-        });
-        blocked.push({ entry, kind: 'workspace' });
-        continue;
-      }
-      allowed.push(entry);
-    }
-
-    const [winner, ...shadowed] = allowed;
-    const blockedLosers: SkillLoser[] = blocked.map(({ entry, kind }) => ({
-      entry,
-      reason:
-        kind === 'protected'
-          ? winner
-            ? `Blocked from overriding protected builtin skill ${winner.locationUri}`
-            : 'Blocked from claiming protected builtin skill name'
-          : winner
-            ? `Blocked from overriding builtin skill (resolved to ${winner.rootKind} source ${winner.locationUri})`
-            : 'Blocked from claiming reserved builtin skill name',
-      winnerLocationUri: winner?.locationUri ?? '',
-    }));
+  for (const [groupKey, group] of eligibleByGroupKey.entries()) {
+    const sorted = sortEntries(group);
+    const [winner, ...shadowed] = sorted;
     if (!winner) {
-      losers.push(...blockedLosers);
       continue;
     }
-    const shadowedLosers: SkillLoser[] = shadowed.map((entry) => ({
-      entry,
-      reason: `Shadowed by ${winner.rootKind} source ${winner.locationUri}`,
-      winnerLocationUri: winner.locationUri,
-    }));
-    const winnerLosers = [...shadowedLosers, ...blockedLosers];
+    const blocked = blockedByGroupKey.get(groupKey) ?? [];
+    blockedByGroupKey.delete(groupKey);
+    const winnerLosers: SkillLoser[] = sortLosers([
+      ...shadowed.map((entry) => ({
+        entry,
+        reason: `Shadowed by ${winner.rootKind} source ${winner.locationUri}`,
+        winnerLocationUri: winner.locationUri,
+      })),
+      ...blocked.map(({ entry, locked }) => ({
+        entry,
+        reason: locked
+          ? `Blocked from overriding protected builtin skill ${winner.locationUri}`
+          : `Blocked from overriding builtin skill (resolved to ${winner.rootKind} source ${winner.locationUri})`,
+        winnerLocationUri: winner.locationUri,
+      })),
+    ]);
     losers.push(...winnerLosers);
     winners.push({ ...winner, losers: winnerLosers });
   }
-  return { winners: sortEntries(winners) as SkillViewEntry[], losers: sortLosers(losers) };
+  for (const blocked of blockedByGroupKey.values()) {
+    for (const { entry, locked } of blocked) {
+      orphanLosers.push({
+        entry,
+        reason: locked
+          ? 'Blocked from claiming protected builtin skill name'
+          : 'Blocked from claiming reserved builtin skill name',
+        winnerLocationUri: '',
+      });
+    }
+  }
+  return {
+    acceptedEntries,
+    winners: sortEntries(winners) as SkillViewEntry[],
+    losers: sortLosers([...losers, ...orphanLosers]),
+  };
 }
 
 function sortEntries<T extends SkillEntry>(entries: T[]): T[] {

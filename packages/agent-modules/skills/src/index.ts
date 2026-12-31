@@ -2,7 +2,6 @@ export {
   SkillRegistry,
   createSkillRegistry,
   dumpSkillRegistry,
-  normalizeSkillKey,
   renderAvailableSkillsCatalog,
   resolveSkillContentVariables,
 } from './registry.js';

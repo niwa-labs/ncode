@@ -12,6 +12,8 @@ interface PersistedSkillState {
   readonly disabledLocationUris: readonly string[];
 }
 
+type PreferenceDb = Parameters<typeof readPreferenceValue>[0];
+
 /** V2-owned enabled-state capability injected into the V1 discovery engine. */
 export class SkillEnabledState {
   private mutationTail: Promise<void> = Promise.resolve();
@@ -41,6 +43,8 @@ export class SkillEnabledState {
     });
     await previous;
     try {
+      // Read and write inside one immediate transaction so concurrent runtimes
+      // sharing a dataDir database do not overwrite each other's skill toggles.
       this.db.transaction(
         (tx) => {
           const next = this.read(tx);
@@ -54,7 +58,7 @@ export class SkillEnabledState {
     }
   }
 
-  private read(db: AppDb): Set<string> {
+  private read(db: PreferenceDb): Set<string> {
     const parsed = readPreferenceValue<Partial<PersistedSkillState>>(
       db,
       STANDALONE_SKILL_STATE_KEY,
@@ -70,7 +74,7 @@ export class SkillEnabledState {
     );
   }
 
-  private write(db: AppDb, disabled: ReadonlySet<string>): void {
+  private write(db: PreferenceDb, disabled: ReadonlySet<string>): void {
     if (disabled.size === 0) {
       deletePreferenceValue(db, STANDALONE_SKILL_STATE_KEY);
       return;

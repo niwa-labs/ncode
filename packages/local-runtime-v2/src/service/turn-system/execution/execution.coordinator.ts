@@ -18,7 +18,11 @@ import type {
   RegisterAcceptedTurnInput,
   TurnController,
 } from './contracts.js';
-import { pausesQueueOnAbort, wakesQueueOnAbort } from './queue-pause-on-abort.js';
+import {
+  allowsPostStopQueueResumeOnAbort,
+  pausesQueueOnAbort,
+  wakesQueueOnAbort,
+} from './queue-pause-on-abort.js';
 import type { TurnReleasedSignal } from '../lifecycle/turn-released-signal.js';
 import type { TurnRepository, TurnTerminalOutcome } from '../persistence/contracts.js';
 
@@ -51,10 +55,7 @@ export interface ExecutionCoordinatorOptions {
       readonly sessionId: string;
       readonly turnId: string;
     }): Promise<void>;
-    hasPendingForTurn?(input: {
-      readonly sessionId: string;
-      readonly turnId: string;
-    }): boolean;
+    hasPendingForTurn?(input: { readonly sessionId: string; readonly turnId: string }): boolean;
   };
   /**
    * I-PUB-1b (W1, architecture §3.2): flush the session's jsonl publisher
@@ -88,8 +89,7 @@ export interface ExecutionCoordinatorOptions {
    * user answers; absent or failing, no Session is woken.
    */
   readonly wakesQueueWhileWaitingForUser?:
-    | ((sessionId: string) => boolean | Promise<boolean>)
-    | undefined;
+    ((sessionId: string) => boolean | Promise<boolean>) | undefined;
   /** Best-effort diagnostics; a failing logger never changes a Turn outcome. */
   readonly logger?: ExecutionCoordinatorLogger;
 }
@@ -211,7 +211,12 @@ async function prepareTurnStart(
         input: request.input,
         sessionId: turn.sessionId,
         turnId: turn.turnId,
+        turnSequence: turn.acceptedSequence,
         source: request.provenance.source,
+        ...(request.provenance.sourceContext
+          ? { sourceContext: request.provenance.sourceContext }
+          : {}),
+        ...(request.immediateSendBatch ? { immediateSendBatch: request.immediateSendBatch } : {}),
         signal: turn.signal,
       }),
       cancelled,
@@ -247,6 +252,18 @@ async function runHost(
   });
 }
 
+async function resolveTurnWakeQueue(
+  options: ExecutionCoordinatorOptions,
+  turn: AcceptedAgentTurn,
+  request: Parameters<AgentHost['run']>[0]['request'],
+  outcome: AgentHostTurnOutcome,
+): Promise<boolean> {
+  if (outcome.status === 'aborted') return wakesQueueOnAbort(turn.signal.reason);
+  if (outcome.status !== 'completed') return false;
+  if (outcome.waitingForUser !== true || request.provenance.source === 'thread-goal') return true;
+  return wakesQueueWhileWaitingForUser(options, turn.sessionId);
+}
+
 async function settleAgentTurn(
   options: ExecutionCoordinatorOptions,
   turn: AcceptedAgentTurn,
@@ -259,18 +276,16 @@ async function settleAgentTurn(
     outcome = await pending;
   } catch (error) {
     // Ended by force (context reset spec 3.2): it was already settled as stopped.
-    if (options.controller.isForceReleased?.(turn.sessionId, turn.turnId)) {
-      return { status: 'aborted', reason: 'force-released' };
-    }
+    const forced = settleIfForceReleased(options, turn, false);
+    if (forced) return forced;
     outcome = { status: 'failed', error };
     // Close admission cancellation before the failure projection.
     options.onBeginSettlement?.(turn.sessionId, turn.turnId);
     settlementStarted = true;
     await projectPostHostFailure(options, turn, error, originOf(request));
   }
-  if (options.controller.isForceReleased?.(turn.sessionId, turn.turnId)) {
-    return { status: 'aborted', reason: 'force-released' };
-  }
+  const forced = settleIfForceReleased(options, turn, settlementStarted);
+  if (forced) return forced;
   const settlementOptions = settlementStarted
     ? { ...options, onBeginSettlement: undefined }
     : options;
@@ -279,14 +294,19 @@ async function settleAgentTurn(
     outcome: outcome.status,
     failure: outcome.status === 'failed' ? outcome.error : undefined,
     controllerTurn: turn,
-    wakeQueue:
-      outcome.status === 'completed'
-        ? outcome.waitingForUser !== true ||
-          request.provenance.source === 'thread-goal' ||
-          (await wakesQueueWhileWaitingForUser(options, turn.sessionId))
-        : outcome.status === 'aborted' && wakesQueueOnAbort(turn.signal.reason),
+    wakeQueue: await resolveTurnWakeQueue(options, turn, request, outcome),
   });
   return settlementError ? { status: 'failed', error: settlementError } : outcome;
+}
+
+function settleIfForceReleased(
+  options: Pick<ExecutionCoordinatorOptions, 'controller' | 'onBeginSettlement'>,
+  turn: Pick<AcceptedAgentTurn, 'sessionId' | 'turnId'>,
+  settlementStarted: boolean,
+): AgentHostTurnOutcome | undefined {
+  if (!options.controller.isForceReleased?.(turn.sessionId, turn.turnId)) return undefined;
+  if (!settlementStarted) options.onBeginSettlement?.(turn.sessionId, turn.turnId);
+  return { status: 'aborted', reason: 'force-released' };
 }
 
 async function wakesQueueWhileWaitingForUser(
@@ -435,6 +455,28 @@ async function projectPreHostTerminal(
   }
 }
 
+async function publishQueueReleaseSafely(
+  options: ExecutionCoordinatorOptions,
+  sessionId: string,
+): Promise<void> {
+  try {
+    await options.released.publish(sessionId);
+  } catch {
+    // Durable settlement makes a later Queue wake retry-safe.
+  }
+}
+
+function resolveQueuePauseCutoffAtMs(
+  queuePauseCause: ReturnType<typeof terminalQueuePauseCause>,
+  controllerTurn: AcceptedAgentTurn | AcceptedCompactionTurn | undefined,
+): number | undefined {
+  return queuePauseCause === 'user-stop' &&
+    controllerTurn?.busyReason === 'turn' &&
+    allowsPostStopQueueResumeOnAbort(controllerTurn.signal.reason)
+    ? controllerTurn.abortedAtMs
+    : undefined;
+}
+
 async function settleAndRelease(
   options: ExecutionCoordinatorOptions,
   input: {
@@ -475,6 +517,7 @@ async function settleAndRelease(
   }
   const queuePauseCause = terminalQueuePauseCause(input);
   const failureReason = turnFailureReason(input.failure);
+  const queuePauseCutoffAtMs = resolveQueuePauseCutoffAtMs(queuePauseCause, input.controllerTurn);
   const settlement = await settleRepository(options.repository, {
     sessionId: input.turn.sessionId,
     turnId: input.turn.turnId,
@@ -482,6 +525,7 @@ async function settleAndRelease(
     outcome: input.outcome,
     ...(failureReason ? { failureReason } : {}),
     ...(queuePauseCause ? { queuePauseCause } : {}),
+    ...(queuePauseCutoffAtMs !== undefined ? { queuePauseCutoffAtMs } : {}),
   });
   if (settlement.error) {
     await releaseUnsettledTurn(options, input, settlement.error);
@@ -489,23 +533,39 @@ async function settleAndRelease(
   }
   if (input.controllerTurn) options.controller.complete(input.controllerTurn);
   await notifyAfterSettlement(options, settlement.value, input.turn, input.outcome);
-  const productSettlementError = shouldSettleProductTurn(settlement.value, input.turn)
-    ? await settleRequiredProductTurn(options.turnSettlement, {
-        sessionId: input.turn.sessionId,
-        turnId: input.turn.turnId,
-        status: input.outcome,
-      })
-    : undefined;
+  const productSettlementError = await settleProductTurnIfRequired(
+    options,
+    settlement.value,
+    input,
+  );
   if (shouldWakeQueue(settlement.value, productSettlementError, input)) {
-    try {
-      await options.released.publish(input.turn.sessionId);
-    } catch {
-      // Durable settlement makes a later Queue wake retry-safe.
-    }
+    await publishQueueReleaseSafely(options, input.turn.sessionId);
   }
-  if (productSettlementError) return productSettlementError;
-  return settlement.value?.status === 'stale-owner'
-    ? new Error(`Turn settlement lost ownership: ${input.turn.sessionId}/${input.turn.turnId}`)
+  return productSettlementError ?? staleSettlementOwnershipError(settlement.value, input.turn);
+}
+
+async function settleProductTurnIfRequired(
+  options: ExecutionCoordinatorOptions,
+  settlement: Awaited<ReturnType<ExecutionCoordinatorOptions['repository']['settle']>> | undefined,
+  input: {
+    readonly turn: Pick<RegisterAcceptedTurnInput, 'sessionId' | 'turnId' | 'busyReason'>;
+    readonly outcome: TurnTerminalOutcome;
+  },
+): Promise<unknown | undefined> {
+  if (!shouldSettleProductTurn(settlement, input.turn)) return undefined;
+  return settleRequiredProductTurn(options.turnSettlement, {
+    sessionId: input.turn.sessionId,
+    turnId: input.turn.turnId,
+    status: input.outcome,
+  });
+}
+
+function staleSettlementOwnershipError(
+  settlement: Awaited<ReturnType<ExecutionCoordinatorOptions['repository']['settle']>> | undefined,
+  turn: Pick<RegisterAcceptedTurnInput, 'sessionId' | 'turnId'>,
+): Error | undefined {
+  return settlement?.status === 'stale-owner'
+    ? new Error(`Turn settlement lost ownership: ${turn.sessionId}/${turn.turnId}`)
     : undefined;
 }
 
@@ -656,9 +716,16 @@ function shouldWakeQueue(
     readonly wakeQueue: boolean;
   },
 ): boolean {
-  if (settlement?.status === 'stale-owner' || productSettlementError || !input.wakeQueue) {
-    return false;
+  if (settlement?.status === 'stale-owner' || productSettlementError) return false;
+  // A user stop can commit the decision to continue the queue with the settlement itself.
+  if (
+    input.outcome === 'aborted' &&
+    settlement?.status === 'settled' &&
+    settlement.wakeQueue === true
+  ) {
+    return true;
   }
+  if (!input.wakeQueue) return false;
   // Wave-0 item 0.6 (canon 05 §2.3): the queue starts after EVERY terminal
   // event of a compaction turn, abort included — the owner's Esc stops the
   // COMPACTION, not their attendance, and input that accumulated during the

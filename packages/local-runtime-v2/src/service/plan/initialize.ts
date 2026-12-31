@@ -6,7 +6,11 @@ import type {
 } from '@mavis/local-runtime';
 import { QUESTIONNAIRE_TTL_MS } from '@mavis/shared/questionnaire';
 
-import type { PlanImplementationReceipt, PlanService } from './contracts.js';
+import type {
+  PlanDelegationPolicySources,
+  PlanImplementationReceipt,
+  PlanService,
+} from './contracts.js';
 import type { AppDb } from '../../infra/db/client.js';
 import type {
   CommittedQueueCapability,
@@ -59,6 +63,7 @@ export function initializePlanService(options: {
   readonly reportFailure: (error: unknown) => void;
   /** Agent-turn Review fallback rejections; defaults to `reportFailure`. */
   readonly reportReviewFallbackFailure?: (error: unknown) => void;
+  readonly delegation?: PlanDelegationPolicySources;
   readonly nowMs?: () => number;
 }): PlanService {
   const nowMs = options.nowMs ?? Date.now;
@@ -114,7 +119,9 @@ export function initializePlanService(options: {
     lifecycleReconciler.schedule(requestId),
   );
   return {
-    toolGuard: createPlanPolicyGuard(),
+    toolGuard: createPlanPolicyGuard(
+      options.delegation ? { sources: options.delegation } : undefined,
+    ),
     lifecycleFence,
     admission: createPlanAdmissionPolicy({
       lifecycleFence,

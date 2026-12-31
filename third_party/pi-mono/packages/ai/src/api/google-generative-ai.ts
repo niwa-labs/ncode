@@ -47,6 +47,7 @@ import {
 	toGoogleSdkThinkingLevel,
 	toGoogleThinkingLevel,
 	usesGoogleThinkingLevel,
+	createGooglePartGate,
 } from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
@@ -109,6 +110,7 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			stream.push({ type: "start", partial: output });
 			let currentBlock: TextContent | ThinkingContent | null = null;
 			let receivedChunkCount = 0;
+			const releaseParts = createGooglePartGate();
 			let promptBlockError: string | undefined;
 			const blocks = output.content;
 			const blockIndex = () => blocks.length - 1;
@@ -122,8 +124,9 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 				// used to identify each response. Keep the first non-empty one from the stream.
 				output.responseId ||= chunk.responseId;
 				const candidate = chunk.candidates?.[0];
-				if (candidate?.content?.parts) {
-					for (const part of candidate.content.parts) {
+				const parts = releaseParts(candidate);
+				if (parts.length > 0) {
+					for (const part of parts) {
 						if (part.text !== undefined) {
 							const isThinking = isThinkingPart(part);
 							if (

@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, stat, rm } from 'node:fs/promises';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -84,7 +85,9 @@ describe('mcode-tools auth lease broker', () => {
       if (status === 'authenticated') {
         await expect(f.client.getLease(0)).resolves.toMatchObject({ generation: 1 });
       } else {
-        await expect(f.client.getLease(0)).rejects.toMatchObject({ code: status === 'refreshing' ? 'BROKER_UNAVAILABLE' : 'AUTH_REQUIRED' });
+        await expect(f.client.getLease(0)).rejects.toMatchObject({
+          code: status === 'refreshing' ? 'BROKER_UNAVAILABLE' : 'AUTH_REQUIRED',
+        });
       }
       expect(f.session.getStatus).toHaveBeenCalledOnce();
     },
@@ -97,7 +100,9 @@ describe('mcode-tools auth lease broker', () => {
     const checking = new Promise<void>((resolve) => {
       f.session.getStatus.mockImplementationOnce(() => {
         resolve();
-        return new Promise((r) => { release = () => r({ status: 'authenticated', generation: 3 }); });
+        return new Promise((r) => {
+          release = () => r({ status: 'authenticated', generation: 3 });
+        });
       });
     });
     const oldRequest = f.client.getLease(0);
@@ -118,9 +123,13 @@ describe('mcode-tools auth lease broker', () => {
       f.session.getAccessToken.mockImplementation(async () => {
         // Deliver the watch after the Core/loadLease/validation promise steps,
         // before waitForLease releases the request waiting on that validated grant.
-        queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => {
-          f.setStatus({ status, generation: 2 });
-        })));
+        queueMicrotask(() =>
+          queueMicrotask(() =>
+            queueMicrotask(() => {
+              f.setStatus({ status, generation: 2 });
+            }),
+          ),
+        );
         return lease(1);
       });
       await expect(f.client.getLease(0)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
@@ -131,12 +140,15 @@ describe('mcode-tools auth lease broker', () => {
   it('returns AUTH_REQUIRED when a confirmed invalid grant also failed local cleanup', async () => {
     const f = await fixture();
     f.setStatus({ status: 'anonymous', generation: 2 }, false);
-    f.session.getAccessToken.mockRejectedValue(Object.assign(new Error('Authentication required'), {
-      code: 'AUTH_REQUIRED',
-      cause: Object.assign(new Error('Credential save failed'), {
-        code: 'AUTH_CREDENTIAL_SAVE_FAILED', cause: { code: 'EPERM' },
+    f.session.getAccessToken.mockRejectedValue(
+      Object.assign(new Error('Authentication required'), {
+        code: 'AUTH_REQUIRED',
+        cause: Object.assign(new Error('Credential save failed'), {
+          code: 'AUTH_CREDENTIAL_SAVE_FAILED',
+          cause: { code: 'EPERM' },
+        }),
       }),
-    }));
+    );
     await expect(f.client.getLease(0)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
     expect(f.session.getAccessToken).toHaveBeenCalledOnce();
     expect(f.messages.join('\n')).toContain('"code":"EPERM"');
@@ -255,17 +267,24 @@ describe('mcode-tools auth lease broker', () => {
     const checkingStatus = new Promise<void>((resolve) => {
       f.session.getStatus.mockImplementationOnce(() => {
         resolve();
-        return new Promise((r) => { releaseStatus = () => r({ status: 'authenticated', generation: 1 }); });
+        return new Promise((r) => {
+          releaseStatus = () => r({ status: 'authenticated', generation: 1 });
+        });
       });
     });
     let lowSettled = false;
-    const low = f.client.getLease(0).then((value) => { lowSettled = true; return value; });
+    const low = f.client.getLease(0).then((value) => {
+      lowSettled = true;
+      return value;
+    });
     await checkingStatus;
     let releaseLease!: () => void;
     const refreshing = new Promise<void>((resolve) => {
       f.session.getAccessToken.mockImplementationOnce(() => {
         resolve();
-        return new Promise((r) => { releaseLease = () => r(lease(2)); });
+        return new Promise((r) => {
+          releaseLease = () => r(lease(2));
+        });
       });
     });
     const high = f.client.getLease(30_000);
@@ -287,7 +306,9 @@ describe('mcode-tools auth lease broker', () => {
       const entered = new Promise<void>((resolve) => {
         f.session.getAccessToken.mockImplementationOnce(() => {
           resolve();
-          return new Promise((r) => { release = r; });
+          return new Promise((r) => {
+            release = r;
+          });
         });
       });
       const first = f.client.getLease(0);
@@ -295,7 +316,9 @@ describe('mcode-tools auth lease broker', () => {
       const stricter = f.client.getLease(30_000);
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(f.session.getAccessToken).toHaveBeenCalledTimes(1);
-      f.session.getAccessToken.mockResolvedValue(lease(2, Date.now() + (sufficient ? 3_600_000 : 1_000)));
+      f.session.getAccessToken.mockResolvedValue(
+        lease(2, Date.now() + (sufficient ? 3_600_000 : 1_000)),
+      );
       release(lease(1, Date.now() + 20_000));
       if (sufficient) await expect(stricter).resolves.toMatchObject({ generation: 2 });
       else await expect(stricter).rejects.toMatchObject({ code: 'BROKER_UNAVAILABLE' });
@@ -412,6 +435,37 @@ describe('mcode-tools auth lease broker', () => {
     cleanups.push(async () => client.close());
 
     await expect(client.getLease(30_000)).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+  });
+
+  it('accepts leaseWaitTimeoutMs up to 40s, aligns server idleTimeoutMs above waitTimeoutMs, and rejects values above 40s', async () => {
+    const setTimeoutSpy = vi.spyOn(net.Socket.prototype, 'setTimeout');
+    try {
+      const defaultBroker = await fixture();
+      await expect(defaultBroker.client.getLease(0)).resolves.toMatchObject({ generation: 1 });
+      expect(setTimeoutSpy.mock.calls.some(([ms]) => ms === 40_000)).toBe(true);
+
+      setTimeoutSpy.mockClear();
+      const f = await fixture(40_000);
+      await expect(f.client.getLease(0)).resolves.toMatchObject({ generation: 1 });
+      expect(setTimeoutSpy.mock.calls.some(([ms]) => ms === 45_000)).toBe(true);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+
+    const dataDir = await mkdtemp(path.join(tmpdir(), 'mcode-broker-timeout-cap-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    await expect(
+      startMcodeToolsAuthLeaseBroker({
+        dataDir,
+        leaseWaitTimeoutMs: 40_001,
+        session: {
+          getStatus: async () => ({ status: 'authenticated', generation: 1 }),
+          getAccessToken: async () => lease(1),
+          handleUnauthorized: async () => 'retry',
+          watch: () => () => undefined,
+        },
+      }),
+    ).rejects.toThrow('Invalid auth lease wait timeout.');
   });
 
   it('defaults leaseWaitTimeoutMs to 35_000, accepts up to 40_000, rejects > 40_000, and sets idleTimeoutMs >= waitTimeoutMs + 5_000', async () => {

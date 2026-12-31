@@ -32,14 +32,13 @@ export {
 export {
   createDefaultRegistry,
   createBoardNudgeProvider,
+  buildStaticReminderBlocks,
   // Allowlist + policy helpers (cloud-runtime path)
   stripProviderSuffix,
   findReminderPolicy,
   effectiveInterval,
   effectiveMs,
   effectiveMsOr,
-  buildStaticAgentContextForSplit,
-  buildStaticMediaOutputReminderForSplit,
   // Individual providers (re-exported for test harnesses)
   agentContextProvider,
   peersUpdateProvider,
@@ -50,8 +49,6 @@ export {
   personaMissingProvider,
   createBranchNotificationProvider,
   pendingSessionRemindersProvider,
-  taskCompletionReminderProvider,
-  evolutionReminderProvider,
   bootstrapProvider,
   worktreeReminderProvider,
   teamMemoryProvider,
@@ -65,17 +62,12 @@ export {
   inboundMetaProvider,
   skillEvolutionChannelsProvider,
   skillSignalReportingProvider,
-  asyncAuditProvider,
   mediaOutputReminderProvider,
-  secretEnvReminderProvider,
   // Threshold constants
   COLD_START_COOLDOWN_MS,
   // Test helpers (intentionally underscored)
   _resetColdStartCooldownForTests,
   _resetMemorySkillReminderStateForTests,
-  _resetAsyncAuditStateForTests,
-  _resetMediaOutputStateForTests,
-  _resetSecretEnvReminderStateForTests,
 } from './providers.js';
 export {
   configureSystemReminderHost,
@@ -83,26 +75,12 @@ export {
   _resetSystemReminderHostForTests,
   type SystemReminderHostUtils,
 } from './collaborators.js';
-export {
-  updateTodoState,
-  getTodoState,
-  clearTodoState,
-  touchTodoStateTurn,
-  shouldInjectTodoCompletionReminder,
-  summarizeTodoStatuses,
-  todoSnapshotKey,
-  isTodoTerminal,
-  _resetTodoStateForTests,
-  type TodoStateSummary,
-  type TodoStatus,
-} from './todo-state.js';
-export { boundMap, getEvolutionReminder, type EvolutionState } from './evolution.js';
+export { summarizeTodoStatuses, type TodoStateSummary, type TodoStatus } from './todo-state.js';
 export {
   buildMcodeToolsMasterReminderBlock,
   withMcodeToolsMasterReminder,
 } from './mcode-tools-master-reminder.js';
 export { unwrapSystemReminder, wrapSystemReminderBlocks } from './envelope.js';
-export { escapeQuotedTags, reminderTagPattern } from './tags.js';
 export {
   buildAskUserGuidanceBlock,
   buildAskUserPolicyBlock,
@@ -119,8 +97,8 @@ export {
 export {
   formatPeersAggregated,
   buildAgentContextBlock,
-  buildStaticAgentContextBlock,
   buildDynamicAgentContextBlock,
+  buildStaticAgentContextBlock,
   buildSlimAgentContextBlock,
   buildPeersUpdateBlock,
   buildActivePlanReminderBlock,
@@ -139,13 +117,11 @@ export {
   buildMemorySkillReminder,
   buildProactiveMemoryBlock,
   buildMemoryTopicsBlock,
-  buildEvolutionReminderBlock,
   buildSkillEvolutionChannelsBlock,
-  buildAsyncAuditBlock,
   buildMediaOutputReminderBlock,
-  buildTaskCompletionReminderBlock,
   buildBoardNudgeBlock,
   buildSecretEnvBlock,
+  SECRET_ENV_DECLARATION_HEADER,
   RUNTIME_MANAGED_RESULT_DELIVERY_LINE,
 } from './blocks.js';
 export type {
@@ -156,14 +132,12 @@ export type {
   PeerInfo,
   AgentIdentity,
   ActivePlanSummary,
-  MemoryDirSnapshot,
   MemorySkillReminderStatus,
   MemoryTopicSummary,
   ReminderPolicyEntry,
   ReminderPolicyFrequency,
   ReminderPolicyThresholds,
 } from './types.js';
-export { EVOLUTION_CONFIG } from './types.js';
 export type {
   DataCollector,
   NudgeInfo,
@@ -182,3 +156,7 @@ export type {
 // buildReminder calls from these.
 export type { SessionInfo, MessageRequest } from './types.js';
 export { AgentFrameworkType, AgentRole, Role, SessionType } from './types.js';
+export {
+} from './providers.js';
+export { todoSnapshotKey } from './todo-state.js';
+export { escapeQuotedTags, reminderTagPattern } from './tags.js';

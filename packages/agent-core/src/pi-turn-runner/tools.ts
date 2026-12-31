@@ -25,8 +25,14 @@ import {
   findInvalidRuntimeToolScalars,
   formatToolValidationError,
 } from '../tools/input-validation.js';
-import { isTurnTerminatingToolResultDetails } from '../tools/turn-termination.js';
 import {
+  isTurnStoppingToolResultDetails,
+  isTurnTerminatingToolResultDetails,
+  isWaitingForUserToolResultDetails,
+} from '../tools/turn-termination.js';
+import {
+  markToolErrorKind,
+  readToolErrorKind,
   readToolRejectionReason,
   toolResultIsError,
   type ToolRejectionReason,
@@ -40,6 +46,8 @@ import type { turnState } from './turn.js';
 
 type SourcedAgentTool = AgentTool<any> & {
   source?: RuntimeToolSource;
+  /** RuntimeTool.answersWithoutRunning: readable by Host hooks, inert to Pi. */
+  answersWithoutRunning?: true;
 };
 type ToolCallContextWithSource<TContext extends { toolCall: { name: string } }> = TContext & {
   toolCall: TContext['toolCall'] & { source?: RuntimeToolSource };
@@ -237,7 +245,8 @@ export function setToolHooks(agent: Agent, turn: turnState): void {
     }
     const baseContext = attachRuntimeToolSource(toolContext, sourceByToolName);
     let merged = toolResultErrorPatch(toolContext);
-    let errorOrigin: 'tool' | 'hook' | undefined = merged?.isError !== undefined ? 'tool' : undefined;
+    let errorOrigin: 'tool' | 'hook' | undefined =
+      merged?.isError !== undefined ? 'tool' : undefined;
     const mustTerminatePtcOuter = isPtcOuterTermination(turn, toolContext);
     let currentContext = merged ? applyToolResult(baseContext, merged) : baseContext;
     for (const hook of turn.hooks.afterTool) {
@@ -336,6 +345,7 @@ export function newRuntimeTool<TCtx extends ToolExecutionContext>(
     // W04 pin tool contract: expose the programmatic result schema.
     ...(b.def.outputSchema ? { outputSchema: b.def.outputSchema } : {}),
     ...(b.source !== undefined ? { source: b.source } : {}),
+    ...(isAnswersWithoutRunning(b) ? { answersWithoutRunning: true as const } : {}),
     async execute(
       toolCallId,
       params,
@@ -372,6 +382,8 @@ export function newRuntimeTool<TCtx extends ToolExecutionContext>(
       const rejection = readToolRejectionReason(result);
       if (rejection) onToolRejected?.(toolCallId, rejection);
       observer?.onResult(result);
+      const explicitErrorKind = readToolErrorKind(result);
+      // `programmatic` is intentionally dropped here: model calls never carry it.
       const agentResult: AgentToolResult<Record<string, unknown>> = {
         content: result.content as AgentToolResult<Record<string, unknown>>['content'],
         details: toolResultDetails(result.details, result.isError),
@@ -382,13 +394,14 @@ export function newRuntimeTool<TCtx extends ToolExecutionContext>(
           : {}),
         ...(result.usage !== undefined ? { usage: result.usage } : {}),
       };
+      const adapted = explicitErrorKind
+        ? markToolErrorKind(agentResult, explicitErrorKind)
+        : agentResult;
       // A Host tool may attach Host-only reminders under the host symbol;
       // Pi and hook object spreads preserve enumerable symbol properties, so
       // the ingress layer can consume and remove them before history.
       const hostReminders = readHostToolReminders(result);
-      return hostReminders.length > 0
-        ? attachHostToolReminders(agentResult, hostReminders)
-        : agentResult;
+      return hostReminders.length > 0 ? attachHostToolReminders(adapted, hostReminders) : adapted;
     },
   };
   return tool;
@@ -439,7 +452,9 @@ function mergeToolResult(
     ...(patch.terminate !== undefined ? { terminate: patch.terminate } : {}),
     ...(patch.terminateAgent !== undefined ? { terminateAgent: patch.terminateAgent } : {}),
     ...(patch.usage !== undefined ? { usage: patch.usage } : {}),
-    ...(patch.structuredContent !== undefined ? { structuredContent: patch.structuredContent } : {}),
+    ...(patch.structuredContent !== undefined
+      ? { structuredContent: patch.structuredContent }
+      : {}),
   };
 }
 
@@ -473,16 +488,17 @@ function toolResultErrorPatch(context: AfterToolCallContext): AfterToolCallResul
     return undefined;
   }
   // Pi reported no error: the details decide, by the rule every host shares.
-  return toolResultIsError({ details: context.result.details })
-    ? { isError: true }
-    : undefined;
+  return toolResultIsError({ details: context.result.details }) ? { isError: true } : undefined;
 }
 
 function isPtcOuterTermination(turn: turnState, context: AfterToolCallContext): boolean {
+  const details = context.result.details;
+  const stopsForUser =
+    isTurnStoppingToolResultDetails(details) && isWaitingForUserToolResultDetails(details);
   if (
     context.toolCall.name !== 'run_code' ||
     turn.input.toolConfig.ptcTools === undefined ||
-    !isTurnTerminatingToolResultDetails(context.result.details)
+    (!isTurnTerminatingToolResultDetails(details) && !stopsForUser)
   ) {
     return false;
   }

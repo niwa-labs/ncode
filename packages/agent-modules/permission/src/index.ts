@@ -23,7 +23,6 @@
  * region/build-env, datetime) flow through `configurePermissionHost`.
  */
 
-// ── Core types ──
 export type {
   PermissionBehavior,
   PermissionMode,
@@ -48,8 +47,6 @@ export type {
 // ── Deterministic safety registries (verbatim regex source of truth) ──
 export {
   HARD_BLOCKED_REGISTRY,
-  HARD_BLOCKED_CATEGORIES,
-  BYPASS_IMMUNE_SAFETY_CATEGORIES,
   SOFT_RISK_REGISTRY,
   SUBCOMMAND_DANGEROUS_PATTERNS,
   ALL_DANGEROUS_COMMAND_PATTERNS,
@@ -71,9 +68,12 @@ export {
   type ClassifierRuleValue,
 } from './classifier/dangerous-patterns.js';
 
-// ── Decision engine ──
 export { PermissionEngine } from './engine.js';
 export { registerDefaultCheckers } from './tools/index.js';
+export {
+  EXTENSION_DEV_ROOT_SEGMENTS,
+  EXTENSION_DEV_SESSION_SEGMENT,
+} from './tools/extension-dev-directory.js';
 export {
   unwrapCommandWrappers,
   unwrapBashCommandWrappers,
@@ -82,6 +82,7 @@ export {
 export { isRmCommand, parseRmTargets, splitCommand } from './tools/bash-permission.js';
 export { stripDataHeredocBodies } from './tools/bash-safety-scan.js';
 export { splitShellSourceSegments } from './tools/bash-split.js';
+export { shellTokenizeWithMetadata, type ShellToken } from './tools/shell-tokenize.js';
 export {
   parseScriptPlainCommands,
   parseShellLcPlainCommands,
@@ -96,6 +97,15 @@ export {
   withWindowsTrashExecution,
   type WindowsTrashExecution,
 } from './windows-trash-execution.js';
+export {
+  canonicalMavisTrashProgramName,
+  isMavisTrashProgramName,
+  isRuntimeMavisTrashProgramName,
+  windowsTrashLauncherPath,
+  windowsTrashRuntimeFileNames,
+  windowsTrashRuntimeId,
+  type WindowsTrashRuntimeFileNames,
+} from './windows-trash-launcher.js';
 export { snapshotPermissionEffectiveInput, snapshotPermissionInput } from './effective-input.js';
 export {
   createPermissionExecutionPlan,
@@ -110,48 +120,23 @@ export { isSameResolvedPath, reachesRootInOtherCase } from './tools/path-identit
 export { READ_ONLY_TOOLS, TEMPLATE_SUFFIXES } from './tools/fs-permission.js';
 export { WRITE_TOOLS } from './tools/fs-input.js';
 export { resolveWriteTargetLocation, type WriteTargetLocation } from './tools/fs-input.js';
+export type { ToolPermissionChecker } from './engine.js';
+export { createToolPermissionContext } from './context.js';
+export { resolvePermissionPath } from './path-resolver.js';
+export { extractApplyPatchIntents, extractBashPathIntents } from './tools/path-capability.js';
+export { readBashCommand, gitBashCommandName } from './tools/bash-command.js';
+export { findHeredocBodies } from './tools/bash-split.js';
 export {
   isShellCommentStart,
   findShellCommentLineEnd,
   readBashExpansion,
-  type BashExpansion,
 } from './tools/bash-expansion.js';
-export { powerShellCopyMoveIsAllowed } from './tools/powershell-copy-move.js';
-export { powerShellReadsAreAllowed } from './tools/powershell-read-only.js';
-export {
-  matchesContentAskRule,
-  extractToolInputContent,
-} from './content-ask-rule.js';
-export {
-  MCP_ALLOW_NOT_INHERITED,
-  MCP_PLUGIN_RULE_PREFIX,
-  decideMcpAllow,
-  findMcpSubjectRule,
-  mcpPluginRuleKey,
-  type McpToolRuleSubject,
-} from './mcp-rule-subject.js';
-export type { ToolPermissionChecker } from './engine.js';
-export { createToolPermissionContext } from './context.js';
-export { resolvePermissionPath } from './path-resolver.js';
-export { extractBashPathIntents } from './tools/path-capability.js';
-export { readBashCommand, gitBashCommandName } from './tools/bash-command.js';
-export { findHeredocBodies } from './tools/bash-split.js';
 export {
   commandHasExecutedHeredocBody,
   commandHasShellScriptHeredocBody,
 } from './tools/bash-safety-scan.js';
 export type { PermissionPathResolutionContext } from './path-resolver.js';
-export {
-  isProtectedServiceWriteTool,
-  protectedServiceWrite,
-  formatProtectedServiceWriteRefusal,
-  formatProtectedServiceBashRefusal,
-} from './tools/protected-service-paths.js';
-export type { ProtectedServiceWriteInput } from './tools/protected-service-paths.js';
-export { protectedServiceBashWrite } from './tools/protected-service-bash.js';
-export type { ProtectedServiceBashInput } from './tools/protected-service-bash.js';
 
-// ── Permission Core contract / reducer ──
 export {
   reducePermissionClassifierDecision,
   reducePermissionDecision,
@@ -176,7 +161,14 @@ export type {
   PermissionEvaluation,
 } from './permission-core.js';
 
-// ── Cloud gateway gating ──
+// ── MCP rule identity `(plugin, server, tool)` ──
+export {
+  MCP_ALLOW_NOT_INHERITED,
+  MCP_PLUGIN_RULE_PREFIX,
+  mcpPluginRuleKey,
+} from './mcp-rule-subject.js';
+export type { McpToolRuleSubject } from './mcp-rule-subject.js';
+
 export { shouldUseCloudClassify } from './classifier/cloud-classify-client.js';
 
 // ── Default cloud-gateway classifier budget. `HttpCloudGatewayClient` uses
@@ -188,12 +180,16 @@ export {
   configurePermissionHost,
   resetPermissionHostForTesting,
   getPermissionManagedAuthToken,
+  getPermissionManagedBackendRoutingHeaders,
+  getPermissionAccountHoldReporter,
   getPermissionPrompt,
   type PermissionHostUtils,
 } from './host-utils.js';
 export type {
   PermissionPromptProvider,
   ManagedAuthTokenGetter,
+  ManagedBackendRoutingHeadersGetter,
+  AccountHoldReporter,
   PermissionStorePort,
   SessionResolverPort,
   AgentResolverPort,
@@ -217,7 +213,6 @@ export {
 // ── User-locale detection (used by hosts to pick zh/en templates) ──
 export { detectTextLocale, detectMessagesLocale, type UserLocaleHint } from './locale-detect.js';
 
-// ── Ask-policy + cloud gateway ──
 export { modeToAskPolicy } from './ask-policy.js';
 export type { AskForApproval, ProposedRule, ProposedRuleScope } from './ask-policy.js';
 export { renderConversationContext } from './conversation-renderer.js';
@@ -243,12 +238,49 @@ export type {
   LocalPluginHookPermissionMutationInput,
   LocalPluginHookPermissionCapability,
 } from './plugin-hook-permission-port.js';
+
+// ── Shared host policy helpers (consumed identically by desktop & cloud hosts) ──
+export { selectMatchingRule, type MatchablePermissionRule } from './host-policy/rule-match.js';
 export {
-  canonicalMavisTrashProgramName,
-  isMavisTrashProgramName,
-  isRuntimeMavisTrashProgramName,
-  windowsTrashLauncherPath,
-  windowsTrashRuntimeFileNames,
-  windowsTrashRuntimeId,
-  type WindowsTrashRuntimeFileNames,
-} from './windows-trash-launcher.js';
+  localPermissionRuleToolName,
+  buildLocalPermissionRuleContents,
+  buildPermissionToolDescription,
+} from './host-policy/host-rules.js';
+export { sensitivePathScanSurface } from './host-policy/sensitive-command-surface.js';
+export {
+  buildLocalBypassImmuneDenyReason,
+  buildLocalPolicyDenyReason,
+  readHostPermissionCommand,
+  type HostHardCheckResult,
+} from './host-policy/hard-safety.js';
+export { applyAskGate } from './host-policy/ask-gate.js';
+export {
+  resolveBoundaryDenial,
+  resolveLocalPolicyAsk,
+  isOrdinaryFallbackAsk,
+  classifyDenySource,
+  mapClassifierRecommendation,
+  serializeToolInput,
+  formatTimeoutSuffixSeconds,
+  type HostPermissionVerdictShape,
+} from './host-policy/verdict-mapping.js';
+export {
+  HARD_BLOCKED_CATEGORIES,
+  BYPASS_IMMUNE_SAFETY_CATEGORIES,
+} from './classifier/dangerous-patterns.js';
+export type { BashExpansion } from './tools/bash-expansion.js';
+export { powerShellCopyMoveIsAllowed } from './tools/powershell-copy-move.js';
+export { powerShellReadsAreAllowed } from './tools/powershell-read-only.js';
+export { matchesContentAskRule, extractToolInputContent } from './content-ask-rule.js';
+export { decideMcpAllow, findMcpSubjectRule } from './mcp-rule-subject.js';
+export {
+  isProtectedServiceWriteTool,
+  protectedServiceWrite,
+  formatProtectedServiceWriteRefusal,
+  formatProtectedServiceBashRefusal,
+  type ProtectedServiceWriteInput,
+} from './tools/protected-service-paths.js';
+export {
+  protectedServiceBashWrite,
+  type ProtectedServiceBashInput,
+} from './tools/protected-service-bash.js';

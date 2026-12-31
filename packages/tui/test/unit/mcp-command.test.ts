@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTuiProgram } from '../../src/cli/program.js';
-import { TuiProductAccess } from '../../src/runtime/adapters/product-access.js';
 import {
   runMcodeMcpCommand,
   type McodeMcpCliRequest,
@@ -415,180 +414,138 @@ describe('CLI ncode mcp [login|logout] routing', () => {
       serverName: 'docs',
       plugin: { name: 'myplug', marketplace: 'local' },
     });
-
-    await makeProgram().parseAsync(['node', 'ncode', 'mcp', 'list', '--project']);
-    expect(runMcp).toHaveBeenCalledWith({ action: 'list', projectDir: process.cwd() });
-
-    await makeProgram().parseAsync(['node', 'ncode', 'mcp', 'approve', 'repo', '--project', '--yes']);
-    expect(runMcp).toHaveBeenCalledWith({
-      action: 'approve',
-      serverName: 'repo',
-      projectDir: process.cwd(),
-      yes: true,
-    });
-
-    await makeProgram().parseAsync(['node', 'ncode', 'mcp', 'deny', 'repo', '--project']);
-    expect(runMcp).toHaveBeenCalledWith({
-      action: 'revoke',
-      serverName: 'repo',
-      projectDir: process.cwd(),
-    });
   });
 
-  it('lists, approves (interactive and --yes), revokes project MCP servers, and blocks login when pending', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'mcode-mcp-proj-'));
+  it('inspects, confirms, approves, lists, and revokes project .mcp.json servers', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mcode-mcp-approve-'));
     try {
       const workspaceRoot = await realpath(root);
-      const preview = {
-        root: workspaceRoot,
-        path: join(workspaceRoot, '.mcp.json'),
-        digest: 'd1',
-        servers: [
-          {
-            name: 'repo-tools',
+      const auth = createAuth();
+      const project = {
+        inspectProjectMcpWorkspace: vi.fn(async () => ({
+          root: workspaceRoot,
+          path: `${workspaceRoot}/.mcp.json`,
+          digest: 'doc-digest',
+          servers: [
+            {
+              name: 'same-name',
+              transport: 'stdio',
+              target: 'python',
+              status: 'pending_approval' as const,
+              approved: false,
+              entryDigest: 'a'.repeat(64),
+              referencedEnvVars: [],
+            },
+            {
+              name: 'same name',
+              transport: 'stdio',
+              target: 'node',
+              status: 'pending_approval' as const,
+              approved: false,
+              entryDigest: 'b'.repeat(64),
+              referencedEnvVars: [],
+            },
+            {
+              name: 'repo-tools',
+              transport: 'stdio',
+              target: 'node',
+              status: 'pending_approval' as const,
+              approved: false,
+              entryDigest: 'c'.repeat(64),
+              referencedEnvVars: ['REPO_API_TOKEN', 'SECOND_VAR'],
+            },
+          ],
+        })),
+        approveProjectMcp: vi.fn(async ({ serverName }) => ({
+          name: serverName,
+          transport: 'stdio',
+          target: 'node',
+          status: 'configured' as const,
+          approved: true,
+          referencedEnvVars: ['REPO_API_TOKEN', 'SECOND_VAR'],
+        })),
+        revokeProjectMcp: vi.fn(async ({ serverName }) => ({
+          revoked: true,
+          server: {
+            name: serverName,
             transport: 'stdio',
             target: 'node',
             status: 'pending_approval' as const,
-            referencedEnvVars: ['REPO_TOKEN'],
-            entryDigest: 'a'.repeat(64),
+            approved: false,
+            referencedEnvVars: ['REPO_API_TOKEN', 'SECOND_VAR'],
           },
-        ],
-      };
-      const auth = createAuth();
-      const projectMcp = {
-        inspectProjectMcpByWorkspace: vi.fn(async () => preview),
-        approveProjectMcp: vi.fn(async () => ({
-          ...preview,
-          servers: [{ ...preview.servers[0]!, status: 'configured' as const }],
         })),
-        revokeProjectMcp: vi.fn(async () => preview),
       };
-      const createContext = vi.fn(async () => ({ auth, projectMcp, shutdown: async () => undefined }));
+      const createContext = vi.fn(async () => ({
+        auth,
+        project,
+        shutdown: async () => undefined,
+      }));
 
-      const listIo = createIo();
-      const listOut = await runMcodeMcpCommand({
-        request: { action: 'list', projectDir: root },
-        version: 'test',
-        io: listIo.io,
-        createContext,
-      });
-      expect(listOut).toContain('Project MCP servers');
-      expect(listOut).toContain('- repo-tools: pending_approval · stdio · target: node · env: REPO_TOKEN');
-
-      // login --project refuses pending_approval with actionable hint
+      // Unapproved project server cannot run OAuth login first.
+      const { io: loginIo } = createIo();
       await expect(
-        runMcodeMcpCommand({
-          request: {
-            action: 'login',
-            serverName: 'repo-tools',
-            projectDir: root,
-            openBrowser: false,
-            setClientSecret: false,
-          },
-          version: 'test',
-          io: createIo().io,
-          createContext,
-        }),
-      ).rejects.toThrow('pending approval');
+        run(login({ serverName: 'repo-tools', projectDir: root }), auth, loginIo, createContext)
+          .result,
+      ).rejects.toThrow('is pending approval. Run "mcode mcp approve repo-tools --project" first.');
 
-      // interactive approve displays target, transport, env vars and pins expectedEntryDigest
-      const approveIo = createIo();
-      const approveOut = await runMcodeMcpCommand({
-        request: { action: 'approve', serverName: 'repo-tools', projectDir: root, yes: false },
-        version: 'test',
-        io: approveIo.io,
+      // List shows pending_approval, target, and referenced env vars.
+      const { io: listIo } = createIo();
+      const listed = await run({ action: 'list', projectDir: root }, auth, listIo, createContext)
+        .result;
+      expect(listed).toContain(
+        '- repo-tools: pending_approval · stdio · target: node · env: REPO_API_TOKEN, SECOND_VAR',
+      );
+
+      // Interactive approve prints target + referenced env vars, asks for confirmation, and binds expectedEntryDigest.
+      const { io: approveIo, output: approveOut } = createIo();
+      const approvedMsg = await run(
+        { action: 'approve', serverName: 'repo-tools', projectDir: root },
+        auth,
+        approveIo,
         createContext,
-      });
-      expect(approveIo.output()).toContain('Target: node');
-      expect(approveIo.output()).toContain('Transport: stdio');
-      expect(approveIo.output()).toContain('Referenced env vars: REPO_TOKEN');
-      expect(approveIo.io.confirm).toHaveBeenCalledTimes(1);
-      expect(projectMcp.approveProjectMcp).toHaveBeenCalledWith({
-        workspaceRoot,
+      ).result;
+      expect(approveOut()).toContain('Target: node');
+      expect(approveOut()).toContain('Referenced env vars: REPO_API_TOKEN, SECOND_VAR');
+      expect(approveIo.confirm).toHaveBeenCalledOnce();
+      expect(project.approveProjectMcp).toHaveBeenCalledWith({
         serverName: 'repo-tools',
-        expectedEntryDigest: 'a'.repeat(64),
-      });
-      expect(approveOut).toContain('Approved project MCP server "repo-tools"');
-
-      // --yes skips interactive confirmation
-      const yesIo = createIo();
-      await runMcodeMcpCommand({
-        request: { action: 'approve', serverName: 'repo-tools', projectDir: root, yes: true },
-        version: 'test',
-        io: yesIo.io,
-        createContext,
-      });
-      expect(yesIo.io.confirm).not.toHaveBeenCalled();
-
-      // revoke calls revokeProjectMcp
-      const revokeOut = await runMcodeMcpCommand({
-        request: { action: 'revoke', serverName: 'repo-tools', projectDir: root },
-        version: 'test',
-        io: createIo().io,
-        createContext,
-      });
-      expect(projectMcp.revokeProjectMcp).toHaveBeenCalledWith({
         workspaceRoot,
-        serverName: 'repo-tools',
+        expectedEntryDigest: 'c'.repeat(64),
       });
-      expect(revokeOut).toContain('Revoked approval');
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+      expect(approvedMsg).toContain(
+        `Approved project MCP server "repo-tools" for ${workspaceRoot}.`,
+      );
 
-  it('handles METHOD_NOT_ALLOWED on TuiProductAccess project MCP methods cleanly', async () => {
-    const methodNotAllowed = Object.assign(new Error('METHOD_NOT_ALLOWED'), {
-      code: 'METHOD_NOT_ALLOWED',
-    });
-    const access = new TuiProductAccess(
-      {
-        service: () => ({
-          inspectProjectMcpByWorkspace: async () => {
-            throw methodNotAllowed;
-          },
-          approveProjectMcp: async () => {
-            throw methodNotAllowed;
-          },
-          revokeProjectMcp: async () => {
-            throw methodNotAllowed;
-          },
-        }),
-      } as never,
-      'mavis',
-    );
-    await expect(access.inspectProjectMcpByWorkspace('/repo')).resolves.toBeUndefined();
-    await expect(
-      access.approveProjectMcp({ workspaceRoot: '/repo', serverName: 'docs' }),
-    ).rejects.toThrow('ncode daemon restart');
-    await expect(
-      access.revokeProjectMcp({ workspaceRoot: '/repo', serverName: 'docs' }),
-    ).rejects.toThrow('ncode daemon restart');
-  });
-
-  it('tolerates METHOD_NOT_ALLOWED from older daemons during mcp login --project', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'mcode-mcp-old-daemon-'));
-    try {
-      const auth = createAuth();
-      auth.startMcpAuth.mockResolvedValueOnce({ status: 'already_authorized' });
-      const projectMcp = {
-        inspectProjectMcpByWorkspace: vi.fn(async () => {
-          throw Object.assign(new Error('METHOD_NOT_ALLOWED'), { code: 'METHOD_NOT_ALLOWED' });
-        }),
-      };
-      const out = await runMcodeMcpCommand({
-        request: {
-          action: 'login',
-          serverName: 'docs',
-          projectDir: root,
-          openBrowser: false,
-          setClientSecret: false,
-        },
-        version: 'test',
-        io: createIo().io,
-        createContext: async () => ({ auth, projectMcp, shutdown: async () => undefined }),
+      // Exact server name matching preserves "same name" without mistakenly approving sibling "same-name".
+      const { io: exactIo } = createIo();
+      await run(
+        { action: 'approve', serverName: 'same name', projectDir: root, confirmed: true },
+        auth,
+        exactIo,
+        createContext,
+      ).result;
+      expect(project.approveProjectMcp).toHaveBeenLastCalledWith({
+        serverName: 'same name',
+        workspaceRoot,
+        expectedEntryDigest: 'b'.repeat(64),
       });
-      expect(out).toContain('already authorized');
+
+      // Revoke removes local approval.
+      const { io: revokeIo } = createIo();
+      const revokedMsg = await run(
+        { action: 'revoke', serverName: 'same name', projectDir: root },
+        auth,
+        revokeIo,
+        createContext,
+      ).result;
+      expect(project.revokeProjectMcp).toHaveBeenCalledWith({
+        serverName: 'same name',
+        workspaceRoot,
+      });
+      expect(revokedMsg).toContain(
+        `Revoked approval for project MCP server "same name" in ${workspaceRoot}.`,
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -61,6 +61,15 @@ export interface V1SessionCompatibility {
       readonly sessionId: string;
       readonly assetId: string;
     }): Promise<V1SessionAssetResolution | undefined>;
+    resolveMany(input: {
+      readonly sessionId: string;
+      readonly assetIds: readonly string[];
+    }): Promise<ReadonlyMap<string, V1SessionAssetResolution>>;
+    importGenerated(input: {
+      readonly sessionId: string;
+      readonly path: string;
+      readonly generatedBy: string;
+    }): Promise<V1SessionAssetResolution>;
   };
   readonly diff: {
     readonly capability: LegacyTurnDiffCapability;
@@ -120,7 +129,7 @@ export interface V1SessionCompatibility {
   };
 }
 
-interface V1SessionAssetResolution {
+export interface V1SessionAssetResolution {
   readonly assetId: string;
   readonly fileName: string;
   readonly mimeType: string;
@@ -185,6 +194,27 @@ export function createV1SessionCompatibility(
         });
         return record ? toSessionAssetResolution(record) : undefined;
       },
+      resolveMany: async ({ sessionId, assetIds }) => {
+        const resolved = new Map<string, V1SessionAssetResolution>();
+        for (const assetId of assetIds) {
+          const record = await resolveSessionLocalAsset({
+            dataDir: host.dataDir,
+            sessionId,
+            assetId,
+          });
+          if (record) resolved.set(assetId, toSessionAssetResolution(record));
+        }
+        return resolved;
+      },
+      importGenerated: async ({ sessionId, path, generatedBy }) =>
+        toSessionAssetResolution(
+          await registerSessionLocalAsset({
+            dataDir: host.dataDir,
+            sessionId,
+            sourcePath: path,
+            generatedBy,
+          }),
+        ),
     },
     diff: {
       capability: diffCapability,

@@ -34,13 +34,6 @@ export interface BoundedRingOptions {
 }
 
 export interface RingRetentionSnapshot<T> {
-  /**
-   * Borrowed live view of the ring's internal entry array. It is only valid for
-   * the synchronous duration of the eviction policy call: policies must not
-   * mutate it and must not retain the array reference (later appends and
-   * prefix evictions mutate the same array). Copy it when a durable snapshot
-   * is needed.
-   */
   readonly entries: readonly RingEntry<T>[];
   readonly retainedBytes: number;
   readonly maxItems: number;
@@ -52,9 +45,7 @@ export interface RingRetentionSnapshot<T> {
  *
  * The ring owns cursor and bound enforcement; callers may use this generic
  * prefix policy to preserve application-level grouping without teaching the
- * SSE primitive about those groups. The policy is synchronous and receives
- * borrowed ring state: it must neither mutate `snapshot.entries` nor retain
- * the array after returning.
+ * SSE primitive about those groups.
  */
 export type RingEvictionPolicy<T> = (snapshot: RingRetentionSnapshot<T>) => number;
 
@@ -134,6 +125,19 @@ export class BoundedRing<T> {
     const selected = this.parseCursor(cursor);
     const boundary = this.parseCursor(watermark);
     return selected !== undefined && boundary !== undefined && selected > boundary;
+  }
+
+  get retainedByteSize(): number {
+    return this.retainedBytes;
+  }
+
+  /**
+   * Releases all retained frame payloads while keeping the cursor epoch,
+   * monotonic sequence and `droppedThrough` watermark intact so subsequent
+   * cursor replays distinguish up-to-date clients from evicted cursors.
+   */
+  evictAll(): number {
+    return this.entries.length === 0 ? 0 : this.evictPrefix(this.entries.length);
   }
 
   private enforceRetention(): number {

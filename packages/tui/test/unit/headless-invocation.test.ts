@@ -4,10 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  resolveTuiExecInvocation,
-  type RawTuiExecOptions,
-} from '../../src/headless/invocation.js';
+import { resolveTuiExecInvocation, type RawTuiExecOptions } from '../../src/headless/invocation.js';
 
 const roots: string[] = [];
 
@@ -58,7 +55,11 @@ describe('headless invocation', () => {
     const readStdin = vi.fn(async () => 'ignored');
 
     await expect(
-      resolveTuiExecInvocation('prompt', { cwd, advisor: ' custom_provider:acme/critic ' }, readStdin),
+      resolveTuiExecInvocation(
+        'prompt',
+        { cwd, advisor: ' custom_provider:acme/critic ' },
+        readStdin,
+      ),
     ).resolves.toHaveProperty('advisor', {
       enabled: true,
       providerId: 'custom_provider:acme',
@@ -67,13 +68,16 @@ describe('headless invocation', () => {
     await expect(
       resolveTuiExecInvocation('prompt', { cwd, advisor: 'Off' }, readStdin),
     ).resolves.toHaveProperty('advisor', { enabled: false });
-    await expect(resolveTuiExecInvocation('prompt', { cwd }, readStdin)).resolves.not.toHaveProperty(
-      'advisor',
-    );
+    await expect(
+      resolveTuiExecInvocation('prompt', { cwd }, readStdin),
+    ).resolves.not.toHaveProperty('advisor');
     for (const advisor of ['', 'critic', 'custom_provider:acme/critic#high']) {
       await expect(
         resolveTuiExecInvocation(undefined, { cwd, input: '-', advisor }, readStdin),
-      ).rejects.toMatchObject({ kind: 'invocation', message: expect.stringContaining('--advisor') });
+      ).rejects.toMatchObject({
+        kind: 'invocation',
+        message: expect.stringContaining('--advisor'),
+      });
     }
     expect(readStdin).not.toHaveBeenCalled();
   });
@@ -88,23 +92,35 @@ describe('headless invocation', () => {
     await expect(
       resolveTuiExecInvocation(undefined, { review: true, cwd, effort: 'high' }, readStdin),
     ).resolves.toMatchObject({ effort: 'high', reviewRequest: { scope: 'local_changes' } });
-    await expect(resolveTuiExecInvocation('prompt', { cwd }, readStdin)).resolves.not.toHaveProperty(
-      'effort',
-    );
-    for (const options of [{ cwd, effort: '  ' }, { review: true, cwd, effort: '' }]) {
-      await expect(
-        resolveTuiExecInvocation('prompt', options, readStdin),
-      ).rejects.toMatchObject({ kind: 'invocation', message: '--effort cannot be empty.' });
+    await expect(
+      resolveTuiExecInvocation('prompt', { cwd }, readStdin),
+    ).resolves.not.toHaveProperty('effort');
+    for (const options of [
+      { cwd, effort: '  ' },
+      { review: true, cwd, effort: '' },
+    ]) {
+      await expect(resolveTuiExecInvocation('prompt', options, readStdin)).rejects.toMatchObject({
+        kind: 'invocation',
+        message: '--effort cannot be empty.',
+      });
     }
   });
 
   it('resolves a diagnostics directory against cwd and rejects empty or file paths', async () => {
     const cwd = await workspace();
-    const invocation = await resolveTuiExecInvocation('review', { cwd, diagnosticsDir: 'evidence' }, async () => '');
+    const invocation = await resolveTuiExecInvocation(
+      'review',
+      { cwd, diagnosticsDir: 'evidence' },
+      async () => '',
+    );
     expect(invocation.diagnosticsDir).toBe(join(await realpath(cwd), 'evidence'));
-    await expect(resolveTuiExecInvocation('review', { cwd, diagnosticsDir: '' }, async () => '')).rejects.toThrow('--diagnostics-dir');
+    await expect(
+      resolveTuiExecInvocation('review', { cwd, diagnosticsDir: '' }, async () => ''),
+    ).rejects.toThrow('--diagnostics-dir');
     await writeFile(join(cwd, 'file'), 'not a directory');
-    await expect(resolveTuiExecInvocation('review', { cwd, diagnosticsDir: 'file' }, async () => '')).rejects.toThrow('--diagnostics-dir');
+    await expect(
+      resolveTuiExecInvocation('review', { cwd, diagnosticsDir: 'file' }, async () => ''),
+    ).rejects.toThrow('--diagnostics-dir');
   });
   it('never reads stdin without explicit --input -', async () => {
     const cwd = await workspace();
@@ -126,9 +142,9 @@ describe('headless invocation', () => {
     const cwd = await workspace();
     const readStdin = vi.fn(async () => 'ignored');
 
-    await expect(
-      resolveTuiExecInvocation('prompt', { cwd }, readStdin),
-    ).resolves.toMatchObject({ permission: 'smart' });
+    await expect(resolveTuiExecInvocation('prompt', { cwd }, readStdin)).resolves.toMatchObject({
+      permission: 'smart',
+    });
     await expect(
       resolveTuiExecInvocation(undefined, { cwd, input: '-', permission: 'ask' }, readStdin),
     ).rejects.toMatchObject({
@@ -167,9 +183,9 @@ describe('headless invocation', () => {
     const cwd = await workspace();
     const readStdin = vi.fn(async () => 'ignored');
 
-    await expect(resolveTuiExecInvocation('hi', { cwd, ptc: true }, readStdin)).resolves.toMatchObject(
-      { ptc: true },
-    );
+    await expect(
+      resolveTuiExecInvocation('hi', { cwd, ptc: true }, readStdin),
+    ).resolves.toMatchObject({ ptc: true });
     await expect(
       resolveTuiExecInvocation('hi', { cwd, ptc: false }, readStdin),
     ).resolves.toMatchObject({ ptc: false });
@@ -244,9 +260,7 @@ describe('headless invocation', () => {
     ];
 
     for (const options of cases) {
-      await expect(
-        resolveTuiExecInvocation(undefined, options, async () => ''),
-      ).rejects.toThrow();
+      await expect(resolveTuiExecInvocation(undefined, options, async () => '')).rejects.toThrow();
     }
   });
 
@@ -500,9 +514,9 @@ describe('headless invocation', () => {
     await expect(
       resolveTuiExecInvocation('prompt', { cwd, config: 'missing' }, async () => ''),
     ).rejects.toThrow('--config is invalid');
-    await expect(
-      resolveTuiExecInvocation('prompt', { cwd: ' ' }, async () => ''),
-    ).rejects.toThrow('Path value cannot be empty');
+    await expect(resolveTuiExecInvocation('prompt', { cwd: ' ' }, async () => '')).rejects.toThrow(
+      'Path value cannot be empty',
+    );
   });
 
   it('cancels after an in-flight stdin read before resolving attachments', async () => {
@@ -595,5 +609,22 @@ describe('System prompt overrides', () => {
       message:
         'exec review needs the built-in inspection tools; --no-builtin-tools is not supported here.',
     });
+  });
+});
+
+
+
+describe('Prompt mode selection', () => {
+  it.each([undefined, 'tui', 'coding', 'work'])(
+    'resolves %s before runtime startup',
+    async (promptMode) => {
+      const invocation = await resolveTuiExecInvocation('hello', { promptMode }, async () => '');
+      expect(invocation.promptMode).toBe(promptMode ?? 'tui');
+    },
+  );
+  it('rejects unknown modes', async () => {
+    await expect(
+      resolveTuiExecInvocation('hello', { promptMode: 'unknown' }, async () => ''),
+    ).rejects.toThrow('--prompt-mode must be one of');
   });
 });

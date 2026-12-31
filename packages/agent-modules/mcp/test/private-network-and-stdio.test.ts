@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createHttpTransport } from '../src/runtime/transport/http.js';
 import {
-  assertMcpUrlAllowed,
-  createHttpTransport,
+  assertMcpTransportUrlAllowed,
   isPrivateAddress,
   McpPrivateNetworkError,
-  resolveProjectPrivateNetworkPolicy,
-} from '../src/runtime/transport/http.js';
-import { buildMinimalProcessEnv } from '../src/runtime/transport/stdio.js';
+  type McpPrivateNetworkPolicy,
+} from '../src/runtime/transport/network-guard.js';
+import { buildProcessEnv } from '../src/runtime/transport/stdio.js';
 
 describe('MCP private network & minimal env guards', () => {
   it('classifies IPv4, IPv6, IPv4-mapped, and NAT64 private addresses accurately', () => {
@@ -29,33 +29,44 @@ describe('MCP private network & minimal env guards', () => {
   });
 
   it('enforces DNS rebinding protection and exact loopback origin pinning', async () => {
-    const publicPolicy = resolveProjectPrivateNetworkPolicy('https://mcp.example.test/api');
-    expect(publicPolicy).toEqual({ mode: 'deny' });
+    const publicPolicy: McpPrivateNetworkPolicy = { mode: 'deny' };
 
     await expect(
-      assertMcpUrlAllowed('https://rebind.example.test/api', publicPolicy, async () => [
-        '93.184.216.34',
-        '10.0.0.2',
-      ]),
+      assertMcpTransportUrlAllowed('https://rebind.example.test/api', {
+        ...publicPolicy,
+        resolveHost: async () => ['93.184.216.34', '10.0.0.2'],
+      }),
     ).rejects.toBeInstanceOf(McpPrivateNetworkError);
 
     await expect(
-      assertMcpUrlAllowed('https://empty.example.test/api', publicPolicy, async () => []),
+      assertMcpTransportUrlAllowed('https://empty.example.test/api', {
+        ...publicPolicy,
+        resolveHost: async () => [],
+      }),
     ).rejects.toMatchObject({ code: 'MCP_PRIVATE_NETWORK_BLOCKED' });
 
-    const loopbackPolicy = resolveProjectPrivateNetworkPolicy('http://127.0.0.1:4123/mcp');
-    expect(loopbackPolicy).toEqual({ mode: 'deny', allowedLoopbackOrigin: 'http://127.0.0.1:4123' });
+    const loopbackPolicy: McpPrivateNetworkPolicy = {
+      mode: 'deny',
+      allowedLoopbackOrigin: 'http://127.0.0.1:4123',
+    };
 
     await expect(
-      assertMcpUrlAllowed('http://127.0.0.1:4123/other', loopbackPolicy, async () => ['127.0.0.1']),
-    ).resolves.toBeInstanceOf(URL);
+      assertMcpTransportUrlAllowed('http://127.0.0.1:4123/other', {
+        ...loopbackPolicy,
+        resolveHost: async () => ['127.0.0.1'],
+      }),
+    ).resolves.toBeUndefined();
     await expect(
-      assertMcpUrlAllowed('http://127.0.0.1:9999/mcp', loopbackPolicy, async () => ['127.0.0.1']),
+      assertMcpTransportUrlAllowed('http://127.0.0.1:9999/mcp', {
+        ...loopbackPolicy,
+        resolveHost: async () => ['127.0.0.1'],
+      }),
     ).rejects.toBeInstanceOf(McpPrivateNetworkError);
     await expect(
-      assertMcpUrlAllowed('http://169.254.169.254/latest', loopbackPolicy, async () => [
-        '169.254.169.254',
-      ]),
+      assertMcpTransportUrlAllowed('http://169.254.169.254/latest', {
+        ...loopbackPolicy,
+        resolveHost: async () => ['169.254.169.254'],
+      }),
     ).rejects.toBeInstanceOf(McpPrivateNetworkError);
   });
 
@@ -86,16 +97,19 @@ describe('MCP private network & minimal env guards', () => {
         url: 'https://origin.example.test/mcp',
         headers: { Authorization: 'Bearer secret', 'X-Project-Key': 'key-1' },
         protectHeadersOnRedirect: true,
-        privateNetworkPolicy: { mode: 'deny' },
+        privateNetworkPolicy: {
+          mode: 'deny',
+          resolveHost: async (host) =>
+            host === 'internal.example.test' ? ['10.0.0.9'] : ['93.184.216.34'],
+        },
       },
       {
         fetchImpl: fetchMock as unknown as typeof fetch,
-        resolveHost: async (host) =>
-          host === 'internal.example.test' ? ['10.0.0.9'] : ['93.184.216.34'],
       },
     );
     await transport.start();
-    const internalFetch = (transport as unknown as { options: { fetch: typeof fetch } }).options.fetch;
+    const internalFetch = (transport as unknown as { options: { fetch: typeof fetch } }).options
+      .fetch;
     await internalFetch('https://origin.example.test/mcp', {
       method: 'POST',
       headers: { Authorization: 'Bearer secret', 'X-Project-Key': 'key-1' },
@@ -119,7 +133,7 @@ describe('MCP private network & minimal env guards', () => {
   });
 
   it('builds a minimal stdio env that strips unrelated parent secrets and keeps explicit overrides', () => {
-    const env = buildMinimalProcessEnv(
+    const env = buildProcessEnv(
       { PROJECT_TOKEN: 'explicit' },
       undefined,
       {
@@ -129,6 +143,8 @@ describe('MCP private network & minimal env guards', () => {
         CUSTOM_APP_SECRET: 'nope',
         NCODE_ACCESS_TOKEN: 'nope',
       },
+      process.platform,
+      'minimal',
     );
     expect(env).toEqual({
       PATH: '/usr/bin',

@@ -6,10 +6,29 @@ import {
   type ResolvedAgentCapabilities,
 } from '@mavis/config';
 import { roleDirectoryText } from '@mavis/agent-tools/desktop/subagent-roles';
+import { formatPtcFileToolList } from '@mavis/agent-tools/ptc';
 
 import type { BuiltinRenderInput } from './definitions.js';
 
 const BUILTIN_HANDLEBARS = Handlebars.create();
+
+/**
+ * The file tools this Turn's `run_code` really has, as one English list for the PTC
+ * section's first bullet; empty when the Turn has none of them. Handlebars cannot join a
+ * conditional list on its own, so this only adapts the template's `tools` object to the
+ * capability predicate the shared formatter takes; the section must never name a tool
+ * this Turn does not have.
+ */
+function ptcFileTools(tools: unknown): string {
+  return formatPtcFileToolList(
+    (name) =>
+      typeof tools === 'object' &&
+      tools !== null &&
+      (tools as Record<string, unknown>)[name] === true,
+  );
+}
+
+BUILTIN_HANDLEBARS.registerHelper('ptcFileTools', ptcFileTools);
 
 export function createBuiltinPromptContext(
   input: BuiltinRenderInput,
@@ -30,10 +49,8 @@ export function createBuiltinPromptContext(
       : admitted.has('task'));
   const memoryPolicyAllows =
     input.memoryReadEnabled !== false || input.memoryWriteEnabled !== false;
-  const memoryRequested =
-    (input.memoryEnabled ?? capabilities.features.mavis) && memoryPolicyAllows;
-  tools.memory =
-    input.admittedToolNames === undefined ? memoryRequested : admitted.has('memory');
+  const memoryRequested = input.memoryEnabled === true && memoryPolicyAllows;
+  tools.memory = input.admittedToolNames === undefined ? memoryRequested : admitted.has('memory');
   const skills = Object.fromEntries(
     (capabilities.skills ?? []).map((skill) => [skill, true]),
   ) as Record<string, boolean>;

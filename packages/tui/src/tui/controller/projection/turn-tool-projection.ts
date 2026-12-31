@@ -67,7 +67,11 @@ export class TuiToolProjection {
               existing?.content ?? '',
               existing?.toolPayloadBudget?.contentOriginalBytes,
             )
-          : boundToolText(formatToolValue(toolCall.input));
+          : boundToolText(
+              toolCall.name === 'show_widget'
+                ? formatShowWidgetTextCard(toolCall.input)
+                : formatToolValue(toolCall.input),
+            );
       const detail = mergeToolDetail(
         retainedToolText(existing?.detail ?? '', existing?.toolPayloadBudget?.detailOriginalBytes),
         detailText,
@@ -289,8 +293,20 @@ export function isQuestionnaireTool(name: string): boolean {
   );
 }
 
+/** 终端里不渲染 GenUI 卡片：只显示标题和结论（summary），不显示 HTML 源码。 */
+function formatShowWidgetTextCard(input: unknown): string {
+  const record =
+    input && typeof input === 'object'
+      ? (input as Record<string, unknown>)
+      : ({} as Record<string, unknown>);
+  const title = typeof record.title === 'string' ? record.title : '';
+  const summary = typeof record.summary === 'string' ? record.summary : '';
+  return [title, summary].filter(Boolean).join('\n');
+}
+
 function isVisibleTool(name: string): boolean {
   if (isQuestionnaireTool(name)) return false;
+  if (name === 'read_widget_guide') return false;
   return !isTodoWriteTool(name);
 }
 

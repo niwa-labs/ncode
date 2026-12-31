@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 
-import { detectDefaultRegion, readTrimmedNcodeEnv } from '@mavis/shared/env';
+import { readTrimmedNcodeEnv } from '@mavis/shared/env';
 import { createAuthNamespace, type AuthStatus } from '@mavis/oauth-core';
 import {
   setLegacyByokProviderMigrationEnabled,
@@ -10,6 +10,7 @@ import { resolveManagedBackendLaneFromEnv } from '@mavis/agent-tools/desktop/man
 
 import {
   readRuntimeRegion,
+  inferMcodeRegionFromTimeZone,
   resolveMcodeAuthEnvironment,
   setMcodeStartupBuildEnvironment,
   type McodeAuthEnvironment,
@@ -59,6 +60,22 @@ const STARTUP_ENVIRONMENT_ALIASES: Readonly<Record<string, TuiBuildEnvironment>>
 
 const inheritedParentRuntimeManaged = process.env.__MAVIS_RUNTIME_MANAGED === '1';
 let managedProcessDataDir: string | undefined;
+let managedProcessRegion: McodeAuthEnvironment['region'] | undefined;
+
+export function isTuiManagedProcessRegion(environment: {
+  readonly MAVIS_REGION?: string;
+  readonly MINIMAX_DATA_DIR?: string;
+  readonly MAVIS_DATA_DIR?: string;
+}): boolean {
+  if (environment !== process.env || !managedProcessRegion) return false;
+  if (managedProcessDataDir && !isTuiManagedProcessDataDir(environment)) return false;
+  return readRuntimeRegion(environment.MAVIS_REGION) === managedProcessRegion;
+}
+
+export function resetTuiManagedProcessEnvironmentForTest(): void {
+  managedProcessDataDir = undefined;
+  managedProcessRegion = undefined;
+}
 
 export function isInheritedParentRuntimeManaged(environment: {
   readonly __MAVIS_RUNTIME_MANAGED?: string;
@@ -112,9 +129,15 @@ export function configureTuiRuntimeEnvironment(
   const sharedAuthScope = dataDir
     ? readSharedAuthScope(dataDir, buildEnvironment.buildEnv)
     : undefined;
-  const inheritedRegion = readRuntimeRegion(
+  const rawTargetRegion = readRuntimeRegion(
     readTrimmedNcodeEnv(target, 'NCODE_REGION', 'MAVIS_REGION'),
   );
+  if (target === process.env && rawTargetRegion === undefined) {
+    managedProcessRegion = undefined;
+  }
+  const hadExplicitUserRegion = rawTargetRegion !== undefined && !isTuiManagedProcessRegion(target);
+  const inheritedRegion = hadExplicitUserRegion ? rawTargetRegion : undefined;
+  const fallbackTimeZone = environmentOptions.timeZone ?? target.TZ;
   const environment = resolveMcodeAuthEnvironment({
     ...environmentOptions,
     runtimeRegion:
@@ -122,15 +145,15 @@ export function configureTuiRuntimeEnvironment(
       inheritedRegion ??
       preferredRegion ??
       sharedAuthScope?.region ??
-      detectDefaultRegion(target),
+      inferMcodeRegionFromTimeZone(fallbackTimeZone),
   });
   if (dataDir) {
     const hadExplicitUserDataDir =
       target === process.env &&
       Boolean(
         target.NCODE_DATA_DIR?.trim() ||
-          target.MINIMAX_DATA_DIR?.trim() ||
-          target.MAVIS_DATA_DIR?.trim(),
+        target.MINIMAX_DATA_DIR?.trim() ||
+        target.MAVIS_DATA_DIR?.trim(),
       ) &&
       !isTuiManagedProcessDataDir(target);
     target.NCODE_DATA_DIR = dataDir;
@@ -143,6 +166,12 @@ export function configureTuiRuntimeEnvironment(
   target.NCODE_REGION = environment.region;
   target.MAVIS_REGION = environment.region;
   target.NCODE_BUILD_ENV = environment.buildEnv;
+  if (target === process.env) {
+    managedProcessRegion =
+      hadExplicitUserRegion || environmentOptions.runtimeRegion !== undefined
+        ? undefined
+        : environment.region;
+  }
   target.MAVIS_BUILD_ENV = environment.buildEnv;
   target.__MAVIS_RUNTIME_MANAGED = '1';
   return environment;

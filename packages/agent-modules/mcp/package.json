@@ -35,10 +35,11 @@
     }
   },
   "dependencies": {
+    "@mavis/shared": "workspace:*",
     "@earendil-works/pi-mcp": "workspace:*",
     "@mavis/logging": "workspace:^",
-    "@mavis/shared": "workspace:^",
-    "proper-lockfile": "^4"
+    "proper-lockfile": "^4",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20",

@@ -14,13 +14,7 @@ export type CheckpointResponseContentKind = 'text' | 'thinking' | 'toolCall' | '
 // pi 48c8f322 StopReason: terminal messages carry `deferred` too (done-event
 // reasons are stop/length/toolUse/deferred; error events carry aborted/error);
 // only `pending` is streaming-only and never reaches a checkpoint generation.
-export type CheckpointStopReason =
-  | 'stop'
-  | 'length'
-  | 'toolUse'
-  | 'deferred'
-  | 'error'
-  | 'aborted';
+export type CheckpointStopReason = 'stop' | 'length' | 'toolUse' | 'deferred' | 'error' | 'aborted';
 
 /**
  * `shared_prefix` repeats the main request's system prompt, tools and history
@@ -69,11 +63,6 @@ export interface ToolResultCompactionConfig {
   readonly maxInlineBytes?: number;
   /** Raw MCP detail fuse applied after Plugin hooks and before History. */
   readonly mcpDetailsMaxInlineBytes?: number;
-  /**
-   * Rides the same remote compaction document: whether non-managed Providers
-   * send the cache-sharing checkpoint request. Only `false` turns it off.
-   */
-  readonly checkpointSharedPrefix?: boolean;
 }
 
 export interface CheckpointGenerationMetadata {
@@ -155,9 +144,7 @@ export class CheckpointCandidateTooLargeError extends Error {
  * for an image or video MiniMax cannot decode or that breaks one of its rules.
  */
 export type CheckpointCandidateMediaRejectionReason =
-  | 'image_limit'
-  | 'media_count'
-  | 'media_content';
+  'image_limit' | 'media_count' | 'media_content';
 
 const MEDIA_REJECTION_MESSAGES: Readonly<Record<CheckpointCandidateMediaRejectionReason, string>> =
   {

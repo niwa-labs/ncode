@@ -17,14 +17,13 @@ export type {
 } from './ports.js';
 export {
   createBashToolSchema,
-  LocalApplyPatchToolDef,
   LocalBashToolDef,
   LocalEditToolDef,
   LocalGlobToolDef,
   LocalGrepToolDef,
   LocalReadToolDef,
   LocalWriteToolDef,
-  type LocalApplyPatchToolInput,
+  readPtcBashSdkDescriptions,
   type LocalBashToolInput,
   type LocalEditToolInput,
   type LocalGlobToolInput,
@@ -32,16 +31,6 @@ export {
   type LocalReadToolInput,
   type LocalWriteToolInput,
 } from './defs.js';
-export {
-  applyHunks,
-  parsePatch,
-  PatchParseError,
-  type ApplyHunksResult,
-  type HunkApplyFailure,
-  type PatchHunk,
-  type PatchOperation,
-} from './apply-patch-engine.js';
-export { CoreApplyPatchTool, type ApplyPatchHooks } from './apply-patch-tool.js';
 export { expandHomePath } from './paths.js';
 export { CoreReadTool, type CoreReadContext } from './read-tool.js';
 export { CoreEditTool, CoreWriteTool } from './write-edit-tools.js';
@@ -57,3 +46,19 @@ export {
 export { runPiBash, type PiBashOptions, type PiBashResult } from './pi-bash.js';
 export { CoreGrepTool, type CoreGrepToolOptions, type CoreSearchToolOptions } from './grep-tool.js';
 export { CoreGlobTool } from './glob-tool.js';
+export {
+  formatManagedBashFailureOutput,
+  formatManagedBashFullOutputReceipt,
+  stripManagedBashLogTrailers,
+} from './managed-bash-log-trailers.js';
+export { LocalApplyPatchToolDef, type LocalApplyPatchToolInput } from './defs.js';
+export {
+  applyHunks,
+  parsePatch,
+  PatchParseError,
+  type ApplyHunksResult,
+  type HunkApplyFailure,
+  type PatchHunk,
+  type PatchOperation,
+} from './apply-patch-engine.js';
+export { CoreApplyPatchTool, type ApplyPatchHooks } from './apply-patch-tool.js';

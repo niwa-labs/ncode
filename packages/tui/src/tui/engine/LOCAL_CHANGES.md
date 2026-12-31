@@ -380,6 +380,23 @@ resize replay and optional focus-report contracts (`L025` was retired at the W09
 - Removal condition: the pinned baseline provides a plain-child snapshot protocol and alt-screen
   reflow remapping for selection/search.
 
+## L062: Bound bracketed paste, single-grapheme wrapping and nested LaTeX
+
+- Product contract: an unterminated or oversized (over 1 MiB) bracketed paste, wide graphemes in a
+  one-column terminal and very deep LaTeX nesting cannot crash the client, submit by accident or
+  block input.
+- Minimal difference: `stdin-buffer.ts` provides the shared `BracketedPasteAccumulator` for
+  `StdinBuffer`, `components/input.ts` and `components/editor.ts`. It limits the body to 1,048,576
+  UTF-16 units and drains an unclosed paste after `pasteTimeout` (5000 ms by default) until the end
+  marker, a new start marker or an explicit cancel key. `components/editor.ts` re-wraps a wide
+  segment only when it splits into several graphemes, clamps rendered lines to the terminal width
+  and exposes `pasteText` for paste content already accepted by the product. `latex.ts` limits
+  nesting to 64 levels and falls back to the source text.
+- Evidence: `tui-engine-local-deltas.test.ts`, `tui-engine-terminal.test.ts` and the editor and
+  stdin buffer tests.
+- Removal condition: the pinned baseline provides equivalent width clamping, LaTeX depth limits and
+  a bounded paste state machine.
+
 ## Unnumbered local additions
 
 Entries without an `L0xx` id. The numbered registry tracks deltas against upstream files; these

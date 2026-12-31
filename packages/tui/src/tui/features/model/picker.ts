@@ -176,8 +176,7 @@ export class TuiModelPicker implements Component, Focusable {
 
   /** Effective advisor consultation mode & regular interval when `advisorModeControl` is enabled. */
   advisorModeChoice():
-    | { readonly mode: TuiAdvisorPickerMode; readonly reviewEverySteps: number }
-    | undefined {
+    { readonly mode: TuiAdvisorPickerMode; readonly reviewEverySteps: number } | undefined {
     if (!this.advisorBaseModeDraft) return undefined;
     const mode: TuiAdvisorPickerMode =
       this.advisorBaseModeDraft === 'proactive'
@@ -222,13 +221,10 @@ export class TuiModelPicker implements Component, Focusable {
     if (this.deleteArmedFor !== undefined && keybindings.matches(data, 'tui.select.confirm')) {
       const providerId = this.deleteArmedFor;
       this.deleteArmedFor = undefined;
-      void this.availability.onDeleteProvider?.(providerId).catch(
-        (error: unknown): void => {
-          this.deleteStatus =
-            error instanceof Error ? error.message : 'Provider deletion failed.';
-          this.availability.requestRender?.();
-        },
-      );
+      void this.availability.onDeleteProvider?.(providerId).catch((error: unknown): void => {
+        this.deleteStatus = error instanceof Error ? error.message : 'Provider deletion failed.';
+        this.availability.requestRender?.();
+      });
       return;
     }
 
@@ -249,8 +245,7 @@ export class TuiModelPicker implements Component, Focusable {
       return;
     }
     if (model && this.availability.advisorModeControl && matchesKey(data, 'tab')) {
-      this.advisorBaseModeDraft =
-        this.advisorBaseModeDraft === 'proactive' ? 'ask' : 'proactive';
+      this.advisorBaseModeDraft = this.advisorBaseModeDraft === 'proactive' ? 'ask' : 'proactive';
       const choice = this.advisorModeChoice();
       if (choice) {
         this.availability.advisorModeControl.onChange?.(choice.mode, choice.reviewEverySteps);
@@ -782,7 +777,6 @@ export class TuiModelPicker implements Component, Focusable {
       ? `↑↓ select · type to search · ←/→ thinking · enter apply${tabHint}${favoriteHint} · esc cancel`
       : `↑↓ select · type to search · enter apply${tabHint}${favoriteHint} · esc cancel`;
   }
-
 
   private renderEffortControl(contentWidth: number, bodyHeight: number): string[] {
     const model = this.focusedModel();

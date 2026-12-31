@@ -1,23 +1,23 @@
-import { stripVTControlCharacters } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { stripVTControlCharacters } from 'node:util';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { TuiBackgroundTask } from "../../src/runtime/port.js";
-import { TuiDelegationFlow } from "../../src/tui/controller/delegation-flow.js";
-import { createTranscriptCell } from "../../src/tui/transcript/model.js";
-import { TranscriptStore } from "../../src/tui/transcript/store.js";
+import type { TuiBackgroundTask } from '../../src/runtime/port.js';
+import { TuiDelegationFlow } from '../../src/tui/controller/delegation-flow.js';
+import { createTranscriptCell } from '../../src/tui/transcript/model.js';
+import { TranscriptStore } from '../../src/tui/transcript/store.js';
 
 function runtime(overrides: Record<string, unknown> = {}) {
   return {
     getDelegationSnapshot: vi.fn(async () => ({
       schemaVersion: 1 as const,
-      rootSessionId: "root",
+      rootSessionId: 'root',
       members: [],
     })),
     stopDelegation: vi.fn(),
     getActiveRun: vi.fn(async (sessionId: string) => ({
       schemaVersion: 1 as const,
       sessionId,
-      state: "idle" as const,
+      state: 'idle' as const,
       actions: { steer: false },
     })),
     getMessages: vi.fn(async () => []),
@@ -27,22 +27,22 @@ function runtime(overrides: Record<string, unknown> = {}) {
   };
 }
 
-describe("TuiDelegationFlow", () => {
+describe('TuiDelegationFlow', () => {
   afterEach(() => vi.useRealTimers());
 
-  it("recovers delegated agents into an explicit live projection without writing Transcript", async () => {
+  it('recovers delegated agents into an explicit live projection without writing Transcript', async () => {
     const transcript = new TranscriptStore();
     const runtimePort = runtime({
       getDelegationSnapshot: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        rootSessionId: "root",
+        rootSessionId: 'root',
         members: [
           {
-            sessionId: "child-1",
-            parentSessionId: "root",
-            agentName: "verifier",
-            task: "Review recent CLI changes",
-            status: "running" as const,
+            sessionId: 'child-1',
+            parentSessionId: 'root',
+            agentName: 'verifier',
+            task: 'Review recent CLI changes',
+            status: 'running' as const,
             createdAtMs: 100,
             updatedAtMs: 200,
           },
@@ -50,15 +50,15 @@ describe("TuiDelegationFlow", () => {
       })),
       getActiveRun: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        sessionId: "child-1",
-        state: "running" as const,
-        turnId: "turn-1",
+        sessionId: 'child-1',
+        state: 'running' as const,
+        turnId: 'turn-1',
         actions: { steer: false },
       })),
     });
     const flow = new TuiDelegationFlow({
       runtime: runtimePort,
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -68,60 +68,55 @@ describe("TuiDelegationFlow", () => {
       summary: { total: 1, running: 1 },
       members: [
         {
-          sessionId: "child-1",
-          agentName: "verifier",
-          task: "Review recent CLI changes",
-          activity: "Starting",
+          sessionId: 'child-1',
+          agentName: 'verifier',
+          task: 'Review recent CLI changes',
+          activity: 'Starting',
         },
       ],
     });
     expect(transcript.snapshot()).toEqual([]);
     expect(flow.agentCounts()).toEqual({ active: 1, total: 1, waiting: 0 });
-    const permissionResolvers = flow.permissionResolvers(() => "root-turn");
-    expect(permissionResolvers.permissionOwnerTurnId("root")).toBe("root-turn");
-    expect(permissionResolvers.permissionOwnerTurnId("child-1")).toBe("turn-1");
-    expect(
-      permissionResolvers.permissionOwnerTurnId("missing-child"),
-    ).toBeUndefined();
+    const permissionResolvers = flow.permissionResolvers(() => 'root-turn');
+    expect(permissionResolvers.permissionOwnerTurnId('root')).toBe('root-turn');
+    expect(permissionResolvers.permissionOwnerTurnId('child-1')).toBe('turn-1');
+    expect(permissionResolvers.permissionOwnerTurnId('missing-child')).toBeUndefined();
     flow.stop();
   });
 
-  it("keeps mixed failed and running state in the live projection", async () => {
+  it('keeps mixed failed and running state in the live projection', async () => {
     const transcript = new TranscriptStore();
     const flow = new TuiDelegationFlow({
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "failed-child",
-              parentSessionId: "root",
-              agentName: "reviewer",
-              task: "Review changes",
-              status: "failed" as const,
+              sessionId: 'failed-child',
+              parentSessionId: 'root',
+              agentName: 'reviewer',
+              task: 'Review changes',
+              status: 'failed' as const,
             },
             {
-              sessionId: "running-child",
-              parentSessionId: "root",
-              agentName: "verifier",
-              task: "Run focused tests",
-              status: "running" as const,
+              sessionId: 'running-child',
+              parentSessionId: 'root',
+              agentName: 'verifier',
+              task: 'Run focused tests',
+              status: 'running' as const,
             },
           ],
         })),
         getActiveRun: vi.fn(async (sessionId: string) => ({
           schemaVersion: 1 as const,
           sessionId,
-          state:
-            sessionId === "running-child"
-              ? ("running" as const)
-              : ("idle" as const),
-          ...(sessionId === "running-child" ? { turnId: "turn-running" } : {}),
+          state: sessionId === 'running-child' ? ('running' as const) : ('idle' as const),
+          ...(sessionId === 'running-child' ? { turnId: 'turn-running' } : {}),
           actions: { steer: false },
         })),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -133,32 +128,32 @@ describe("TuiDelegationFlow", () => {
     flow.stop();
   });
 
-  it("settles a successful child from the terminal active Run after authoritative refresh", async () => {
+  it('settles a successful child from the terminal active Run after authoritative refresh', async () => {
     const transcript = new TranscriptStore();
     const flow = new TuiDelegationFlow({
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-1",
-              parentSessionId: "root",
-              agentName: "verifier",
-              task: "Verify changes",
-              status: "queued" as const,
+              sessionId: 'child-1',
+              parentSessionId: 'root',
+              agentName: 'verifier',
+              task: 'Verify changes',
+              status: 'queued' as const,
             },
           ],
         })),
         getActiveRun: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          sessionId: "child-1",
-          state: "terminal" as const,
-          turnId: "turn-1",
+          sessionId: 'child-1',
+          state: 'terminal' as const,
+          turnId: 'turn-1',
           actions: { steer: false },
         })),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -170,38 +165,38 @@ describe("TuiDelegationFlow", () => {
     flow.stop();
   });
 
-  it("settles a successful idle child from durable history after a cold refresh", async () => {
+  it('settles a successful idle child from durable history after a cold refresh', async () => {
     const transcript = new TranscriptStore();
     const flow = new TuiDelegationFlow({
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-1",
-              parentSessionId: "root",
-              agentName: "verifier",
-              task: "Verify changes",
-              status: "queued" as const,
+              sessionId: 'child-1',
+              parentSessionId: 'root',
+              agentName: 'verifier',
+              task: 'Verify changes',
+              status: 'queued' as const,
             },
           ],
         })),
         getMessages: vi.fn(async (sessionId: string) =>
-          sessionId === "child-1"
+          sessionId === 'child-1'
             ? [
                 {
-                  id: "child-answer",
-                  turnId: "turn-1",
-                  role: "assistant" as const,
-                  content: "Verified",
-                  finishReason: "stop",
+                  id: 'child-answer',
+                  turnId: 'turn-1',
+                  role: 'assistant' as const,
+                  content: 'Verified',
+                  finishReason: 'stop',
                 },
               ]
             : [],
         ),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -213,40 +208,40 @@ describe("TuiDelegationFlow", () => {
     flow.stop();
   });
 
-  it("keeps an idle child queued when durable history has no successful terminal message", async () => {
+  it('keeps an idle child queued when durable history has no successful terminal message', async () => {
     const flow = new TuiDelegationFlow({
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-1",
-              parentSessionId: "root",
-              status: "queued" as const,
+              sessionId: 'child-1',
+              parentSessionId: 'root',
+              status: 'queued' as const,
             },
           ],
         })),
         getMessages: vi.fn(async (sessionId: string) =>
-          sessionId === "child-1"
+          sessionId === 'child-1'
             ? [
                 {
-                  id: "old-answer",
-                  turnId: "turn-old",
-                  role: "assistant" as const,
-                  finishReason: "stop",
+                  id: 'old-answer',
+                  turnId: 'turn-old',
+                  role: 'assistant' as const,
+                  finishReason: 'stop',
                 },
                 {
-                  id: "tool-request",
-                  turnId: "turn-new",
-                  role: "assistant" as const,
-                  finishReason: "toolUse",
+                  id: 'tool-request',
+                  turnId: 'turn-new',
+                  role: 'assistant' as const,
+                  finishReason: 'toolUse',
                 },
               ]
             : [],
         ),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -256,20 +251,18 @@ describe("TuiDelegationFlow", () => {
     flow.stop();
   });
 
-  describe("sub-Agent root notification settlement", () => {
-    function agentTask(
-      overrides: Partial<TuiBackgroundTask> = {},
-    ): TuiBackgroundTask {
+  describe('sub-Agent root notification settlement', () => {
+    function agentTask(overrides: Partial<TuiBackgroundTask> = {}): TuiBackgroundTask {
       return {
-        taskId: "agent-task-a",
-        kind: "subagent",
-        status: "succeeded",
-        ownerSessionId: "root",
-        childSessionId: "child-a",
+        taskId: 'agent-task-a',
+        kind: 'subagent',
+        status: 'succeeded',
+        ownerSessionId: 'root',
+        childSessionId: 'child-a',
         createdAtMs: 100,
         updatedAtMs: 200,
         endedAtMs: 200,
-        notification: { state: "pending" },
+        notification: { state: 'pending' },
         ...overrides,
       };
     }
@@ -277,29 +270,29 @@ describe("TuiDelegationFlow", () => {
     function completedMembers(...sessionIds: string[]) {
       return vi.fn(async () => ({
         schemaVersion: 1 as const,
-        rootSessionId: "root",
+        rootSessionId: 'root',
         members: sessionIds.map((sessionId) => ({
           sessionId,
-          parentSessionId: "root",
-          status: "completed" as const,
+          parentSessionId: 'root',
+          status: 'completed' as const,
         })),
       }));
     }
 
-    it("keeps a finished child active until the Runtime settles its root notification", async () => {
+    it('keeps a finished child active until the Runtime settles its root notification', async () => {
       let tasks: TuiBackgroundTask[] = [agentTask()];
       const listBackgroundTasks = vi.fn(async () => tasks);
       const flow = new TuiDelegationFlow({
         runtime: runtime({
-          getDelegationSnapshot: completedMembers("child-a"),
+          getDelegationSnapshot: completedMembers('child-a'),
           listBackgroundTasks,
         }),
-        currentSession: () => ({ sessionId: "root" }),
+        currentSession: () => ({ sessionId: 'root' }),
         onChanged: vi.fn(),
       });
 
       await flow.refresh();
-      expect(listBackgroundTasks).toHaveBeenCalledWith("root", {
+      expect(listBackgroundTasks).toHaveBeenCalledWith('root', {
         includeSubagent: true,
       });
       expect(flow.agentCounts()).toEqual({ active: 1, total: 1, waiting: 0 });
@@ -307,7 +300,7 @@ describe("TuiDelegationFlow", () => {
       // Settled once a parent Turn takes the report, even while that Turn is still running.
       tasks = [
         agentTask({
-          notification: { state: "settled", turnId: "turn-delivery" },
+          notification: { state: 'settled', turnId: 'turn-delivery' },
         }),
       ];
       await flow.refresh();
@@ -315,48 +308,48 @@ describe("TuiDelegationFlow", () => {
       flow.stop();
     });
 
-    it("pairs sub-Agent Tasks with their members by child Session", async () => {
+    it('pairs sub-Agent Tasks with their members by child Session', async () => {
       const flow = new TuiDelegationFlow({
         runtime: runtime({
           getDelegationSnapshot: vi.fn(async () => ({
             schemaVersion: 1 as const,
-            rootSessionId: "root",
+            rootSessionId: 'root',
             members: [
               {
-                sessionId: "child-a",
-                parentSessionId: "root",
-                status: "running" as const,
+                sessionId: 'child-a',
+                parentSessionId: 'root',
+                status: 'running' as const,
               },
               {
-                sessionId: "child-b",
-                parentSessionId: "root",
-                status: "completed" as const,
+                sessionId: 'child-b',
+                parentSessionId: 'root',
+                status: 'completed' as const,
               },
             ],
           })),
           listBackgroundTasks: vi.fn(async () => [
             agentTask({
-              status: "running",
+              status: 'running',
               endedAtMs: undefined,
               notification: undefined,
             }),
-            agentTask({ taskId: "agent-task-b", childSessionId: "child-b" }),
+            agentTask({ taskId: 'agent-task-b', childSessionId: 'child-b' }),
             // Failed before its child Session existed: no member, keyed by its Task.
             agentTask({
-              taskId: "agent-task-c",
-              status: "failed",
+              taskId: 'agent-task-c',
+              status: 'failed',
               childSessionId: undefined,
             }),
             // Not created yet: the spawning root Turn owns it, no member to pair with.
             agentTask({
-              taskId: "agent-task-d",
-              status: "queued",
+              taskId: 'agent-task-d',
+              status: 'queued',
               childSessionId: undefined,
               notification: undefined,
             }),
           ]),
         }),
-        currentSession: () => ({ sessionId: "root" }),
+        currentSession: () => ({ sessionId: 'root' }),
         onChanged: vi.fn(),
       });
 
@@ -366,19 +359,19 @@ describe("TuiDelegationFlow", () => {
       flow.stop();
     });
 
-    it("counts a child whose Task is still listed as running after the member finished", async () => {
+    it('counts a child whose Task is still listed as running after the member finished', async () => {
       const flow = new TuiDelegationFlow({
         runtime: runtime({
-          getDelegationSnapshot: completedMembers("child-a"),
+          getDelegationSnapshot: completedMembers('child-a'),
           listBackgroundTasks: vi.fn(async () => [
             agentTask({
-              status: "running",
+              status: 'running',
               endedAtMs: undefined,
               notification: undefined,
             }),
           ]),
         }),
-        currentSession: () => ({ sessionId: "root" }),
+        currentSession: () => ({ sessionId: 'root' }),
         onChanged: vi.fn(),
       });
 
@@ -388,24 +381,24 @@ describe("TuiDelegationFlow", () => {
       flow.stop();
     });
 
-    it("keeps sub-Agent Tasks out of the Tasks surfaces and the background count", async () => {
+    it('keeps sub-Agent Tasks out of the Tasks surfaces and the background count', async () => {
       const onBackgroundTasksChanged = vi.fn();
       const flow = new TuiDelegationFlow({
         runtime: runtime({
-          getDelegationSnapshot: completedMembers("child-a"),
+          getDelegationSnapshot: completedMembers('child-a'),
           listBackgroundTasks: vi.fn(async () => [
             agentTask(),
             {
-              taskId: "bash-1",
-              kind: "bash" as const,
-              status: "running" as const,
-              ownerSessionId: "root",
+              taskId: 'bash-1',
+              kind: 'bash' as const,
+              status: 'running' as const,
+              ownerSessionId: 'root',
               createdAtMs: 100,
               updatedAtMs: 100,
             },
           ]),
         }),
-        currentSession: () => ({ sessionId: "root" }),
+        currentSession: () => ({ sessionId: 'root' }),
         onBackgroundTasksChanged,
         onChanged: vi.fn(),
       });
@@ -416,48 +409,48 @@ describe("TuiDelegationFlow", () => {
       // NCode keeps sub-Agent rows in the work-bar task feed (owner bug 2026-11-06)
       // while backgroundTaskCount() only counts active (non-terminal) tasks.
       expect(onBackgroundTasksChanged).toHaveBeenLastCalledWith([
-        expect.objectContaining({ taskId: "agent-task-a", kind: "subagent" }),
-        expect.objectContaining({ taskId: "bash-1", kind: "bash" }),
+        expect.objectContaining({ taskId: 'agent-task-a', kind: 'subagent' }),
+        expect.objectContaining({ taskId: 'bash-1', kind: 'bash' }),
       ]);
       flow.stop();
     });
   });
 
-  it("keeps background members active until every root delivery Turn is settled", async () => {
+  it('keeps background members active until every root delivery Turn is settled', async () => {
     const onChanged = vi.fn();
     const flow = new TuiDelegationFlow({
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-a",
-              parentSessionId: "root",
-              status: "completed" as const,
-              backgroundTaskId: "task-a",
+              sessionId: 'child-a',
+              parentSessionId: 'root',
+              status: 'completed' as const,
+              backgroundTaskId: 'task-a',
             },
             {
-              sessionId: "child-b",
-              parentSessionId: "root",
-              status: "completed" as const,
-              backgroundTaskId: "task-b",
+              sessionId: 'child-b',
+              parentSessionId: 'root',
+              status: 'completed' as const,
+              backgroundTaskId: 'task-b',
             },
           ],
         })),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged,
     });
     await flow.refresh();
     const firstDelivery = {
-      type: "session.finish" as const,
+      type: 'session.finish' as const,
       timestampMs: 500,
-      source: "runtime",
-      sessionId: "root",
-      turnId: "delivery-a",
-      taskId: "task-a",
-      runSource: "background-task-delivery",
+      source: 'runtime',
+      sessionId: 'root',
+      turnId: 'delivery-a',
+      taskId: 'task-a',
+      runSource: 'background-task-delivery',
       queueItemIds: [],
     };
 
@@ -470,81 +463,81 @@ describe("TuiDelegationFlow", () => {
     flow.handleSettledRuntimeEvent({
       ...firstDelivery,
       timestampMs: 600,
-      turnId: "delivery-b",
-      taskId: "task-b",
+      turnId: 'delivery-b',
+      taskId: 'task-b',
     });
     expect(flow.agentCounts()).toEqual({ active: 0, total: 2, waiting: 0 });
     expect(onChanged).toHaveBeenCalledTimes(3);
     flow.stop();
   });
 
-  it("settles every background Task steered into one owner Turn without reopening on replay", async () => {
+  it('settles every background Task steered into one owner Turn without reopening on replay', async () => {
     const onChanged = vi.fn();
     const flow = new TuiDelegationFlow({
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-a",
-              parentSessionId: "root",
-              status: "completed" as const,
-              backgroundTaskId: "task-a",
+              sessionId: 'child-a',
+              parentSessionId: 'root',
+              status: 'completed' as const,
+              backgroundTaskId: 'task-a',
             },
             {
-              sessionId: "child-b",
-              parentSessionId: "root",
-              status: "completed" as const,
-              backgroundTaskId: "task-b",
+              sessionId: 'child-b',
+              parentSessionId: 'root',
+              status: 'completed' as const,
+              backgroundTaskId: 'task-b',
             },
             {
-              sessionId: "child-c",
-              parentSessionId: "root",
-              status: "completed" as const,
-              backgroundTaskId: "task-c",
+              sessionId: 'child-c',
+              parentSessionId: 'root',
+              status: 'completed' as const,
+              backgroundTaskId: 'task-c',
             },
           ],
         })),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged,
     });
     await flow.refresh();
     const steeredStart = {
-      type: "session.start" as const,
+      type: 'session.start' as const,
       timestampMs: 500,
-      source: "runtime",
-      sessionId: "root",
-      turnId: "turn-owner",
-      taskId: "task-a",
-      runSource: "background-task-delivery",
+      source: 'runtime',
+      sessionId: 'root',
+      turnId: 'turn-owner',
+      taskId: 'task-a',
+      runSource: 'background-task-delivery',
       queueItemIds: [],
     };
     await flow.handleRuntimeEvent(steeredStart);
-    await flow.handleRuntimeEvent({ ...steeredStart, taskId: "task-b" });
+    await flow.handleRuntimeEvent({ ...steeredStart, taskId: 'task-b' });
 
     flow.handleAutomationResultPublished({
-      sessionId: "root",
-      turnId: "turn-unrelated",
+      sessionId: 'root',
+      turnId: 'turn-unrelated',
     });
     expect(flow.agentCounts()).toEqual({ active: 3, total: 3, waiting: 0 });
 
     flow.handleAutomationResultPublished({
-      sessionId: "root",
-      turnId: "turn-owner",
+      sessionId: 'root',
+      turnId: 'turn-owner',
     });
     expect(flow.agentCounts()).toEqual({ active: 1, total: 3, waiting: 0 });
 
     flow.handleAutomationResultPublished({
-      sessionId: "root",
-      turnId: "turn-late-event",
+      sessionId: 'root',
+      turnId: 'turn-late-event',
     });
     await flow.handleRuntimeEvent({
       ...steeredStart,
       timestampMs: 550,
-      turnId: "turn-late-event",
-      taskId: "task-c",
+      turnId: 'turn-late-event',
+      taskId: 'task-c',
     });
     expect(flow.agentCounts()).toEqual({ active: 0, total: 3, waiting: 0 });
 
@@ -554,35 +547,35 @@ describe("TuiDelegationFlow", () => {
     flow.stop();
   });
 
-  it("does not settle a background member from an unrelated delivery task", async () => {
+  it('does not settle a background member from an unrelated delivery task', async () => {
     const flow = new TuiDelegationFlow({
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child",
-              parentSessionId: "root",
-              status: "completed" as const,
-              backgroundTaskId: "expected-task",
+              sessionId: 'child',
+              parentSessionId: 'root',
+              status: 'completed' as const,
+              backgroundTaskId: 'expected-task',
             },
           ],
         })),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
     await flow.refresh();
 
     flow.handleSettledRuntimeEvent({
-      type: "session.finish",
+      type: 'session.finish',
       timestampMs: 500,
-      source: "runtime",
-      sessionId: "root",
-      turnId: "other-delivery",
-      taskId: "other-task",
-      runSource: "background-task-delivery",
+      source: 'runtime',
+      sessionId: 'root',
+      turnId: 'other-delivery',
+      taskId: 'other-task',
+      runSource: 'background-task-delivery',
       queueItemIds: [],
     });
 
@@ -590,54 +583,54 @@ describe("TuiDelegationFlow", () => {
     flow.stop();
   });
 
-  it("keeps durable task turns unchanged while publishing the recovered team", async () => {
+  it('keeps durable task turns unchanged while publishing the recovered team', async () => {
     const transcript = new TranscriptStore([
       createTranscriptCell({
-        id: "turn-task-answer",
-        kind: "assistant",
-        status: "succeeded",
-        content: "Launching two agents",
-        turnId: "turn-task",
+        id: 'turn-task-answer',
+        kind: 'assistant',
+        status: 'succeeded',
+        content: 'Launching two agents',
+        turnId: 'turn-task',
         createdAtMs: 100,
       }),
       createTranscriptCell({
-        id: "turn-later-answer",
-        kind: "assistant",
-        status: "succeeded",
-        content: "Later answer",
-        turnId: "turn-later",
+        id: 'turn-later-answer',
+        kind: 'assistant',
+        status: 'succeeded',
+        content: 'Later answer',
+        turnId: 'turn-later',
         createdAtMs: 500,
       }),
     ]);
     const taskMessages = [
       {
-        id: "message-task",
-        turnId: "turn-task",
-        role: "assistant" as const,
+        id: 'message-task',
+        turnId: 'turn-task',
+        role: 'assistant' as const,
         timestamp: 100,
         toolCalls: [
-          { id: "call-a", name: "task", input: { description: "Task A" } },
-          { id: "call-b", name: "task", input: { description: "Task B" } },
+          { id: 'call-a', name: 'task', input: { description: 'Task A' } },
+          { id: 'call-b', name: 'task', input: { description: 'Task B' } },
         ],
       },
       {
-        id: "result-a",
-        turnId: "turn-task",
-        role: "unknown" as const,
+        id: 'result-a',
+        turnId: 'turn-task',
+        role: 'unknown' as const,
         toolResult: {
-          toolCallId: "call-a",
-          toolName: "task",
-          details: { subSessionId: "child-a" },
+          toolCallId: 'call-a',
+          toolName: 'task',
+          details: { subSessionId: 'child-a' },
         },
       },
       {
-        id: "result-b",
-        turnId: "turn-task",
-        role: "unknown" as const,
+        id: 'result-b',
+        turnId: 'turn-task',
+        role: 'unknown' as const,
         toolResult: {
-          toolCallId: "call-b",
-          toolName: "task",
-          details: { subSessionId: "child-b" },
+          toolCallId: 'call-b',
+          toolName: 'task',
+          details: { subSessionId: 'child-b' },
         },
       },
     ];
@@ -645,29 +638,27 @@ describe("TuiDelegationFlow", () => {
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-a",
-              parentSessionId: "root",
-              task: "Task A",
-              status: "completed" as const,
+              sessionId: 'child-a',
+              parentSessionId: 'root',
+              task: 'Task A',
+              status: 'completed' as const,
               createdAtMs: 110,
             },
             {
-              sessionId: "child-b",
-              parentSessionId: "root",
-              task: "Task B",
-              status: "completed" as const,
+              sessionId: 'child-b',
+              parentSessionId: 'root',
+              task: 'Task B',
+              status: 'completed' as const,
               createdAtMs: 120,
             },
           ],
         })),
-        getMessages: vi.fn(async (sessionId: string) =>
-          sessionId === "root" ? taskMessages : [],
-        ),
+        getMessages: vi.fn(async (sessionId: string) => (sessionId === 'root' ? taskMessages : [])),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -675,46 +666,46 @@ describe("TuiDelegationFlow", () => {
 
     expect(flow.snapshot()).toMatchObject({
       summary: { total: 2 },
-      members: [{ sessionId: "child-a" }, { sessionId: "child-b" }],
+      members: [{ sessionId: 'child-a' }, { sessionId: 'child-b' }],
     });
     expect(transcript.snapshot().map((cell) => cell.id)).toEqual([
-      "turn-task-answer",
-      "turn-later-answer",
+      'turn-task-answer',
+      'turn-later-answer',
     ]);
   });
 
-  it("keeps sequential task waves out of Transcript and in one live team projection", async () => {
+  it('keeps sequential task waves out of Transcript and in one live team projection', async () => {
     const transcript = new TranscriptStore([
       createTranscriptCell({
-        id: "tool:turn-shared:call-a",
-        kind: "tool",
-        status: "succeeded",
-        content: "Task A",
-        turnId: "turn-shared",
+        id: 'tool:turn-shared:call-a',
+        kind: 'tool',
+        status: 'succeeded',
+        content: 'Task A',
+        turnId: 'turn-shared',
         createdAtMs: 100,
       }),
       createTranscriptCell({
-        id: "assistant-between-waves",
-        kind: "assistant-preamble",
-        status: "succeeded",
-        content: "The first agent finished; starting another.",
-        turnId: "turn-shared",
+        id: 'assistant-between-waves',
+        kind: 'assistant-preamble',
+        status: 'succeeded',
+        content: 'The first agent finished; starting another.',
+        turnId: 'turn-shared',
         createdAtMs: 200,
       }),
       createTranscriptCell({
-        id: "tool:turn-shared:call-b",
-        kind: "tool",
-        status: "failed",
-        content: "Task B",
-        turnId: "turn-shared",
+        id: 'tool:turn-shared:call-b',
+        kind: 'tool',
+        status: 'failed',
+        content: 'Task B',
+        turnId: 'turn-shared',
         createdAtMs: 300,
       }),
       createTranscriptCell({
-        id: "later-turn",
-        kind: "assistant",
-        status: "succeeded",
-        content: "Later output",
-        turnId: "turn-later",
+        id: 'later-turn',
+        kind: 'assistant',
+        status: 'succeeded',
+        content: 'Later output',
+        turnId: 'turn-later',
         createdAtMs: 500,
       }),
     ]);
@@ -722,65 +713,65 @@ describe("TuiDelegationFlow", () => {
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-a",
-              parentSessionId: "root",
-              status: "completed" as const,
+              sessionId: 'child-a',
+              parentSessionId: 'root',
+              status: 'completed' as const,
             },
             {
-              sessionId: "nested-a",
-              parentSessionId: "child-a",
-              status: "completed" as const,
+              sessionId: 'nested-a',
+              parentSessionId: 'child-a',
+              status: 'completed' as const,
             },
             {
-              sessionId: "child-b",
-              parentSessionId: "root",
-              status: "failed" as const,
+              sessionId: 'child-b',
+              parentSessionId: 'root',
+              status: 'failed' as const,
             },
           ],
         })),
         getMessages: vi.fn(async (sessionId: string) =>
-          sessionId === "root"
+          sessionId === 'root'
             ? [
                 {
-                  id: "call-message-a",
-                  turnId: "turn-shared",
-                  role: "assistant" as const,
+                  id: 'call-message-a',
+                  turnId: 'turn-shared',
+                  role: 'assistant' as const,
                   timestamp: 100,
-                  toolCalls: [{ id: "call-a", name: "task" }],
+                  toolCalls: [{ id: 'call-a', name: 'task' }],
                 },
                 {
-                  turnId: "turn-shared",
-                  role: "unknown" as const,
+                  turnId: 'turn-shared',
+                  role: 'unknown' as const,
                   toolResult: {
-                    toolCallId: "call-a",
-                    toolName: "task",
-                    details: { subSessionId: "child-a" },
+                    toolCallId: 'call-a',
+                    toolName: 'task',
+                    details: { subSessionId: 'child-a' },
                   },
                 },
                 {
-                  id: "call-message-b",
-                  turnId: "turn-shared",
-                  role: "assistant" as const,
+                  id: 'call-message-b',
+                  turnId: 'turn-shared',
+                  role: 'assistant' as const,
                   timestamp: 300,
-                  toolCalls: [{ id: "call-b", name: "task" }],
+                  toolCalls: [{ id: 'call-b', name: 'task' }],
                 },
                 {
-                  turnId: "turn-shared",
-                  role: "unknown" as const,
+                  turnId: 'turn-shared',
+                  role: 'unknown' as const,
                   toolResult: {
-                    toolCallId: "call-b",
-                    toolName: "task",
-                    details: { subSessionId: "child-b" },
+                    toolCallId: 'call-b',
+                    toolName: 'task',
+                    details: { subSessionId: 'child-b' },
                   },
                 },
               ]
             : [],
         ),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -791,33 +782,33 @@ describe("TuiDelegationFlow", () => {
         .snapshot()
         .members.map((member) => member.sessionId)
         .sort(),
-    ).toEqual(["child-a", "child-b", "nested-a"]);
+    ).toEqual(['child-a', 'child-b', 'nested-a']);
     expect(flow.snapshot().summary).toMatchObject({ done: 2, failed: 1 });
     expect(transcript.snapshot().map((cell) => cell.id)).toEqual([
-      "tool:turn-shared:call-a",
-      "assistant-between-waves",
-      "tool:turn-shared:call-b",
-      "later-turn",
+      'tool:turn-shared:call-a',
+      'assistant-between-waves',
+      'tool:turn-shared:call-b',
+      'later-turn',
     ]);
   });
 
-  it("preserves an all-stopped team in the live snapshot", async () => {
+  it('preserves an all-stopped team in the live snapshot', async () => {
     const transcript = new TranscriptStore();
     const flow = new TuiDelegationFlow({
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child",
-              parentSessionId: "root",
-              status: "stopped" as const,
+              sessionId: 'child',
+              parentSessionId: 'root',
+              status: 'stopped' as const,
             },
           ],
         })),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -827,143 +818,141 @@ describe("TuiDelegationFlow", () => {
     expect(transcript.snapshot()).toEqual([]);
   });
 
-  it("updates a live team without touching later Transcript rows", async () => {
+  it('updates a live team without touching later Transcript rows', async () => {
     const transcript = new TranscriptStore();
     const flow = new TuiDelegationFlow({
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-1",
-              parentSessionId: "root",
-              status: "running" as const,
+              sessionId: 'child-1',
+              parentSessionId: 'root',
+              status: 'running' as const,
             },
           ],
         })),
         getActiveRun: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          sessionId: "child-1",
-          state: "running" as const,
-          turnId: "turn-1",
+          sessionId: 'child-1',
+          state: 'running' as const,
+          turnId: 'turn-1',
           actions: { steer: false },
         })),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
     await flow.refresh();
     transcript.upsert(
       createTranscriptCell({
-        id: "later-turn",
-        kind: "assistant",
-        status: "succeeded",
-        content: "Later output",
+        id: 'later-turn',
+        kind: 'assistant',
+        status: 'succeeded',
+        content: 'Later output',
         createdAtMs: 500,
       }),
     );
 
     await flow.handleRuntimeEvent({
-      type: "permission.ask",
+      type: 'permission.ask',
       timestampMs: 600,
-      source: "runtime",
-      sessionId: "child-1",
+      source: 'runtime',
+      sessionId: 'child-1',
       request: {
-        requestId: "permission-tail",
-        sessionId: "child-1",
-        toolName: "write",
-        description: "Write a file",
+        requestId: 'permission-tail',
+        sessionId: 'child-1',
+        toolName: 'write',
+        description: 'Write a file',
       },
     });
 
     expect(flow.snapshot().members[0]).toMatchObject({
-      status: "waiting",
-      activity: "Waiting for approval",
+      status: 'waiting',
+      activity: 'Waiting for approval',
     });
-    expect(transcript.snapshot().map((cell) => cell.id)).toEqual([
-      "later-turn",
-    ]);
+    expect(transcript.snapshot().map((cell) => cell.id)).toEqual(['later-turn']);
     flow.stop();
   });
 
-  it("refreshes when a Runtime V2 visible task child is created under the active root", async () => {
+  it('refreshes when a Runtime V2 visible task child is created under the active root', async () => {
     const runtimePort = runtime({
       getDelegationSnapshot: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        rootSessionId: "root",
+        rootSessionId: 'root',
         members: [],
       })),
     });
     const flow = new TuiDelegationFlow({
       runtime: runtimePort,
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
     await flow.handleRuntimeEvent({
-      type: "session.created",
+      type: 'session.created',
       timestampMs: 100,
-      source: "runtime",
-      sessionId: "child-1",
-      agentName: "verifier",
-      sessionType: "branch",
-      sessionKind: "task",
-      visibility: "visible",
-      parentSessionId: "root",
+      source: 'runtime',
+      sessionId: 'child-1',
+      agentName: 'verifier',
+      sessionType: 'branch',
+      sessionKind: 'task',
+      visibility: 'visible',
+      parentSessionId: 'root',
     });
 
-    expect(runtimePort.getDelegationSnapshot).toHaveBeenCalledWith("root");
+    expect(runtimePort.getDelegationSnapshot).toHaveBeenCalledWith('root');
   });
 
-  it("refreshes when a delegated agent creates a nested task child", async () => {
+  it('refreshes when a delegated agent creates a nested task child', async () => {
     const runtimePort = runtime({
       getDelegationSnapshot: vi
         .fn()
         .mockResolvedValueOnce({
           schemaVersion: 1,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-a",
-              parentSessionId: "root",
-              status: "running",
+              sessionId: 'child-a',
+              parentSessionId: 'root',
+              status: 'running',
             },
           ],
         })
         .mockResolvedValueOnce({
           schemaVersion: 1,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [],
         }),
     });
     const flow = new TuiDelegationFlow({
       runtime: runtimePort,
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
     await flow.refresh();
 
     await flow.handleRuntimeEvent({
-      type: "session.created",
-      sessionId: "child-b",
-      parentSessionId: "child-a",
-      sessionType: "branch",
-      sessionKind: "task",
-      visibility: "visible",
+      type: 'session.created',
+      sessionId: 'child-b',
+      parentSessionId: 'child-a',
+      sessionType: 'branch',
+      sessionKind: 'task',
+      visibility: 'visible',
     });
 
     expect(runtimePort.getDelegationSnapshot).toHaveBeenCalledTimes(2);
   });
 
-  it("does not let a projection refresh failure break the Runtime event loop", async () => {
-    const error = new Error("catalog unavailable");
+  it('does not let a projection refresh failure break the Runtime event loop', async () => {
+    const error = new Error('catalog unavailable');
     const onError = vi.fn();
     const flow = new TuiDelegationFlow({
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => Promise.reject(error)),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
       onError,
     });
@@ -974,7 +963,7 @@ describe("TuiDelegationFlow", () => {
     expect(onError).toHaveBeenCalledWith(error);
   });
 
-  it("hydrates durable child activity after overflow and resumes without the stale anchor", async () => {
+  it('hydrates durable child activity after overflow and resumes without the stale anchor', async () => {
     const watchSessionTurn = vi.fn(async function* watchSessionTurn(
       _sessionId: string,
       _turnId: string,
@@ -982,18 +971,18 @@ describe("TuiDelegationFlow", () => {
       options?: { afterMsgId?: string },
     ) {
       if (options?.afterMsgId) {
-        yield { type: "resync-required" as const, turnId: "turn-1" };
+        yield { type: 'resync-required' as const, turnId: 'turn-1' };
         return;
       }
       yield {
-        type: "delta" as const,
-        turnId: "turn-1",
+        type: 'delta' as const,
+        turnId: 'turn-1',
         toolCalls: [
           {
-            id: "tool-1",
-            name: "read",
-            status: "started",
-            input: { path: "packages/tui/src/tui/app.ts" },
+            id: 'tool-1',
+            name: 'read',
+            status: 'started',
+            input: { path: 'packages/tui/src/tui/app.ts' },
           },
         ],
       };
@@ -1001,32 +990,32 @@ describe("TuiDelegationFlow", () => {
     const runtimePort = runtime({
       getDelegationSnapshot: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        rootSessionId: "root",
+        rootSessionId: 'root',
         members: [
           {
-            sessionId: "child-1",
-            parentSessionId: "root",
-            agentName: "verifier",
-            task: "Verify TUI",
-            status: "running" as const,
+            sessionId: 'child-1',
+            parentSessionId: 'root',
+            agentName: 'verifier',
+            task: 'Verify TUI',
+            status: 'running' as const,
           },
         ],
       })),
       getActiveRun: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        sessionId: "child-1",
-        state: "running" as const,
-        turnId: "turn-1",
+        sessionId: 'child-1',
+        state: 'running' as const,
+        turnId: 'turn-1',
         actions: { steer: false },
       })),
       getMessages: vi.fn(async () => [
-        { id: "message-anchor", turnId: "turn-1", role: "assistant" as const },
+        { id: 'message-anchor', turnId: 'turn-1', role: 'assistant' as const },
       ]),
       watchSessionTurn,
     });
     const flow = new TuiDelegationFlow({
       runtime: runtimePort,
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -1034,120 +1023,116 @@ describe("TuiDelegationFlow", () => {
 
     await vi.waitFor(() => {
       expect(flow.snapshot().members[0]).toMatchObject({
-        activity: "Reading packages/tui/src/tui/app.ts",
+        activity: 'Reading packages/tui/src/tui/app.ts',
         toolCount: 1,
       });
     });
     expect(watchSessionTurn).toHaveBeenNthCalledWith(
       1,
-      "child-1",
-      "turn-1",
+      'child-1',
+      'turn-1',
       expect.any(AbortSignal),
-      { afterMsgId: "message-anchor" },
+      { afterMsgId: 'message-anchor' },
     );
     expect(watchSessionTurn).toHaveBeenNthCalledWith(
       2,
-      "child-1",
-      "turn-1",
+      'child-1',
+      'turn-1',
       expect.any(AbortSignal),
     );
     flow.stop();
   });
 
-  it("restarts a child watcher when a same-turn stream closes before the Run is terminal", async () => {
+  it('restarts a child watcher when a same-turn stream closes before the Run is terminal', async () => {
     vi.useFakeTimers();
     const watchSessionTurn = vi.fn(async function* watchSessionTurn() {});
     const runtimePort = runtime({
       getDelegationSnapshot: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        rootSessionId: "root",
+        rootSessionId: 'root',
         members: [
           {
-            sessionId: "child-1",
-            parentSessionId: "root",
-            status: "running" as const,
+            sessionId: 'child-1',
+            parentSessionId: 'root',
+            status: 'running' as const,
           },
         ],
       })),
       getActiveRun: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        sessionId: "child-1",
-        state: "running" as const,
-        turnId: "turn-1",
+        sessionId: 'child-1',
+        state: 'running' as const,
+        turnId: 'turn-1',
         actions: { steer: false },
       })),
       watchSessionTurn,
     });
     const flow = new TuiDelegationFlow({
       runtime: runtimePort,
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
     await flow.refresh();
     await vi.waitFor(() => expect(watchSessionTurn).toHaveBeenCalledOnce());
     await vi.advanceTimersByTimeAsync(300);
-    await vi.waitFor(() =>
-      expect(watchSessionTurn.mock.calls.length).toBeGreaterThan(1),
-    );
+    await vi.waitFor(() => expect(watchSessionTurn.mock.calls.length).toBeGreaterThan(1));
     flow.stop();
   });
 
-  it("retries after stream and active Run inspection fail together", async () => {
+  it('retries after stream and active Run inspection fail together', async () => {
     vi.useFakeTimers();
     const watchSessionTurn = vi.fn(async function* watchSessionTurn() {});
     const running = {
       schemaVersion: 1 as const,
-      sessionId: "child-1",
-      state: "running" as const,
-      turnId: "turn-1",
+      sessionId: 'child-1',
+      state: 'running' as const,
+      turnId: 'turn-1',
       actions: { steer: false },
     };
     const getActiveRun = vi
       .fn()
       .mockResolvedValueOnce(running)
-      .mockRejectedValueOnce(new Error("inspection unavailable"))
+      .mockRejectedValueOnce(new Error('inspection unavailable'))
       .mockResolvedValue(running);
     const flow = new TuiDelegationFlow({
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-1",
-              parentSessionId: "root",
-              status: "running" as const,
+              sessionId: 'child-1',
+              parentSessionId: 'root',
+              status: 'running' as const,
             },
           ],
         })),
         getActiveRun,
         watchSessionTurn,
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
     await flow.refresh();
     await vi.waitFor(() => expect(watchSessionTurn).toHaveBeenCalledOnce());
     await vi.advanceTimersByTimeAsync(300);
-    await vi.waitFor(() =>
-      expect(watchSessionTurn.mock.calls.length).toBeGreaterThan(1),
-    );
+    await vi.waitFor(() => expect(watchSessionTurn.mock.calls.length).toBeGreaterThan(1));
     expect(getActiveRun.mock.calls.length).toBeGreaterThanOrEqual(3);
     flow.stop();
   });
 
-  it("coalesces simultaneous child watcher retries into one team refresh", async () => {
+  it('coalesces simultaneous child watcher retries into one team refresh', async () => {
     vi.useFakeTimers();
     const watchSessionTurn = vi.fn(async function* watchSessionTurn() {});
     const getDelegationSnapshot = vi.fn(async () => ({
       schemaVersion: 1 as const,
-      rootSessionId: "root",
-      members: ["child-1", "child-2"].map((sessionId) => ({
+      rootSessionId: 'root',
+      members: ['child-1', 'child-2'].map((sessionId) => ({
         sessionId,
-        parentSessionId: "root",
-        status: "running" as const,
+        parentSessionId: 'root',
+        status: 'running' as const,
       })),
     }));
     const flow = new TuiDelegationFlow({
@@ -1156,13 +1141,13 @@ describe("TuiDelegationFlow", () => {
         getActiveRun: vi.fn(async (sessionId: string) => ({
           schemaVersion: 1 as const,
           sessionId,
-          state: "running" as const,
+          state: 'running' as const,
           turnId: `turn-${sessionId}`,
           actions: { steer: false },
         })),
         watchSessionTurn,
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -1174,25 +1159,25 @@ describe("TuiDelegationFlow", () => {
     flow.stop();
   });
 
-  it("aborts child watchers when the active Session changes", async () => {
+  it('aborts child watchers when the active Session changes', async () => {
     let watcherSignal: AbortSignal | undefined;
     const runtimePort = runtime({
       getDelegationSnapshot: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        rootSessionId: "root",
+        rootSessionId: 'root',
         members: [
           {
-            sessionId: "child-1",
-            parentSessionId: "root",
-            status: "running" as const,
+            sessionId: 'child-1',
+            parentSessionId: 'root',
+            status: 'running' as const,
           },
         ],
       })),
       getActiveRun: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        sessionId: "child-1",
-        state: "running" as const,
-        turnId: "turn-1",
+        sessionId: 'child-1',
+        state: 'running' as const,
+        turnId: 'turn-1',
         actions: { steer: false },
       })),
       watchSessionTurn: vi.fn(async function* watchSessionTurn(
@@ -1202,14 +1187,14 @@ describe("TuiDelegationFlow", () => {
       ) {
         watcherSignal = signal;
         await new Promise<void>((resolve) =>
-          signal.addEventListener("abort", () => resolve(), { once: true }),
+          signal.addEventListener('abort', () => resolve(), { once: true }),
         );
         yield* [];
       }),
     });
     const flow = new TuiDelegationFlow({
       runtime: runtimePort,
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -1220,25 +1205,25 @@ describe("TuiDelegationFlow", () => {
     expect(watcherSignal?.aborted).toBe(true);
   });
 
-  it("keeps a same-turn watcher alive across authoritative refreshes", async () => {
+  it('keeps a same-turn watcher alive across authoritative refreshes', async () => {
     let watcherSignal: AbortSignal | undefined;
     const runtimePort = runtime({
       getDelegationSnapshot: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        rootSessionId: "root",
+        rootSessionId: 'root',
         members: [
           {
-            sessionId: "child-1",
-            parentSessionId: "root",
-            status: "running" as const,
+            sessionId: 'child-1',
+            parentSessionId: 'root',
+            status: 'running' as const,
           },
         ],
       })),
       getActiveRun: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        sessionId: "child-1",
-        state: "running" as const,
-        turnId: "turn-1",
+        sessionId: 'child-1',
+        state: 'running' as const,
+        turnId: 'turn-1',
         actions: { steer: false },
       })),
       watchSessionTurn: vi.fn(async function* watchSessionTurn(
@@ -1248,14 +1233,14 @@ describe("TuiDelegationFlow", () => {
       ) {
         watcherSignal = signal;
         await new Promise<void>((resolve) =>
-          signal.addEventListener("abort", () => resolve(), { once: true }),
+          signal.addEventListener('abort', () => resolve(), { once: true }),
         );
         yield* [];
       }),
     });
     const flow = new TuiDelegationFlow({
       runtime: runtimePort,
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -1268,18 +1253,18 @@ describe("TuiDelegationFlow", () => {
     flow.stop();
   });
 
-  it("publishes Runtime background work and refreshes changes to the full command", async () => {
+  it('publishes Runtime background work and refreshes changes to the full command', async () => {
     const task = {
-      taskId: "bg-1",
-      kind: "bash" as const,
-      status: "failed" as const,
-      ownerSessionId: "root",
-      description: "pnpm test",
+      taskId: 'bg-1',
+      kind: 'bash' as const,
+      status: 'failed' as const,
+      ownerSessionId: 'root',
+      description: 'pnpm test',
       createdAtMs: 100,
       updatedAtMs: 200,
       startedAtMs: 110,
       endedAtMs: 190,
-      lastError: "exit code 1",
+      lastError: 'exit code 1',
     };
     const onBackgroundTasksChanged = vi.fn();
     const runtimePort = runtime({
@@ -1287,32 +1272,32 @@ describe("TuiDelegationFlow", () => {
     });
     const flow = new TuiDelegationFlow({
       runtime: runtimePort,
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onBackgroundTasksChanged,
       onChanged: vi.fn(),
     });
 
     await flow.refresh();
 
-    expect(runtimePort.listBackgroundTasks).toHaveBeenCalledWith("root", {
+    expect(runtimePort.listBackgroundTasks).toHaveBeenCalledWith('root', {
       includeSubagent: true,
     });
     expect(onBackgroundTasksChanged).toHaveBeenLastCalledWith([task]);
-    const updated = { ...task, command: "pnpm test --filter regression" };
+    const updated = { ...task, command: 'pnpm test --filter regression' };
     runtimePort.listBackgroundTasks = vi.fn(async () => [updated]);
     await flow.refresh();
     expect(onBackgroundTasksChanged).toHaveBeenLastCalledWith([updated]);
     flow.stop();
   });
 
-  it("polls background work for a newly created root Session before manual refresh", async () => {
+  it('polls background work for a newly created root Session before manual refresh', async () => {
     vi.useFakeTimers();
     const task = {
-      taskId: "bg-new-session",
-      kind: "bash" as const,
-      status: "running" as const,
-      ownerSessionId: "root",
-      description: "sleep 120",
+      taskId: 'bg-new-session',
+      kind: 'bash' as const,
+      status: 'running' as const,
+      ownerSessionId: 'root',
+      description: 'sleep 120',
       createdAtMs: 100,
       updatedAtMs: 200,
     };
@@ -1320,25 +1305,25 @@ describe("TuiDelegationFlow", () => {
     const onBackgroundTasksChanged = vi.fn();
     const flow = new TuiDelegationFlow({
       runtime: runtime({ listBackgroundTasks }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onBackgroundTasksChanged,
       onChanged: vi.fn(),
     });
 
     try {
       await flow.handleRuntimeEvent({
-        type: "session.start",
+        type: 'session.start',
         timestampMs: 100,
-        source: "runtime",
-        sessionId: "root",
-        turnId: "root-turn",
+        source: 'runtime',
+        sessionId: 'root',
+        turnId: 'root-turn',
         queueItemIds: [],
       });
       expect(listBackgroundTasks).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(1_000);
 
-      expect(listBackgroundTasks).toHaveBeenCalledWith("root", {
+      expect(listBackgroundTasks).toHaveBeenCalledWith('root', {
         includeSubagent: true,
       });
       expect(onBackgroundTasksChanged).toHaveBeenLastCalledWith([task]);
@@ -1348,15 +1333,15 @@ describe("TuiDelegationFlow", () => {
     }
   });
 
-  it("does not keep polling when only delivered terminal task history remains", async () => {
+  it('does not keep polling when only delivered terminal task history remains', async () => {
     vi.useFakeTimers();
     const listBackgroundTasks = vi.fn(async () => [
       {
-        taskId: "bg-delivered",
-        kind: "bash" as const,
-        status: "succeeded" as const,
-        ownerSessionId: "root",
-        description: "completed validation",
+        taskId: 'bg-delivered',
+        kind: 'bash' as const,
+        status: 'succeeded' as const,
+        ownerSessionId: 'root',
+        description: 'completed validation',
         createdAtMs: 100,
         updatedAtMs: 300,
         startedAtMs: 120,
@@ -1366,7 +1351,7 @@ describe("TuiDelegationFlow", () => {
     ]);
     const flow = new TuiDelegationFlow({
       runtime: runtime({ listBackgroundTasks }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
 
@@ -1383,13 +1368,13 @@ describe("TuiDelegationFlow", () => {
     }
   });
 
-  it("shows a promoted subagent as a running background task of the session (owner bug 2026-11-06)", async () => {
+  it('shows a promoted subagent as a running background task of the session (owner bug 2026-11-06)', async () => {
     const promoted: TuiBackgroundTask = {
-      taskId: "bg-promoted",
-      kind: "subagent",
-      status: "running",
-      ownerSessionId: "root",
-      description: "Long child",
+      taskId: 'bg-promoted',
+      kind: 'subagent',
+      status: 'running',
+      ownerSessionId: 'root',
+      description: 'Long child',
       createdAtMs: 100,
       updatedAtMs: 200,
       startedAtMs: 120,
@@ -1397,7 +1382,7 @@ describe("TuiDelegationFlow", () => {
     const onBackgroundTasksChanged = vi.fn();
     const flow = new TuiDelegationFlow({
       runtime: runtime({ listBackgroundTasks: vi.fn(async () => [promoted]) }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onBackgroundTasksChanged,
       onChanged: vi.fn(),
     });
@@ -1411,14 +1396,14 @@ describe("TuiDelegationFlow", () => {
     flow.stop();
   });
 
-  it("keeps polling while a promoted subagent runs after the root Turn ended, and settles when its result is delivered", async () => {
+  it('keeps polling while a promoted subagent runs after the root Turn ended, and settles when its result is delivered', async () => {
     vi.useFakeTimers();
     const promoted: TuiBackgroundTask = {
-      taskId: "bg-promoted",
-      kind: "subagent",
-      status: "running",
-      ownerSessionId: "root",
-      description: "Long child",
+      taskId: 'bg-promoted',
+      kind: 'subagent',
+      status: 'running',
+      ownerSessionId: 'root',
+      description: 'Long child',
       createdAtMs: 100,
       updatedAtMs: 200,
       startedAtMs: 120,
@@ -1428,7 +1413,7 @@ describe("TuiDelegationFlow", () => {
     const onBackgroundTasksChanged = vi.fn();
     const flow = new TuiDelegationFlow({
       runtime: runtime({ listBackgroundTasks }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onBackgroundTasksChanged,
       onChanged: vi.fn(),
     });
@@ -1440,11 +1425,11 @@ describe("TuiDelegationFlow", () => {
       // The root Turn ends while the promoted child keeps running: the
       // status-change loop must not go quiet — the row stays visible.
       await flow.handleRuntimeEvent({
-        type: "session.finish",
+        type: 'session.finish',
         timestampMs: 300,
-        source: "runtime",
-        sessionId: "root",
-        turnId: "root-turn",
+        source: 'runtime',
+        sessionId: 'root',
+        turnId: 'root-turn',
         queueItemIds: [],
       });
       await vi.advanceTimersByTimeAsync(1_000);
@@ -1457,7 +1442,7 @@ describe("TuiDelegationFlow", () => {
       tasks = [
         {
           ...promoted,
-          status: "succeeded",
+          status: 'succeeded',
           endedAtMs: 400,
           updatedAtMs: 400,
           deliveredAtMs: 500,
@@ -1475,13 +1460,13 @@ describe("TuiDelegationFlow", () => {
     }
   });
 
-  it("opens one unified feature screen for Agent Team and Runtime background work", async () => {
+  it('opens one unified feature screen for Agent Team and Runtime background work', async () => {
     const backgroundTask = {
-      taskId: "bg-1",
-      kind: "bash" as const,
-      status: "running" as const,
-      ownerSessionId: "root",
-      description: "pnpm test",
+      taskId: 'bg-1',
+      kind: 'bash' as const,
+      status: 'running' as const,
+      ownerSessionId: 'root',
+      description: 'pnpm test',
       createdAtMs: 100,
       updatedAtMs: 200,
     };
@@ -1498,8 +1483,8 @@ describe("TuiDelegationFlow", () => {
     const pushFeature = vi.fn((input: { screen: typeof screen }) => {
       screen = input.screen;
       return {
-        id: input.screen?.id ?? "unknown",
-        close: input.screen?.id === "transcript" ? transcriptClose : taskClose,
+        id: input.screen?.id ?? 'unknown',
+        close: input.screen?.id === 'transcript' ? transcriptClose : taskClose,
         isActive: () => true,
       };
     });
@@ -1507,14 +1492,14 @@ describe("TuiDelegationFlow", () => {
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-1",
-              parentSessionId: "root",
-              agentName: "reviewer",
-              task: "Review the implementation",
-              status: "running" as const,
+              sessionId: 'child-1',
+              parentSessionId: 'root',
+              agentName: 'reviewer',
+              task: 'Review the implementation',
+              status: 'running' as const,
               createdAtMs: 100,
               updatedAtMs: 200,
             },
@@ -1523,22 +1508,22 @@ describe("TuiDelegationFlow", () => {
         getActiveRun: vi.fn(async (sessionId: string) => ({
           schemaVersion: 1 as const,
           sessionId,
-          state: "running" as const,
-          turnId: "turn-child",
+          state: 'running' as const,
+          turnId: 'turn-child',
           actions: { steer: false },
         })),
         getMessages: vi.fn(async () => [
           {
-            id: "assistant-1",
-            turnId: "turn-child",
-            role: "assistant" as const,
-            content: "Child transcript response",
+            id: 'assistant-1',
+            turnId: 'turn-child',
+            role: 'assistant' as const,
+            content: 'Child transcript response',
             timestamp: 200,
           },
         ]),
         listBackgroundTasks: vi.fn(async () => [backgroundTask]),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       surfaceHost: { pushFeature } as never,
       openSession,
       onChanged: vi.fn(),
@@ -1547,22 +1532,22 @@ describe("TuiDelegationFlow", () => {
     await flow.showTasks();
 
     expect(pushFeature).toHaveBeenCalledOnce();
-    expect(screen?.id).toBe("background-work");
-    expect(screen?.render(100).join("\n")).toContain("reviewer");
-    expect(screen?.render(100).join("\n")).toContain("pnpm test");
-    screen?.handleInput("\r");
+    expect(screen?.id).toBe('background-work');
+    expect(screen?.render(100).join('\n')).toContain('reviewer');
+    expect(screen?.render(100).join('\n')).toContain('pnpm test');
+    screen?.handleInput('\r');
     await vi.waitFor(() => expect(pushFeature).toHaveBeenCalledTimes(2));
-    expect(screen?.id).toBe("transcript");
-    screen?.handleInput("\r");
-    expect(
-      stripVTControlCharacters(screen?.render(100).join("\n") ?? ""),
-    ).toContain("Child transcript response");
+    expect(screen?.id).toBe('transcript');
+    screen?.handleInput('\r');
+    expect(stripVTControlCharacters(screen?.render(100).join('\n') ?? '')).toContain(
+      'Child transcript response',
+    );
     expect(openSession).not.toHaveBeenCalled();
     expect(taskClose).not.toHaveBeenCalled();
     flow.stop();
   });
 
-  it("does not open a stale Agent transcript after the task center closes", async () => {
+  it('does not open a stale Agent transcript after the task center closes', async () => {
     let resolveMessages: ((messages: readonly []) => void) | undefined;
     const getMessages = vi.fn(
       async () =>
@@ -1590,7 +1575,7 @@ describe("TuiDelegationFlow", () => {
       }) => {
         taskScreen = input.screen;
         return {
-          id: input.screen?.id ?? "unknown",
+          id: input.screen?.id ?? 'unknown',
           close: () => {
             taskScreenActive = false;
             return true;
@@ -1603,38 +1588,36 @@ describe("TuiDelegationFlow", () => {
       runtime: runtime({
         getDelegationSnapshot: vi.fn(async () => ({
           schemaVersion: 1 as const,
-          rootSessionId: "root",
+          rootSessionId: 'root',
           members: [
             {
-              sessionId: "child-1",
-              parentSessionId: "root",
-              agentName: "reviewer",
-              task: "Review the implementation",
-              status: "running" as const,
+              sessionId: 'child-1',
+              parentSessionId: 'root',
+              agentName: 'reviewer',
+              task: 'Review the implementation',
+              status: 'running' as const,
             },
           ],
         })),
         getActiveRun: vi.fn(async (sessionId: string) => ({
           schemaVersion: 1 as const,
           sessionId,
-          state: "running" as const,
-          turnId: "turn-child",
+          state: 'running' as const,
+          turnId: 'turn-child',
           actions: { steer: false },
         })),
         getMessages,
         listBackgroundTasks: vi.fn(async () => []),
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       surfaceHost: { pushFeature } as never,
       onChanged: vi.fn(),
     });
 
     await flow.showTasks();
-    taskScreen?.handleInput("\r");
-    await vi.waitFor(() =>
-      expect(getMessages).toHaveBeenCalledWith("child-1", 200),
-    );
-    taskScreen?.handleInput("\u001B");
+    taskScreen?.handleInput('\r');
+    await vi.waitFor(() => expect(getMessages).toHaveBeenCalledWith('child-1', 200));
+    taskScreen?.handleInput('\u001B');
     resolveMessages?.([]);
     await vi.waitFor(() => expect(taskScreenActive).toBe(false));
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1643,20 +1626,18 @@ describe("TuiDelegationFlow", () => {
     flow.stop();
   });
 
-  it("polls once more when the root Turn finishes during an older background task query", async () => {
+  it('polls once more when the root Turn finishes during an older background task query', async () => {
     vi.useFakeTimers();
     const task = {
-      taskId: "bg-after-finish",
-      kind: "bash" as const,
-      status: "running" as const,
-      ownerSessionId: "root",
-      description: "pnpm test",
+      taskId: 'bg-after-finish',
+      kind: 'bash' as const,
+      status: 'running' as const,
+      ownerSessionId: 'root',
+      description: 'pnpm test',
       createdAtMs: 100,
       updatedAtMs: 200,
     };
-    let finishStalePoll:
-      | ((tasks: readonly (typeof task)[]) => void)
-      | undefined;
+    let finishStalePoll: ((tasks: readonly (typeof task)[]) => void) | undefined;
     const listBackgroundTasks = vi
       .fn()
       .mockResolvedValueOnce([])
@@ -1673,13 +1654,12 @@ describe("TuiDelegationFlow", () => {
         getActiveRun: vi.fn(async (sessionId: string) => ({
           schemaVersion: 1 as const,
           sessionId,
-          state:
-            sessionId === "root" ? ("running" as const) : ("idle" as const),
+          state: sessionId === 'root' ? ('running' as const) : ('idle' as const),
           actions: { steer: false },
         })),
         listBackgroundTasks,
       }),
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onBackgroundTasksChanged,
       onChanged: vi.fn(),
     });
@@ -1687,25 +1667,21 @@ describe("TuiDelegationFlow", () => {
     try {
       await flow.refresh();
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(finishStalePoll).toBeTypeOf("function");
+      expect(finishStalePoll).toBeTypeOf('function');
 
       await flow.handleRuntimeEvent({
-        type: "session.finish",
+        type: 'session.finish',
         timestampMs: 300,
-        source: "runtime",
-        sessionId: "root",
-        turnId: "root-turn",
+        source: 'runtime',
+        sessionId: 'root',
+        turnId: 'root-turn',
         queueItemIds: [],
       });
       finishStalePoll?.([]);
-      await vi.waitFor(() =>
-        expect(listBackgroundTasks).toHaveBeenCalledTimes(2),
-      );
+      await vi.waitFor(() => expect(listBackgroundTasks).toHaveBeenCalledTimes(2));
 
       await vi.advanceTimersByTimeAsync(1_000);
-      await vi.waitFor(() =>
-        expect(listBackgroundTasks).toHaveBeenCalledTimes(3),
-      );
+      await vi.waitFor(() => expect(listBackgroundTasks).toHaveBeenCalledTimes(3));
       expect(onBackgroundTasksChanged).toHaveBeenLastCalledWith([task]);
     } finally {
       flow.stop();
@@ -1713,92 +1689,89 @@ describe("TuiDelegationFlow", () => {
     }
   });
 
-  it("finds the root team when opened from a nested child Session", async () => {
+  it('finds the root team when opened from a nested child Session', async () => {
     const transcript = new TranscriptStore();
     const getSession = vi.fn(async (sessionId: string) => {
-      if (sessionId === "child-a") {
+      if (sessionId === 'child-a') {
         return {
           sessionId,
-          parentSessionId: "root",
-          sessionType: "branch" as const,
-          sessionKind: "task",
-          visibility: "visible" as const,
+          parentSessionId: 'root',
+          sessionType: 'branch' as const,
+          sessionKind: 'task',
+          visibility: 'visible' as const,
         };
       }
       return {
-        sessionId: "root",
-        sessionType: "root" as const,
-        visibility: "visible" as const,
+        sessionId: 'root',
+        sessionType: 'root' as const,
+        visibility: 'visible' as const,
       };
     });
     const runtimePort = runtime({ getSession });
     const flow = new TuiDelegationFlow({
       runtime: runtimePort,
       currentSession: () => ({
-        sessionId: "child-b",
-        parentSessionId: "child-a",
-        sessionType: "branch",
-        sessionKind: "task",
-        visibility: "visible",
+        sessionId: 'child-b',
+        parentSessionId: 'child-a',
+        sessionType: 'branch',
+        sessionKind: 'task',
+        visibility: 'visible',
       }),
       onChanged: vi.fn(),
     });
 
     await flow.refresh();
 
-    expect(getSession.mock.calls.map(([sessionId]) => sessionId)).toEqual([
-      "child-a",
-      "root",
-    ]);
-    expect(runtimePort.getDelegationSnapshot).toHaveBeenCalledWith("root");
-    expect(transcript.get("agent-team:root")).toBeUndefined();
+    expect(getSession.mock.calls.map(([sessionId]) => sessionId)).toEqual(['child-a', 'root']);
+    expect(runtimePort.getDelegationSnapshot).toHaveBeenCalledWith('root');
+    expect(transcript.get('agent-team:root')).toBeUndefined();
     expect(flow.agentCounts()).toEqual({ active: 0, total: 0, waiting: 0 });
   });
 
-  it("marks a child as waiting when its Runtime interaction blocks", async () => {
+  it('marks a child as waiting when its Runtime interaction blocks', async () => {
     const runtimePort = runtime({
       getDelegationSnapshot: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        rootSessionId: "root",
+        rootSessionId: 'root',
         members: [
           {
-            sessionId: "child-1",
-            parentSessionId: "root",
-            status: "running" as const,
+            sessionId: 'child-1',
+            parentSessionId: 'root',
+            status: 'running' as const,
           },
         ],
       })),
       getActiveRun: vi.fn(async () => ({
         schemaVersion: 1 as const,
-        sessionId: "child-1",
-        state: "running" as const,
-        turnId: "turn-1",
+        sessionId: 'child-1',
+        state: 'running' as const,
+        turnId: 'turn-1',
         actions: { steer: false },
       })),
     });
     const flow = new TuiDelegationFlow({
       runtime: runtimePort,
-      currentSession: () => ({ sessionId: "root" }),
+      currentSession: () => ({ sessionId: 'root' }),
       onChanged: vi.fn(),
     });
     await flow.refresh();
 
     await flow.handleRuntimeEvent({
-      type: "permission.ask",
+      type: 'permission.ask',
       timestampMs: 500,
-      source: "runtime",
-      sessionId: "child-1",
+      source: 'runtime',
+      sessionId: 'child-1',
       request: {
-        requestId: "permission-1",
-        sessionId: "child-1",
-        toolName: "write",
-        description: "Write a file",
+        requestId: 'permission-1',
+        sessionId: 'child-1',
+        toolName: 'write',
+        description: 'Write a file',
       },
     });
 
     expect(flow.snapshot().members[0]).toMatchObject({
-      status: "waiting",
-      activity: "Waiting for approval",
+      status: 'waiting',
+      activity: 'Waiting for approval',
     });
     flow.stop();
   });
@@ -1970,56 +1943,56 @@ describe("TuiDelegationFlow", () => {
       }
     });
 
-    it("holds notificationHandoffPending across the turn-finish to wake-up start gap, expires after 60s, and keeps polling while notification is pending", async () => {
+    it('holds notificationHandoffPending across the turn-finish to wake-up start gap, expires after 60s, and keeps polling while notification is pending', async () => {
       vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-12-21T12:00:00Z"));
+      vi.setSystemTime(new Date('2026-12-21T12:00:00Z'));
       const adoptRuntimeTurn = vi.fn();
       const listBackgroundTasks = vi
         .fn()
         // Initial running task observed during root turn
         .mockResolvedValueOnce([
           {
-            taskId: "task-wake-1",
-            kind: "bash" as const,
-            status: "running" as const,
+            taskId: 'task-wake-1',
+            kind: 'bash' as const,
+            status: 'running' as const,
             updatedAtMs: Date.now(),
           },
         ])
         // Task finished with pending notification -> keep polling
         .mockResolvedValueOnce([
           {
-            taskId: "task-wake-1",
-            kind: "bash" as const,
-            status: "succeeded" as const,
+            taskId: 'task-wake-1',
+            kind: 'bash' as const,
+            status: 'succeeded' as const,
             updatedAtMs: Date.now(),
-            notification: { state: "pending" as const },
+            notification: { state: 'pending' as const },
           },
         ])
         // Runtime settled notification onto delivery turn-2 (session.start not yet seen)
         .mockResolvedValueOnce([
           {
-            taskId: "task-wake-1",
-            kind: "bash" as const,
-            status: "succeeded" as const,
+            taskId: 'task-wake-1',
+            kind: 'bash' as const,
+            status: 'succeeded' as const,
             updatedAtMs: Date.now(),
             deliveredAtMs: Date.now(),
-            notification: { state: "settled" as const, turnId: "turn-2" },
+            notification: { state: 'settled' as const, turnId: 'turn-2' },
           },
         ])
         .mockResolvedValue([
           {
-            taskId: "task-wake-1",
-            kind: "bash" as const,
-            status: "succeeded" as const,
+            taskId: 'task-wake-1',
+            kind: 'bash' as const,
+            status: 'succeeded' as const,
             updatedAtMs: Date.now(),
             deliveredAtMs: Date.now(),
-            notification: { state: "settled" as const, turnId: "turn-2" },
+            notification: { state: 'settled' as const, turnId: 'turn-2' },
           },
         ]);
 
       const flow = new TuiDelegationFlow({
         runtime: runtime({ listBackgroundTasks }),
-        currentSession: () => ({ sessionId: "root" }),
+        currentSession: () => ({ sessionId: 'root' }),
         machineStatus: true,
         adoptRuntimeTurn,
         onChanged: vi.fn(),
@@ -2028,15 +2001,15 @@ describe("TuiDelegationFlow", () => {
       try {
         await flow.refresh();
         await flow.handleRuntimeEvent({
-          type: "session.start",
-          sessionId: "root",
-          turnId: "turn-1",
+          type: 'session.start',
+          sessionId: 'root',
+          turnId: 'turn-1',
           timestampMs: Date.now(),
         });
         await flow.handleRuntimeEvent({
-          type: "session.finish",
-          sessionId: "root",
-          turnId: "turn-1",
+          type: 'session.finish',
+          sessionId: 'root',
+          turnId: 'turn-1',
           timestampMs: Date.now(),
         });
         expect(flow.hasNotificationHandoffPending()).toBe(false);
@@ -2053,50 +2026,46 @@ describe("TuiDelegationFlow", () => {
 
         // When turn-2 starts, adoptRuntimeTurn is called and handoff clears
         await flow.handleRuntimeEvent({
-          type: "session.start",
-          sessionId: "root",
-          turnId: "turn-2",
+          type: 'session.start',
+          sessionId: 'root',
+          turnId: 'turn-2',
           timestampMs: Date.now(),
         });
-        expect(adoptRuntimeTurn).toHaveBeenCalledWith(
-          "root",
-          "turn-2",
-          expect.any(Number),
-        );
+        expect(adoptRuntimeTurn).toHaveBeenCalledWith('root', 'turn-2', expect.any(Number));
         expect(flow.hasNotificationHandoffPending()).toBe(false);
       } finally {
         flow.stop();
       }
     });
 
-    it("expires stale notification handoffs after 60s without re-arming them and stops polling once expired", async () => {
+    it('expires stale notification handoffs after 60s without re-arming them and calls onChanged even after polling stops', async () => {
       vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-12-21T12:00:00Z"));
+      vi.setSystemTime(new Date('2026-12-21T12:00:00Z'));
       const onChanged = vi.fn();
       const listBackgroundTasks = vi
         .fn()
         .mockResolvedValueOnce([
           {
-            taskId: "task-expire-1",
-            kind: "bash" as const,
-            status: "running" as const,
+            taskId: 'task-expire-1',
+            kind: 'bash' as const,
+            status: 'running' as const,
             updatedAtMs: Date.now(),
           },
         ])
         .mockResolvedValue([
           {
-            taskId: "task-expire-1",
-            kind: "bash" as const,
-            status: "succeeded" as const,
+            taskId: 'task-expire-1',
+            kind: 'bash' as const,
+            status: 'succeeded' as const,
             updatedAtMs: Date.now(),
             deliveredAtMs: Date.now(),
-            notification: { state: "settled" as const, turnId: "turn-never-started" },
+            notification: { state: 'settled' as const, turnId: 'turn-never-started' },
           },
         ]);
 
       const flow = new TuiDelegationFlow({
         runtime: runtime({ listBackgroundTasks }),
-        currentSession: () => ({ sessionId: "root" }),
+        currentSession: () => ({ sessionId: 'root' }),
         machineStatus: true,
         onChanged,
       });
@@ -2110,285 +2079,395 @@ describe("TuiDelegationFlow", () => {
         const pollsAfterSettle = listBackgroundTasks.mock.calls.length;
         onChanged.mockClear();
 
-        // While the handoff is pending, polling continues to check for a missed wake-up turn.
         await vi.advanceTimersByTimeAsync(59_999);
-        expect(listBackgroundTasks.mock.calls.length).toBeGreaterThan(pollsAfterSettle);
+        expect(listBackgroundTasks).toHaveBeenCalledTimes(pollsAfterSettle);
         expect(flow.hasNotificationHandoffPending()).toBe(true);
         expect(onChanged).not.toHaveBeenCalled();
 
         await vi.advanceTimersByTimeAsync(1);
-        expect(flow.hasNotificationHandoffPending()).toBe(false);
-        expect(onChanged).toHaveBeenCalledOnce();
-
-        const pollsAfterExpiry = listBackgroundTasks.mock.calls.length;
-        await vi.advanceTimersByTimeAsync(5_000);
-        expect(listBackgroundTasks).toHaveBeenCalledTimes(pollsAfterExpiry);
-      } finally {
-        flow.stop();
-      }
-    });
-
-    it("keeps polling while handoff is pending, adopts a missed wake-up turn via getActiveRun, and settles back to idle", async () => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-12-21T12:00:00Z"));
-      const adoptRuntimeTurn = vi.fn();
-      const onChanged = vi.fn();
-      let activeRunState: {
-        schemaVersion: 1;
-        sessionId: string;
-        state: "idle" | "running" | "terminal";
-        turnId?: string;
-        actions: { steer: boolean };
-      } = {
-        schemaVersion: 1,
-        sessionId: "root",
-        state: "idle",
-        actions: { steer: false },
-      };
-      const getActiveRun = vi.fn(async () => activeRunState);
-      const listBackgroundTasks = vi
-        .fn()
-        .mockResolvedValueOnce([
-          {
-            taskId: "task-heal-1",
-            kind: "bash" as const,
-            status: "running" as const,
-            updatedAtMs: Date.now(),
-          },
-        ])
-        .mockResolvedValue([
-          {
-            taskId: "task-heal-1",
-            kind: "bash" as const,
-            status: "succeeded" as const,
-            updatedAtMs: Date.now(),
-            deliveredAtMs: Date.now(),
-            notification: { state: "settled" as const, turnId: "turn-wake-missed" },
-          },
-        ]);
-
-      const flow = new TuiDelegationFlow({
-        runtime: runtime({ listBackgroundTasks, getActiveRun }),
-        currentSession: () => ({ sessionId: "root" }),
-        machineStatus: true,
-        adoptRuntimeTurn,
-        onChanged,
-      });
-
-      try {
-        await flow.refresh();
-        await flow.handleRuntimeEvent({
-          type: "session.start",
-          sessionId: "root",
-          turnId: "turn-1",
-          timestampMs: Date.now(),
-        });
-        await flow.handleRuntimeEvent({
-          type: "session.finish",
-          sessionId: "root",
-          turnId: "turn-1",
-          timestampMs: Date.now(),
-        });
-
-        // First poll observes task settled onto turn-wake-missed -> arms pending handoff.
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(flow.hasNotificationHandoffPending()).toBe(true);
-        expect(listBackgroundTasks).toHaveBeenCalledTimes(2);
-
-        // Next poll sees activeRun still idle -> keeps polling while handoff is pending.
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(getActiveRun).toHaveBeenCalled();
-        expect(flow.hasNotificationHandoffPending()).toBe(true);
-        expect(adoptRuntimeTurn).not.toHaveBeenCalled();
-
-        // Missed session.start: getActiveRun reports wake-up turn running -> adopt it!
-        onChanged.mockClear();
-        activeRunState = {
-          schemaVersion: 1,
-          sessionId: "root",
-          state: "running",
-          turnId: "turn-wake-missed",
-          actions: { steer: false },
-        };
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(adoptRuntimeTurn).toHaveBeenCalledWith(
-          "root",
-          "turn-wake-missed",
-          expect.any(Number),
-        );
-        expect(flow.hasNotificationHandoffPending()).toBe(false);
-        expect(onChanged).toHaveBeenCalledOnce();
-
-        // Missed session.finish: poll keeps running for poll-adopted turn and settles when idle.
-        onChanged.mockClear();
-        activeRunState = {
-          schemaVersion: 1,
-          sessionId: "root",
-          state: "terminal",
-          turnId: "turn-wake-missed",
-          actions: { steer: false },
-        };
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(onChanged).toHaveBeenCalledOnce();
-
-        const pollsAfterSettle = listBackgroundTasks.mock.calls.length;
-        await vi.advanceTimersByTimeAsync(3_000);
         expect(listBackgroundTasks).toHaveBeenCalledTimes(pollsAfterSettle);
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
+        expect(onChanged).toHaveBeenCalledOnce();
       } finally {
         flow.stop();
       }
     });
+  
 
-    it("opens a new pending handoff when a previously settled task re-notifies onto a new turnId", async () => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-12-21T12:00:00Z"));
-      const onChanged = vi.fn();
-      let tasks: TuiBackgroundTask[] = [
-        {
-          taskId: "task-renotify-1",
-          kind: "bash",
-          status: "succeeded",
-          updatedAtMs: Date.now(),
-          deliveredAtMs: Date.now(),
-          notification: { state: "settled", turnId: "turn-old" },
-        },
-      ];
-      const listBackgroundTasks = vi.fn(async () => tasks);
+    it('does not hold notification handoff open for cold-attached historical settled Tasks', async () => {
       const flow = new TuiDelegationFlow({
-        runtime: runtime({ listBackgroundTasks }),
-        currentSession: () => ({ sessionId: "root" }),
+        runtime: runtime({
+          listBackgroundTasks: vi.fn(async () => [
+            bashTask({
+              status: 'succeeded',
+              endedAtMs: 200,
+              updatedAtMs: 200,
+              deliveredAtMs: 205,
+              notification: { state: 'settled', turnId: 'historical-turn' },
+            }),
+          ]),
+        }),
+        currentSession: () => ({ sessionId: 'root' }),
+        machineStatus: true,
+        onChanged: vi.fn(),
+      });
+
+      await flow.refresh();
+      expect(flow.backgroundTaskCount()).toBe(0);
+      expect(flow.hasNotificationHandoffPending()).toBe(false);
+      flow.stop();
+    });
+
+
+    it('notifies onChanged when refresh() clears a pending notification handoff via activeRun without task changes', async () => {
+      vi.useFakeTimers();
+      const finished = { status: 'succeeded' as const, endedAtMs: 300, updatedAtMs: 300 };
+      let tasks: TuiBackgroundTask[] = [bashTask({ ...finished, notification: { state: 'pending' } })];
+      let activeTurnId: string | undefined;
+      const onChanged = vi.fn();
+      const flow = new TuiDelegationFlow({
+        runtime: runtime({
+          listBackgroundTasks: vi.fn(async () => tasks),
+          getActiveRun: vi.fn(async (sessionId: string) => ({
+            schemaVersion: 1 as const,
+            sessionId,
+            state: activeTurnId ? ('running' as const) : ('idle' as const),
+            ...(activeTurnId ? { turnId: activeTurnId } : {}),
+            actions: { steer: false },
+          })),
+        }),
+        currentSession: () => ({ sessionId: 'root' }),
         machineStatus: true,
         onChanged,
       });
 
       try {
         await flow.refresh();
-        expect(flow.hasNotificationHandoffPending()).toBe(false);
+        tasks = [bashTask({ ...finished, notification: { state: 'settled', turnId: 'turn-2' } })];
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(flow.hasNotificationHandoffPending()).toBe(true);
 
-        await flow.handleRuntimeEvent({
-          type: "session.start",
-          sessionId: "root",
-          turnId: "turn-1",
-          timestampMs: Date.now(),
+        // `session.start(turn-2)` was missed, and a subsequent `refresh()` sees `tasks` unchanged
+        // while `getActiveRun('root')` now reports `turn-2`. `onChanged` must fire after clearing.
+        activeTurnId = 'turn-2';
+        const adopted: Array<{ sessionId: string; turnId: string }> = [];
+        let sawClearedAfterAdoptDuringOnChanged = false;
+        const flowWithAdopt = new TuiDelegationFlow({
+          runtime: runtime({
+            listBackgroundTasks: vi.fn(async () => tasks),
+            getActiveRun: vi.fn(async (sessionId: string) => ({
+              schemaVersion: 1 as const,
+              sessionId,
+              state: activeTurnId ? ('running' as const) : ('idle' as const),
+              ...(activeTurnId ? { turnId: activeTurnId } : {}),
+              actions: { steer: false },
+            })),
+          }),
+          currentSession: () => ({ sessionId: 'root' }),
+          machineStatus: true,
+          adoptRuntimeTurn: (sessionId, turnId) => adopted.push({ sessionId, turnId }),
+          onChanged,
         });
-        await flow.handleRuntimeEvent({
-          type: "session.finish",
-          sessionId: "root",
-          turnId: "turn-1",
-          timestampMs: Date.now(),
-        });
+        activeTurnId = undefined;
+        tasks = [bashTask({ ...finished, notification: { state: 'pending' } })];
+        await flowWithAdopt.refresh();
+        tasks = [bashTask({ ...finished, notification: { state: 'settled', turnId: 'turn-2' } })];
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(flowWithAdopt.hasNotificationHandoffPending()).toBe(true);
 
-        // Task re-notifies directly onto turn-2 without an intervening pending snapshot.
+        activeTurnId = 'turn-2';
+        onChanged.mockImplementation(() => {
+          if (!flowWithAdopt.hasNotificationHandoffPending() && adopted.length === 1) {
+            sawClearedAfterAdoptDuringOnChanged = true;
+          }
+        });
+        await flowWithAdopt.refresh();
+        expect(flowWithAdopt.hasNotificationHandoffPending()).toBe(false);
+        expect(adopted).toEqual([{ sessionId: 'root', turnId: 'turn-2' }]);
+        expect(sawClearedAfterAdoptDuringOnChanged).toBe(true);
+        flowWithAdopt.stop();
+      } finally {
+        flow.stop();
+      }
+    });
+
+
+    it('adopts the delivery Turn into shared projection before clearing handoff on session.start or poll', async () => {
+      vi.useFakeTimers();
+      const finished = { status: 'succeeded' as const, endedAtMs: 300, updatedAtMs: 300 };
+      let tasks: TuiBackgroundTask[] = [bashTask({ ...finished, notification: { state: 'pending' } })];
+      let liveProjectedTurnId: string | undefined;
+      const observedFrames: Array<{ handoff: boolean; liveTurnId: string | undefined }> = [];
+      let activeRunState: 'idle' | 'running' = 'idle';
+      let activeRunTurnId: string | undefined;
+      const flow = new TuiDelegationFlow({
+        runtime: runtime({
+          listBackgroundTasks: vi.fn(async () => tasks),
+          getActiveRun: vi.fn(async (sessionId: string) => ({
+            schemaVersion: 1 as const,
+            sessionId,
+            state: activeRunState,
+            ...(activeRunTurnId ? { turnId: activeRunTurnId } : {}),
+            actions: { steer: false },
+          })),
+        }),
+        currentSession: () => ({ sessionId: 'root' }),
+        machineStatus: true,
+        adoptRuntimeTurn: (_sessionId, turnId) => {
+          liveProjectedTurnId = turnId;
+        },
+        onChanged: () => {
+          observedFrames.push({
+            handoff: flow.hasNotificationHandoffPending(),
+            liveTurnId: liveProjectedTurnId,
+          });
+        },
+      });
+
+      try {
+        // Case A: `session.start` arrives while outer `getActiveRun` would still be delayed.
+        await flow.handleRuntimeEvent(rootLifecycle('session.start', 'turn-1'));
+        liveProjectedTurnId = undefined;
+        await flow.handleRuntimeEvent(rootLifecycle('session.finish', 'turn-1'));
+        await vi.advanceTimersByTimeAsync(1_000);
+        tasks = [bashTask({ ...finished, notification: { state: 'settled', turnId: 'turn-2' } })];
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(flow.hasNotificationHandoffPending()).toBe(true);
+
+        observedFrames.length = 0;
+        await flow.handleRuntimeEvent(rootLifecycle('session.start', 'turn-2'));
+        // Every rendered frame after `session.start(turn-2)` already sees `liveTurnId === 'turn-2'`.
+        expect(observedFrames.length).toBeGreaterThan(0);
+        expect(observedFrames.every((frame) => frame.handoff || frame.liveTurnId === 'turn-2')).toBe(
+          true,
+        );
+
+        // Case B: `session.start(turn-3)` is missed; background poll discovers running `turn-3`.
+        liveProjectedTurnId = undefined;
+        await flow.handleRuntimeEvent(rootLifecycle('session.finish', 'turn-2'));
         tasks = [
-          {
-            taskId: "task-renotify-1",
-            kind: "bash",
-            status: "succeeded",
-            updatedAtMs: Date.now(),
-            deliveredAtMs: Date.now(),
-            notification: { state: "settled", turnId: "turn-2" },
-          },
+          bashTask({
+            taskId: 'bash-next',
+            ...finished,
+            notification: { state: 'pending' },
+          }),
+        ];
+        await vi.advanceTimersByTimeAsync(1_000);
+        tasks = [
+          bashTask({
+            taskId: 'bash-next',
+            ...finished,
+            notification: { state: 'settled', turnId: 'turn-3' },
+          }),
         ];
         await vi.advanceTimersByTimeAsync(1_000);
         expect(flow.hasNotificationHandoffPending()).toBe(true);
 
-        onChanged.mockClear();
-        await flow.handleRuntimeEvent({
-          type: "session.start",
-          sessionId: "root",
-          turnId: "turn-2",
-          timestampMs: Date.now(),
-        });
+        observedFrames.length = 0;
+        activeRunState = 'running';
+        activeRunTurnId = 'turn-3';
+        await vi.advanceTimersByTimeAsync(1_000);
         expect(flow.hasNotificationHandoffPending()).toBe(false);
-        expect(onChanged).toHaveBeenCalledOnce();
+        expect(liveProjectedTurnId).toBe('turn-3');
+        expect(observedFrames.every((frame) => frame.handoff || frame.liveTurnId === 'turn-3')).toBe(
+          true,
+        );
       } finally {
         flow.stop();
       }
     });
 
-    it("ignores stale getActiveRun responses when root lifecycle generation advances", async () => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-12-21T12:00:00Z"));
-      const adoptRuntimeTurn = vi.fn();
-      let resolveStaleRun: ((value: {
-        schemaVersion: 1;
-        sessionId: string;
-        state: "running";
-        turnId: string;
-        actions: { steer: boolean };
-      }) => void) | undefined;
-      const getActiveRun = vi
-        .fn()
-        .mockResolvedValueOnce({
-          schemaVersion: 1 as const,
-          sessionId: "root",
-          state: "idle" as const,
-          actions: { steer: false },
-        })
-        .mockImplementationOnce(
-          () =>
-            new Promise((resolve) => {
-              resolveStaleRun = resolve;
-            }),
-        );
-      const listBackgroundTasks = vi
-        .fn()
-        .mockResolvedValueOnce([
-          {
-            taskId: "task-gen-1",
-            kind: "bash" as const,
-            status: "running" as const,
-            updatedAtMs: Date.now(),
-          },
-        ])
-        .mockResolvedValue([
-          {
-            taskId: "task-gen-1",
-            kind: "bash" as const,
-            status: "succeeded" as const,
-            updatedAtMs: Date.now(),
-            deliveredAtMs: Date.now(),
-            notification: { state: "settled" as const, turnId: "turn-stale" },
-          },
-        ]);
 
+    it('expires an unconfirmed notification handoff after 60s without re-arming from unchanged Task snapshots', async () => {
+      vi.useFakeTimers();
+      const finished = { status: 'succeeded' as const, endedAtMs: 300, updatedAtMs: 300 };
+      let tasks: TuiBackgroundTask[] = [bashTask({ ...finished, notification: { state: 'pending' } })];
+      const listBackgroundTasks = vi.fn(async () => tasks);
+      const onChanged = vi.fn();
       const flow = new TuiDelegationFlow({
-        runtime: runtime({ listBackgroundTasks, getActiveRun }),
-        currentSession: () => ({ sessionId: "root" }),
+        runtime: runtime({
+          listBackgroundTasks,
+          getActiveRun: vi.fn(async (sessionId: string) => ({
+            schemaVersion: 1 as const,
+            sessionId,
+            state: 'idle' as const,
+            actions: { steer: false },
+          })),
+        }),
+        currentSession: () => ({ sessionId: 'root' }),
         machineStatus: true,
-        adoptRuntimeTurn,
+        onChanged,
+      });
+
+      try {
+        await flow.handleRuntimeEvent(rootLifecycle('session.start', 'turn-1'));
+        await flow.handleRuntimeEvent(rootLifecycle('session.finish', 'turn-1'));
+        await vi.advanceTimersByTimeAsync(1_000);
+        tasks = [bashTask({ ...finished, notification: { state: 'settled', turnId: 'turn-lost' } })];
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(flow.hasNotificationHandoffPending()).toBe(true);
+
+        onChanged.mockClear();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
+        expect(onChanged).toHaveBeenCalled();
+
+        // Subsequent time advances must neither re-arm `turn-lost` nor keep polling forever.
+        const callsAtExpiry = listBackgroundTasks.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
+        expect(listBackgroundTasks.mock.calls.length).toBe(callsAtExpiry);
+      } finally {
+        flow.stop();
+      }
+    });
+
+
+    it('does not re-arm expired or already delivered Task rows after >256 later root Turns evict observedRootTurnIds', async () => {
+      vi.useFakeTimers();
+      const finished = { status: 'succeeded' as const, endedAtMs: 300, updatedAtMs: 300 };
+      let tasks: TuiBackgroundTask[] = [
+        bashTask({ taskId: 'bash-delivered', ...finished, notification: { state: 'pending' } }),
+        bashTask({ taskId: 'bash-expired', ...finished, notification: { state: 'pending' } }),
+      ];
+      const flow = new TuiDelegationFlow({
+        runtime: runtime({
+          listBackgroundTasks: vi.fn(async () => tasks),
+          getActiveRun: vi.fn(async (sessionId: string) => ({
+            schemaVersion: 1 as const,
+            sessionId,
+            state: 'idle' as const,
+            actions: { steer: false },
+          })),
+        }),
+        currentSession: () => ({ sessionId: 'root' }),
+        machineStatus: true,
         onChanged: vi.fn(),
       });
 
       try {
-        await flow.refresh();
+        await flow.handleRuntimeEvent(rootLifecycle('session.start', 'turn-1'));
+        await flow.handleRuntimeEvent(rootLifecycle('session.finish', 'turn-1'));
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        // Task 1 delivers into `turn-delivered` (observed), Task 2 settles into `turn-expired` (expires).
+        tasks = [
+          bashTask({
+            taskId: 'bash-delivered',
+            ...finished,
+            notification: { state: 'settled', turnId: 'turn-delivered' },
+          }),
+          bashTask({
+            taskId: 'bash-expired',
+            ...finished,
+            notification: { state: 'settled', turnId: 'turn-expired' },
+          }),
+        ];
         await vi.advanceTimersByTimeAsync(1_000);
         expect(flow.hasNotificationHandoffPending()).toBe(true);
 
-        // Start poll that awaits getActiveRun.
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(resolveStaleRun).toBeTypeOf("function");
+        await flow.handleRuntimeEvent(rootLifecycle('session.start', 'turn-delivered'));
+        await flow.handleRuntimeEvent(rootLifecycle('session.finish', 'turn-delivered'));
+        // `turn-expired` is still unconfirmed until the 60s bound elapses.
+        expect(flow.hasNotificationHandoffPending()).toBe(true);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
 
-        // Advance lifecycle generation before the stale getActiveRun resolves.
-        await flow.handleRuntimeEvent({
-          type: "session.start",
-          sessionId: "root",
-          turnId: "turn-real",
-          timestampMs: Date.now(),
-        });
+        // Advance through >256 subsequent root Turns so both `turn-delivered` and `turn-expired`
+        // are evicted from the bounded `observedRootTurnIds` FIFO set, while `listBackgroundTasks`
+        // keeps returning both historical settled Task rows.
+        for (let i = 0; i < 300; i += 1) {
+          const turnId = `later-turn-${i}`;
+          await flow.handleRuntimeEvent(rootLifecycle('session.start', turnId));
+          await flow.handleRuntimeEvent(rootLifecycle('session.finish', turnId));
+        }
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
+        expect(flow.backgroundTaskCount()).toBe(0);
 
-        resolveStaleRun?.({
-          schemaVersion: 1,
-          sessionId: "root",
-          state: "running",
-          turnId: "turn-stale",
-          actions: { steer: false },
-        });
-        await vi.advanceTimersByTimeAsync(0);
-        expect(adoptRuntimeTurn).not.toHaveBeenCalled();
+        // If Runtime rebinds an already-consumed settled Task to a brand-new delivery Turn during
+        // the live Session, the new `(taskId, turnId)` pair still arms handoff protection.
+        tasks = [
+          bashTask({
+            taskId: 'bash-delivered',
+            ...finished,
+            notification: { state: 'settled', turnId: 'turn-rebound' },
+          }),
+          tasks[1]!,
+        ];
+        await flow.refresh();
+        expect(flow.hasNotificationHandoffPending()).toBe(true);
+        await flow.handleRuntimeEvent(rootLifecycle('session.start', 'turn-rebound'));
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
       } finally {
         flow.stop();
       }
     });
-  });
+
+
+    it('stops background polling when a poll-adopted delivery Turn finishes with a missed terminal event, and skips adoptRuntimeTurn on non-handoff starts', async () => {
+      vi.useFakeTimers();
+      const finished = { status: 'succeeded' as const, endedAtMs: 300, updatedAtMs: 300 };
+      let tasks: TuiBackgroundTask[] = [
+        bashTask({ taskId: 'bash-1', ...finished, notification: { state: 'pending' } }),
+      ];
+      let activeRunState: 'idle' | 'running' = 'idle';
+      let activeRunTurnId: string | undefined;
+      const adoptedTurns: string[] = [];
+      const listBackgroundTasks = vi.fn(async () => tasks);
+      const flow = new TuiDelegationFlow({
+        runtime: runtime({
+          listBackgroundTasks,
+          getActiveRun: vi.fn(async (sessionId: string) => ({
+            schemaVersion: 1 as const,
+            sessionId,
+            state: activeRunState,
+            ...(activeRunTurnId ? { turnId: activeRunTurnId } : {}),
+            actions: { steer: false },
+          })),
+        }),
+        currentSession: () => ({ sessionId: 'root' }),
+        machineStatus: true,
+        adoptRuntimeTurn: (_sessionId, turnId) => adoptedTurns.push(turnId),
+        onChanged: vi.fn(),
+      });
+
+      try {
+        // Ordinary root `session.start` with no pending handoff must NOT call `adoptRuntimeTurn`.
+        await flow.handleRuntimeEvent(rootLifecycle('session.start', 'turn-ordinary'));
+        expect(adoptedTurns).toEqual([]);
+        await flow.handleRuntimeEvent(rootLifecycle('session.finish', 'turn-ordinary'));
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        // Settle into `turn-poll-adopted`, miss both `session.start` and `session.finish`.
+        tasks = [
+          bashTask({
+            taskId: 'bash-1',
+            ...finished,
+            notification: { state: 'settled', turnId: 'turn-poll-adopted' },
+          }),
+        ];
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(flow.hasNotificationHandoffPending()).toBe(true);
+
+        // Poll 1 observes `running` / `turn-poll-adopted`, adopts it, and clears the handoff latch.
+        activeRunState = 'running';
+        activeRunTurnId = 'turn-poll-adopted';
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(adoptedTurns).toEqual(['turn-poll-adopted']);
+        expect(flow.hasNotificationHandoffPending()).toBe(false);
+
+        // `turn-poll-adopted` finishes without `session.finish` reaching `handleRuntimeEvent`.
+        // Next poll observes `idle`, self-heals `rootRunActive`, and stops future 1s polling.
+        activeRunState = 'idle';
+        activeRunTurnId = undefined;
+        await vi.advanceTimersByTimeAsync(1_000);
+        const callsAfterSelfHeal = listBackgroundTasks.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(listBackgroundTasks.mock.calls.length).toBe(callsAfterSelfHeal);
+      } finally {
+        flow.stop();
+      }
+    });
+});
 });

@@ -2,7 +2,6 @@
 export {
   AutomaticContextCompactor,
   createAutomaticFootprintMeasurer,
-  projectAutomaticRequestMessages,
   type AutomaticByteTrigger,
 } from './automatic-context-compactor.js';
 export { LocalContextCompactor } from './local-context-compactor.js';

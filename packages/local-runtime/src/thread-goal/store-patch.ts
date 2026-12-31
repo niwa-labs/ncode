@@ -293,6 +293,7 @@ export function patchThreadGoal(
     verifyTimeoutSeconds: nextVerifyTimeoutSeconds,
     verificationMode: nextVerificationMode,
     replyFingerprint: nextReplyFingerprint,
+    usageRecoveryAtMs: null,
     noProgressStreak: nextNoProgressStreak,
     noToolStreak: nextNoToolStreak,
     lastVerification: nextLastVerification,

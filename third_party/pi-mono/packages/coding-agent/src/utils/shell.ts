@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join, win32 } from "node:path";
 import { spawn, spawnSync } from "child_process";
@@ -296,7 +297,356 @@ export function killTrackedDetachedChildren(): void {
 
 // Use the trusted System32 executable so cleanup does not depend on PATH.
 function getTaskkillPath(): string {
-	return join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+	return win32.join(resolveWindowsSystemRoot() ?? "C:\\Windows", "System32", "taskkill.exe");
+}
+
+/** Grace window between the initial process-tree SIGTERM and SIGKILL. */
+export const PROCESS_TREE_TERM_GRACE_MS = 3000;
+
+export interface ParentDeathGuard {
+	/** Resolves only after the guardian has durably registered this target. */
+	ready: Promise<void>;
+	disarm(): Promise<void>;
+}
+
+export interface ProcessTreeTermination {
+	(): void;
+	/** Resolves after cancellation or after the force-kill escalation is sent. */
+	settled: Promise<void>;
+}
+
+const PARENT_DEATH_GUARD_SOURCE = String.raw`
+import { spawn } from "node:child_process";
+import { win32 } from "node:path";
+
+const initialPid = Number.parseInt(process.argv[1] ?? "", 10);
+const initialGraceMs = Number.parseInt(process.argv[2] ?? "3000", 10);
+const initialLeaseId = process.argv[3] ?? "";
+const targets = new Map();
+if (initialLeaseId && Number.isFinite(initialPid) && initialPid > 0) {
+  targets.set(initialLeaseId, { pid: initialPid, graceMs: initialGraceMs });
+}
+let armed = true;
+const keepAlive = setInterval(() => undefined, 60000);
+
+const killUnix = (targetPid, signal) => {
+  try { process.kill(-targetPid, signal); }
+  catch {
+    try { process.kill(targetPid, signal); } catch {}
+  }
+};
+
+const resolveGuardianWindowsSystemRoot = (env = process.env) => {
+  const sysKey = Object.keys(env).find((key) => key.toLowerCase() === "systemroot");
+  const winKey = Object.keys(env).find((key) => key.toLowerCase() === "windir");
+  const sysRoot = sysKey ? env[sysKey]?.trim() : undefined;
+  const winDir = winKey ? env[winKey]?.trim() : undefined;
+  return (sysRoot || winDir) || undefined;
+};
+
+const taskkill = (targetPid, force) => {
+  const root = resolveGuardianWindowsSystemRoot();
+  const executable = root ? win32.join(root, "System32", "taskkill.exe") : "taskkill.exe";
+  try {
+    const child = spawn(executable, [...(force ? ["/F"] : []), "/T", "/PID", String(targetPid)], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    const fallbackKill = () => {
+      try { process.kill(targetPid, "SIGKILL"); } catch {}
+    };
+    child.once("error", fallbackKill);
+    child.unref();
+  } catch {
+    try { process.kill(targetPid, "SIGKILL"); } catch {}
+  }
+};
+
+const terminate = () => {
+  if (!armed) return;
+  armed = false;
+  if (targets.size === 0) {
+    clearInterval(keepAlive);
+    process.exit(0);
+  }
+  for (const { pid: targetPid } of targets.values()) {
+    if (process.platform === "win32") taskkill(targetPid, false);
+    else killUnix(targetPid, "SIGTERM");
+  }
+  const graceMs = Math.max(0, ...[...targets.values()].map((target) => target.graceMs));
+  setTimeout(() => {
+    for (const { pid: targetPid } of targets.values()) {
+      if (process.platform === "win32") taskkill(targetPid, true);
+      else killUnix(targetPid, "SIGKILL");
+    }
+    clearInterval(keepAlive);
+    process.exit(0);
+  }, graceMs);
+};
+
+process.once("disconnect", terminate);
+process.once("SIGTERM", terminate);
+process.on("message", (message) => {
+  if (!message || typeof message !== "object") return;
+  const pid = Number(message.pid);
+  const leaseId = typeof message.leaseId === "string" ? message.leaseId : "";
+  if (!leaseId || !Number.isFinite(pid) || pid <= 0) return;
+  if (message.type === "arm") {
+    targets.set(leaseId, { pid, graceMs: Math.max(0, Number(message.graceMs) || 0) });
+    process.send?.({ type: "armed", leaseId, pid });
+    return;
+  }
+  if (message.type !== "disarm") return;
+  targets.delete(leaseId);
+  process.send?.({ type: "disarmed", leaseId, pid });
+});
+if (initialLeaseId && Number.isFinite(initialPid) && initialPid > 0) {
+  process.send?.({ type: "armed", leaseId: initialLeaseId, pid: initialPid });
+}
+if (!process.connected) terminate();
+`;
+
+let sharedParentDeathGuardian: ReturnType<typeof spawn> | undefined;
+
+function spawnParentDeathGuardian(
+	targetPid: number,
+	graceMs: number,
+	leaseId: string,
+): ReturnType<typeof spawn> | undefined {
+	let guardian: ReturnType<typeof spawn>;
+	try {
+		guardian = spawn(
+			process.execPath,
+			["--input-type=module", "--eval", PARENT_DEATH_GUARD_SOURCE, String(targetPid), String(graceMs), leaseId],
+			{
+				detached: true,
+				stdio: ["ignore", "ignore", "ignore", "ipc"],
+				windowsHide: true,
+				env: {
+					...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+					...(process.env.windir ? { windir: process.env.windir } : {}),
+					...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+				},
+			},
+		);
+	} catch {
+		return undefined;
+	}
+	sharedParentDeathGuardian = guardian;
+	const forget = () => {
+		if (sharedParentDeathGuardian === guardian) sharedParentDeathGuardian = undefined;
+	};
+	guardian.once("error", forget);
+	guardian.once("exit", forget);
+	guardian.unref();
+	guardian.channel?.unref?.();
+	return guardian;
+}
+
+/**
+ * Start a tiny detached supervisor for a process group. Its IPC channel is a
+ * parent-liveness lease: an uncatchable parent death closes the channel, so
+ * the supervisor can still terminate the detached command tree.
+ */
+export function armParentDeathGuard(
+	targetPid: number,
+	graceMs: number = PROCESS_TREE_TERM_GRACE_MS,
+): ParentDeathGuard | undefined {
+	if (!Number.isFinite(targetPid) || targetPid <= 0) return undefined;
+	const leaseId = randomUUID();
+	const existing = sharedParentDeathGuardian?.connected ? sharedParentDeathGuardian : undefined;
+	const guardian = existing ?? spawnParentDeathGuardian(targetPid, graceMs, leaseId);
+	if (!guardian) return undefined;
+	const ready = waitForGuardianMessage(guardian, "armed", targetPid, leaseId, {
+		type: "arm",
+		leaseId,
+		pid: targetPid,
+		graceMs,
+	});
+	let disarmed = false;
+	return {
+		ready,
+		disarm: async () => {
+			await ready.catch(() => undefined);
+			await new Promise<void>((resolve) => {
+				if (disarmed || !guardian.connected) {
+					disarmed = true;
+					resolve();
+					return;
+				}
+				disarmed = true;
+				const finish = () => {
+					clearTimeout(timeout);
+					guardian.off("message", onMessage);
+					guardian.off("exit", finish);
+					resolve();
+				};
+				const onMessage = (message: unknown) => {
+					if (
+						message &&
+						typeof message === "object" &&
+						(message as { type?: unknown }).type === "disarmed" &&
+						(message as { leaseId?: unknown }).leaseId === leaseId &&
+						(message as { pid?: unknown }).pid === targetPid
+					) {
+						finish();
+					}
+				};
+				const timeout = setTimeout(finish, 1000);
+				guardian.on("message", onMessage);
+				guardian.once("exit", finish);
+				guardian.send({ type: "disarm", leaseId, pid: targetPid }, (error) => {
+					if (error) finish();
+				});
+			});
+		},
+	};
+}
+
+function waitForGuardianMessage(
+	guardian: ReturnType<typeof spawn>,
+	type: "armed",
+	targetPid: number,
+	leaseId: string,
+	message?: { type: "arm"; leaseId: string; pid: number; graceMs: number },
+): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const finish = (error?: Error) => {
+			clearTimeout(timeout);
+			guardian.off("message", onMessage);
+			guardian.off("exit", onExit);
+			guardian.off("error", onError);
+			if (error) reject(error);
+			else resolve();
+		};
+		const onMessage = (received: unknown) => {
+			if (
+				received &&
+				typeof received === "object" &&
+				(received as { type?: unknown }).type === type &&
+				(received as { leaseId?: unknown }).leaseId === leaseId &&
+				(received as { pid?: unknown }).pid === targetPid
+			) {
+				finish();
+			}
+		};
+		const onExit = () => finish(new Error("Parent-death guardian exited before target registration"));
+		const onError = (error: Error) => finish(error);
+		const timeout = setTimeout(() => finish(new Error("Parent-death guardian target registration timed out")), 1000);
+		guardian.on("message", onMessage);
+		guardian.once("exit", onExit);
+		guardian.once("error", onError);
+		if (message) {
+			guardian.send(message, (error) => {
+				if (error) finish(error);
+			});
+		}
+	});
+}
+
+/** `%SystemRoot%`, falling back to `%windir%`; environment names are case-insensitive on Windows. */
+export function resolveWindowsSystemRoot(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	const systemRootKey = Object.keys(env).find((key) => key.toLowerCase() === "systemroot");
+	const windirKey = Object.keys(env).find((key) => key.toLowerCase() === "windir");
+	const sysRoot = systemRootKey ? env[systemRootKey]?.trim() : undefined;
+	const winDir = windirKey ? env[windirKey]?.trim() : undefined;
+	return (sysRoot || winDir) || undefined;
+}
+
+export function resolveWindowsTaskkillPath(env: NodeJS.ProcessEnv = process.env): string {
+	const windowsRoot = resolveWindowsSystemRoot(env);
+	return windowsRoot ? win32.join(windowsRoot, "System32", "taskkill.exe") : "taskkill.exe";
+}
+
+/**
+ * Spawn the native Windows process-tree killer without trusting PATH.
+ * Spawn failures arrive through an asynchronous `error` event, so fall back
+ * to terminating the root shell and let the caller's timeout/abort settle.
+ */
+export function spawnWindowsTaskkill(pid: number, force: boolean, env: NodeJS.ProcessEnv = process.env): void {
+	const fallbackKill = () => {
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {
+			// Process already exited or cannot be addressed.
+		}
+	};
+
+	try {
+		const child = spawn(resolveWindowsTaskkillPath(env), [...(force ? ["/F"] : []), "/T", "/PID", String(pid)], {
+			stdio: "ignore",
+			detached: true,
+			windowsHide: true,
+		});
+		child.once("error", fallbackKill);
+		child.unref();
+	} catch {
+		fallbackKill();
+	}
+}
+
+/**
+ * Gracefully terminate a detached process tree: signal the process GROUP with
+ * SIGTERM first so shell `trap ... TERM/INT` cleanup handlers can run, then
+ * escalate to SIGKILL after a grace window if the tree is still alive.
+ *
+ * Returns a canceller that clears the pending escalation. Call it once the
+ * process has actually exited so a late SIGKILL never lands on a reused
+ * PID/PGID. Unlike {@link killProcessTree} (immediate SIGKILL, used for the
+ * emergency node-exit cleanup), this is for user-initiated stop and timeout
+ * paths where losing the cleanup trap is a real defect.
+ */
+export function terminateProcessTreeGracefully(
+	pid: number,
+	graceMs: number = PROCESS_TREE_TERM_GRACE_MS,
+): ProcessTreeTermination {
+	let resolveSettled!: () => void;
+	const settled = new Promise<void>((resolve) => {
+		resolveSettled = resolve;
+	});
+	let finished = false;
+	let timer: NodeJS.Timeout;
+	const finish = () => {
+		if (finished) return;
+		finished = true;
+		clearTimeout(timer);
+		resolveSettled();
+	};
+	if (process.platform === "win32") {
+		// Graceful pass first (no /F), then force-kill the tree after the grace window.
+		spawnWindowsTaskkill(pid, false);
+		timer = setTimeout(() => {
+			spawnWindowsTaskkill(pid, true);
+			finish();
+		}, graceMs);
+		timer.unref?.();
+		return Object.assign(finish, { settled });
+	}
+
+	// Unix: SIGTERM the process group, escalate to SIGKILL after the grace window.
+	try {
+		process.kill(-pid, "SIGTERM");
+	} catch {
+		try {
+			process.kill(pid, "SIGTERM");
+		} catch {
+			// Process already dead.
+		}
+	}
+	timer = setTimeout(() => {
+		try {
+			process.kill(-pid, "SIGKILL");
+		} catch {
+			try {
+				process.kill(pid, "SIGKILL");
+			} catch {
+				// Process already dead.
+			}
+		}
+		finish();
+	}, graceMs);
+	timer.unref?.();
+	return Object.assign(finish, { settled });
 }
 
 /**

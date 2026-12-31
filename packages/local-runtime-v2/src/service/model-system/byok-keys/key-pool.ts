@@ -1,3 +1,10 @@
+import {
+  FAILOVER_FALLBACK_COOLDOWN_MS,
+  FAILOVER_LONGEST_RATE_REST_MS,
+  FAILOVER_LONGEST_RETRY_MS,
+  FAILOVER_RATE_FORGET_MS,
+} from '../failover/pool-state.js';
+
 export type ApiKeyRestReason = 'auth' | 'rate' | 'quota';
 
 export interface ApiKeyRestState {
@@ -24,10 +31,11 @@ export interface ResolvedPoolApiKey {
   readonly value: string;
 }
 
-export const REST_BASE_MS = 60_000;
-export const REST_AUTH_CAP_MS = 10 * 60_000;
-export const REST_LIMIT_CAP_MS = 30 * 60_000;
-export const REPEAT_RESET_WINDOW_MS = 30 * 60_000;
+/** BYOK keys rest on the same schedule as model-access failover pools. */
+export const REST_BASE_MS = FAILOVER_FALLBACK_COOLDOWN_MS;
+export const REST_AUTH_CAP_MS = FAILOVER_LONGEST_RETRY_MS;
+export const REST_LIMIT_CAP_MS = FAILOVER_LONGEST_RATE_REST_MS;
+export const REPEAT_RESET_WINDOW_MS = FAILOVER_RATE_FORGET_MS;
 export const MAX_POOL_ENTRIES = 4_096;
 
 interface StoredRestEntry {
@@ -37,6 +45,11 @@ interface StoredRestEntry {
   readonly status?: number;
 }
 
+/**
+ * In-memory state of BYOK keys, keyed `providerKey#keyId`: which key rests and why, and each key's
+ * latest test. Nothing is persisted; a restart starts every key fresh, as the extension accounts'
+ * in-memory rests do.
+ */
 export class ByokKeyPool {
   readonly now: () => number;
   private readonly rests = new Map<string, StoredRestEntry>();
@@ -70,6 +83,13 @@ export class ByokKeyPool {
     return this.rest(providerKey, keyId) !== undefined;
   }
 
+  /**
+   * Rests a key. Without a vendor time: a minute, doubled for each repeat of the same reason
+   * within 30 minutes of the last one ending, at most 10 minutes for a refused key and 30 for a
+   * limit. A vendor time (Retry-After, a reset time) is honored when it is at least as long. A key resting longer already keeps that rest (and its reason): a
+   * probe of a used-up key that meets a brief 429 must not cut its hours to a minute. Returns the
+   * end of the rest.
+   */
   restKey(
     providerKey: string,
     keyId: string,
@@ -130,17 +150,11 @@ export class ByokKeyPool {
     return this.probes.get(ByokKeyPool.slot(providerKey, keyId));
   }
 
-  pick<T extends { readonly id: string }>(
-    providerKey: string,
-    keys: readonly T[],
-  ): T | undefined {
+  pick<T extends { readonly id: string }>(providerKey: string, keys: readonly T[]): T | undefined {
     return keys.find((key) => !this.resting(providerKey, key.id));
   }
 
-  probe<T extends { readonly id: string }>(
-    providerKey: string,
-    keys: readonly T[],
-  ): T | undefined {
+  probe<T extends { readonly id: string }>(providerKey: string, keys: readonly T[]): T | undefined {
     let earliest: { readonly key: T; readonly until: number } | undefined;
     for (const key of keys) {
       const rest = this.rest(providerKey, key.id);

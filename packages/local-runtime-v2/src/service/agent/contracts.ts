@@ -6,7 +6,6 @@ import type {
   ResolvedAgentCapabilities,
 } from '@mavis/config';
 import type { AgentCoordinationConfig } from '@mavis/shared/agent-coordination';
-import type { PromptReadScope } from '@mavis/agent-runtime';
 import type { IModelCapabilities } from '@mavis/protocol';
 
 import type {
@@ -14,7 +13,7 @@ import type {
   BuiltinCanonicalAgentConfigForWrite,
   CanonicalAgentConfig,
 } from './storage/canonical-agent-config.js';
-import type { PromptReadContext } from '../prompt-config/index.js';
+import type { AgentModelMode } from './storage/agent-model-mode.js';
 
 export type AgentCreationSource = 'manual' | 'auto' | 'builtin';
 export type AgentPromptSurface = 'interactive' | 'task-child' | 'cli';
@@ -32,10 +31,7 @@ export interface AgentPromptSnapshot {
 export type AgentPromptChannel = 'online' | 'internal';
 export type AgentAppMode = 'coding' | 'work';
 export type AgentNameResolutionSource =
-  | 'stable_name'
-  | 'display_name_compat'
-  | 'canonical_name'
-  | 'explicit_agent';
+  'stable_name' | 'display_name_compat' | 'canonical_name' | 'explicit_agent';
 export type AgentNameCompatIntent = 'read' | 'write' | 'exact' | 'execution';
 export type AgentNameCompatCanonicalClass = 'explore' | 'worker' | 'verifier' | 'mavis' | 'other';
 export type AgentNameCompatMemberCountBucket = '1' | '2' | '3+';
@@ -78,10 +74,7 @@ export interface AgentRoleObservationFact {
  * Field NAMES only — a displayName / workspace path is user content.
  */
 export type AgentPrimaryProfileOverlayOutcome =
-  | 'applied'
-  | 'no_op'
-  | 'skipped_no_canonical_primary'
-  | 'skipped_family_incomplete';
+  'applied' | 'no_op' | 'skipped_no_canonical_primary' | 'skipped_family_incomplete';
 
 export interface AgentPrimaryProfileOverlayFact {
   readonly outcome: AgentPrimaryProfileOverlayOutcome;
@@ -179,6 +172,8 @@ export interface AgentConfiguredDefinition {
   readonly description: string;
   readonly model?: string;
   readonly effort?: string;
+  /** Wire-level tier marker; storage validates it against `AgentModelMode`. */
+  readonly modelMode?: string;
   /** Omitted inherits the runtime ceiling; [] explicitly disables it. */
   readonly tools?: readonly string[];
   readonly disallowedTools?: readonly string[];
@@ -246,10 +241,7 @@ export type AgentPromptMaterializationAction = 'preserved' | 'published_missing'
 export type LegacyCustomAgentIdentitySource = 'v2_target' | 'legacy_source' | 'none';
 export type LegacyCustomAgentRecoveredField = 'display_name' | 'system_prompt';
 export type LegacyCustomAgentMaterializationOutcome =
-  | 'materialized'
-  | 'canonical_identity_reconciled'
-  | 'already_canonical'
-  | 'not_legacy';
+  'materialized' | 'canonical_identity_reconciled' | 'already_canonical' | 'not_legacy';
 
 export interface LegacyCustomAgentMaterializationResult {
   readonly outcome: LegacyCustomAgentMaterializationOutcome;
@@ -285,8 +277,7 @@ export type LegacyCustomAgentMaterializationEvent =
  * archived or written.
  */
 export type BuiltinCorruptedConfigRepair =
-  | { readonly archiveFile: string }
-  | { readonly skipped: 'now_valid' | 'missing' };
+  { readonly archiveFile: string } | { readonly skipped: 'now_valid' | 'missing' };
 
 /**
  * What replaces a corrupted Builtin source. Startup passes the bundled config.
@@ -544,11 +535,11 @@ export interface AgentProfileRequest {
   readonly bunnyMemory?: boolean;
   /** Local config.yaml `bunny.verdictGate`: Bunny's prompt keeps its review-dispatch paragraphs. */
   readonly bunnyVerdictGate?: boolean;
+  /** Non-Chinese app locale (`isBunnyEnglishLocale()`): Bunny's prompt renders pure English examples. */
+  readonly bunnyNonZhLocale?: boolean;
   /** A local Desktop conversation that renders inline terminal and model actions. */
   readonly inlineActions?: boolean;
   readonly dataDirToken?: string;
-  /** Immutable prompt version captured before this model call starts. */
-  readonly promptReadContext?: PromptReadContext | PromptReadScope;
   /**
    * The Session runs in PTC mode (`toolCallMode: 'ptc'`). The prompt gets the PTC section when
    * isPtcTurnEnabled accepts it, exactly as the tool catalog decides from the same Session mode.
@@ -577,6 +568,8 @@ export interface AgentCapabilityCeiling {
 export interface AgentConfigurationSelection {
   readonly model?: string;
   readonly effort?: string;
+  /** Follow tier; mutually exclusive with `model`. Absent = Auto. */
+  readonly modelMode?: AgentModelMode;
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;
   readonly tools?: readonly string[];
@@ -694,6 +687,8 @@ export interface BuiltinAgentDefinition {
   readonly role: string;
   readonly legacyNames: readonly string[];
   readonly identity: AgentStoreIdentity;
+  /** Bundled descriptions across all locales so uncustomized rows switch with the UI locale. */
+  readonly defaultDescriptions?: readonly string[];
   readonly capabilityOverride?: AgentCapabilityConfig;
   /** Bundled `x-mavis.coordination`; only the built-in catalog can supply it. */
   readonly coordination?: AgentCoordinationConfig;

@@ -19,6 +19,7 @@ import type {
 } from '../history/contracts.js';
 import type { AgentExecutionSnapshot, AgentExecutionSource } from '../preparation/contracts.js';
 import { readSessionAgentExecutionSnapshot } from '../preparation/session-agent-execution-snapshot.js';
+import { prepareSessionModelPreflight } from '../preparation/turn-preflight.js';
 import type { AgentHostTurnCapabilityView } from '../assembly/turn-capability-lifecycle.js';
 import { createSecretFreeModelContextAssemblyContext } from '../assembly-context.js';
 import type {
@@ -44,6 +45,7 @@ import { AgentHostCommittedHistoryWriter } from '../history/committed-history-wr
 import { captureSemanticSnapshot } from '../history/semantic-identity.js';
 import {
   captureContextCompactionResult,
+  compactionFailureCode,
   compactionFailureDisplay,
   ContextCompactionAttemptFactory,
   ContextCompactionResultValidationError,
@@ -77,11 +79,7 @@ import {
   createCompactionLifecycleMetadata,
   createManualCompactionChange,
 } from './compaction-history.js';
-import {
-  readPreparedSystemPrompt,
-  resolveProviderContextMode,
-  sentSystemPrompt,
-} from '../execution/prompt.js';
+import { prepareRequestProviderContext } from '../execution/prompt.js';
 import { readAdvisorToolBinding } from '../assembly/local-turn-tool-catalog-source.js';
 import { type LocalPluginHooks } from '../assembly/local-turn-plugin-hooks.js';
 import { isBtwSideSession } from '../runner/policy/tool-call-gate/side-session-approval.js';
@@ -133,6 +131,7 @@ export interface AgentHostCompactionExecutorDependencies<
   readonly assembleModelContext: AgentHostRuntimeProfiles['normal']['assembleModelContext'];
   readonly buildRequestPayloadTransform?: AgentHostDependencies<TAgent>['buildRequestPayloadTransform'];
   readonly resolvePluginHookRuntimeContext?: AgentHostDependencies<TAgent>['resolvePluginHookRuntimeContext'];
+  readonly turnRuntimeFacts?: AgentHostDependencies<TAgent>['turnRuntimeFacts'];
   readonly pluginHooks: LocalPluginHooks;
   readonly compaction?: AgentHostCompactionDependencies<TAgent>;
   readonly logger?: AgentHostDependencies<TAgent>['logger'];
@@ -179,6 +178,8 @@ interface FailPreparedPlan {
   readonly model?: string;
   /** Which model billed this attempt; the failure metric reads it, no record carries it. */
   readonly modelRole?: CompactionModelRole;
+  /** The attempt's checkpoint metadata, for the stable failure code. */
+  readonly checkpoint?: Pick<CheckpointGenerationMetadata, 'stopReason'>;
 }
 
 interface ManualCompactionAttemptState {
@@ -574,7 +575,8 @@ export class AgentHostCompactionExecutor<
 
   private async runManualCompaction(
     plan: RunManualCompactionPlan<TAgent>,
-  ): Promise<CompactionOutcome> {    const {
+  ): Promise<CompactionOutcome> {
+    const {
       input,
       session,
       history,
@@ -647,6 +649,7 @@ export class AgentHostCompactionExecutor<
           checkpoint: state.checkpoint,
           ...attemptModelField(state.requestModel),
           error: prepared.error,
+          aborted,
         });
         return this.failPrepared({
           context,
@@ -655,6 +658,7 @@ export class AgentHostCompactionExecutor<
           ...(aborted ? { abortedReason: abortReason(input) } : {}),
           tokenUsage: state.tokenUsage,
           model: state.requestModel,
+          checkpoint: state.checkpoint,
         });
       }
       if (prepared.value.status === 'unchanged') {
@@ -691,6 +695,35 @@ export class AgentHostCompactionExecutor<
     }
   }
 
+  private async resolveManualCompactionSnapshot(plan: PrepareManualCompactionPlan<TAgent>) {
+    const { input, session, history, desktopCapabilities, compactionDependencies } = plan;
+    const snapshot = await readSessionAgentExecutionSnapshot(this.dependencies.agents, session);
+    if (!snapshot) throw new AgentCompactionSnapshotError('agent');
+    if (snapshot.agentName !== session.agentName) {
+      throw new AgentCompactionAssociationError('agentName');
+    }
+    const { agent, desktopCapabilities: effectiveCapabilities } =
+      await prepareSessionModelPreflight({
+        session,
+        snapshot,
+        ...(desktopCapabilities ? { installedCapabilities: desktopCapabilities } : {}),
+        ...(this.dependencies.turnRuntimeFacts
+          ? { turnRuntimeFacts: this.dependencies.turnRuntimeFacts }
+          : {}),
+      });
+    const preparation = withSegmentSessionIdentity(
+      await compactionDependencies.preparation.prepareCompaction({
+        turnId: input.lease.turnId,
+        session,
+        agent,
+        history,
+        ...(effectiveCapabilities ? { desktopCapabilities: effectiveCapabilities } : {}),
+      }),
+      await compactionDependencies.segments?.providerSessionId?.(input.lease.sessionId),
+    );
+    return { agent, effectiveCapabilities, preparation };
+  }
+
   private async prepareManualCompaction(
     plan: PrepareManualCompactionPlan<TAgent>,
   ): Promise<Captured<PreparedCompaction>> {
@@ -699,28 +732,14 @@ export class AgentHostCompactionExecutor<
       session,
       history,
       piHistory,
-      desktopCapabilities,
       context,
       attemptId,
       state,
       compactionDependencies,
     } = plan;
     return capture<PreparedCompaction>(async () => {
-      const agent = await readSessionAgentExecutionSnapshot(this.dependencies.agents, session);
-      if (!agent) throw new AgentCompactionSnapshotError('agent');
-      if (agent.agentName !== session.agentName) {
-        throw new AgentCompactionAssociationError('agentName');
-      }
-      const preparation = withSegmentSessionIdentity(
-        await compactionDependencies.preparation.prepareCompaction({
-          turnId: input.lease.turnId,
-          session,
-          agent,
-          history,
-          ...(desktopCapabilities ? { desktopCapabilities } : {}),
-        }),
-        await compactionDependencies.segments?.providerSessionId?.(input.lease.sessionId),
-      );
+      const { agent, effectiveCapabilities, preparation } =
+        await this.resolveManualCompactionSnapshot(plan);
       const { thinkingLevel = 'off' } = preparation.llm;
       state.thinkingLevel = thinkingLevel;
       const assemblyContext = createSecretFreeModelContextAssemblyContext({
@@ -733,7 +752,7 @@ export class AgentHostCompactionExecutor<
       });
       const assembly = await this.dependencies.assembleModelContext(
         assemblyContext,
-        desktopCapabilities,
+        effectiveCapabilities,
       );
       const streamFn = manualCompactionStreamFn({
         llm: preparation.llm,
@@ -750,36 +769,22 @@ export class AgentHostCompactionExecutor<
           sessionId: input.lease.sessionId,
           signal: input.lease.signal,
         });
-      const baseSystemPrompt = readPreparedSystemPrompt(preparation.agentConfig);
-      const advisorActive = Boolean(
-        readAdvisorToolBinding(preparation.advisor ?? preparation.agentConfig.advisor),
-      );
-      const ptcActive =
-        preparation.agentConfig.ptc_enabled === true || session.toolCallMode === 'ptc';
       const interactiveSurface = compactionDependencies.resolveInteractiveSurface?.(
         session.sessionId,
       );
-      const resolvedContext = resolveProviderContextMode(
+      const { providerContext: resolvedContext } = prepareRequestProviderContext({
         session,
-        {
-          ...sentSystemPrompt(
-            preparation.agentConfig,
-            assembly.systemPromptPrefix,
-            baseSystemPrompt,
+        preparation,
+        assembly,
+        policy: compactionDependencies.toolPreparation,
+        contextMode: {
+          advisorActive: Boolean(
+            readAdvisorToolBinding(preparation.advisor ?? preparation.agentConfig.advisor),
           ),
-          // Filter before stripping RuntimeTool.source so configured/builtin-matrix
-          // namesake tools match live turn filtering in core, deep, and mini modes.
-          tools: assembly.tools,
-        },
-        'compaction',
-        {
-          agentConfig: preparation.agentConfig,
-          systemPromptPrefix: assembly.systemPromptPrefix,
-          advisorActive,
-          ptcActive,
+          ptcActive: preparation.agentConfig.ptc_enabled === true || session.toolCallMode === 'ptc',
           ...(interactiveSurface === undefined ? {} : { interactiveSurface }),
         },
-      );
+      });
       const providerContext = {
         ...resolvedContext,
         tools: resolvedContext.tools.map(({ def }) => ({
@@ -1068,7 +1073,9 @@ export class AgentHostCompactionExecutor<
         ...(checkpoint.stepsAfter !== undefined ? { stepsAfter: checkpoint.stepsAfter } : {}),
         tokensBefore: checkpoint.tokensBefore,
         tokensAfter: checkpoint.tokensAfter,
-        ...(checkpoint.summaryTokens !== undefined ? { summaryTokens: checkpoint.summaryTokens } : {}),
+        ...(checkpoint.summaryTokens !== undefined
+          ? { summaryTokens: checkpoint.summaryTokens }
+          : {}),
         ...(checkpoint.durationMs !== undefined ? { durationMs: checkpoint.durationMs } : {}),
         ...(checkpoint.contextUsage ? { contextUsage: checkpoint.contextUsage } : {}),
       });
@@ -1100,7 +1107,8 @@ export class AgentHostCompactionExecutor<
     }
   }
 
-  private async failPrepared(plan: FailPreparedPlan): Promise<CompactionOutcome> {    const { context, attemptId, error, metadata, abortedReason } = plan;
+  private async failPrepared(plan: FailPreparedPlan): Promise<CompactionOutcome> {
+    const { context, attemptId, error, metadata, abortedReason } = plan;
     const compactionDependencies = this.requireCompaction();
     const tokenUsage = metadata?.tokenUsage ?? plan.tokenUsage?.snapshot();
     const failure = compactionFailureDisplay(error, plan.model);
@@ -1149,6 +1157,7 @@ function preparedFailureObservation(
     status: abortedReason ? 'aborted' : 'failed',
     ...(metadata ? { compactionId: metadata.compactionId } : {}),
     reason: abortedReason ?? describeUnknownError(error),
+    errorCode: compactionFailureCode(error, plan.checkpoint, abortedReason !== undefined),
     ...(tokenUsage === undefined ? {} : { tokenUsage: persistedCompactionTokenUsage(tokenUsage) }),
     ...(modelRole === undefined ? {} : { modelRole }),
   };
@@ -1368,8 +1377,7 @@ function abortError(signal: AbortSignal): Error {
 }
 
 type Captured<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: unknown };
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown };
 
 async function capture<T>(operation: () => Promise<T>): Promise<Captured<T>> {
   try {

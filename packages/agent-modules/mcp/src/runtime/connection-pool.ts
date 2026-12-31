@@ -235,7 +235,9 @@ export class McpConnectionPool {
   private readonly metrics: McpPoolMetrics | undefined;
   private readonly clientName: string;
   private readonly clientVersion: string;
-  private readonly createTransportImpl: NonNullable<McpConnectionPoolOptions['createTransportImpl']>;
+  private readonly createTransportImpl: NonNullable<
+    McpConnectionPoolOptions['createTransportImpl']
+  >;
 
   constructor(
     private readonly lookup: McpServerLookup,
@@ -274,10 +276,10 @@ export class McpConnectionPool {
     options?: McpCallOptions,
   ): Promise<McpToolInfo[]> {
     const connectionKey = this.resolveConnectionKey(serverName, tokenOverrides);
+    const sem = this.getSemaphore(connectionKey);
     if (options?.signal?.aborted) {
       throw new Error(`MCP list tools aborted before dispatch: ${serverName}`);
     }
-    const sem = this.getSemaphore(connectionKey);
     try {
       await sem.acquire(options?.signal);
     } catch {
@@ -307,10 +309,10 @@ export class McpConnectionPool {
     options?: McpCallOptions,
   ): Promise<McpToolInfo[]> {
     const connectionKey = this.resolveConnectionKey(serverName, tokenOverrides);
+    const sem = this.getSemaphore(connectionKey);
     if (options?.signal?.aborted) {
       throw new Error(`MCP list tools aborted before dispatch: ${serverName}`);
     }
-    const sem = this.getSemaphore(connectionKey);
     await sem.acquire(options?.signal);
     let conn: McpConnection | undefined;
     try {
@@ -335,6 +337,7 @@ export class McpConnectionPool {
     options?: McpCallOptions,
   ): Promise<McpToolCallResult> {
     const connectionKey = this.resolveConnectionKey(serverName, tokenOverrides);
+    const sem = this.getSemaphore(connectionKey);
     // Early-abort: skip semaphore acquisition entirely when the caller has
     // already aborted. Semaphore.acquire has no abort hook, so a queued waiter
     // would otherwise sit until an in-flight callTool releases it — turning an
@@ -342,7 +345,6 @@ export class McpConnectionPool {
     if (options?.signal?.aborted) {
       throw new McpToolCallNotDispatchedError(serverName, toolName);
     }
-    const sem = this.getSemaphore(connectionKey);
     // Abortable acquire: while queued behind an in-flight long-running call
     // (e.g. `image_synthesize`), an abort on `options.signal` splices this
     // waiter out of the semaphore queue and rejects immediately instead of
@@ -386,6 +388,7 @@ export class McpConnectionPool {
         const result = await client.callTool(toolName, args, {
           timeoutMs,
           ...(options?.signal ? { signal: options.signal } : {}),
+          ...(options?.meta ? { meta: options.meta } : {}),
         });
         const shaped: McpToolCallResult = {
           content: result.content ?? [],
@@ -436,11 +439,8 @@ export class McpConnectionPool {
     tokenOverrides?: McpConnectionTokenOverrides,
     options?: McpCallOptions,
   ): Promise<McpResourceInfo[]> {
-    return this.withConnectedClient(
-      serverName,
-      tokenOverrides,
-      options,
-      (client, requestOptions) => client.listResources(requestOptions),
+    return this.withConnectedClient(serverName, tokenOverrides, options, (client, requestOptions) =>
+      client.listResources(requestOptions),
     );
   }
 
@@ -449,11 +449,8 @@ export class McpConnectionPool {
     tokenOverrides?: McpConnectionTokenOverrides,
     options?: McpCallOptions,
   ): Promise<McpResourceTemplateInfo[]> {
-    return this.withConnectedClient(
-      serverName,
-      tokenOverrides,
-      options,
-      (client, requestOptions) => client.listResourceTemplates(requestOptions),
+    return this.withConnectedClient(serverName, tokenOverrides, options, (client, requestOptions) =>
+      client.listResourceTemplates(requestOptions),
     );
   }
 
@@ -487,14 +484,14 @@ export class McpConnectionPool {
       ...this.connectingPromises.keys(),
     ]);
     await Promise.allSettled([...keys].map((key) => this.disconnectConnection(key)));
-    for (const [key, sem] of [...this.semaphores.entries()]) {
-      if (sem.active === 0 && sem.pending === 0) {
+    for (const key of [...this.semaphores.keys()]) {
+      if (!this.isConnectionBusy(key)) {
         this.semaphores.delete(key);
         this.connectionServerNames.delete(key);
       }
     }
     for (const key of [...this.connectionServerNames.keys()]) {
-      if (!this.semaphores.has(key) && !this.connections.has(key) && !this.connectingPromises.has(key)) {
+      if (!this.isConnectionBusy(key)) {
         this.connectionServerNames.delete(key);
       }
     }
@@ -550,21 +547,20 @@ export class McpConnectionPool {
     run: (client: McpClient, requestOptions: McpRequestOptions) => Promise<T>,
   ): Promise<T> {
     const connectionKey = this.resolveConnectionKey(serverName, tokenOverrides);
+    const sem = this.getSemaphore(connectionKey);
     if (options?.signal?.aborted) {
       throw new Error(`MCP request aborted before dispatch: ${serverName}`);
     }
-    const sem = this.getSemaphore(connectionKey);
     try {
       await sem.acquire(options?.signal);
     } catch {
       throw new Error(`MCP request aborted before dispatch: ${serverName}`);
     }
-    let conn: McpConnection | undefined;
     try {
       if (options?.signal?.aborted) {
         throw new Error(`MCP request aborted before dispatch: ${serverName}`);
       }
-      conn = await this.ensureConnection(serverName, connectionKey, tokenOverrides, options);
+      const conn = await this.ensureConnection(serverName, connectionKey, tokenOverrides, options);
       conn.lastUsed = Date.now();
       const client = conn.client;
       if (!client || conn.state !== 'connected') {
@@ -587,7 +583,6 @@ export class McpConnectionPool {
             tokenOverrides,
             conn,
           );
-          conn = this.connections.get(connectionKey) ?? conn;
           const retryOptions: McpRequestOptions = {
             timeoutMs,
             ...(options?.signal ? { signal: options.signal } : {}),
@@ -603,11 +598,9 @@ export class McpConnectionPool {
         throw err instanceof Error ? err : new Error(String(err));
       }
     } finally {
-      if (conn) conn.lastUsed = Date.now();
-      this.releaseSemaphore(connectionKey, sem);
+      sem.release();
     }
   }
-
   private getSemaphore(connectionKey: McpConnectionKey): Semaphore {
     let sem = this.semaphores.get(connectionKey);
     if (!sem) {
@@ -627,13 +620,12 @@ export class McpConnectionPool {
     if (
       sem.active === 0 &&
       sem.pending === 0 &&
+      this.semaphores.get(connectionKey) === sem &&
       !this.connections.has(connectionKey) &&
-      this.semaphores.get(connectionKey) === sem
+      !this.connectingPromises.has(connectionKey)
     ) {
       this.semaphores.delete(connectionKey);
-      if (!this.connectingPromises.has(connectionKey)) {
-        this.connectionServerNames.delete(connectionKey);
-      }
+      this.connectionServerNames.delete(connectionKey);
     }
   }
 
@@ -1099,9 +1091,10 @@ export class McpConnectionPool {
     connectionKey: McpConnectionKey,
     options: { keepGeneration?: boolean } = {},
   ): void {
-    const sem = this.semaphores.get(connectionKey);
-    const semaphoreBusy = sem !== undefined && (sem.active > 0 || sem.pending > 0);
-    if (!semaphoreBusy) {
+    // Keep the semaphore mapped until every in-flight and queued permit drains,
+    // otherwise callers arriving right after a disconnect create a parallel
+    // semaphore and exceed `maxConcurrency` against the reconnected server.
+    if (!this.isConnectionBusy(connectionKey)) {
       this.connectionServerNames.delete(connectionKey);
       this.semaphores.delete(connectionKey);
     }

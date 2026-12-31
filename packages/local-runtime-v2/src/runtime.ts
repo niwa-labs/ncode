@@ -1,5 +1,5 @@
-import { resolveBrowserReadV2, resolveEffectivePtc } from "@mavis/config";
-import { DeferredRuntimeConversation } from "@mavis/conversation-contract";
+import { resolveBrowserReadV2, resolveEffectivePtc } from '@mavis/config';
+import { DeferredRuntimeConversation } from '@mavis/conversation-contract';
 import {
   FsLocalTaskOutputStore,
   LocalQuestionnaireService,
@@ -11,40 +11,34 @@ import {
   resolveAgentBashEnvPolicy,
   type DeferredLocalAgentRuntimePort,
   type CreatedLocalRuntimeHost as V1CreatedLocalRuntimeHost,
-} from "@mavis/local-runtime";
-import { logger } from "@mavis/shared/local-runtime-logging";
+} from '@mavis/local-runtime';
+import { logger } from '@mavis/shared/local-runtime-logging';
 
-import { join } from "node:path";
+import { join } from 'node:path';
 
-import { HeadlessChromeBrowserProvider } from "./service/browser-use/headless/headless-chrome-provider.js";
+import { HeadlessChromeBrowserProvider } from './service/browser-use/headless/headless-chrome-provider.js';
 
-import {
-  createBackgroundRuntime,
-  type BackgroundRuntime,
-} from "./background-runtime.js";
+import { createBackgroundRuntime, type BackgroundRuntime } from './background-runtime.js';
 import {
   cleanupFailedV1Startup,
   createDeferredAgentRuntimeTelemetry,
   createV1RuntimeCompatibility,
   withAgentStorageLock,
   type V1RuntimeCompatibility,
-} from "./compat/v1/runtime.js";
-import { createV2AgentRuntimeManagementPort } from "./local/agent-runtime-port.js";
-import { assertHardLinkPublicationSupported } from "./infra/file/jsonl.js";
-import { DatabaseClient } from "./infra/db/client.js";
-import {
-  initializeDatabase,
-  type DatabaseInitializationResult,
-} from "./infra/db/initialize.js";
-import { assertDataDirSupportsHardLinks } from "./infra/file/jsonl.js";
-import { createCliService } from "./local/app.js";
-import { createBackgroundTasksRetentionPolicy } from "./service/session-system/storage-retention.js";
-import { resolveHistoryProviderMode } from "./service/session-system/messages/history/durable-canonical-history-provider.js";
+} from './compat/v1/runtime.js';
+import { createV2AgentRuntimeManagementPort } from './local/agent-runtime-port.js';
+import { assertHardLinkPublicationSupported } from './infra/file/jsonl.js';
+import { DatabaseClient } from './infra/db/client.js';
+import { initializeDatabase, type DatabaseInitializationResult } from './infra/db/initialize.js';
+import { assertDataDirSupportsHardLinks } from './infra/file/jsonl.js';
+import { createCliService } from './local/app.js';
+import { createBackgroundTasksRetentionPolicy } from './service/session-system/storage-retention.js';
+import { resolveHistoryProviderMode } from './service/session-system/messages/history/durable-canonical-history-provider.js';
 import type {
   CreateLocalRuntimeHostOptions,
   CreatedLocalRuntimeHost,
   LocalRuntimeProductHostOptions,
-} from "./local/host-contract.js";
+} from './local/host-contract.js';
 import {
   createDeferredLocalSandboxBashOperationsFactory,
   createRuntimeAgentComposition,
@@ -59,16 +53,16 @@ import {
   type PreparedRuntimeServices,
   type RuntimeServices,
   type RuntimeServicesTestOverrides,
-} from "./services.js";
+} from './services.js';
 import {
   joinReleasedNativeTasksWithCanonicalHistory,
   type ReleasedTaskRowSnapshot,
-} from "./service/turn-system/execution/steering/native-wait-recovery.js";
-import { scheduleLocalBackgroundTaskDelivery } from "@mavis/local-runtime";
-import type { NativeTaskWaits } from "./service/turn-system/execution/steering/native-task-waits.js";
+} from './service/turn-system/execution/steering/native-wait-recovery.js';
+import { scheduleLocalBackgroundTaskDelivery } from '@mavis/local-runtime';
+import type { NativeTaskWaits } from './service/turn-system/execution/steering/native-task-waits.js';
 
 const V2_LAYOUT_MIGRATION_RECEIPT_CARRIER = Symbol.for(
-  "mavis.local-runtime.v2-layout-migration-receipt",
+  'mavis.local-runtime.v2-layout-migration-receipt',
 );
 
 /** @internal Component-scoped overrides used by runtime tests and parity probes. */
@@ -102,15 +96,13 @@ export function createLocalRuntimeHostV2ForTest(
 }
 
 function bindAskUserSuppressionProbe(
-  apiHost: V1CreatedLocalRuntimeHost["apiHost"],
-  turnSystem: InitializedOwnerRuntime["services"]["turnSystem"] | undefined,
+  apiHost: V1CreatedLocalRuntimeHost['apiHost'],
+  turnSystem: InitializedOwnerRuntime['services']['turnSystem'] | undefined,
 ): void {
   const turnInspection = turnSystem?.inspection;
   if (!turnInspection?.hasPendingUserSteering) return;
-  const hasPendingUserSteering =
-    turnInspection.hasPendingUserSteering.bind(turnInspection);
-  apiHost.hasPendingUserSteeringProbe = (sessionId) =>
-    hasPendingUserSteering(sessionId);
+  const hasPendingUserSteering = turnInspection.hasPendingUserSteering.bind(turnInspection);
+  apiHost.hasPendingUserSteeringProbe = (sessionId) => hasPendingUserSteering(sessionId);
 }
 
 /**
@@ -123,8 +115,8 @@ function bindAskUserSuppressionProbe(
  * keep the port unset: the task tool keeps the legacy always-inline contract.
  */
 function bindNativeTaskWaits(
-  apiHost: V1CreatedLocalRuntimeHost["apiHost"],
-  turnSystem: InitializedOwnerRuntime["services"]["turnSystem"] | undefined,
+  apiHost: V1CreatedLocalRuntimeHost['apiHost'],
+  turnSystem: InitializedOwnerRuntime['services']['turnSystem'] | undefined,
 ): void {
   const nativeWaits = turnSystem?.nativeTaskWaits;
   if (!nativeWaits) return;
@@ -136,19 +128,19 @@ function bindNativeTaskWaits(
   // yield seam probes. Machine deliveries never bump it (§1.2), so a
   // completion notice cannot release the wait. JSONL hosts keep the port unset
   // above and the full-wait behavior here.
-  apiHost.backgroundTaskService.bindOwnerInputGeneration((ownerSessionId) =>
-    // The durable composition always implements the §1.7 generation; the port
-    // types it optional, and a missing probe degrades to a constant (no wake).
-    nativeWaits.ownerInputGeneration?.(ownerSessionId) ?? 0,
+  apiHost.backgroundTaskService.bindOwnerInputGeneration(
+    (ownerSessionId) =>
+      // The durable composition always implements the §1.7 generation; the port
+      // types it optional, and a missing probe degrades to a constant (no wake).
+      nativeWaits.ownerInputGeneration?.(ownerSessionId) ?? 0,
   );
   (nativeWaits as NativeTaskWaits).bindTaskProjection({
-    readTaskStatus: async (taskId) =>
-      (await apiHost.backgroundTaskService.get(taskId))?.status,
+    readTaskStatus: async (taskId) => (await apiHost.backgroundTaskService.get(taskId))?.status,
     promoteTaskRow: async (taskId) => {
       // §1.5: mandatory release projection — a row still marked `foreground`
       // is excluded from the session stop cascade (session-cascade-targets).
       await apiHost.backgroundTaskService.patch(taskId, {
-        metadata: { executionMode: "background", releasedFromForegroundAtMs: apiHost.nowMs() },
+        metadata: { executionMode: 'background', releasedFromForegroundAtMs: apiHost.nowMs() },
       });
     },
   });
@@ -163,12 +155,11 @@ function bindNativeTaskWaits(
  * and retried on the next startup; it can never fail the host.
  */
 async function runNativeTaskRecoveryJoin(
-  apiHost: V1CreatedLocalRuntimeHost["apiHost"],
+  apiHost: V1CreatedLocalRuntimeHost['apiHost'],
   ownerRuntime: InitializedOwnerRuntime,
 ): Promise<void> {
   const nativeWaits = ownerRuntime.services.turnSystem?.nativeTaskWaits as
-    | NativeTaskWaits
-    | undefined;
+    NativeTaskWaits | undefined;
   if (!nativeWaits) return;
   try {
     const report = await joinReleasedNativeTasksWithCanonicalHistory({
@@ -176,23 +167,23 @@ async function runNativeTaskRecoveryJoin(
       historyMutation: ownerRuntime.services.sessionSystem.sessions.historyMutation,
       listReleasedTaskRows: async (): Promise<readonly ReleasedTaskRowSnapshot[]> => {
         const list = await apiHost.backgroundTaskService.list({
-          kinds: ["subagent"],
+          kinds: ['subagent'],
           limit: 500,
         });
         return list.items
-          .filter((task) => typeof task.metadata?.["releasedFromForegroundAtMs"] === "number")
+          .filter((task) => typeof task.metadata?.['releasedFromForegroundAtMs'] === 'number')
           .map((task) => ({
             taskId: task.taskId,
             ownerSessionId: task.ownerSessionId,
-            parentTurnId: readStringMetadata(task.metadata, "parentTurnId"),
+            parentTurnId: readStringMetadata(task.metadata, 'parentTurnId'),
             // The tool-call id is a top-level row field, not metadata.
-            toolCallId: typeof task.toolCallId === "string" ? task.toolCallId : "",
-            ...(typeof task.metadata?.["childSessionId"] === "string"
-              ? { childSessionId: String(task.metadata["childSessionId"]) }
+            toolCallId: typeof task.toolCallId === 'string' ? task.toolCallId : '',
+            ...(typeof task.metadata?.['childSessionId'] === 'string'
+              ? { childSessionId: String(task.metadata['childSessionId']) }
               : {}),
             status: task.status,
           }))
-          .filter((row) => row.parentTurnId !== "" && row.toolCallId !== "");
+          .filter((row) => row.parentTurnId !== '' && row.toolCallId !== '');
       },
     });
     // Rupture "terminal persist до enqueue" (§5.4 №16): terminal rows whose
@@ -206,35 +197,31 @@ async function runNativeTaskRecoveryJoin(
     if (lostTerminals.length > 0) {
       logger.info(
         {
-          event: "background_task_terminal_delivery_rescheduled",
+          event: 'background_task_terminal_delivery_rescheduled',
           count: lostTerminals.length,
         },
-        "Rescheduled background task terminal deliveries lost by a previous process",
+        'Rescheduled background task terminal deliveries lost by a previous process',
       );
     }
     void report;
   } catch (error) {
     logger.warn(
       { err: error },
-      "Native task recovery join failed; the affected rounds stay visible for the next startup",
+      'Native task recovery join failed; the affected rounds stay visible for the next startup',
     );
   }
 }
 
-function readStringMetadata(
-  metadata: Record<string, unknown> | undefined,
-  key: string,
-): string {
+function readStringMetadata(metadata: Record<string, unknown> | undefined, key: string): string {
   const value = metadata?.[key];
-  return typeof value === "string" ? value : "";
+  return typeof value === 'string' ? value : '';
 }
 
 function bindSandboxPolicyControl(
-  apiHost: V1CreatedLocalRuntimeHost["apiHost"],
-  sandbox: InitializedOwnerRuntime["services"]["sandbox"],
+  apiHost: V1CreatedLocalRuntimeHost['apiHost'],
+  sandbox: InitializedOwnerRuntime['services']['sandbox'],
 ): void {
-  apiHost.readSandboxFilesystemMode = () =>
-    sandbox.configSnapshot().filesystem.policy.mode;
+  apiHost.readSandboxFilesystemMode = () => sandbox.configSnapshot().filesystem.policy.mode;
   apiHost.applySandboxFilesystemMode = async (mode) => {
     const current = sandbox.configSnapshot();
     await sandbox.applyConfig({
@@ -244,7 +231,7 @@ function bindSandboxPolicyControl(
       // switch is off (`parseSandboxConfig` normalizes the pair). Setting both
       // keeps the stored config readable instead of leaving it to that
       // normalization to reinterpret later.
-      enabled: mode !== "full_access",
+      enabled: mode !== 'full_access',
       filesystem: { ...current.filesystem, policy: { mode } },
     });
     // Report what the service ended up enforcing rather than what was asked
@@ -263,9 +250,7 @@ function bindV2AgentRuntimeManagementPort(
       application: ownerRuntime.services.agent,
       service: agentOwner.service,
       readSessionAgentRouting: (sessionId) =>
-        ownerRuntime.services.sessionSystem.sessions.records.readSessionAgentRouting(
-          sessionId,
-        ),
+        ownerRuntime.services.sessionSystem.sessions.records.readSessionAgentRouting(sessionId),
       resolveSessionProjectIdentity: (sessionId) =>
         ownerRuntime.services.sessionSystem.projects.service.resolveSessionProjectIdentity(
           sessionId,
@@ -319,23 +304,17 @@ async function createLocalRuntimeHostV2Internal(
   let v1: V1CreatedLocalRuntimeHost | undefined;
   let legacyClose: (() => Promise<void>) | undefined;
   let ownerRuntime: InitializedOwnerRuntime | undefined;
-  const agentRuntimePort: DeferredLocalAgentRuntimePort =
-    createDeferredLocalAgentRuntimePort();
-  const sandboxOperationsFactory =
-    createDeferredLocalSandboxBashOperationsFactory(
-      () => options.configGetter?.().sandbox?.enabled ?? false,
-      // The rm shim is the PATH half of the destructive-delete guard. Background
-      // and managed-foreground bash honor the approved invocation's
-      // `permissionExecutionPlan.nativeDelete` so main-session deletes agree
-      // with the hosted permission decision, while task sessions
-      // (`nativeDelete: false`) and unattributed runs (no plan) stay guarded.
-      (plan) =>
-        resolveAgentBashEnvPolicy(
-          options.dataDir,
-          undefined,
-          () => plan?.nativeDelete !== true,
-        ),
-    );
+  const agentRuntimePort: DeferredLocalAgentRuntimePort = createDeferredLocalAgentRuntimePort();
+  const sandboxOperationsFactory = createDeferredLocalSandboxBashOperationsFactory(
+    () => options.configGetter?.().sandbox?.enabled ?? false,
+    // The rm shim is the PATH half of the destructive-delete guard. Background
+    // and managed-foreground bash honor the approved invocation's
+    // `permissionExecutionPlan.nativeDelete` so main-session deletes agree
+    // with the hosted permission decision, while task sessions
+    // (`nativeDelete: false`) and unattributed runs (no plan) stay guarded.
+    (plan) =>
+      resolveAgentBashEnvPolicy(options.dataDir, undefined, () => plan?.nativeDelete !== true),
+  );
   const agentTelemetry = createDeferredAgentRuntimeTelemetry();
   let database: DatabaseClient | undefined;
   let preparedServices: PreparedRuntimeServices | undefined;
@@ -350,10 +329,7 @@ async function createLocalRuntimeHostV2Internal(
       stageTimings[stage] = Math.max(0, Date.now() - stageStartedAtMs);
     }
   };
-  const measureStageAsync = async <T>(
-    stage: string,
-    run: () => Promise<T>,
-  ): Promise<T> => {
+  const measureStageAsync = async <T>(stage: string, run: () => Promise<T>): Promise<T> => {
     const stageStartedAtMs = Date.now();
     try {
       return await run();
@@ -375,14 +351,11 @@ async function createLocalRuntimeHostV2Internal(
     // opened.  The services composition below gates all legacy access on the
     // target Agent row count.
     await assertHardLinkPublicationSupported(options.dataDir);
-    const completedLayoutMigration = measureStage("layout_migration_ms", () =>
-      ensureCurrentLocalRuntimeDataMigratedToV2OrThrow(
-        () => options.dataDir,
-        options.nowMs,
-      ),
+    const completedLayoutMigration = measureStage('layout_migration_ms', () =>
+      ensureCurrentLocalRuntimeDataMigratedToV2OrThrow(() => options.dataDir, options.nowMs),
     );
     database = measureStage(
-      "db_open_ms",
+      'db_open_ms',
       () =>
         new DatabaseClient({
           dataDir: options.dataDir,
@@ -391,8 +364,11 @@ async function createLocalRuntimeHostV2Internal(
             : {}),
         }),
     );
+    await database.applyPendingStartupCompactionAsync(
+      options.nowMs ? { nowMs: options.nowMs } : undefined,
+    );
     const resolvedDatabase = database;
-    const initialization = await measureStageAsync("db_initialize_ms", () =>
+    const initialization = await measureStageAsync('db_initialize_ms', () =>
       initializeDatabase({
         database: resolvedDatabase,
         dataDir: options.dataDir,
@@ -404,23 +380,19 @@ async function createLocalRuntimeHostV2Internal(
       degradedLegacySessionCount: initialization.degradedLegacySessionCount,
     });
     reportProjectMigrationRecovery({
-      recoveredProjectPreferenceCount:
-        initialization.recoveredProjectPreferenceCount,
-      skippedSessionProjectRepairCount:
-        initialization.skippedSessionProjectRepairCount,
+      recoveredProjectPreferenceCount: initialization.recoveredProjectPreferenceCount,
+      skippedSessionProjectRepairCount: initialization.skippedSessionProjectRepairCount,
     });
     reportTurnIngressAllocatorRepair(initialization);
-    agentOwner = await measureStageAsync("agent_composition_ms", () =>
+    agentOwner = await measureStageAsync('agent_composition_ms', () =>
       createRuntimeAgentComposition({
         db: resolvedDatabase.db,
         dataDir: options.dataDir,
         ...(options.nowMs ? { nowMs: options.nowMs } : {}),
-        withAgentStorageLock: (operation) =>
-          withAgentStorageLock(options.dataDir, operation),
+        withAgentStorageLock: (operation) => withAgentStorageLock(options.dataDir, operation),
         reportCutover: reportAgentCutover,
         reportIdentityDetach: reportAgentIdentityDetach,
-        reportLegacyCustomMaterialization:
-          reportLegacyCustomAgentMaterialization,
+        reportLegacyCustomMaterialization: reportLegacyCustomAgentMaterialization,
         facts: agentTelemetry.facts,
       }),
     );
@@ -440,32 +412,26 @@ async function createLocalRuntimeHostV2Internal(
         prepared: preparedServices,
       },
     );
-    Object.defineProperty(
-      configuredOptions,
-      V2_LAYOUT_MIGRATION_RECEIPT_CARRIER,
-      {
-        value: completedLayoutMigration,
-        enumerable: false,
-        configurable: false,
-        writable: false,
-      },
-    );
+    Object.defineProperty(configuredOptions, V2_LAYOUT_MIGRATION_RECEIPT_CARRIER, {
+      value: completedLayoutMigration,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    });
     v1 = createLocalRuntimeHostV1(configuredOptions);
     const resolvedV1 = v1;
     agentTelemetry.bind({
       metricsClient: resolvedV1.metricsClient,
-      emitBusEvent: (type, payload) =>
-        resolvedV1.apiHost.emitBusEvent(type, payload),
+      emitBusEvent: (type, payload) => resolvedV1.apiHost.emitBusEvent(type, payload),
     });
     legacyClose = v1.apiHost.close.bind(v1.apiHost);
-    await measureStageAsync("v1_host_ready_ms", async () => resolvedV1.ready);
+    await measureStageAsync('v1_host_ready_ms', async () => resolvedV1.ready);
 
     if (compatibility) {
-      if (!preparedServices)
-        throw new Error("V2 owner services were not prepared");
+      if (!preparedServices) throw new Error('V2 owner services were not prepared');
       const resolvedPreparedServices = preparedServices;
       const resolvedAgentOwner = agentOwner;
-      ownerRuntime = await measureStageAsync("owner_runtime_ms", () =>
+      ownerRuntime = await measureStageAsync('owner_runtime_ms', () =>
         initializeOwnerRuntime({
           v1: resolvedV1,
           compatibility,
@@ -473,8 +439,7 @@ async function createLocalRuntimeHostV2Internal(
           database: resolvedDatabase,
           sandboxOperationsFactory,
           prepared: resolvedPreparedServices,
-          disabledLegacyScheduleCount:
-            initialization.disabledLegacyScheduleCount,
+          disabledLegacyScheduleCount: initialization.disabledLegacyScheduleCount,
           ...(initialization.backup.created
             ? { backupToKeep: initialization.backup.fileName }
             : {}),
@@ -482,15 +447,10 @@ async function createLocalRuntimeHostV2Internal(
           overrides,
         }),
       );
-      ownerRuntime.background.registerMaintenance(
-        "migration-backup-retention",
-        async () => initialization.pruneBackups?.(),
+      ownerRuntime.background.registerMaintenance('migration-backup-retention', async () =>
+        initialization.pruneBackups?.(),
       );
-      bindV2AgentRuntimeManagementPort(
-        agentRuntimePort,
-        ownerRuntime,
-        agentOwner,
-      );
+      bindV2AgentRuntimeManagementPort(agentRuntimePort, ownerRuntime, agentOwner);
       bindV2AgentLifecycle(v1.apiHost, ownerRuntime.services.agent);
       // Decision v3: late-bind the ask_user suppression probe now that the
       // V2 Turn system exists. V1-only hosts (and partial test graphs) keep
@@ -519,6 +479,14 @@ async function createLocalRuntimeHostV2Internal(
       v1.apiHost.sessionPtcModes = ownerRuntime.services.sessionPtcModes;
       const forkMutation = ownerRuntime.services.applications.session.conversationMutation;
       v1.apiHost.forkTaskSession = async (input) => forkMutation.forkTaskSession(input);
+      const pendingDisplay = (ownerRuntime.services.sessionSystem as any)?.agentProjection
+        ?.pendingDisplay;
+      if (pendingDisplay) {
+        (v1.apiHost as any).prewritePendingAssistantDisplay = (question: unknown) =>
+          pendingDisplay.prewrite(question);
+      }
+      (v1.apiHost as any).coordinatorRoster =
+        ownerRuntime.services.sessionSystem?.coordinatorOwnership?.roster;
     }
     const cliService = ownerRuntime
       ? createCliService({
@@ -529,8 +497,7 @@ async function createLocalRuntimeHostV2Internal(
           ptcMode: {
             getPtcMode: () => ({
               enabled:
-                ptcProcessOverride ??
-                resolveEffectivePtc(rawConfigGetter?.() ?? {}).mode === "ptc",
+                ptcProcessOverride ?? resolveEffectivePtc(rawConfigGetter?.() ?? {}).mode === 'ptc',
               launchOverride: ptcLaunchOverride,
             }),
             setPtcMode: (enabled, setOptions) => {
@@ -553,10 +520,7 @@ async function createLocalRuntimeHostV2Internal(
       database,
       defaultBrowserProvider,
     });
-    const ownerCompromiseGuard = createRuntimeOwnerCompromiseGuard(
-      ownerRuntime,
-      close,
-    );
+    const ownerCompromiseGuard = createRuntimeOwnerCompromiseGuard(ownerRuntime, close);
     ownerCompromiseGuard.assertHealthy();
     v1.apiHost.close = close;
 
@@ -580,13 +544,13 @@ async function createLocalRuntimeHostV2Internal(
     if (!ownerRuntime) {
       // Legacy/non-owner hosts retain their established fail-closed startup contract.
       try {
-        await measureStageAsync("channel_startup_ms", () => channelStartup);
+        await measureStageAsync('channel_startup_ms', () => channelStartup);
       } catch (error) {
         reportStartupTimings({
           totalMs: Math.max(0, Date.now() - startupStartedAtMs),
           stages: stageTimings,
           initialization,
-          outcome: "failed",
+          outcome: 'failed',
         });
         throw error;
       }
@@ -594,7 +558,7 @@ async function createLocalRuntimeHostV2Internal(
         totalMs: Math.max(0, Date.now() - startupStartedAtMs),
         stages: stageTimings,
         initialization,
-        outcome: "ready",
+        outcome: 'ready',
       });
     }
     ownerCompromiseGuard.publish();
@@ -603,14 +567,12 @@ async function createLocalRuntimeHostV2Internal(
     const appVersion = options.appVersion?.trim() || undefined;
     logger.info(
       {
-        event: "local_runtime_v2_boot",
+        event: 'local_runtime_v2_boot',
         ...(appVersion ? { app_version: appVersion } : {}),
-        ...(options.runtimeOwnerKind
-          ? { runtimeOwnerKind: options.runtimeOwnerKind }
-          : {}),
+        ...(options.runtimeOwnerKind ? { runtimeOwnerKind: options.runtimeOwnerKind } : {}),
         ...(options.runtimeMode ? { runtimeMode: options.runtimeMode } : {}),
       },
-      "local-runtime-v2 host ready",
+      'local-runtime-v2 host ready',
     );
 
     return createStartedHost(v1, ownerRuntime, cliService, v1.ready);
@@ -629,9 +591,7 @@ async function createLocalRuntimeHostV2Internal(
   }
 }
 
-function createV1Compatibility(
-  ownsV2Runtime: boolean,
-): V1RuntimeCompatibility | undefined {
+function createV1Compatibility(ownsV2Runtime: boolean): V1RuntimeCompatibility | undefined {
   if (!ownsV2Runtime) return undefined;
   return createV1RuntimeCompatibility(new DeferredRuntimeConversation(), {
     createQuestionnaireService: (host) =>
@@ -641,25 +601,21 @@ function createV1Compatibility(
 
 async function startChannelSubsystemAfterOwnerAgentDefinitions(
   ownerRuntime: InitializedOwnerRuntime | undefined,
-  apiHost: V1CreatedLocalRuntimeHost["apiHost"],
+  apiHost: V1CreatedLocalRuntimeHost['apiHost'],
   onOwnerChannelStartupSettled?: () => void,
 ): Promise<void> {
   try {
-    if (
-      ownerRuntime &&
-      !(await ownerRuntime.services.builtinAgentDefinitionsReady)
-    )
-      return;
+    if (ownerRuntime && !(await ownerRuntime.services.builtinAgentDefinitionsReady)) return;
     await apiHost.startChannelSubsystem();
   } catch (error) {
     if (!ownerRuntime) throw error;
     try {
       logger.error(
         {
-          event: "rootless_im_startup_detached_rejected",
+          event: 'rootless_im_startup_detached_rejected',
           error_code: runtimeOwnerErrorCode(error),
         },
-        "Detached Rootless IM startup rejected after core Runtime became ready",
+        'Detached Rootless IM startup rejected after core Runtime became ready',
       );
     } catch {
       // Channel-only diagnostics cannot compromise an otherwise ready Runtime.
@@ -675,15 +631,12 @@ function reportDetachedOwnerChannelStartupTiming(
   stageTimings: Record<string, number>,
   initialization: DatabaseInitializationResult,
 ): void {
-  stageTimings.channel_startup_ms = Math.max(
-    0,
-    Date.now() - channelStartupStartedAtMs,
-  );
+  stageTimings.channel_startup_ms = Math.max(0, Date.now() - channelStartupStartedAtMs);
   reportStartupTimings({
     totalMs: Math.max(0, Date.now() - startupStartedAtMs),
     stages: stageTimings,
     initialization,
-    outcome: "ready",
+    outcome: 'ready',
   });
 }
 
@@ -718,8 +671,7 @@ function createRuntimeOwnerCompromiseGuard(
   close: () => Promise<void>,
 ): RuntimeOwnerCompromiseGuard {
   const identity = ownerRuntime?.background.clients.runtimeOwnerIdentity;
-  if (!identity)
-    return { assertHealthy: () => undefined, publish: () => undefined };
+  if (!identity) return { assertHealthy: () => undefined, publish: () => undefined };
 
   let published = false;
   let startupFailure: Error | undefined;
@@ -729,11 +681,7 @@ function createRuntimeOwnerCompromiseGuard(
       startupFailure ??= error;
       return;
     }
-    compromiseClose ??= closeCompromisedRuntime(
-      identity.instanceId,
-      error,
-      close,
-    );
+    compromiseClose ??= closeCompromisedRuntime(identity.instanceId, error, close);
   });
   const assertHealthy = (): void => {
     if (!startupFailure) return;
@@ -756,39 +704,36 @@ async function closeCompromisedRuntime(
 ): Promise<void> {
   logger.error(
     {
-      event: "runtime_owner_lease_compromised",
+      event: 'runtime_owner_lease_compromised',
       instance_id: instanceId,
       error_code: runtimeOwnerErrorCode(error),
     },
-    "V2 Runtime owner lease compromised; closing Runtime",
+    'V2 Runtime owner lease compromised; closing Runtime',
   );
   try {
     await close();
   } catch (closeError: unknown) {
     logger.error(
       {
-        event: "runtime_owner_compromise_close_failed",
+        event: 'runtime_owner_compromise_close_failed',
         instance_id: instanceId,
         error_code: runtimeOwnerErrorCode(closeError),
       },
-      "V2 Runtime failed to close after owner lease compromise",
+      'V2 Runtime failed to close after owner lease compromise',
     );
   }
 }
 
 function runtimeOwnerErrorCode(error: unknown): string {
-  if (!error || typeof error !== "object" || !("code" in error))
-    return "UNKNOWN";
+  if (!error || typeof error !== 'object' || !('code' in error)) return 'UNKNOWN';
   const code = error.code;
-  return typeof code === "string" && code.length > 0 ? code : "UNKNOWN";
+  return typeof code === 'string' && code.length > 0 ? code : 'UNKNOWN';
 }
 
 function isV2RuntimeOwner(options: CreateLocalRuntimeHostOptions): boolean {
   return (
-    (options.runtimeOwnerKind === "electron" &&
-      options.capabilities?.electronHost === true) ||
-    ((options.runtimeOwnerKind === "cli" ||
-      options.runtimeOwnerKind === "tui") &&
+    (options.runtimeOwnerKind === 'electron' && options.capabilities?.electronHost === true) ||
+    ((options.runtimeOwnerKind === 'cli' || options.runtimeOwnerKind === 'tui') &&
       options.capabilities?.cliEmbedded === true)
   );
 }
@@ -811,7 +756,7 @@ function reportStartupTimings(input: {
   readonly totalMs: number;
   readonly stages: Readonly<Record<string, number>>;
   readonly initialization: DatabaseInitializationResult;
-  readonly outcome: "ready" | "failed";
+  readonly outcome: 'ready' | 'failed';
 }): void {
   const { backup, pendingVersions, pendingNcodeMigrations, timings } = input.initialization;
   try {
@@ -839,13 +784,11 @@ function reportStartupTimings(input: {
           ? {
               backup_copy_ms: backup.backupMs,
               backup_integrity_ms: backup.integrityMs,
-              ...(backup.sizeBytes === undefined
-                ? {}
-                : { backup_size_bytes: backup.sizeBytes }),
+              ...(backup.sizeBytes === undefined ? {} : { backup_size_bytes: backup.sizeBytes }),
             }
           : {}),
       },
-      "local-runtime-v2 startup timings",
+      'local-runtime-v2 startup timings',
     );
   } catch {
     // Startup diagnostics are strictly observational: never let a malformed or
@@ -858,14 +801,10 @@ function reportLegacySessionRecovery(result: {
   readonly recoveredLegacySessionCount: number;
   readonly degradedLegacySessionCount: number;
 }): void {
-  if (
-    result.recoveredLegacySessionCount <= 0 &&
-    result.degradedLegacySessionCount <= 0
-  )
-    return;
+  if (result.recoveredLegacySessionCount <= 0 && result.degradedLegacySessionCount <= 0) return;
   logger.warn(
     result,
-    "local-runtime-v2 recovered or degraded malformed Session records before migration",
+    'local-runtime-v2 recovered or degraded malformed Session records before migration',
   );
 }
 
@@ -873,32 +812,26 @@ function reportProjectMigrationRecovery(result: {
   readonly recoveredProjectPreferenceCount: number;
   readonly skippedSessionProjectRepairCount: number;
 }): void {
-  if (
-    result.recoveredProjectPreferenceCount <= 0 &&
-    result.skippedSessionProjectRepairCount <= 0
-  ) {
+  if (result.recoveredProjectPreferenceCount <= 0 && result.skippedSessionProjectRepairCount <= 0) {
     return;
   }
-  logger.warn(
-    result,
-    "local-runtime-v2 skipped malformed Project migration data",
-  );
+  logger.warn(result, 'local-runtime-v2 skipped malformed Project migration data');
 }
 
 function reportTurnIngressAllocatorRepair(result: {
-  readonly repairedTurnIngressAllocator?: DatabaseInitializationResult["repairedTurnIngressAllocator"];
-  readonly turnIngressAllocatorRepairError?: DatabaseInitializationResult["turnIngressAllocatorRepairError"];
+  readonly repairedTurnIngressAllocator?: DatabaseInitializationResult['repairedTurnIngressAllocator'];
+  readonly turnIngressAllocatorRepairError?: DatabaseInitializationResult['turnIngressAllocatorRepairError'];
 }): void {
   if (result.repairedTurnIngressAllocator) {
     logger.warn(
       { ...result.repairedTurnIngressAllocator },
-      "local-runtime-v2 raised a lagging Turn sequence allocator high-water",
+      'local-runtime-v2 raised a lagging Turn sequence allocator high-water',
     );
   }
   if (result.turnIngressAllocatorRepairError) {
     logger.warn(
       { error: result.turnIngressAllocatorRepairError },
-      "local-runtime-v2 could not repair the Turn sequence allocator; retrying on next startup",
+      'local-runtime-v2 could not repair the Turn sequence allocator; retrying on next startup',
     );
   }
 }
@@ -906,9 +839,7 @@ function reportTurnIngressAllocatorRepair(result: {
 function reportAgentCutover(event: AgentCutoverLogEvent): void {
   const fields = {
     migration_id: event.migrationId,
-    ...(event.collisionMigrationId
-      ? { collision_migration_id: event.collisionMigrationId }
-      : {}),
+    ...(event.collisionMigrationId ? { collision_migration_id: event.collisionMigrationId } : {}),
     phase: event.phase,
     status: event.status,
     source_kind: event.sourceKind,
@@ -923,17 +854,15 @@ function reportAgentCutover(event: AgentCutoverLogEvent): void {
     target_row_count: event.targetRowCount,
     duration_ms: event.durationMs,
     ...(event.failureStep ? { failure_step: event.failureStep } : {}),
-    ...(event.secondaryFailureStep
-      ? { secondary_failure_step: event.secondaryFailureStep }
-      : {}),
+    ...(event.secondaryFailureStep ? { secondary_failure_step: event.secondaryFailureStep } : {}),
     ...(event.skipCode ? { skip_code: event.skipCode } : {}),
     ...(event.errorCode ? { error_code: event.errorCode } : {}),
   };
-  if (event.status === "failed") {
-    logger.error(fields, "V2 Agent cutover failed");
+  if (event.status === 'failed') {
+    logger.error(fields, 'V2 Agent cutover failed');
     return;
   }
-  logger.info(fields, "V2 Agent cutover");
+  logger.info(fields, 'V2 Agent cutover');
 }
 
 /**
@@ -943,7 +872,7 @@ function reportAgentCutover(event: AgentCutoverLogEvent): void {
  */
 function reportAgentIdentityDetach(event: LegacyIdentityDetachEvent): void {
   const fields = {
-    event: "legacy_builtin_identity_detach",
+    event: 'legacy_builtin_identity_detach',
     agent_name: event.agentName,
     phase: event.phase,
     outcome: event.outcome,
@@ -951,17 +880,17 @@ function reportAgentIdentityDetach(event: LegacyIdentityDetachEvent): void {
     ...(event.action ? { action: event.action } : {}),
     ...(event.avatarDecision ? { avatar_decision: event.avatarDecision } : {}),
   };
-  if (event.outcome === "failed") {
-    logger.error(fields, "V2 Agent identity detach failed");
+  if (event.outcome === 'failed') {
+    logger.error(fields, 'V2 Agent identity detach failed');
     return;
   }
-  logger.info(fields, "V2 Agent identity detach");
+  logger.info(fields, 'V2 Agent identity detach');
 }
 
 function reportLegacyCustomAgentMaterialization(
   event: LegacyCustomAgentMaterializationEvent,
 ): void {
-  if (event.kind === "summary") {
+  if (event.kind === 'summary') {
     reportLegacyCustomAgentMaterializationSummary(event);
     return;
   }
@@ -969,13 +898,10 @@ function reportLegacyCustomAgentMaterialization(
 }
 
 function reportLegacyCustomAgentMaterializationSummary(
-  event: Extract<
-    LegacyCustomAgentMaterializationEvent,
-    { readonly kind: "summary" }
-  >,
+  event: Extract<LegacyCustomAgentMaterializationEvent, { readonly kind: 'summary' }>,
 ): void {
   const fields = {
-    event: "legacy_custom_agent_materialization_summary",
+    event: 'legacy_custom_agent_materialization_summary',
     materialized: event.materialized,
     canonical_identity_reconciled: event.canonicalIdentityReconciled,
     already_canonical: event.alreadyCanonical,
@@ -985,23 +911,20 @@ function reportLegacyCustomAgentMaterializationSummary(
     receipt_completed: event.receiptCompleted,
   };
   if (event.invalid > 0 || event.failed > 0) {
-    logger.warn(fields, "V2 legacy Custom Agent materialization incomplete");
+    logger.warn(fields, 'V2 legacy Custom Agent materialization incomplete');
     return;
   }
-  logger.info(fields, "V2 legacy Custom Agent materialization summary");
+  logger.info(fields, 'V2 legacy Custom Agent materialization summary');
 }
 
 function reportLegacyCustomAgentMaterializationAgent(
-  event: Extract<
-    LegacyCustomAgentMaterializationEvent,
-    { readonly kind: "agent" }
-  >,
+  event: Extract<LegacyCustomAgentMaterializationEvent, { readonly kind: 'agent' }>,
 ): void {
-  const deferred = event.outcome === "invalid" || event.outcome === "failed";
+  const deferred = event.outcome === 'invalid' || event.outcome === 'failed';
   const fields = {
     event: deferred
-      ? "legacy_custom_agent_materialization_deferred"
-      : "legacy_custom_agent_materialization",
+      ? 'legacy_custom_agent_materialization_deferred'
+      : 'legacy_custom_agent_materialization',
     agent_name: event.agentName,
     outcome: event.outcome,
     identity_source: event.identitySource,
@@ -1011,10 +934,10 @@ function reportLegacyCustomAgentMaterializationAgent(
     ...(event.reason ? { reason: event.reason } : {}),
   };
   if (deferred) {
-    logger.warn(fields, "V2 legacy Custom Agent materialization deferred");
+    logger.warn(fields, 'V2 legacy Custom Agent materialization deferred');
     return;
   }
-  logger.info(fields, "V2 legacy Custom Agent materialization");
+  logger.info(fields, 'V2 legacy Custom Agent materialization');
 }
 
 function configureV1HostOptions(
@@ -1030,23 +953,20 @@ function configureV1HostOptions(
   const {
     browserAdapter,
     browserToolExposure,
-    promptConfigKey,
+    promptMode,
     systemPromptOverrides,
     subscriptionQuota,
     ...v1Options
   } = options;
   void browserAdapter;
   void browserToolExposure;
-  void promptConfigKey;
+  void promptMode;
   void systemPromptOverrides;
   void subscriptionQuota;
   // V2 owns the channel startup point: the V1 shell must build stores, APIs,
   // runner and registries without restoring a single transport.
   if (compatibility) {
-    if (!prepared)
-      throw new Error(
-        "V2 owner services were not prepared before V1 construction",
-      );
+    if (!prepared) throw new Error('V2 owner services were not prepared before V1 construction');
     return {
       ...compatibility.configureHostOptions(
         { ...v1Options, agentRuntimePort, sandboxOperationsFactory },
@@ -1066,8 +986,8 @@ function configureV1HostOptions(
 }
 
 function bindV2AgentLifecycle(
-  apiHost: V1CreatedLocalRuntimeHost["apiHost"],
-  agent: RuntimeServices["agent"],
+  apiHost: V1CreatedLocalRuntimeHost['apiHost'],
+  agent: RuntimeServices['agent'],
 ): void {
   apiHost.ensureBuiltinAgents = async () => {
     await agent.ensureBuiltinDefinitionsForPhase2();
@@ -1077,12 +997,10 @@ function bindV2AgentLifecycle(
 
 function createBrowserUseServiceOptions(
   options: CreateLocalRuntimeHostOptions,
-): NonNullable<CreateRuntimeServicesOptions["browserUse"]> {
+): NonNullable<CreateRuntimeServicesOptions['browserUse']> {
   return {
     ...(options.browserAdapter ? { adapter: options.browserAdapter } : {}),
-    ...(options.browserToolExposure
-      ? { toolExposure: options.browserToolExposure }
-      : {}),
+    ...(options.browserToolExposure ? { toolExposure: options.browserToolExposure } : {}),
   };
 }
 
@@ -1116,7 +1034,7 @@ async function initializeOwnerRuntime(input: {
     const startupExecutionEnabled = isLocalRuntimeStartupExecutionEnabled(
       options.startupExecutionPolicy,
     );
-    const electronOwner = options.runtimeOwnerKind === "electron";
+    const electronOwner = options.runtimeOwnerKind === 'electron';
     background = await createBackgroundRuntime({
       db: database.db,
       dataDir: v1.dataDir,
@@ -1124,10 +1042,8 @@ async function initializeOwnerRuntime(input: {
       metrics: v1.metricsClient,
       ...(options.nowMs ? { nowMs: options.nowMs } : {}),
       restorePersistedJobExecution: startupExecutionEnabled,
-      isStorageCleanupEnabled: () =>
-        options.configGetter?.().smartCleanup?.enabled !== false,
-      readStorageRetentionSettings: () =>
-        options.configGetter?.().storageRetention,
+      isStorageCleanupEnabled: () => options.configGetter?.().smartCleanup?.enabled !== false,
+      readStorageRetentionSettings: () => options.configGetter?.().storageRetention,
       reclaimDatabaseSpace: (controls) => database.reclaimFreePages(controls),
       ...(backupToKeep ? { backupToKeep } : {}),
       // W10 atomic scheduler swap (state/w08.md closure №1): in the durable
@@ -1135,16 +1051,13 @@ async function initializeOwnerRuntime(input: {
       // cron wake lives on the ONE pi scheduler (CronJobBridge); three
       // schedulers never live. jsonl compatibility mode keeps the legacy
       // scheduler.
-      enableScheduler:
-        electronOwner && resolveHistoryProviderMode() !== "durable",
+      enableScheduler: electronOwner && resolveHistoryProviderMode() !== 'durable',
     });
     services = await createRuntimeServices({
       db: database.db,
       dataDir: v1.dataDir,
       logger,
-      ...(background.clients.scheduler
-        ? { scheduler: background.clients.scheduler }
-        : {}),
+      ...(background.clients.scheduler ? { scheduler: background.clients.scheduler } : {}),
       metrics: v1.metricsClient,
       eventBus: background.clients.eventBus,
       forkWorktree: background.clients.forkWorktree,
@@ -1153,33 +1066,26 @@ async function initializeOwnerRuntime(input: {
       },
       prepared,
       agentService: agentOwner.service,
-      promptFileReader: agentOwner.promptFileReader,
       ...(options.configSource ? { configSource: options.configSource } : {}),
       ...(options.nowMs ? { nowMs: options.nowMs } : {}),
       recoverPersistedState: startupExecutionEnabled,
       greetingEnabled: electronOwner && startupExecutionEnabled,
       runtimeOwnerKind: options.runtimeOwnerKind,
-      ...(options.appVersion?.trim()
-        ? { appVersion: options.appVersion.trim() }
-        : {}),
+      ...(options.appVersion?.trim() ? { appVersion: options.appVersion.trim() } : {}),
       // Per-session durable history (owner decision 2026-11-18): the host
       // that owns the shared system log (the mcoded daemon) passes it down;
       // embedded hosts stay per-session only.
-      ...(options.ownsSystemLog !== undefined
-        ? { ownsSystemLog: options.ownsSystemLog }
-        : {}),
+      ...(options.ownsSystemLog !== undefined ? { ownsSystemLog: options.ownsSystemLog } : {}),
       browserUse: createBrowserUseServiceOptions(options),
-      ...(options.promptConfigKey
-        ? { promptConfigKey: options.promptConfigKey }
-        : {}),
       capabilityProfile: options.capabilityProfile,
       systemPromptOverrides: options.systemPromptOverrides,
       subscriptionQuota: options.subscriptionQuota,
       getRunawayGuardConfig: options.getRunawayGuardConfig,
+      partialStreamRecoverySurface: options.partialStreamRecoverySurface,
+      mergeRequestSurface: options.mergeRequestSurface,
       ...(options.getToolResultCompactionConfig
         ? {
-            getToolResultCompactionConfig:
-              options.getToolResultCompactionConfig,
+            getToolResultCompactionConfig: options.getToolResultCompactionConfig,
           }
         : {}),
       runtimeOwnerIdentity: background.clients.runtimeOwnerIdentity,
@@ -1208,14 +1114,14 @@ async function initializeOwnerRuntime(input: {
       disabledLegacyScheduleCount: input.disabledLegacyScheduleCount,
     };
   } catch (error) {
-    await closeOwnerResources(background, services, "startup cleanup");
+    await closeOwnerResources(background, services, 'startup cleanup');
     throw error;
   }
 }
 
 function sandboxRuntimeOptions(
   options: CreateLocalRuntimeHostOptions,
-): Pick<Parameters<typeof createRuntimeServices>[0], "sandboxConfig"> {
+): Pick<Parameters<typeof createRuntimeServices>[0], 'sandboxConfig'> {
   const sandboxConfig = options.configGetter?.().sandbox;
   return sandboxConfig ? { sandboxConfig } : {};
 }
@@ -1255,14 +1161,9 @@ async function closeRuntime({
   await stopV1Producers(v1, (error) => {
     firstError ??= error;
   });
-  await closeOwnerResources(
-    ownerRuntime?.background,
-    ownerRuntime?.services,
-    "close",
-    (error) => {
-      firstError ??= error;
-    },
-  );
+  await closeOwnerResources(ownerRuntime?.background, ownerRuntime?.services, 'close', (error) => {
+    firstError ??= error;
+  });
   try {
     agentTelemetry.close();
   } catch (error) {
@@ -1297,13 +1198,13 @@ async function closeRuntime({
 async function closeOwnerResources(
   background: BackgroundRuntime | undefined,
   services: RuntimeServices | undefined,
-  operation: "startup cleanup" | "close",
+  operation: 'startup cleanup' | 'close',
   recordError?: (error: unknown) => void,
 ): Promise<void> {
   const steps: Array<[string, () => void | Promise<void>]> = [
-    ["stop_background", () => background?.stop()],
-    ["close_services", () => services?.close()],
-    ["close_background", () => background?.close()],
+    ['stop_background', () => background?.stop()],
+    ['close_services', () => services?.close()],
+    ['close_background', () => background?.close()],
   ];
   for (const [cleanupStep, step] of steps) {
     try {
@@ -1311,10 +1212,7 @@ async function closeOwnerResources(
     } catch (err) {
       recordError?.(err);
       try {
-        logger.warn(
-          { cleanupStep, err },
-          `local-runtime-v2 ${operation} failed`,
-        );
+        logger.warn({ cleanupStep, err }, `local-runtime-v2 ${operation} failed`);
       } catch {
         // Resource cleanup and the original runtime failure remain primary.
       }
@@ -1334,25 +1232,21 @@ async function cleanupFailedStartup({
   await stopV1Producers(v1, (error) => {
     try {
       logger.warn(
-        { cleanupStep: "stop_v1_producers", err: error },
-        "local-runtime-v2 startup cleanup failed",
+        { cleanupStep: 'stop_v1_producers', err: error },
+        'local-runtime-v2 startup cleanup failed',
       );
     } catch {
       // Continue cleanup.
     }
   });
-  await closeOwnerResources(
-    ownerRuntime?.background,
-    ownerRuntime?.services,
-    "startup cleanup",
-  );
+  await closeOwnerResources(ownerRuntime?.background, ownerRuntime?.services, 'startup cleanup');
   try {
     agentTelemetry.close();
   } catch (error) {
     try {
       logger.warn(
-        { cleanupStep: "close_agent_telemetry", err: error },
-        "local-runtime-v2 startup cleanup failed",
+        { cleanupStep: 'close_agent_telemetry', err: error },
+        'local-runtime-v2 startup cleanup failed',
       );
     } catch {
       // Continue cleanup.
@@ -1363,8 +1257,8 @@ async function cleanupFailedStartup({
   } catch (error) {
     try {
       logger.warn(
-        { cleanupStep: "close_agent_owner", err: error },
-        "local-runtime-v2 startup cleanup failed",
+        { cleanupStep: 'close_agent_owner', err: error },
+        'local-runtime-v2 startup cleanup failed',
       );
     } catch {
       // Keep running cleanup even when reporting the owner failure fails.
@@ -1372,10 +1266,7 @@ async function cleanupFailedStartup({
   }
   await cleanupFailedV1Startup(v1, closeV1, (cleanupStep, err) => {
     try {
-      logger.warn(
-        { cleanupStep, err },
-        "local-runtime-v2 startup cleanup failed",
-      );
+      logger.warn({ cleanupStep, err }, 'local-runtime-v2 startup cleanup failed');
     } catch {
       // Continue cleanup even when reporting itself fails.
     }
@@ -1385,8 +1276,8 @@ async function cleanupFailedStartup({
   } catch (error) {
     try {
       logger.warn(
-        { cleanupStep: "close_database", err: error },
-        "local-runtime-v2 startup cleanup failed",
+        { cleanupStep: 'close_database', err: error },
+        'local-runtime-v2 startup cleanup failed',
       );
     } catch {
       // Continue cleanup.
@@ -1397,8 +1288,8 @@ async function cleanupFailedStartup({
   } catch (error) {
     try {
       logger.warn(
-        { cleanupStep: "close_default_browser_provider", err: error },
-        "local-runtime-v2 startup cleanup failed",
+        { cleanupStep: 'close_default_browser_provider', err: error },
+        'local-runtime-v2 startup cleanup failed',
       );
     } catch {
       // Continue cleanup.
@@ -1428,28 +1319,24 @@ function resolveDefaultBrowserProvider(
   const useSwiftShader =
     (process.env.NCODE_BROWSER_USE_SWIFTSHADER ?? process.env.MCODE_BROWSER_USE_SWIFTSHADER)
       ?.trim()
-      .toLowerCase() === "true";
+      .toLowerCase() === 'true';
   const headlessEnv = (process.env.NCODE_BROWSER_HEADLESS ?? process.env.MCODE_BROWSER_HEADLESS)
     ?.trim()
     .toLowerCase();
   const headless =
-    headlessEnv === "true" || headlessEnv === "false"
-      ? headlessEnv === "true"
+    headlessEnv === 'true' || headlessEnv === 'false'
+      ? headlessEnv === 'true'
       : config?.browser?.headless;
   const browserReadV2 = resolveBrowserReadV2(config?.beta?.browserReadV2);
   return new HeadlessChromeBrowserProvider({
     dataDir: options.dataDir,
-    chromeForTestingDir: join(options.dataDir, "browser", "chrome-for-testing"),
+    chromeForTestingDir: join(options.dataDir, 'browser', 'chrome-for-testing'),
     ...(chromePath ? { chromePath } : {}),
     ...(browserReadV2 ? { browserReadV2: true } : {}),
     ...(headless === false ? { headless: false } : {}),
     ...(useSwiftShader
       ? {
-          extraArgs: [
-            "--use-gl=angle",
-            "--use-angle=swiftshader",
-            "--enable-unsafe-swiftshader",
-          ],
+          extraArgs: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
         }
       : {}),
   });

@@ -4,8 +4,12 @@ import {
   getRuntimeRegion,
   getRuntimeBuildEnv,
   readExplicitBetaFeatureFromFile,
+  resolveBetaFeature,
 } from '@mavis/config';
-import { TuiMatrixAccountClient, subscriptionQuotaResetAtMs } from '../account/matrix-account-client.js';
+import {
+  TuiMatrixAccountClient,
+  subscriptionQuotaResetAtMs,
+} from '../account/matrix-account-client.js';
 import { createLocalRuntimeHostV2, getDefaultLocalRuntimeConfig } from '@mavis/local-runtime-v2';
 import type {
   CreateLocalRuntimeHostOptions,
@@ -16,10 +20,7 @@ import { MINIMAX_CODE_VERSION } from '../build-info.js';
 import { guardTuiRuntimeOwner } from './owner-guard.js';
 import { resolveTuiReviewPromptDir } from './review-assets.js';
 import type { ProductBuildIdentity } from '@mavis/shared/product-build-identity';
-import {
-  isMcodeAdvisorAvailable,
-  resolveMcodeBuildIdentity,
-} from '../auth/environment.js';
+import { isMcodeAdvisorAvailable, resolveMcodeBuildIdentity } from '../auth/environment.js';
 import { BUNNY_TUI_AGENT_NAME } from '../product-context.js';
 
 export { getTuiRuntimeOwnerConflict, type TuiRuntimeOwnerConflict } from './owner-guard.js';
@@ -33,6 +34,7 @@ export type EmbeddedRuntimeHostOptions = Omit<
   | 'capabilityProfile'
   | 'isContextWindowUsageEnabled'
 > & {
+  buildIdentity?: McodeBuildIdentity;
   productCapabilities?: {
     mcodeTools: boolean;
   };
@@ -44,6 +46,8 @@ export type EmbeddedRuntimeHostOptions = Omit<
   ptcDefaultOn?: boolean;
   /** Allow waiting inside a turn after a confirmed subscription usage limit (disabled in ACP). */
   subscriptionWait?: boolean;
+  /** Standalone protocol servers own an embedded Runtime lease. */
+  runtimeOwnerKind?: 'tui' | 'cli' | 'app-server';
 };
 
 const SUBSCRIPTION_QUOTA_PROBE_TIMEOUT_MS = 3_000;
@@ -97,10 +101,25 @@ export type EmbeddedRuntimeHost = CreatedLocalRuntimeHost & {
 };
 
 type EmbeddedRuntimeConfig = ReturnType<NonNullable<CreateLocalRuntimeHostOptions['configGetter']>>;
+type McodeBuildIdentity = Pick<ProductBuildIdentity, 'isInternalBuild'> &
+  Partial<Pick<ProductBuildIdentity, 'buildEnv'>>;
+
+/**
+ * Agent model access ships in dev, test and preview (staging) packages only. The
+ * `prod:internal` package talks to the production backend, where model access is
+ * never delivered, so the internal variant alone does not turn it on.
+ */
+function resolveMcodeModelAccess(buildIdentity: McodeBuildIdentity): boolean {
+  if (buildIdentity.buildEnv === 'prod') return false;
+  return resolveBetaFeature('modelAccess', undefined, {
+    ...(buildIdentity.buildEnv ? { buildEnv: buildIdentity.buildEnv } : {}),
+    internalBuild: buildIdentity.isInternalBuild,
+  });
+}
 
 export function projectEmbeddedRuntimeConfig(
   config: EmbeddedRuntimeConfig,
-  buildIdentity: Pick<ProductBuildIdentity, 'isInternalBuild'> = resolveMcodeBuildIdentity(),
+  buildIdentity: McodeBuildIdentity = resolveMcodeBuildIdentity(),
   mcodeToolsEnabled = false,
   enableBunny = false,
   ptcDefaultOn = false,
@@ -123,6 +142,7 @@ export function projectEmbeddedRuntimeConfig(
       ...ptcSubfeatureDefaults,
       codexOAuth: buildIdentity.isInternalBuild,
       mcodeTools: mcodeToolsEnabled && config.beta?.mcodeTools === true,
+      modelAccess: resolveMcodeModelAccess(buildIdentity),
       advisor: isMcodeAdvisorAvailable(config.beta?.advisor, buildIdentity),
     },
     memory: {
@@ -132,6 +152,28 @@ export function projectEmbeddedRuntimeConfig(
   };
 }
 
+/**
+ * The app-server branch of the embedded config, so the Runtime an app-server host runs resolves the
+ * advisor exactly as the CLI projection does: the package rollout is the ceiling and an explicit
+ * `beta.advisor: false` turns it off. The `session.advisor` declaration is computed separately in
+ * run-app-server-command from the same rule.
+ */
+export function projectAppServerRuntimeConfig(
+  config: EmbeddedRuntimeConfig,
+  buildIdentity: McodeBuildIdentity = resolveMcodeBuildIdentity(),
+  mcodeToolsEnabled = false,
+): EmbeddedRuntimeConfig {
+  return {
+    ...config,
+    beta: {
+      ...config.beta,
+      mcodeTools: mcodeToolsEnabled && config.beta?.mcodeTools === true,
+      advisor: isMcodeAdvisorAvailable(config.beta?.advisor, buildIdentity),
+    },
+  };
+}
+
+const INTERNAL_DEFAULT_MARKETPLACE_SOURCES: readonly string[] = [];
 
 export async function createEmbeddedRuntimeHost(
   options: EmbeddedRuntimeHostOptions,
@@ -150,6 +192,7 @@ export async function createEmbeddedRuntimeHost(
   // owner only with explicit `MCODE_TUI_RUNTIME_OWNER_GUARD=warn|strict`; default startup skips it.
   await guardTuiRuntimeOwner({ dataDir: options.dataDir });
   const {
+    buildIdentity: buildIdentityOverride,
     productCapabilities,
     defaultAgentName,
     enableBunny,
@@ -162,14 +205,18 @@ export async function createEmbeddedRuntimeHost(
   const ptcSubfeatureDefaults = ptcDefaultOn
     ? readPtcSubfeatureDefaults(join(options.dataDir, 'config.yaml'))
     : undefined;
+  const resolveIdentity = () => buildIdentityOverride ?? resolveMcodeBuildIdentity();
+  const buildIdentity = resolveIdentity();
   const configGetter = runtimeOptions.configGetter ?? getDefaultLocalRuntimeConfig;
   const quotaClient = new TuiMatrixAccountClient({
     authContextGetter: options.authContextGetter ?? (() => undefined),
-    region: getRuntimeRegion(), buildEnv: getRuntimeBuildEnv(),
+    region: getRuntimeRegion(),
+    buildEnv: getRuntimeBuildEnv(),
     ...(options.routingContextGetter ? { routingContextGetter: options.routingContextGetter } : {}),
   });
   const rawSubscriptionQuota: NonNullable<CreateLocalRuntimeHostOptions['subscriptionQuota']> =
-    options.subscriptionQuota ?? (async ({ provider, signal }) => {
+    options.subscriptionQuota ??
+    (async ({ provider, signal }) => {
       if (provider !== 'minimax') return undefined;
       const status = await quotaClient.getTokenPlanAccountStatus(signal, { forceRefresh: true });
       return toSubscriptionQuotaResult(status, { allowWait: allowSubscriptionWait });
@@ -179,7 +226,10 @@ export async function createEmbeddedRuntimeHost(
       ? rawSubscriptionQuota
       : async (input) => {
           const probeSignal = input.signal
-            ? AbortSignal.any([input.signal, AbortSignal.timeout(SUBSCRIPTION_QUOTA_PROBE_TIMEOUT_MS)])
+            ? AbortSignal.any([
+                input.signal,
+                AbortSignal.timeout(SUBSCRIPTION_QUOTA_PROBE_TIMEOUT_MS),
+              ])
             : AbortSignal.timeout(SUBSCRIPTION_QUOTA_PROBE_TIMEOUT_MS);
           try {
             const quota = await rawSubscriptionQuota({ ...input, signal: probeSignal });
@@ -192,29 +242,45 @@ export async function createEmbeddedRuntimeHost(
             return undefined;
           }
         };
+  const runtimeOwnerKind = options.runtimeOwnerKind ?? 'tui';
   const host = await factory({
+    // The process env carries no package flags here, so the Bunny default reads
+    // the embedded package variant; npm packages have no inside variant.
     bunnyBuildVariant: {
-      internalBuild: resolveMcodeBuildIdentity().isInternalBuild,
+      internalBuild: buildIdentity.isInternalBuild,
       insideBuild: false,
     },
+    ...(buildIdentity.isInternalBuild
+      ? { internalDefaultMarketplaceSources: INTERNAL_DEFAULT_MARKETPLACE_SOURCES }
+      : {}),
+    workspaceEvalTurnCaptures: buildIdentity.isInternalBuild && runtimeOwnerKind === 'tui',
     ...runtimeOptions,
     appVersion: runtimeOptions.appVersion ?? MINIMAX_CODE_VERSION,
     subscriptionQuota,
     reviewPromptDir: runtimeOptions.reviewPromptDir ?? resolveTuiReviewPromptDir(),
-    configGetter: () =>
-      projectEmbeddedRuntimeConfig(
-        configGetter(),
-        resolveMcodeBuildIdentity(),
+    configGetter: () => {
+      const config = configGetter();
+      if (runtimeOwnerKind === 'app-server') {
+        return projectAppServerRuntimeConfig(
+          config,
+          resolveIdentity(),
+          productCapabilities?.mcodeTools === true,
+        );
+      }
+      return projectEmbeddedRuntimeConfig(
+        config,
+        resolveIdentity(),
         productCapabilities?.mcodeTools === true,
         forceBunnyInMemory,
         ptcDefaultOn === true,
         ptcSubfeatureDefaults,
-      ),
-    runtimeOwnerKind: 'tui',
+      );
+    },
+    runtimeOwnerKind,
     runtimeMode: 'clean',
     legacyOpencodeEnabled: false,
     enableLiveMcp: true,
-    capabilityProfile: 'cli',
+    ...(runtimeOwnerKind === 'app-server' ? {} : { capabilityProfile: 'cli' as const }),
     isContextWindowUsageEnabled: () => true,
     capabilities: {
       ...runtimeOptions.capabilities,

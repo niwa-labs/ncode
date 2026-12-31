@@ -11,8 +11,9 @@
  *     (such as Playwright's `.playwright-mcp/`) don't ENOENT against `/`.
  *   * `stderr: 'pipe'` — pi buffers child stderr itself (`onStderr` /
  *     `.stderr`); the pool's line-buffered observers are fed from here.
- *   * `env` constructed via `buildProcessEnv(config.env, options?.env)`:
- *     inherits `process.env`, strips runtime boundary keys and sensitive parent
+ *   * `env` constructed via `buildProcessEnv`: starts from `process.env`
+ *     (`envPolicy: 'inherit'`) or from a strict OS/runtime allowlist
+ *     (`envPolicy: 'minimal'`, enforced for repository `.mcp.json` servers), strips runtime boundary keys and sensitive parent
  *     secrets (explicit denylist + `INPUT_*` + secret-name pattern), then layers
  *     `config.env` and `injected.env` on top (names compared case-insensitively
  *     on Windows) so explicitly configured MCP server env vars are ALWAYS
@@ -28,12 +29,16 @@
 import { homedir } from 'node:os';
 import { StdioTransport } from '@earendil-works/pi-mcp';
 import {
+  SHARED_HOST_CREDENTIAL_SCRUB_KEYS,
+  expandWithGitHubActionInputAliases,
   stripRuntimeBoundaryKeysFrom,
   stripSubprocessSecretKeysFrom,
 } from '@mavis/shared/runtime-boundary-env';
-import type { StdioTransportConfig } from '../types.js';
+import type { StdioEnvPolicy, StdioTransportConfig } from '../types.js';
 
-export const MCP_STDIO_MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
+import { MCP_MAX_MESSAGE_BYTES } from './message-limits.js';
+
+export const MCP_STDIO_MAX_MESSAGE_BYTES = MCP_MAX_MESSAGE_BYTES;
 
 export interface McpStdioTransportOptions {
   env?: Record<string, string>;
@@ -48,11 +53,8 @@ export function createStdioTransport(
   return new StdioTransport({
     command: config.command,
     args: config.args,
+    env: buildProcessEnv(config.env, options?.env, process.env, process.platform, config.envPolicy),
     cwd: config.cwd ?? homedir(),
-    env:
-      config.envPolicy === 'minimal'
-        ? buildMinimalProcessEnv(config.env, options?.env)
-        : buildProcessEnv(config.env, options?.env),
     inheritEnv: false,
     stderr: 'pipe',
     maxMessageBytes: MCP_STDIO_MAX_MESSAGE_BYTES,
@@ -60,86 +62,96 @@ export function createStdioTransport(
   });
 }
 
-const MINIMAL_ENV_KEYS: ReadonlySet<string> = new Set([
+/**
+ * Host-level LLM, cloud, telemetry, and CI credentials that may exist in the
+ * parent process / user login shell for the host's own use, but must not leak
+ * implicitly to arbitrary stdio MCP children unless explicitly configured on
+ * the MCP server (`configEnv`) or injected by the host (`injectedEnv`).
+ */
+const HOST_CREDENTIAL_PATTERN_RE =
+  /(?:^|_)(?:API_?KEY|API_?TOKEN|AUTH_TOKEN|OAUTH_TOKEN|ACCESS_TOKEN|ACCESS_KEY(?:_ID)?|SECRET_ACCESS_KEY|SESSION_TOKEN|CLIENT_SECRET|PRIVATE_?KEY|CUSTOM_HEADERS)S?(?:_|$)/i;
+
+const HOST_CREDENTIAL_SCRUB_NAMES = new Set<string>(
+  expandWithGitHubActionInputAliases(SHARED_HOST_CREDENTIAL_SCRUB_KEYS).map((key) =>
+    key.toUpperCase(),
+  ),
+);
+
+/**
+ * Minimal host environment allowlist for repository-defined `.mcp.json` stdio processes:
+ * only basic OS/process lookup, locale, terminal, temp directory, XDG directories,
+ * TLS/CA certificates, and proxy variables may be inherited implicitly from the host.
+ * Any business or service variable must be declared in `.mcp.json` `env` and approved.
+ */
+const MINIMAL_HOST_ENV_EXACT_NAMES = new Set<string>([
   'PATH',
   'HOME',
   'USER',
   'LOGNAME',
   'SHELL',
+  'LANG',
   'TERM',
   'COLORTERM',
-  'LANG',
-  'LC_ALL',
-  'LC_CTYPE',
   'TMPDIR',
-  'TMP',
   'TEMP',
+  'TMP',
   'SYSTEMROOT',
   'COMSPEC',
   'PATHEXT',
-  'WINDIR',
   'USERPROFILE',
   'APPDATA',
   'LOCALAPPDATA',
+  'WINDIR',
   'PROGRAMDATA',
   'PROGRAMFILES',
   'PROGRAMFILES(X86)',
-  'XDG_CONFIG_HOME',
-  'XDG_CACHE_HOME',
-  'XDG_DATA_HOME',
-  'XDG_RUNTIME_DIR',
   'NODE_EXTRA_CA_CERTS',
-  'SSL_CERT_FILE',
-  'SSL_CERT_DIR',
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'NO_PROXY',
   'ALL_PROXY',
 ]);
 
-/**
- * Minimal environment for untrusted project `.mcp.json` stdio children: keeps
- * only baseline OS/runtime variables from `base`, then overlays explicit server
- * config env and injected env.
- */
-export function buildMinimalProcessEnv(
-  configEnv?: Readonly<Record<string, string>>,
-  injectedEnv?: Readonly<Record<string, string>>,
-  base: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
-): Record<string, string> {
-  let env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(base)) {
-    if (typeof value === 'string' && MINIMAL_ENV_KEYS.has(key.toUpperCase())) {
-      env[key] = value;
+const MINIMAL_HOST_ENV_PREFIX_RE = /^(?:LC_|XDG_|SSL_CERT_)[A-Z0-9_]+$/iu;
+
+function isAllowedMinimalHostEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  return MINIMAL_HOST_ENV_EXACT_NAMES.has(upper) || MINIMAL_HOST_ENV_PREFIX_RE.test(upper);
+}
+
+function stripHostCredentialKeys(env: Record<string, string>): void {
+  for (const key of Object.keys(env)) {
+    if (
+      HOST_CREDENTIAL_PATTERN_RE.test(key) ||
+      HOST_CREDENTIAL_SCRUB_NAMES.has(key.toUpperCase())
+    ) {
+      delete env[key];
     }
   }
-  stripRuntimeBoundaryKeysFrom(env, 'agent-runtime');
-  stripSubprocessSecretKeysFrom(env, { includeSensitivePattern: true });
-  for (const layer of [configEnv, injectedEnv]) {
-    if (layer) env = overlayEnv(env, layer, platform);
-  }
-  return env;
 }
 
 /**
- * Environment of a stdio MCP child: starts from `base` (the Host process env),
- * strips runtime boundary keys and sensitive inherited secrets, then overlays
- * the server's explicit config env and injected env; later layers win and are
- * never scrubbed. Windows names are case-insensitive, so a layer's `PATH`
- * replaces the Host's `Path` instead of sitting next to it.
+ * Environment of a stdio MCP child: sanitized `base` (either inherited host env with
+ * runtime-boundary keys and host-only credentials stripped, or the minimal OS/proxy/CA
+ * allowlist when `envPolicy === 'minimal'`), then the server's config env, then the
+ * injected env; later layers win. Windows names are case-insensitive, so there a layer's
+ * `PATH` replaces the Host's `Path` instead of sitting next to it.
  */
 export function buildProcessEnv(
   configEnv?: Readonly<Record<string, string>>,
   injectedEnv?: Readonly<Record<string, string>>,
   base: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  envPolicy: StdioEnvPolicy = 'inherit',
 ): Record<string, string> {
   let env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) {
-    if (typeof value === 'string') env[key] = value;
+    if (typeof value !== 'string') continue;
+    if (envPolicy === 'minimal' && !isAllowedMinimalHostEnvKey(key)) continue;
+    env[key] = value;
   }
   stripRuntimeBoundaryKeysFrom(env, 'agent-runtime');
+  stripHostCredentialKeys(env);
   stripSubprocessSecretKeysFrom(env, { includeSensitivePattern: true });
   for (const layer of [configEnv, injectedEnv]) {
     if (layer) env = overlayEnv(env, layer, platform);

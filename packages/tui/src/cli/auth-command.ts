@@ -1,7 +1,3 @@
-import {
-  formatAccountHoldNotice,
-  type TuiAccountHoldStatus,
-} from '../account/matrix-account-client.js';
 import type { McodeAuthApplication } from '../auth/application.js';
 import { markTuiAuthorizationUrl } from '../auth/authorization-url.js';
 import { createDefaultMcodeAuthApplication } from '../auth/factory.js';
@@ -11,16 +7,22 @@ import {
 } from '../host/open-external.js';
 import { resolveMcodeAuthEnvironment } from '../auth/environment.js';
 import { hasLiveMismatchedDaemonManifest, prepareTuiDataDir } from '../runtime/data-dir.js';
-import type { MavisRegion } from '@mavis/config';
+import { getRuntimeRegion, type MavisRegion } from '@mavis/config';
+
+/** Only the human-facing login command asks the managed backend for an appeal notice. */
+export interface LoginAccountHoldCheck {
+  readonly lane?: string;
+}
 
 interface TuiAuthCommandApplication {
   login: McodeAuthApplication['login'];
+  readAccountHoldNotice: McodeAuthApplication['readAccountHoldNotice'];
   logout: McodeAuthApplication['logout'];
 }
 
 export interface RunTuiAuthCommandOptions {
   readonly region?: MavisRegion;
-  readonly lane?: string;
+  readonly accountHoldCheck?: LoginAccountHoldCheck;
   /** Explicit `--profile` selector; beats the MINIMAX_PROFILE environment. */
   readonly profile?: string;
   readonly createApplication?: (region?: MavisRegion) => TuiAuthCommandApplication;
@@ -30,8 +32,6 @@ export interface RunTuiAuthCommandOptions {
   readonly openExternalTarget?: TuiExternalTargetOpener;
   /** Fetch implementation for the post-login identity projection; test seam. */
   readonly fetchImpl?: typeof fetch;
-  /** Optional post-login managed account-hold check override; test seam. */
-  readonly checkAccountHold?: (region?: MavisRegion) => Promise<TuiAccountHoldStatus | undefined>;
   /** Optional hook to stop an idle daemon running on a different region after login. */
   readonly stopMismatchedDaemon?: (options: {
     readonly targetRegion: MavisRegion;
@@ -91,15 +91,10 @@ export async function runTuiLogin(options: RunTuiAuthCommandOptions = {}): Promi
       // Login already succeeded; ignore daemon cleanup failures here.
     }
   }
-  const accountHold = result.accountHold?.onHold
-    ? result.accountHold
-    : options.checkAccountHold
-      ? await options.checkAccountHold(options.region).catch(() => undefined)
-      : undefined;
-  if (accountHold?.onHold) {
-    writeError(`${formatAccountHoldNotice(accountHold)}\n`);
-  }
-  return result.message;
+  const notice = options.accountHoldCheck
+    ? await application.readAccountHoldNotice(options.accountHoldCheck.lane)
+    : undefined;
+  return notice ? `${result.message}\n${notice}` : result.message;
 }
 
 export async function runTuiLogout(options: RunTuiAuthCommandOptions = {}): Promise<string> {
@@ -138,7 +133,7 @@ async function createAuthApplication(
 ): Promise<McodeAuthApplication> {
   return createDefaultMcodeAuthApplication({
     dataDir: await prepareDataDirFn({ profile }),
-    ...(region ? { region } : {}),
     ...(fetchImpl ? { fetchImpl } : {}),
+    region: region ?? getRuntimeRegion(),
   });
 }

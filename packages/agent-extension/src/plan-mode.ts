@@ -3,8 +3,6 @@ import {
   type AfterLlmCallHandler,
   type AfterToolCallHandler,
   type AgentExtension,
-  type ModelContextAssemblyCtx,
-  PromptSnapshotInvalidError,
   type ToolExecutionContext,
   type TurnAssemblyCtx,
   type TurnEndHandler,
@@ -84,7 +82,6 @@ When Plan Mode is active, a per-turn Plan Mode system reminder governs
 planning conduct and exit; follow it.
 </plan-mode-guidance>`;
 
-export const PLAN_MODE_GUIDANCE_KEY = 'workflow/plan-mode/agent-entry.md';
 export interface PlanModeActionInput {
   readonly sessionId: string;
   readonly turnId: string;
@@ -224,7 +221,10 @@ export class PlanModeReminderTracker {
   }
 }
 
-function emissionForPhase(phase: PlanModeReminderPhase, canonicalPath: string): PlanModeReminderEmission {
+function emissionForPhase(
+  phase: PlanModeReminderPhase,
+  canonicalPath: string,
+): PlanModeReminderEmission {
   if (phase === 'full') return { phase, content: renderPlanModeReminder(canonicalPath) };
   if (phase === 'sparse') return { phase, content: renderPlanModeSparseReminder(canonicalPath) };
   return { phase, content: renderPlanModeExitReminder(canonicalPath) };
@@ -257,18 +257,18 @@ export function planModeExtension(options: PlanModeExtensionOptions): AgentExten
     id: 'plan-mode',
     description: 'Provides Desktop Plan Mode guidance, lifecycle tools, and per-turn reminder.',
     init(pi): void {
-      const isLeanContextMode = (ctx: { readonly agentConfig?: Readonly<Record<string, unknown>> }) => {
+      const isLeanContextMode = (ctx: {
+        readonly agentConfig?: Readonly<Record<string, unknown>>;
+      }) => {
         const mode = ctx.agentConfig?.rootContextMode;
         return typeof mode === 'string' && mode !== 'standard';
       };
       // Entry guidance is Default-turn material: while Plan Mode is active the
       // per-turn reminder owns conduct, so both guidance variants are
       // suppressed instead of spending context on entry rules.
-      pi.contributeSystemPrompt(async (ctx) => {
+      pi.contributeSystemPrompt( (ctx) => {
         if (ctx.plan || isLeanContextMode(ctx)) return null;
-        return options.agentEntryEnabled()
-          ? readPlanModeGuidance(ctx, PLAN_MODE_GUIDANCE_KEY, PLAN_MODE_GUIDANCE)
-          : null;
+        return options.agentEntryEnabled() ? PLAN_MODE_GUIDANCE : null;
       });
       const enterTool = lifecycleTool('EnterPlanMode', (input) => options.actions.enter(input));
       const exitTool = lifecycleTool('ExitPlanMode', (input) => options.actions.exit(input));
@@ -374,19 +374,6 @@ function planReviewSubmissionFallback(options: PlanModeExtensionOptions): {
       }
     },
   };
-}
-
-async function readPlanModeGuidance(
-  ctx: ModelContextAssemblyCtx,
-  key: string,
-  builtin: string,
-): Promise<string> {
-  const scope = ctx.promptRead;
-  if (!scope) return builtin;
-  const current = await scope.source.read(scope.snapshot, key);
-  if (current.kind === 'found') return current.content;
-  if (current.kind === 'missing') return builtin;
-  throw new PromptSnapshotInvalidError(`Plan Mode prompt cannot be read: ${key}`);
 }
 
 export function renderPlanModeReminder(canonicalPath: string): string {

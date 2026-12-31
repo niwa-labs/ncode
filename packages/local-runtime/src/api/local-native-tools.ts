@@ -1,12 +1,12 @@
-import { homedir } from "node:os";
-import path from "node:path";
-import type { PiEventWriter } from "@mavis/agent-core/pi-turn-runner";
-import type { RuntimeTool } from "@mavis/agent-core/tools";
+import { homedir } from 'node:os';
+import path from 'node:path';
+
+import type { PiEventWriter } from '@mavis/agent-core/pi-turn-runner';
+import type { RuntimeTool } from '@mavis/agent-core/tools';
 import {
   buildLocalToolRegistry,
   restrictMavisToSessionHistory,
   createCasToolOutputSpill,
-  withPrivateRuntimeRoots,
   LocalTodoWriteToolDef,
   type CasToolOutputSpill,
   type LocalAskUserAdapter,
@@ -26,9 +26,9 @@ import {
   type LocalWebSearchAdapter,
   type ToolOutputSpill,
   WebSearchToolDef,
-} from "@mavis/agent-tools/desktop";
-import { MatrixWebSearchToolDef } from "@mavis/agent-tools";
-import { openCas } from "@mavis/cas";
+} from '@mavis/agent-tools/desktop';
+import { MatrixWebSearchToolDef } from '@mavis/agent-tools';
+import { openCas } from '@mavis/cas';
 import {
   getConfig,
   isBunnyVerdictGateEnabledInConfig,
@@ -38,41 +38,42 @@ import {
   type AgentBuiltinMcpToolId,
   type AgentBuiltinSkillId,
   type ResolvedAgentCapabilities,
-} from "@mavis/config";
-import { resolveFeatureAwareBuiltinSkillNames } from "../agent/feature-owned-skills.js";
-import type { ModuleMetricsReporter } from "../common/metrics.js";
-import { CU_DESKTOP_SKILL_NAME } from "../cu/gate.js";
-import type { LocalMemoryFacade } from "../memory/local-memory-facade.js";
-import { executeLocalMemoryTool } from "../memory/local-memory-tool.js";
-import type { DesktopTurnCapabilityView } from "../runtime/desktop-turn-capabilities.js";
-import type { LocalRuntimeAuthContext } from "../runtime/model-resolver.js";
-import type { LocalRuntimeRoutingContext } from "../runtime/routing-headers.js";
-import { buildLocalHostTrashRuntime } from "../permissions/host-trash-runtime.js";
-import { resolveAgentBashEnvPolicy } from "../infra/ensure-rm-shim.js";
-import { getSkillService } from "../skills/skill-service.js";
-import { emitLocalTodoUpdatedEvent } from "../turns/todo-event.js";
-import { LocalWebFetchClient, type WebFetchNetworkGuard } from "../web-fetch/index.js";
-import { createManagedLocalWebSearchClient } from "../web-search/index.js";
-import { LocalWebsiteDeployClient } from "../website-deploy/index.js";
-import { buildLocalAskUserAdapter } from "./local-ask-user-adapter.js";
-import { mergeDesktopTurnTools } from "./local-desktop-tool-modes.js";
-import { withLocalMemoryPolicyGuidance } from "./local-memory-policy-guidance.js";
-import { withoutLocalMavisCronGuidance } from "./local-mavis-cron-guidance.js";
+} from '@mavis/config';
+import { resolveFeatureAwareBuiltinSkillNames } from '../agent/feature-owned-skills.js';
+import type { ModuleMetricsReporter } from '../common/metrics.js';
+import { CU_DESKTOP_SKILL_NAME } from '../cu/gate.js';
+import type { LocalMemoryFacade } from '../memory/local-memory-facade.js';
+import { executeLocalMemoryTool } from '../memory/local-memory-tool.js';
+import type { DesktopTurnCapabilityView } from '../runtime/desktop-turn-capabilities.js';
+import type { LocalRuntimeAuthContext } from '../runtime/model-resolver.js';
+import type { LocalRuntimeRoutingContext } from '../runtime/routing-headers.js';
+import { buildLocalHostTrashRuntime } from '../permissions/host-trash-runtime.js';
+import { resolveAgentBashEnvPolicy } from '../infra/ensure-rm-shim.js';
+import { getSkillService } from '../skills/skill-service.js';
+import { emitLocalTodoUpdatedEvent } from '../turns/todo-event.js';
+import { LocalWebFetchClient } from '../web-fetch/index.js';
+import { type WebFetchNetworkGuard } from '../web-fetch/network-guard.js';
+import { createManagedLocalWebSearchClient } from '../web-search/index.js';
+import { LocalWebsiteDeployClient } from '../website-deploy/index.js';
+import { buildLocalAskUserAdapter } from './local-ask-user-adapter.js';
+import { mergeDesktopTurnTools } from './local-desktop-tool-modes.js';
+import { withLocalMemoryPolicyGuidance } from './local-memory-policy-guidance.js';
+import { withoutLocalMavisCronGuidance } from './local-mavis-cron-guidance.js';
 import {
   filterDisabledBuiltinSkillTools,
   filterLocalBuiltinCapabilityTools,
   isDesktopExtensionSkillSelected,
   normalizedSkillName,
-} from "./local-native-tool-filter.js";
+} from './local-native-tool-filter.js';
 import type {
   LocalTurnToolSources,
   LocalTurnToolSourcesInput,
-} from "./local-turn-tool-sources.types.js";
+} from './local-turn-tool-sources.types.js';
 
 export type {
   LocalTurnToolSources,
   LocalTurnToolSourcesInput,
-} from "./local-turn-tool-sources.types.js";
+} from './local-turn-tool-sources.types.js';
 
 /**
  * CAS-backed full-output spill over the durable data root (SE-F1-007).
@@ -138,10 +139,10 @@ export function buildLocalNativeRuntimeTools(input: {
     loginEpoch?: string,
   ) => void | Promise<void>;
   routingContextGetter?: () => LocalRuntimeRoutingContext | undefined;
-  fetchImpl?: typeof fetch;
-  webFetchAdapter?: LocalWebFetchAdapter;
   webFetchGuard?: WebFetchNetworkGuard;
   isLearnedIntranetHost?: (hostname: string) => boolean;
+  fetchImpl?: typeof fetch;
+  webFetchAdapter?: LocalWebFetchAdapter;
   /** Local product gate for native web_search. */
   webSearchEnabled?: boolean;
   webSearchAdapter?: LocalWebSearchAdapter;
@@ -197,7 +198,7 @@ export function buildLocalNativeRuntimeTools(input: {
   const privateRuntimeRoots = [
     ...(input.dataDir ? [input.dataDir] : []),
     resolveNcodeHome(),
-    path.join(homedir(), ".minimax"),
+    path.join(homedir(), '.minimax'),
   ];
   const webSearchAdapter =
     input.webSearchEnabled === true
@@ -213,6 +214,10 @@ export function buildLocalNativeRuntimeTools(input: {
   const nativeTools = [
     ...buildLocalToolRegistry({
       workspaceRoot: input.workspaceRoot,
+      // grep / glob prune the profile's private directory from any search root
+      // that contains it, so a home-directory workspace stays searchable
+      // without exposing runtime state.
+      dataDir: input.dataDir,
       skillReader,
       todoEventSink: {
         emitTodoUpdated: (ctx, todos, signal) =>
@@ -256,8 +261,7 @@ export function buildLocalNativeRuntimeTools(input: {
         input.memoryEnabled !== false &&
         !input.excludeAgentResources &&
         input.memoryAgentScopeEnabled === true &&
-        (input.memoryReadEnabled !== false ||
-          input.memoryWriteEnabled !== false)
+        (input.memoryReadEnabled !== false || input.memoryWriteEnabled !== false)
           ? {
               execute: (ctx, toolInput) =>
                 executeLocalMemoryTool(
@@ -281,7 +285,8 @@ export function buildLocalNativeRuntimeTools(input: {
       mavisSessionAdapter: input.mavisSessionAdapter,
       bunnyVerdictGate: input.mavisSessionAdapter
         ? isBunnyVerdictGateEnabledInConfig(
-            (input.configGetter ?? getConfig)() as { bunny?: { verdictGate?: boolean } } | undefined,
+            (input.configGetter ?? getConfig)() as
+              { bunny?: { verdictGate?: boolean } } | undefined,
           )
         : false,
       websiteDeployAdapter: new LocalWebsiteDeployClient({
@@ -296,11 +301,7 @@ export function buildLocalNativeRuntimeTools(input: {
       // backs the `cas://` references the bash tool and skill tool surface.
       toolOutputSpill: durableCasToolOutputSpill(input.dataDir),
     }).values(),
-  ].map((tool) =>
-    tool.def.name === "grep" || tool.def.name === "glob"
-      ? withPrivateRuntimeRoots(tool, privateRuntimeRoots)
-      : tool,
-  );
+  ];
   const modelVisibleNativeTools = input.mavisCronAdapter
     ? nativeTools
     : nativeTools.map(withoutLocalMavisCronGuidance);
@@ -322,7 +323,7 @@ export function buildLocalNativeRuntimeTools(input: {
     ),
     {
       disabledBuiltinSkillNames: input.disabledBuiltinSkillNames,
-      coordinator: input.agentName === "bunny",
+      coordinator: input.agentName === 'bunny',
     },
   );
 }
@@ -359,17 +360,15 @@ export async function buildLocalTurnToolSources(
     });
     return {
       nativeTools: [],
-      mcpEntries: allEntries.filter((entry) => entry.source === "configured"),
+      mcpEntries: allEntries.filter((entry) => entry.source === 'configured'),
       threadGoalTools: [],
       cuRuntimeAvailable: false,
       externalToolsOnly: true,
     };
   }
   const cuRuntimeAvailable = input.cuModeActive === true;
-  const builtinCapabilities =
-    input.builtinCapabilities ?? resolveAgentCapabilities();
-  const enableTaskControlTools =
-    input.enableTaskControlTools ?? !!input.taskControlAdapter;
+  const builtinCapabilities = input.builtinCapabilities ?? resolveAgentCapabilities();
+  const enableTaskControlTools = input.enableTaskControlTools ?? !!input.taskControlAdapter;
   // `task` and `task_append` are the same delegation entry point: a surface
   // that may not start a task may not continue one either.
   const delegationEntryPointsEnabled =
@@ -398,13 +397,9 @@ export async function buildLocalTurnToolSources(
     fetchImpl: input.fetchImpl,
     webSearchEnabled: input.nativeWebSearchEnabled === true,
     taskAdapter: delegationEntryPointsEnabled ? input.taskAdapter : undefined,
-    taskAppendAdapter: delegationEntryPointsEnabled
-      ? input.taskAppendAdapter
-      : undefined,
+    taskAppendAdapter: delegationEntryPointsEnabled ? input.taskAppendAdapter : undefined,
     taskToolReactive: input.taskToolReactive,
-    taskControlAdapter: enableTaskControlTools
-      ? input.taskControlAdapter
-      : undefined,
+    taskControlAdapter: enableTaskControlTools ? input.taskControlAdapter : undefined,
     memoryFacade: input.memoryFacade,
     mavisAgentAdapter: input.mavisAgentAdapter,
     mavisCronAdapter: input.mavisCronAdapter,
@@ -434,9 +429,7 @@ export async function buildLocalTurnToolSources(
   });
   const gatedNativeTools =
     input.enableTodoWriteTool === false
-      ? nativeTools.filter(
-          (tool) => tool.def.name !== LocalTodoWriteToolDef.name,
-        )
+      ? nativeTools.filter((tool) => tool.def.name !== LocalTodoWriteToolDef.name)
       : nativeTools;
   const allEntries = await input.mcpService.listToolEntriesForTurn({
     sessionId: input.sessionId,
@@ -450,7 +443,7 @@ export async function buildLocalTurnToolSources(
       ? allEntries
       : allEntries.filter(
           (entry) =>
-            entry.source !== "builtin-matrix" ||
+            entry.source !== 'builtin-matrix' ||
             entry.tool.def.name === MatrixWebSearchToolDef.name ||
             builtinCapabilities.builtinTools!.includes(
               entry.tool.def.name as AgentBuiltinMcpToolId,
@@ -461,8 +454,7 @@ export async function buildLocalTurnToolSources(
     : selectedBuiltinMcpEntries.filter(
         (entry) =>
           !(
-            entry.source === "builtin-matrix" &&
-            entry.tool.def.name === MatrixWebSearchToolDef.name
+            entry.source === 'builtin-matrix' && entry.tool.def.name === MatrixWebSearchToolDef.name
           ),
       );
   const mcpEntries = selectedMcpEntries;

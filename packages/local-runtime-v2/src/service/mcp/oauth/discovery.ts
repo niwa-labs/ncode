@@ -9,15 +9,13 @@
  * excepted), blocks private / link-local / loopback destinations for project and plugin sources
  * on every redirect hop, and bounds each request with a timeout.
  */
-import { lookup as dnsLookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { isBlockedPrivateDestination, isLoopbackHost, type McpHostResolver } from '@mavis/mcp';
 import {
   buildAuthorizationServerDiscoveryUrls,
   discoverProtectedResourceMetadata,
   type AuthorizationServerMetadata,
   type McpFetch,
 } from '@mavis/mcp/oauth';
-import { isLoopbackHost, isPrivateAddress, stripHostBrackets } from './canonical.js';
 import { McpOAuthError, type McpOAuthBinding } from './contracts.js';
 
 /** Validated authorization server metadata; unknown fields preserved. */
@@ -231,7 +229,7 @@ export function asOAuthError(error: unknown, code: McpOAuthError['code']): McpOA
 const MAX_REDIRECTS = 5;
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-type HostResolver = (hostname: string) => Promise<string[]>;
+type HostResolver = McpHostResolver;
 
 export interface GuardedFetchOptions {
   fetchImpl: typeof fetch;
@@ -244,9 +242,6 @@ export interface GuardedFetchOptions {
   onStatus?: (status: number) => void;
 }
 
-const resolveWithDns: HostResolver = async (hostname) =>
-  (await dnsLookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address);
-
 /**
  * Throws `MCP_OAUTH_METADATA_INVALID` for non-https non-loopback URLs and
  * `MCP_OAUTH_PRIVATE_NETWORK_BLOCKED` when `deny` and the host resolves to a private address.
@@ -254,7 +249,7 @@ const resolveWithDns: HostResolver = async (hostname) =>
 async function assertEndpointAllowed(
   url: string | URL,
   privateNetwork: 'allow' | 'deny',
-  resolveHost: HostResolver = resolveWithDns,
+  resolveHost?: HostResolver,
 ): Promise<void> {
   let parsed: URL;
   try {
@@ -267,25 +262,13 @@ async function assertEndpointAllowed(
     throw new McpOAuthError('MCP_OAUTH_METADATA_INVALID');
   }
   if (privateNetwork === 'allow') return;
-  if (loopback) throw new McpOAuthError('MCP_OAUTH_PRIVATE_NETWORK_BLOCKED');
-  const host = stripHostBrackets(parsed.hostname);
-  let addresses: string[];
-  if (isIP(host) !== 0) {
-    addresses = [host];
-  } else {
-    try {
-      addresses = await resolveHost(host);
-    } catch (error) {
-      throw new McpOAuthError('MCP_OAUTH_PRIVATE_NETWORK_BLOCKED', { cause: error });
-    }
-  }
-  if (addresses.length === 0 || addresses.some((address) => isPrivateAddress(address) !== false)) {
+  if (await isBlockedPrivateDestination(parsed, resolveHost ? { resolveHost } : undefined)) {
     throw new McpOAuthError('MCP_OAUTH_PRIVATE_NETWORK_BLOCKED');
   }
 }
 
 export function createGuardedFetch(options: GuardedFetchOptions): McpFetch {
-  const resolveHost = options.resolveHost ?? resolveWithDns;
+  const { resolveHost } = options;
   return async (input: string | URL, init?: RequestInit) => {
     const method = (init?.method ?? 'GET').toUpperCase();
     const signals = [AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS)];

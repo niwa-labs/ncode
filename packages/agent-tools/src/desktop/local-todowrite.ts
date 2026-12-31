@@ -1,5 +1,5 @@
 import { bindTool, type ToolImpl, type ToolResult } from '@mavis/agent-core/tools';
-import { todoSnapshotKey, updateTodoState } from '@mavis/system-reminder';
+import { todoSnapshotKey } from '@mavis/system-reminder';
 
 import { LocalTodoWriteToolDef, type LocalTodoWriteToolInput } from './builtin-defs.js';
 import type { LocalRuntimeToolContext, LocalTodoEventSink } from './types.js';
@@ -48,7 +48,7 @@ export class LocalTodoWriteTool implements ToolImpl<
         // projection ignores isError todo records, so state is unaffected.
         const text =
           'unchanged-refused: the list is still identical and the previous TodoWrite answer already said so. ' +
-          "Do not call TodoWrite again until a status or item actually changes — continue the work.";
+          'Do not call TodoWrite again until a status or item actually changes — continue the work.';
         return {
           tool_name: LocalTodoWriteToolDef.name,
           text,
@@ -92,12 +92,6 @@ export class LocalTodoWriteTool implements ToolImpl<
       todosBySession.delete(ctx.sessionId);
     } else {
       todosBySession.set(ctx.sessionId, [...todos]);
-    }
-
-    try {
-      updateTodoState(ctx.sessionId, todos);
-    } catch {
-      // Reminder state is best-effort and should not block the tool result.
     }
 
     let eventEmitted = false;
@@ -159,7 +153,11 @@ export function isTodoWriteNoopLatchArmed(sessionId: string): boolean {
  */
 export function seedLocalSessionTodos(
   sessionId: string,
-  todos: ReadonlyArray<{ readonly content: string; readonly status: string; readonly priority: string }>,
+  todos: ReadonlyArray<{
+    readonly content: string;
+    readonly status: string;
+    readonly priority: string;
+  }>,
 ): void {
   if (todoSnapshotKey(todosBySession.get(sessionId)) === todoSnapshotKey(todos)) return;
   unchangedLatchBySession.delete(sessionId);

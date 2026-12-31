@@ -1,4 +1,9 @@
-import type { MiniAppHostConnectorWritable } from '../../contracts.js';
+interface MiniAppHostConnectorWritable {
+  readonly destroyed?: boolean;
+  write(chunk: Buffer): boolean;
+  once(event: 'drain' | 'error' | 'close', listener: (...args: unknown[]) => void): unknown;
+  removeListener(event: string, listener: (...args: unknown[]) => void): unknown;
+}
 
 export class HostConnectorProtocolError extends Error {
   override readonly name = 'HostConnectorProtocolError';

@@ -2,10 +2,10 @@ import { noBuiltinToolsFromEnv } from '@mavis/config';
 import {
   formatModelKey,
   formatRuntimeModelIdentity,
-  modelConfigForRef,
   type ResolvedAdvisorModel,
   type LocalResolvedModelConfig,
 } from '../../service/model-system/index.js';
+import { modelConfigForRef } from '../../service/model-system/index.js';
 import type { SessionRecord } from '../../service/session-system/index.js';
 import {
   ADVISOR_TOOL_NAME,
@@ -15,10 +15,7 @@ import {
   type ProductionAgentPreparation,
   type ProductionAgentProductCapabilities,
 } from '../../service/turn-system/index.js';
-import {
-  AdvisorCaptureStore,
-  createAdvisorExtension,
-} from './advisor-capture.js';
+import { AdvisorCaptureStore, createAdvisorExtension } from './advisor-capture.js';
 import { AdvisorCoordinationGuard } from './advisor-coordination.js';
 import { createAdvisorReviewHooks } from './advisor-review.js';
 import {
@@ -106,15 +103,18 @@ export function withAdvisorAgentProduct(
     captures,
     coordinationGuard,
   });
+  const baseRequestHooks = product.executor?.productRequestHooks;
+  const advisorHooks = createAdvisorReviewHooks({
+    ...consultation,
+    coordinationGuard,
+    logger: dependencies.logger,
+  });
   return {
     ...product,
     executor: {
       ...product.executor,
-      productRequestHooks: createAdvisorReviewHooks({
-        ...consultation,
-        coordinationGuard,
-        logger: dependencies.logger,
-      }),
+      productRequestHooks: (turn) =>
+        mergeProductTurnHooks(baseRequestHooks?.(turn), advisorHooks(turn)),
     },
     toolSources: {
       resolve: async (input) => {
@@ -140,6 +140,47 @@ export function withAdvisorAgentProduct(
       }),
       ...(product.normalExtensions ?? []),
     ],
+  };
+}
+
+type ProductTurnHooks = ReturnType<
+  NonNullable<ProductionAgentProductCapabilities['executor']['productRequestHooks']>
+>;
+
+function combineCloseCallbacks(
+  first: (() => void) | undefined,
+  second: (() => void) | undefined,
+): (() => void) | undefined {
+  if (!first) return second;
+  if (!second) return first;
+  return () => {
+    try {
+      second();
+    } finally {
+      first();
+    }
+  };
+}
+
+function mergeList<T>(
+  left: readonly T[] | undefined,
+  right: readonly T[] | undefined,
+): readonly T[] {
+  return [...(left ?? []), ...(right ?? [])];
+}
+
+function mergeProductTurnHooks(
+  prior: ProductTurnHooks | undefined,
+  own: ProductTurnHooks,
+): ProductTurnHooks {
+  if (!prior) return own;
+  const close = combineCloseCallbacks(prior.close, own.close);
+  return {
+    beforeLlmCall: mergeList(prior.beforeLlmCall, own.beforeLlmCall),
+    afterLlmCall: mergeList(prior.afterLlmCall, own.afterLlmCall),
+    onHistoryChanged: mergeList(prior.onHistoryChanged, own.onHistoryChanged),
+    onLlmCallPrepared: mergeList(prior.onLlmCallPrepared, own.onLlmCallPrepared),
+    ...(close ? { close } : {}),
   };
 }
 
@@ -197,7 +238,7 @@ async function resolveAdvisorRequestModel(
         provider_id: binding.providerId,
         model_id: binding.modelId,
         ...(binding.effort === undefined ? {} : { thinking: { effort: binding.effort } }),
-        contextLimit,
+        contextLimit: binding.contextWindow,
         frozen: true,
       },
       isSessionFirstTurn: false,

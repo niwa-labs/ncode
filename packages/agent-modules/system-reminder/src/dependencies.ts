@@ -121,8 +121,7 @@ export interface ProviderDiagnostic {
  */
 export interface SystemReminderDiagnostic {
   fullText: string | null;
-  /** Separate static first-message `<system-reminder>` block when `splitStatic` is enabled. */
-  staticText?: string | null;
+  staticFullText?: string | null | undefined;
   criticalOnly: boolean;
   providers: ProviderDiagnostic[];
   collectDurationMs: number;

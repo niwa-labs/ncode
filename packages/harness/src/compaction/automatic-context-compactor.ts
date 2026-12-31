@@ -5,7 +5,6 @@ import {
   hasThinkingPrefixBinding,
   type PiTurnRunnerLogger,
 } from '@mavis/agent-core/pi-turn-runner';
-import type { PromptSnapshotSource } from '@mavis/agent-core/prompt-read';
 import { resolveCompactionTokenBudget } from '@mavis/context-manager';
 import { evaluateTriggers } from '@mavis/context-compaction';
 
@@ -31,8 +30,8 @@ import {
 } from './execution/checkpoint-provider.js';
 import { resolveCheckpointSharedPrefix } from './execution/checkpoint-shared-prefix.js';
 import { checkpointFactsFromCompactionInput } from './execution/checkpoint-model-facts.js';
-import type { MainRequestProjection } from './execution/request-projection/request-projection.js';
 import { projectRequestMedia } from './execution/request-projection/request-media-projection.js';
+import type { MainRequestProjection } from './execution/request-projection/request-projection.js';
 import {
   createLocalContextFootprintMeasurer,
   PAIRED_FOOTPRINT_SOURCE,
@@ -54,7 +53,6 @@ interface AutomaticContextCompactorDependencies {
   readonly mainRequestMessages?: MainRequestProjection['project'];
   readonly checkpointReminder?: (sessionId: string, timestamp: number) => AgentMessage | undefined;
   readonly imageFileWriter?: CheckpointImageFileWriter;
-  readonly promptSnapshots?: PromptSnapshotSource;
   readonly resolveEarlierFiles?: EarlierFilesResolver;
   /** User `contextManagement.compactionTriggerAt`; read per call. */
   readonly getCompactionTriggerAt?: () => number | undefined;
@@ -70,7 +68,6 @@ export class AutomaticContextCompactor implements AutomaticContextCompactorPort 
     timestamp: number,
   ) => AgentMessage | undefined;
   private readonly imageFileWriter?: CheckpointImageFileWriter;
-  private readonly promptSnapshots?: PromptSnapshotSource;
   private readonly resolveEarlierFiles?: EarlierFilesResolver;
   private readonly checkpointRequestMessages?: CheckpointRequestProjection;
   private readonly mainRequestMessages?: MainRequestProjection['project'];
@@ -86,7 +83,6 @@ export class AutomaticContextCompactor implements AutomaticContextCompactorPort 
   ) {
     this.checkpointReminder = dependencies.checkpointReminder;
     this.imageFileWriter = dependencies.imageFileWriter;
-    this.promptSnapshots = dependencies.promptSnapshots;
     this.resolveEarlierFiles = dependencies.resolveEarlierFiles;
     this.checkpointRequestMessages = dependencies.checkpointRequestMessages;
     this.mainRequestMessages = dependencies.mainRequestMessages;
@@ -137,7 +133,6 @@ export class AutomaticContextCompactor implements AutomaticContextCompactorPort 
       checkpointState: this.checkpointState,
       logger: this.logger,
       imageFileWriter: this.imageFileWriter,
-      promptSnapshots: this.promptSnapshots,
       resolveEarlierFiles: this.resolveEarlierFiles,
       checkpointReminder: this.checkpointReminder,
       checkpointRequestMessages: this.checkpointRequestMessages,
@@ -223,11 +218,21 @@ function prepareAutomaticCompaction(
   byteTrigger: AutomaticByteTrigger | undefined,
   disableContextTriggers: boolean,
   logger: Pick<PiTurnRunnerLogger, 'error' | 'debug'> | undefined,
-  mainRequestMessages: MainRequestProjection['project'] | undefined,
+  mainRequestMessages?: MainRequestProjection['project'],
 ): AutomaticCompactionPreparation {
-  const projectedMessages = projectAutomaticRequestMessages(input, mainRequestMessages);
   const measurer = createAutomaticFootprintMeasurer(input, usageAnchor);
-  const footprint = measurer.measureDetailed(projectedMessages);
+  // Token trigger measures the media-guarded request without post-compaction cross-model
+  // fallback trimming, so downsize model switches still trigger a durable checkpoint while
+  // historical images already omitted by request-media-guard do not inflate tokens or bytes.
+  const mediaProjectedMessages = projectRequestMedia(input).messages;
+  const tokenFootprint = measurer.measureDetailed(mediaProjectedMessages);
+  const footprint = measureMainRequestBytes({
+    input,
+    measurer,
+    mediaProjectedMessages,
+    tokenFootprint,
+    mainRequestMessages,
+  });
   const { providerInputLimit, automaticTriggerAt } = resolveCompactionTokenBudget({
     contextWindow: input.model.contextWindow,
     configuredMaxOutputTokens: input.maxTokens ?? input.model.maxTokens,
@@ -246,6 +251,35 @@ function prepareAutomaticCompaction(
     footprint,
     shouldStart,
     providerInputLimit,
+  };
+}
+
+function measureMainRequestBytes(options: {
+  readonly input: AutomaticContextCompactionInput;
+  readonly measurer: LocalContextFootprintMeasurer;
+  readonly mediaProjectedMessages: readonly AgentMessage[];
+  readonly tokenFootprint: DetailedContextFootprint;
+  readonly mainRequestMessages: MainRequestProjection['project'] | undefined;
+}): DetailedContextFootprint {
+  const { input, measurer, mediaProjectedMessages, tokenFootprint, mainRequestMessages } = options;
+  if (!mainRequestMessages) return tokenFootprint;
+  const requestMessages = mainRequestMessages({
+    sessionId: input.sessionId,
+    messages: input.messages,
+    model: input.model,
+    ...(input.maxSerializedInputBytes === undefined
+      ? {}
+      : { maxSerializedInputBytes: input.maxSerializedInputBytes }),
+  });
+  if (
+    requestMessages.length === mediaProjectedMessages.length &&
+    requestMessages.every((message, index) => message === mediaProjectedMessages[index])
+  ) {
+    return tokenFootprint;
+  }
+  return {
+    ...tokenFootprint,
+    serializedBytes: measurer.measureSerializedBytes(requestMessages),
   };
 }
 
@@ -296,7 +330,6 @@ async function runAutomaticPolicy(options: {
   readonly checkpointState?: SubagentCheckpointStateSource;
   readonly logger?: Pick<PiTurnRunnerLogger, 'error'>;
   readonly imageFileWriter: CheckpointImageFileWriter | undefined;
-  readonly promptSnapshots?: PromptSnapshotSource;
   readonly resolveEarlierFiles?: EarlierFilesResolver;
 }) {
   const { input, hooks, preparation, imageFileWriter, checkpointReminder, resolveEarlierFiles } =
@@ -323,7 +356,6 @@ async function runAutomaticPolicy(options: {
       tokensBefore: preparation.footprint.inputTokens,
       tokensBeforeSource: preparation.footprint.source,
       providerInputLimit: preparation.providerInputLimit,
-      promptSnapshots: options.promptSnapshots,
       projectRequestMessages: options.checkpointRequestMessages,
       mainRequestMessages: options.mainRequestMessages,
     }),
@@ -351,7 +383,6 @@ function automaticCheckpoint({
   tokensBefore,
   tokensBeforeSource,
   providerInputLimit,
-  promptSnapshots,
   projectRequestMessages,
   mainRequestMessages,
 }: {
@@ -360,7 +391,6 @@ function automaticCheckpoint({
   readonly tokensBefore: number;
   readonly tokensBeforeSource: ContextFootprintSource;
   readonly providerInputLimit: number;
-  readonly promptSnapshots: PromptSnapshotSource | undefined;
   readonly projectRequestMessages: CheckpointRequestProjection | undefined;
   readonly mainRequestMessages: MainRequestProjection['project'] | undefined;
 }): CompactContextInput['checkpoint'] {
@@ -374,7 +404,6 @@ function automaticCheckpoint({
     ...(hooks?.getProviderTokenUsage ? { getTokenUsage: hooks.getProviderTokenUsage } : {}),
     open: () =>
       openAutomaticCheckpoint(input, hooks, providerInputLimit, {
-        promptSnapshots,
         projectRequestMessages,
         mainRequestMessages,
       }),
@@ -386,7 +415,6 @@ async function openAutomaticCheckpoint(
   hooks: ContextCompactionHooks | undefined,
   providerInputLimit: number,
   context: {
-    readonly promptSnapshots: PromptSnapshotSource | undefined;
     readonly projectRequestMessages: CheckpointRequestProjection | undefined;
     readonly mainRequestMessages: MainRequestProjection['project'] | undefined;
   },
@@ -421,7 +449,6 @@ async function openAutomaticCheckpoint(
       : {}),
     ...sharedPrefixOption(input, checkpoint.model, context.mainRequestMessages),
     ...checkpointGenerationObservers(hooks),
-    ...(context.promptSnapshots ? { promptSnapshots: context.promptSnapshots } : {}),
   });
   return session;
 }
@@ -487,33 +514,6 @@ function completedAutomaticCompaction(
   };
 }
 
-/**
- * Projects messages through the same request-only media/filter pipeline the
- * outbound provider request applies, so automatic compaction and reminder
- * admission agree on payload size and never double-count historical images
- * outside the active request media window.
- */
-export function projectAutomaticRequestMessages(
-  input: Pick<
-    AutomaticContextCompactionInput,
-    'sessionId' | 'messages' | 'model' | 'maxSerializedInputBytes'
-  >,
-  mainRequestMessages?: MainRequestProjection['project'],
-): readonly AgentMessage[] {
-  const projectionInput = {
-    sessionId: input.sessionId,
-    messages: input.messages,
-    model: input.model,
-    ...(input.maxSerializedInputBytes === undefined
-      ? {}
-      : { maxSerializedInputBytes: input.maxSerializedInputBytes }),
-  };
-  if (mainRequestMessages) {
-    return mainRequestMessages(projectionInput);
-  }
-  return projectRequestMedia(projectionInput).messages;
-}
-
 export function createAutomaticFootprintMeasurer(
   input: AutomaticContextCompactionInput,
   usageAnchor: ContextUsageAnchorState | undefined,
@@ -522,7 +522,7 @@ export function createAutomaticFootprintMeasurer(
     model: input.model,
     ...(input.systemPrompt === undefined ? {} : { systemPrompt: input.systemPrompt }),
     ...(input.tools === undefined ? {} : { tools: input.tools }),
-    ...(usageAnchor && input.model
+    ...(usageAnchor
       ? {
           usageAnchor: usageAnchor.bind({
             scope: input.sessionId,

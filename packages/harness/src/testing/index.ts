@@ -47,7 +47,6 @@ export {
   fingerprintPtcPrefix,
   PtcPrefixBaselines,
 } from '../agent-host/runner/observability/ptc-prefix-fingerprint.js';
-export { renderDirectCallReminder } from '../agent-host/runner/ptc/direct-call-reminder.js';
 export { createPtcRunCodeTool } from '../agent-host/assembly/local-turn-tool-ptc-catalog.js';
 export { SendToUserDisplayProjectionWriter } from '../agent-host/runner/output/send-to-user-display-projection.js';
 export { buildCheckpointMessage } from '../compaction/algorithm/checkpoint-format.js';

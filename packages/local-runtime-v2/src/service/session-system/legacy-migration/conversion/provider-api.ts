@@ -1,10 +1,13 @@
 // pi 48c8f322: the static catalog helpers moved to the pi-ai `./compat` entry.
 import { getModels, getProviders, type Api } from '@earendil-works/pi-ai/compat';
 
+import { LEGACY_MESSAGES_PROVIDER_MARKERS } from '../../../../infra/legacy-db/legacy-opencode-provider-api.js';
+
 // Conversion keeps provider catalog lookup next to the native message mapper.
 
 const DEFAULT_LOCAL_PI_API: Api = 'anthropic-messages';
-export const LEGACY_MESSAGES_PROVIDER_MARKERS = ['anthropic', 'claude'] as const;
+
+export { LEGACY_MESSAGES_PROVIDER_MARKERS };
 
 function lookupCatalogApi(provider: string, modelId: string): Api | undefined {
   const knownProvider = getProviders().find((candidate) => candidate === provider);

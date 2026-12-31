@@ -3,10 +3,10 @@ import { getConfig } from '@mavis/config';
 import { markAutoCheckinDone } from '../../../checkin/auto-daily.js';
 import { formatContextWindow } from '../../features/model/context-window.js';
 import type {
+  TuiDailyCheckin,
   TuiAdvisor,
   TuiConfigurationPort,
   TuiConversationPort,
-  TuiDailyCheckin,
   TuiInspectionPort,
   TuiInteractionPort,
   TuiMcpAuthPort,
@@ -20,16 +20,16 @@ import type {
 import type { TuiMcpAuthEvent, TuiMcpProjectUpdatedEvent } from '../../../types/runtime-events.js';
 import type { TuiMessage } from '../../../runtime/stream-events.js';
 import type { TuiCommand } from '../../commands/catalog.js';
-import { TuiSkillsManagerPanel } from '../../features/inspection/skills-manager-panel.js';
+import {
+  TuiProjectMcpTrustPrompt,
+  type ProjectMcpPendingServer,
+} from '../../features/mcp/project-trust-prompt.js';
+import { TuiSkillsManager } from '../../features/skill/manager.js';
 import {
   TuiMcpManager,
   type TuiMcpAuthBrowserMode,
   type TuiMcpManagerContent,
 } from '../../features/mcp/manager.js';
-import {
-  TuiProjectMcpTrustPrompt,
-  type ProjectMcpPendingServer,
-} from '../../features/mcp/project-trust-prompt.js';
 import {
   describeMcpAuthTarget,
   formatMcpAuthAttentionNotice,
@@ -44,7 +44,7 @@ import {
   TuiProviderOnboarding,
   type TuiProviderOnboardingResult,
 } from '../../features/provider/onboarding.js';
-import { TuiPluginManager } from '../../features/plugin/manager.js';
+import { TuiPluginManager, toPluginManagerContent } from '../../features/plugin/manager.js';
 import { TuiSessionManager } from '../../features/session/manager.js';
 import { TuiTranscriptPanel } from '../../features/transcript/panel.js';
 import { TuiChangelogPanel } from '../../features/changelog/panel.js';
@@ -89,10 +89,7 @@ import { TuiAdvisorFlow } from './advisor-flow.js';
 import { isRuntimeErrorCode, isRuntimeMethodNotImplemented } from '../support.js';
 import { resolveTuiThinkingChoice } from '../../features/model/thinking.js';
 import { McodeProviderApplication } from '../../../provider/application.js';
-import type {
-  McodeCodexOAuthStatus,
-  McodeProviderTemplate,
-} from '../../../provider/contract.js';
+import type { McodeCodexOAuthStatus, McodeProviderTemplate } from '../../../provider/contract.js';
 import { McodePluginApplication } from '../../../plugin/application.js';
 import type { McodePluginRuntimeAccess, McodePluginView } from '../../../plugin/contract.js';
 import { formatTuiActionFailure } from '../../../user-facing-failure.js';
@@ -102,7 +99,12 @@ import { hyperlink } from '../../engine/public.js';
 import { sanitizeTerminalText } from '../../rendering/terminal-text.js';
 import { MINIMAX_CODE_VERSION } from '../../../build-info.js';
 import type { TuiDailyCheckinOutcome } from '../../../checkin/application.js';
-import { formatTuiDailyCheckinOutcome } from '../../../checkin/presentation.js';
+import type { MavisRegion } from '@mavis/config';
+import {
+  formatTuiDailyCheckinFailure,
+  formatTuiDailyCheckinGuidance,
+  formatTuiDailyCheckinOutcome,
+} from '../../../checkin/presentation.js';
 
 const OFFICIAL_MODEL_LOGIN_HINT = 'Sign in with /login to use official MiniMax models.';
 const SESSION_MANAGER_PAGE_SIZE = 50;
@@ -110,8 +112,8 @@ const SESSION_MANAGER_MAX_ROWS = 24;
 const SESSION_EXPORT_PAGE_SIZE = 200;
 
 type FeatureRuntime = TuiSessionPort &
-  TuiConfigurationPort &
   Pick<TuiConversationPort, 'abortSession'> &
+  TuiConfigurationPort &
   TuiDailyCheckin &
   TuiInspectionPort &
   TuiInteractionPort &
@@ -121,7 +123,7 @@ type FeatureRuntime = TuiSessionPort &
   Partial<TuiSessionForkPort>;
 
 /** The code the Runtime reports a stopped manual compaction under (conversation-application.ts `compactionResponse`). */
-const COMPACTION_ABORTED_CODE = 'local_compaction_aborted';
+const COMPACTION_ABORTED_CODES = ['local_compaction_aborted', 'COMPACTION_ABORTED'];
 const COMPACTION_CANCELLED_NOTICE = 'Compaction cancelled. Your messages are unchanged.';
 
 type AppendLocalCell = (
@@ -156,6 +158,7 @@ export interface TuiFeatureFlowOptions {
   readonly exportTranscript?: TuiTranscriptExporter;
   readonly workspaceDir: string;
   readonly version?: string;
+  readonly region?: MavisRegion | (() => MavisRegion | undefined);
   readonly planMode?: () => TuiPlanModeSnapshot;
   readonly defaultAgentName: string;
   readonly terminalRows: () => number;
@@ -193,10 +196,11 @@ export class TuiFeatureFlow {
   private readonly pluginApplication: McodePluginApplication;
   private readonly sessionForkFlow: TuiSessionForkFlow;
   private skillCommandsValue: TuiCommand[] = [];
-  private skillCommandsScope: SkillCommandsScope | undefined;
-  private pendingSkillCommandsScope: SkillCommandsScope | undefined;
+  private skillCommandsScope:
+    { readonly agentName: string; readonly workspaceDir: string } | undefined;
   private inspectionPanel: Component | undefined;
-  private skillsManager: TuiSkillsManagerPanel | undefined;
+  private projectTrustPrompt: TuiProjectMcpTrustPrompt | undefined;
+  private readonly promptedProjectMcpKeys = new Set<string>();
   private modelPicker: Component | undefined;
   private providerManager: Component | undefined;
   private codexLogin: TuiCodexLogin | undefined;
@@ -204,8 +208,6 @@ export class TuiFeatureFlow {
   private transcriptScreen: TuiFeatureScreenHandle | undefined;
   private pluginScreen: TuiFeatureScreenHandle | undefined;
   private mcpManager: TuiMcpManager | undefined;
-  private projectTrustPrompt: TuiProjectMcpTrustPrompt | undefined;
-  private readonly promptedProjectMcpKeys = new Set<string>();
   private mcpAuthStartupChecked = false;
   /** Target → `${sessionId}\0${reason}` hints already shown; cleared when the target's state changes. */
   private readonly mcpAuthRequiredNotices = new Map<string, Set<string>>();
@@ -223,8 +225,7 @@ export class TuiFeatureFlow {
   /** Also carry an in-flight welcome choice into the first Session before its
    * Turn is admitted; the global default is persisted by the same selection. */
   private pendingSessionModelSelection:
-    | { readonly model: TuiModel; readonly effort: string }
-    | undefined;
+    { readonly model: TuiModel; readonly effort: string } | undefined;
   private welcomeModelSelectionSettlement: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: TuiFeatureFlowOptions) {
@@ -280,10 +281,7 @@ export class TuiFeatureFlow {
     return model;
   }
 
-  async selectModelSelection(
-    model: TuiModel,
-    sessionId: string | undefined,
-  ): Promise<boolean> {
+  async selectModelSelection(model: TuiModel, sessionId: string | undefined): Promise<boolean> {
     const result = await this.modelState.select(model, sessionId);
     return result.status === 'selected';
   }
@@ -343,35 +341,45 @@ export class TuiFeatureFlow {
     return this.options.controller.snapshot().session?.sessionId;
   }
 
+  private currentSkillScope(): { readonly agentName: string; readonly workspaceDir: string } {
+    const session = this.options.controller.snapshot().session;
+    return {
+      agentName: session?.agentName ?? this.options.defaultAgentName,
+      workspaceDir: session?.workspaceDir ?? this.options.workspaceDir,
+    };
+  }
+
+  private hasMatchingSkillCommandsScope(scope = this.currentSkillScope()): boolean {
+    return Boolean(
+      this.skillCommandsScope &&
+      this.skillCommandsScope.agentName === scope.agentName &&
+      this.skillCommandsScope.workspaceDir === scope.workspaceDir,
+    );
+  }
+
+  private clearStaleSkillCommands(targetScope = this.currentSkillScope()): void {
+    if (!this.skillCommandsScope || this.hasMatchingSkillCommandsScope(targetScope)) return;
+    this.skillCommandsValue = [];
+    this.skillCommandsScope = undefined;
+    this.options.refreshAutocomplete();
+  }
+
   skillCommands(): readonly TuiCommand[] {
+    if (this.skillCommandsScope && !this.hasMatchingSkillCommandsScope()) {
+      return [];
+    }
     return this.skillCommandsValue;
   }
 
-  clearStaleSkillCommands(): void {
-    const scope = this.currentSkillCommandsScope();
-    if (!this.skillCommandsScope || sameSkillCommandsScope(this.skillCommandsScope, scope)) {
-      return;
+  syncSkillCommandsScope(): Promise<void> {
+    if (this.isStopped() || this.hasMatchingSkillCommandsScope()) {
+      return Promise.resolve();
     }
-    this.skillRefreshSequence += 1;
-    this.skillCommandsScope = undefined;
-    this.pendingSkillCommandsScope = undefined;
-    if (this.skillCommandsValue.length > 0) {
-      this.skillCommandsValue = [];
-      this.options.refreshAutocomplete();
-    }
-  }
-
-  async syncSkillCommandsScope(): Promise<void> {
-    if (this.isStopped()) return;
     this.clearStaleSkillCommands();
-    const scope = this.currentSkillCommandsScope();
-    if (
-      sameSkillCommandsScope(this.skillCommandsScope, scope) ||
-      sameSkillCommandsScope(this.pendingSkillCommandsScope, scope)
-    ) {
-      return;
-    }
-    await this.refreshSkillCommands().catch(() => undefined);
+    return this.refreshSkillCommands().then(
+      () => undefined,
+      () => undefined,
+    );
   }
 
   resetSessionState(): void {
@@ -410,7 +418,17 @@ export class TuiFeatureFlow {
     if (!active || this.stopped) return false;
     void this.options.runtime
       .abortSession({ id: active.sessionId, reason: 'compaction_cancel', busyReason: 'compaction' })
-      .catch(() => false);
+      .catch((error: unknown) => {
+        if (this.isStopped() || this.activeCompaction !== active) return;
+        this.options.append(
+          formatTuiActionFailure(error, {
+            summary: "Couldn't stop context compaction.",
+            nextStep: 'Retry Esc.',
+            preservation: 'It may still be running.',
+          }),
+          'error',
+        );
+      });
     return true;
   }
 
@@ -595,29 +613,36 @@ export class TuiFeatureFlow {
     return this.options.surfaceHost.getActiveSurface().kind === 'feature';
   }
 
-  async refreshSkillCommands(current?: TuiSkillList): Promise<TuiSkillList> {
-    const scope = this.currentSkillCommandsScope();
+  async refreshSkillCommands(
+    current?: TuiSkillList,
+    requestedWorkspaceDir?: string,
+  ): Promise<TuiSkillList> {
+    const session = this.options.controller.snapshot().session;
+    const agentName = session?.agentName ?? this.options.defaultAgentName;
+    const workspaceDir =
+      requestedWorkspaceDir ?? session?.workspaceDir ?? this.options.workspaceDir;
+    this.clearStaleSkillCommands({ agentName, workspaceDir });
     const refreshSequence = ++this.skillRefreshSequence;
-    this.pendingSkillCommandsScope = scope;
-    try {
-      const result = current ?? (await this.listSkillsForScope(scope));
-      const currentScope = this.currentSkillCommandsScope();
-      if (
-        this.isStopped() ||
-        refreshSequence !== this.skillRefreshSequence ||
-        !sameSkillCommandsScope(currentScope, scope)
-      ) {
-        return result;
-      }
-      this.skillCommandsScope = scope;
-      this.skillCommandsValue = buildTuiSkillCommands(result);
-      this.options.refreshAutocomplete();
+    const result =
+      current ??
+      (workspaceDir && workspaceDir !== this.options.workspaceDir
+        ? await this.options.runtime.listSkills(agentName, undefined, workspaceDir)
+        : await this.options.runtime.listSkills(agentName));
+    const currentSession = this.options.controller.snapshot().session;
+    const currentAgentName = currentSession?.agentName ?? this.options.defaultAgentName;
+    const currentWorkspaceDir = currentSession?.workspaceDir ?? this.options.workspaceDir;
+    if (
+      this.isStopped() ||
+      refreshSequence !== this.skillRefreshSequence ||
+      currentAgentName !== agentName ||
+      currentWorkspaceDir !== workspaceDir
+    ) {
       return result;
-    } finally {
-      if (refreshSequence === this.skillRefreshSequence) {
-        this.pendingSkillCommandsScope = undefined;
-      }
     }
+    this.skillCommandsValue = buildTuiSkillCommands(result);
+    this.skillCommandsScope = { agentName, workspaceDir };
+    this.options.refreshAutocomplete();
+    return result;
   }
 
   async showSessionManager(
@@ -742,20 +767,21 @@ export class TuiFeatureFlow {
     let models: TuiModel[];
     let managedTokenPresent = false;
     let codexOAuthStatus: McodeCodexOAuthStatus;
+    let modelAccessOffered = false;
     try {
-      const [modelCatalog, account, codexStatus] = await Promise.all([
+      const [modelCatalog, account, codexStatus, accessOffered] = await Promise.all([
         this.options.runtime.listModels(sessionId),
         this.options.runtime.getAccountStatus(sessionId),
-        this.options.runtime.getCodexOAuthStatus().catch(
-          (): McodeCodexOAuthStatus => ({
-            state: 'hidden',
-            providerId: 'openai-codex',
-          }),
-        ),
+        this.options.runtime.getCodexOAuthStatus().catch((): McodeCodexOAuthStatus => ({
+          state: 'hidden',
+          providerId: 'openai-codex',
+        })),
+        Promise.resolve(false),
       ]);
       models = modelCatalog;
       managedTokenPresent = account.managedTokenPresent === true;
       codexOAuthStatus = codexStatus;
+      modelAccessOffered = accessOffered;
     } catch (error) {
       if (this.isCurrentSessionRequest(sessionId, sessionGeneration, loadSequence)) {
         this.options.append(
@@ -1220,6 +1246,11 @@ export class TuiFeatureFlow {
     this.options.surface.show(manager);
   }
 
+  /**
+   * The process-local model access owner, or undefined when this build does not ship it.
+   * The app runs on a deferred Runtime proxy whose methods all resolve asynchronously, so
+   * both calls are awaited even though the adapter answers them synchronously.
+   */
 
   private showCodexLogin(returnTo: 'provider' | 'model'): void {
     if (this.isStopped()) return;
@@ -1281,10 +1312,8 @@ export class TuiFeatureFlow {
     }
     if (this.isStopped() || loadSequence !== this.pluginLoadSequence) return;
     let handle: TuiFeatureScreenHandle | undefined;
-    const loadAll = async () => {
-      const next = await this.pluginApplication.catalog({ includeAvailable: true });
-      return [...next.installed, ...next.available];
-    };
+    const loadAll = async () =>
+      toPluginManagerContent(await this.pluginApplication.catalog({ includeAvailable: true }));
     const refreshSkills = async (): Promise<void> => {
       try {
         await this.refreshSkillCommands();
@@ -1308,7 +1337,7 @@ export class TuiFeatureFlow {
       return plugin;
     };
     const manager = new TuiPluginManager({
-      plugins: [...catalog.installed, ...catalog.available],
+      ...toPluginManagerContent(catalog),
       initialQuery,
       onInstall: (plugin) =>
         refreshSkillsAfterMutation(() => this.pluginApplication.install(plugin)),
@@ -1316,9 +1345,13 @@ export class TuiFeatureFlow {
       onSetEnabled: (plugin, enabled) =>
         refreshSkillsAfterMutation(() => this.pluginApplication.setEnabled(plugin, enabled)),
       onRefresh: async () => {
-        await this.pluginApplication.refresh();
+        const refreshed = await this.pluginApplication.refresh();
         await refreshSkills();
-        return loadAll();
+        return {
+          ...(await loadAll()),
+          updatedPlugins: refreshed.updatedPlugins,
+          failedPluginUpgrades: refreshed.failedPlugins,
+        };
       },
       onCancel: () => {
         if (handle?.close()) this.pluginScreen = undefined;
@@ -1435,9 +1468,9 @@ export class TuiFeatureFlow {
       }
       this.options.append(formatTuiDailyCheckinOutcome(outcome));
       return outcome;
-    } catch {
+    } catch (error) {
       this.options.append(
-        "Couldn't complete daily check-in. Check the connection, then retry /checkin.",
+        `${formatTuiDailyCheckinFailure(error)}\n${formatTuiDailyCheckinGuidance(this.options.region)}`,
         'warning',
       );
       return undefined;
@@ -1464,12 +1497,7 @@ export class TuiFeatureFlow {
                 .getSessionCacheWarmingStatus?.(session.sessionId)
                 .catch(() => undefined),
             ])
-          : [
-              { summary: undefined, rows: [] },
-              undefined,
-              await accountRequest,
-              undefined,
-            ];
+          : [{ summary: undefined, rows: [] }, undefined, await accountRequest, undefined];
         const presentation = {
           context,
           model: this.selectedModel(),
@@ -1538,60 +1566,89 @@ export class TuiFeatureFlow {
 
   async showSkills(filter: string): Promise<void> {
     if (this.isStopped()) return;
-    const sessionId = this.options.controller.snapshot().session?.sessionId;
+    const session = this.options.controller.snapshot().session;
+    const sessionId = session?.sessionId;
     const sessionGeneration = this.sessionGeneration;
-    const scope = this.currentSkillCommandsScope();
-    const trimmedFilter = filter.trim();
-    const loadManageable = () => this.listManageableSkillsForScope(scope, trimmedFilter || undefined);
+    const agentName = session?.agentName ?? this.options.defaultAgentName;
+    const workspaceDir = session?.workspaceDir ?? this.options.workspaceDir;
+    const listManageable = this.options.runtime.listManageableSkills?.bind(this.options.runtime);
+    const loadSkills = () =>
+      listManageable
+        ? listManageable(agentName, filter || undefined, workspaceDir)
+        : this.options.runtime.listSkills(agentName, filter || undefined);
+    const matchesSkillScope = (): boolean =>
+      !this.isStopped() &&
+      (this.options.controller.snapshot().session?.agentName ?? this.options.defaultAgentName) ===
+        agentName &&
+      (this.options.controller.snapshot().session?.workspaceDir ?? this.options.workspaceDir) ===
+        workspaceDir;
+    const refreshAfterMutation = async (): Promise<void> => {
+      if (!matchesSkillScope()) {
+        return;
+      }
+      try {
+        await this.refreshSkillCommands(undefined, workspaceDir);
+      } catch (error) {
+        if (matchesSkillScope()) {
+          this.options.append(
+            formatTuiActionFailure(error, {
+              summary: 'Skill updated, but slash commands could not be refreshed.',
+              nextStep: 'Restart NCode or retry /skills.',
+            }),
+            'warning',
+          );
+        }
+      }
+    };
     try {
-      const result = await loadManageable();
+      const result = await loadSkills();
       if (
         !this.isCurrentSession(sessionId, sessionGeneration) ||
-        !sameSkillCommandsScope(this.currentSkillCommandsScope(), scope)
+        (this.options.controller.snapshot().session?.agentName ?? this.options.defaultAgentName) !==
+          agentName ||
+        (this.options.controller.snapshot().session?.workspaceDir ?? this.options.workspaceDir) !==
+          workspaceDir
       ) {
         return;
       }
-      if (!trimmedFilter) {
-        await (this.options.runtime.listManageableSkills
-          ? this.refreshSkillCommands()
-          : this.refreshSkillCommands(result));
+      if (!filter) {
+        if (listManageable) await refreshAfterMutation();
+        else await this.refreshSkillCommands(result, workspaceDir);
       }
       if (!this.isCurrentSession(sessionId, sessionGeneration)) return;
-      const setSkillEnabled = this.options.runtime.setSkillEnabled;
-      const panel = new TuiSkillsManagerPanel({
+      const setSkillEnabled = this.options.runtime.setSkillEnabled?.bind(this.options.runtime);
+      const manager: TuiSkillsManager = new TuiSkillsManager({
         result,
         filter,
         ...(setSkillEnabled
           ? {
               onSetEnabled: async (skill, enabled) => {
-                const updated = await setSkillEnabled.call(
-                  this.options.runtime,
-                  {
-                    skillName: skill.name,
-                    ...(skill.locationUri ? { locationUri: skill.locationUri } : {}),
-                    agentName: scope.agentName,
-                    ...(scope.workspaceDir ? { workspaceDir: scope.workspaceDir } : {}),
-                  },
+                const updated = await setSkillEnabled({
+                  skillName: skill.name,
                   enabled,
-                );
-                if (!updated) {
-                  throw new Error(`Skill "${skill.name}" could not be found in the current scope.`);
+                  ...(skill.locationUri ? { locationUri: skill.locationUri } : {}),
+                  agentName: skill.agentName ?? agentName,
+                  ...(workspaceDir ? { workspaceDir } : {}),
+                });
+                await refreshAfterMutation();
+                if (this.inspectionPanel === manager && !this.isStopped()) {
+                  const list = await loadSkills().catch(() => undefined);
+                  if (list) return { enabled: updated.enabled, list };
                 }
-                await this.refreshSkillCommands();
+                return updated.enabled;
               },
             }
           : {}),
         onReload: async () => {
-          const reloaded = await loadManageable();
-          await this.refreshSkillCommands().catch(() => undefined);
-          return reloaded;
+          const fresh = await loadSkills();
+          if (listManageable) await refreshAfterMutation();
+          return fresh;
         },
-        onCancel: () => this.closeInspectionPanel(panel),
-        requestRender: () => this.options.onChanged(),
+        onClose: () => this.closeInspectionPanel(manager),
+        requestRender: this.options.onChanged,
         maxRows: () => this.inspectionMaxRows(),
       });
-      this.showInspectionPanel(panel);
-      this.skillsManager = panel;
+      this.showInspectionPanel(manager);
     } catch (error) {
       if (this.isCurrentSession(sessionId, sessionGeneration)) {
         this.options.append(
@@ -1614,7 +1671,7 @@ export class TuiFeatureFlow {
       if (preview?.error) this.options.append(`${preview.error} (${preview.path})`, 'warning');
       const scope = { sessionId: session.sessionId };
       const load = async (): Promise<TuiMcpManagerContent> => {
-        const [servers, auth, latestPreview] = await Promise.all([
+        const [servers, auth] = await Promise.all([
           this.options.runtime.listMcpServers(keyword || undefined, session.sessionId),
           this.options.runtime.listMcpAuthStates(scope).then(
             (authStates) => ({ authStates }),
@@ -1626,35 +1683,35 @@ export class TuiFeatureFlow {
               }),
             }),
           ),
-          this.options.runtime.inspectProjectMcp(session.sessionId).catch(() => undefined),
         ]);
-        return {
-          servers,
-          ...auth,
-          ...(latestPreview ? { projectPreview: latestPreview } : {}),
-        };
+        return { servers, ...auth };
       };
       const content = await load();
       if (this.currentSessionId() !== session.sessionId) return;
       if (this.isStopped()) return;
-      const approveProjectMcp = this.options.runtime.approveProjectMcp?.bind(this.options.runtime);
-      const revokeProjectMcp = this.options.runtime.revokeProjectMcp?.bind(this.options.runtime);
       const manager: TuiMcpManager = new TuiMcpManager({
         ...content,
         filter: keyword,
         browserMode:
           this.options.mcpAuthBrowserMode ?? (isSshSession(process.env) ? 'manual' : 'open'),
         auth: this.options.runtime,
-        ...(approveProjectMcp && revokeProjectMcp
+        ...(this.options.runtime.approveProjectMcp && this.options.runtime.revokeProjectMcp
           ? {
-              projectMcp: {
-                sessionId: session.sessionId,
-                workspaceRoot: session.workspaceDir ?? this.options.workspaceDir,
-                ...(content.projectPreview ?? preview
-                  ? { preview: content.projectPreview ?? preview }
-                  : {}),
-                approve: approveProjectMcp,
-                revoke: revokeProjectMcp,
+              projectApproval: {
+                approve: async (serverName: string, expectedEntryDigest?: string) => {
+                  await this.options.runtime.approveProjectMcp!({
+                    serverName,
+                    sessionId: session.sessionId,
+                    ...(expectedEntryDigest ? { expectedEntryDigest } : {}),
+                  });
+                },
+                revoke: async (serverName: string) =>
+                  (
+                    await this.options.runtime.revokeProjectMcp!({
+                      serverName,
+                      sessionId: session.sessionId,
+                    })
+                  ).revoked,
               },
             }
           : {}),
@@ -1751,7 +1808,7 @@ export class TuiFeatureFlow {
     try {
       preview = activeSessionId
         ? await this.options.runtime.inspectProjectMcp(activeSessionId)
-        : await this.options.runtime.inspectProjectMcpByWorkspace?.(workspaceDir);
+        : await this.options.runtime.inspectProjectMcpWorkspace?.(workspaceDir);
     } catch {
       return false;
     }
@@ -1779,8 +1836,7 @@ export class TuiFeatureFlow {
       onTrust: async (servers) => {
         for (const server of servers) {
           await approve({
-            ...(activeSessionId ? { sessionId: activeSessionId } : {}),
-            workspaceRoot: projectPath,
+            ...(activeSessionId ? { sessionId: activeSessionId } : { workspaceRoot: projectPath }),
             serverName: server.name,
             expectedEntryDigest: server.entryDigest,
           });
@@ -1858,6 +1914,11 @@ export class TuiFeatureFlow {
     // messages are delivered.
     const session = this.requireActiveSession();
     if (!session) return;
+    if (this.compacting) {
+      this.options.setHint('Context compaction is already in progress. Press Esc to stop.');
+      this.options.onChanged();
+      return;
+    }
     const sessionGeneration = this.sessionGeneration;
     const compactionSequence = ++this.compactionSequence;
     this.setCompacting(true);
@@ -1871,7 +1932,7 @@ export class TuiFeatureFlow {
       );
       if (!this.isCurrentSession(session.sessionId, sessionGeneration)) return;
       if (result.success) return;
-      if (result.code === COMPACTION_ABORTED_CODE) {
+      if (result.code && COMPACTION_ABORTED_CODES.includes(result.code)) {
         this.options.append(COMPACTION_CANCELLED_NOTICE);
         return;
       }
@@ -1900,7 +1961,7 @@ export class TuiFeatureFlow {
       );
     } catch (error) {
       if (!this.isCurrentSession(session.sessionId, sessionGeneration)) return;
-      if (isRuntimeErrorCode(error, COMPACTION_ABORTED_CODE)) {
+      if (COMPACTION_ABORTED_CODES.some((code) => isRuntimeErrorCode(error, code))) {
         this.options.append(COMPACTION_CANCELLED_NOTICE);
         return;
       }
@@ -1986,10 +2047,6 @@ export class TuiFeatureFlow {
         this.projectTrustPrompt.dispose();
         this.projectTrustPrompt = undefined;
       }
-      if (this.skillsManager && panel === this.skillsManager) {
-        this.skillsManager.dispose();
-        this.skillsManager = undefined;
-      }
       this.inspectionPanel = undefined;
     }
     if (panel === this.modelPicker) this.modelPicker = undefined;
@@ -2019,51 +2076,7 @@ export class TuiFeatureFlow {
       this.projectTrustPrompt.dispose();
       this.projectTrustPrompt = undefined;
     }
-    if (current && current === this.skillsManager) {
-      this.skillsManager.dispose();
-      this.skillsManager = undefined;
-    }
     if (current) this.options.surface.close(current);
-  }
-
-  private currentSkillCommandsScope(): SkillCommandsScope {
-    const session = this.options.controller.snapshot().session;
-    const agentName = session?.agentName ?? this.options.defaultAgentName;
-    const workspaceDir =
-      session?.workspaceDir?.trim() || this.options.workspaceDir?.trim() || undefined;
-    return {
-      agentName,
-      ...(workspaceDir ? { workspaceDir } : {}),
-    };
-  }
-
-  private listSkillsForScope(scope: SkillCommandsScope, filter?: string): Promise<TuiSkillList> {
-    const defaultWorkspaceDir = this.options.workspaceDir?.trim() || undefined;
-    const explicitWorkspaceDir =
-      scope.workspaceDir && scope.workspaceDir !== defaultWorkspaceDir
-        ? scope.workspaceDir
-        : undefined;
-    if (explicitWorkspaceDir) {
-      return this.options.runtime.listSkills(scope.agentName, filter, explicitWorkspaceDir);
-    }
-    if (filter !== undefined) {
-      return this.options.runtime.listSkills(scope.agentName, filter);
-    }
-    return this.options.runtime.listSkills(scope.agentName);
-  }
-
-  private listManageableSkillsForScope(
-    scope: SkillCommandsScope,
-    filter?: string,
-  ): Promise<TuiSkillList> {
-    if (this.options.runtime.listManageableSkills) {
-      return this.options.runtime.listManageableSkills(
-        scope.agentName,
-        filter,
-        scope.workspaceDir,
-      );
-    }
-    return this.listSkillsForScope(scope, filter);
   }
 
   private closeModelPicker(): void {
@@ -2172,16 +2185,4 @@ function parseExportPath(rawPath: string): string | undefined {
     throw new Error('Usage: /export [path.md]');
   }
   return path;
-}
-
-interface SkillCommandsScope {
-  readonly agentName: string;
-  readonly workspaceDir?: string;
-}
-
-function sameSkillCommandsScope(
-  left: SkillCommandsScope | undefined,
-  right: SkillCommandsScope | undefined,
-): boolean {
-  return left?.agentName === right?.agentName && left?.workspaceDir === right?.workspaceDir;
 }

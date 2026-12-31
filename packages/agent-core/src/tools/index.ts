@@ -48,7 +48,9 @@ export {
 } from './programmatic.js';
 export {
   createPtcToolFactCollector,
+  PTC_DEFAULT_FOREGROUND_BASH_TIMEOUT_MS,
   PTC_DEFAULT_WALL_CLOCK_MS,
+  PTC_HARD_KILL_SHORT_BASH_TIMEOUT_MS,
   PTC_MAX_WALL_CLOCK_MS,
   readPtcChildExecutionDetails,
   readPtcExecutionDetails,
@@ -123,12 +125,20 @@ export {
   isTurnClosedByTerminatingToolsAt,
   isTurnStoppingToolResultDetails,
   isTurnTerminatingToolResultDetails,
+  isWaitingForUserToolResultDetails,
 } from './turn-termination.js';
 export {
   TOOL_REJECTION_REASONS,
+  attachTrustedHostReminders,
+  classifyStructuredCommandErrorKind,
+  copyTrustedHostReminders,
+  markToolErrorKind,
   markToolRejection,
+  readToolErrorKind,
   readToolRejectionReason,
+  readTrustedHostReminders,
   toolResultIsError,
+  type ToolErrorKind,
   type ToolRejectionReason,
 } from './result-error.js';
 export {

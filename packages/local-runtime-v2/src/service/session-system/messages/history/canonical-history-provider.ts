@@ -40,6 +40,7 @@ import {
   type SessionHistoryLocationResolver,
 } from './session-history-location.js';
 import {
+  CanonicalHistoryTargetMissingError,
   ensureCanonicalHistoryMaterialized,
   type CanonicalHistoryLegacyMigration,
 } from './canonical-history-materializer.js';
@@ -192,6 +193,7 @@ export interface SessionCanonicalHistoryCommit {
   readonly identityVector: readonly string[];
 }
 
+export { CanonicalHistoryTargetMissingError };
 export {
   CanonicalHistoryRepairError,
   type CanonicalHistoryRecalledUserMessage,
@@ -207,7 +209,9 @@ export type HistorySnapshotTransform = (
 
 export interface SessionSystemCanonicalHistoryProvider {
   /** Internal synchronous ownership transfer; ordinary reads remain detached and mutable. */
-  withSnapshotTransform?(transform: HistorySnapshotTransform): SessionSystemCanonicalHistoryProvider;
+  withSnapshotTransform?(
+    transform: HistorySnapshotTransform,
+  ): SessionSystemCanonicalHistoryProvider;
   /** Provider-safe settled history; deterministic tool-protocol tails are repaired in place. */
   read(sessionId: string): Promise<SessionCanonicalHistorySnapshot>;
   /** Strict active history; only the final legal pending tool round is accepted. */
@@ -331,13 +335,13 @@ export function createSessionSystemCanonicalHistoryProvider(
   options: SessionSystemCanonicalHistoryProviderOptions,
 ): SessionSystemCanonicalHistoryProvider {
   const files = options.files ?? createCanonicalHistoryFileAdapter({ reuseDecodedRecords: true });
-  const inspectionFiles = options.files ?? createCanonicalHistoryFileAdapter();
   const nowMs = options.nowMs ?? Date.now;
   const retryDelay = options.retryDelay ?? ((delayMs: number) => delay(delayMs));
   const ioLane = options.ioLane ?? createSessionHistoryIoLane();
   const locations =
     options.locations ??
     createSessionHistoryLocationResolver({ dataDir: options.dataDir, sessions: options.sessions });
+  const syncCheckpoint = createCheckpointSyncer(options.legacyHistory?.checkpoints, nowMs);
   const verifiedRecovery = new WeakMap<readonly CanonicalHistoryEnvelope[], number>();
   let beforeSettledRead: ((sessionId: string) => Promise<void>) | undefined;
 
@@ -433,9 +437,10 @@ export function createSessionSystemCanonicalHistoryProvider(
           repairCorruptedCanonicalHistory(
             {
               files,
-              paths: () => ensureInitialized(sessionId),
+              paths: () => resolvePathsWithoutMaterialization(sessionId),
               read: () => readSnapshot(sessionId, false),
               notify: () => options.activity?.notify(sessionId),
+              onRepaired: (records) => syncCheckpoint(sessionId, records),
             },
             repairOptions,
           ),
@@ -506,20 +511,26 @@ export function createSessionSystemCanonicalHistoryProvider(
   ): Promise<SessionCanonicalHistorySnapshot> {
     const located = await locations.inspectSession(sessionId);
     if (!located) throw new Error(`Session not found: ${sessionId}`);
-    const records = (await inspectionFiles.readTargetStrict(located.paths.messages)) ?? [];
+    const records = (await files.readTargetStrict(located.paths.messages)) ?? [];
     return historySnapshot(records, true);
+  }
+
+  async function resolvePathsWithoutMaterialization(
+    sessionId: string,
+    locationMode: 'allocate' | 'resolve' = 'resolve',
+  ): Promise<SessionHistoryPaths> {
+    const session = await options.sessions.get(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    return locationMode === 'allocate'
+      ? await locations.allocate(session)
+      : await locations.ensure(session);
   }
 
   async function ensureInitialized(
     sessionId: string,
     locationMode: 'allocate' | 'resolve' = 'resolve',
   ): Promise<SessionHistoryPaths> {
-    const session = await options.sessions.get(sessionId);
-    if (!session) throw new Error(`Session not found: ${sessionId}`);
-    const paths =
-      locationMode === 'allocate'
-        ? await locations.allocate(session)
-        : await locations.ensure(session);
+    const paths = await resolvePathsWithoutMaterialization(sessionId, locationMode);
     await ensureCanonicalHistoryMaterialized({
       sessionId,
       paths,
@@ -535,9 +546,38 @@ export function createSessionSystemCanonicalHistoryProvider(
   }
 
   function resetDependencies(sessionId: string) {
-    const notify = () => options.activity?.notify(sessionId);
-    return { files, paths: () => ensureInitialized(sessionId), notify };
+    return {
+      files,
+      paths: () => resolvePathsWithoutMaterialization(sessionId),
+      notify: () => options.activity?.notify(sessionId),
+      onCommitted: (committed: readonly CanonicalHistoryEnvelope[]) =>
+        syncCheckpoint(sessionId, committed, true),
+    };
   }
+}
+
+function createCheckpointSyncer(
+  checkpoints:
+    | NonNullable<SessionSystemCanonicalHistoryProviderOptions['legacyHistory']>['checkpoints']
+    | undefined,
+  nowMs: () => number,
+): (
+  sessionId: string,
+  records: readonly CanonicalHistoryEnvelope[],
+  createIfMissing?: boolean,
+) => Promise<void> {
+  return async (sessionId, records, createIfMissing) => {
+    if (!checkpoints) return;
+    const existing = await checkpoints.getCheckpoint(sessionId);
+    if (!existing && !createIfMissing) return;
+    await checkpoints.upsertCheckpoint({
+      sessionId,
+      migratedAtMs: nowMs(),
+      source: existing?.source ?? 'empty',
+      messageCount: records.length,
+      targetRevision: canonicalActiveHistoryRevision(records),
+    });
+  };
 }
 
 async function readSettledSnapshot(input: {
@@ -732,10 +772,14 @@ export function replacementEnvelopes(
   change: SessionCanonicalHistoryChange,
   existing: readonly CanonicalHistoryEnvelope[],
 ): CanonicalHistoryEnvelope[] {
-  const checkpointId = change.metadata && typeof change.metadata === 'object'
-    ? Reflect.get(change.metadata, 'committedReplacementId') : undefined;
-  const entries = checkpointId === undefined ? change.replacementEntries
-    : committedCheckpointDelivery(change, existing, checkpointId);
+  const checkpointId =
+    change.metadata && typeof change.metadata === 'object'
+      ? Reflect.get(change.metadata, 'committedReplacementId')
+      : undefined;
+  const entries =
+    checkpointId === undefined
+      ? change.replacementEntries
+      : committedCheckpointDelivery(change, existing, checkpointId);
   if (!entries || entries.length !== change.messages.length) {
     throw new TypeError('Canonical history replacement identity plan is required.');
   }
@@ -778,9 +822,13 @@ function committedCheckpointDelivery(
   checkpointId: unknown,
 ): readonly EnvelopeReplacementEntry[] {
   const summary = existing[0]?.message;
-  if (typeof checkpointId !== 'string' || !summary || summary.role !== 'compactionSummary' ||
+  if (
+    typeof checkpointId !== 'string' ||
+    !summary ||
+    summary.role !== 'compactionSummary' ||
     Reflect.get(summary, 'compactionId') !== checkpointId ||
-    !isDeepStrictEqual(change.messages[0], summary)) {
+    !isDeepStrictEqual(change.messages[0], summary)
+  ) {
     throw new TypeError('Committed checkpoint delivery does not match canonical history.');
   }
   const available = new Map<string, CanonicalHistoryEnvelope[]>();
@@ -788,7 +836,8 @@ function committedCheckpointDelivery(
   for (const record of existing) {
     const key = keyOf(record.message);
     const records = available.get(key) ?? [];
-    records.push(record); available.set(key, records);
+    records.push(record);
+    available.set(key, records);
   }
   let used = 0;
   const entries = change.messages.map((value, index): EnvelopeReplacementEntry => {
@@ -797,14 +846,21 @@ function committedCheckpointDelivery(
     const source = records?.findIndex((record) => isDeepStrictEqual(record.message, message)) ?? -1;
     if (source >= 0) {
       used += 1;
-      return { message, identity: { kind: 'preserve', messageId: records!.splice(source, 1)[0]!.message_id } };
+      return {
+        message,
+        identity: { kind: 'preserve', messageId: records!.splice(source, 1)[0]!.message_id },
+      };
     }
     if (message.role !== 'custom' || Reflect.get(message, 'display') !== false) {
       throw new TypeError('Committed checkpoint delivery may add only host notices.');
     }
-    return { message, identity: { kind: 'new', seed: `checkpoint-delivery:${checkpointId}:${index}` } };
+    return {
+      message,
+      identity: { kind: 'new', seed: `checkpoint-delivery:${checkpointId}:${index}` },
+    };
   });
-  if (used !== existing.length) throw new TypeError('Committed checkpoint delivery would drop canonical messages.');
+  if (used !== existing.length)
+    throw new TypeError('Committed checkpoint delivery would drop canonical messages.');
   return entries;
 }
 
@@ -947,7 +1003,10 @@ export function assertChange(
 
 /** Pure typed-compaction replacement plan; shared with the durable provider. */
 export function compactionReplacementEnvelopes(
-  change: Exclude<SessionCanonicalHistoryCompactionChange, { readonly method: 'llm_segment_checkpoint' }>,
+  change: Exclude<
+    SessionCanonicalHistoryCompactionChange,
+    { readonly method: 'llm_segment_checkpoint' }
+  >,
   active: readonly CanonicalHistoryEnvelope[],
 ): CanonicalHistoryEnvelope[] {
   const currentUserTail = readCurrentUserTail(change, active);
@@ -972,9 +1031,12 @@ export function compactionReplacementEnvelopes(
     const keptMessages = baseMessages.slice(1);
     if (keptMessages.length === 0) {
       assertCheckpointPlanCoversTrailingActive(change, active, currentUserTail, -1);
-      return withCheckpointSystemBaseline(change, active, currentUserTail?.user
-        ? active.indexOf(currentUserTail.user) : active.length,
-        currentUserTail ? [summaryEnvelope, ...currentUserTail.envelopes] : [summaryEnvelope]);
+      return withCheckpointSystemBaseline(
+        change,
+        active,
+        currentUserTail?.user ? active.indexOf(currentUserTail.user) : active.length,
+        currentUserTail ? [summaryEnvelope, ...currentUserTail.envelopes] : [summaryEnvelope],
+      );
     }
     const sourceIndexes = validateCheckpointKeptSourceIndexes(change, active, keptMessages.length);
     const kept = keptMessages.map((message, index) => {
@@ -1001,7 +1063,9 @@ export function compactionReplacementEnvelopes(
       sourceIndexes[sourceIndexes.length - 1] ?? -1,
     );
     return withCheckpointSystemBaseline(change, active, sourceIndexes[0], [
-      summaryEnvelope, ...kept, ...(currentUserTail ? currentUserTail.envelopes : []),
+      summaryEnvelope,
+      ...kept,
+      ...(currentUserTail ? currentUserTail.envelopes : []),
     ]);
   }
   const sourceIndexes = validateToolReplacementSourceIndexes(change, active, baseMessages.length);
@@ -1062,13 +1126,24 @@ export function withCheckpointSystemBaseline(
   cutIndex: number,
   replacement: CanonicalHistoryEnvelope[],
 ): CanonicalHistoryEnvelope[] {
-  const systems = active.slice(0, cutIndex).map((record) => record.message)
-    .filter((message) => message.role === 'system' && Reflect.get(message, 'sections') !== undefined);
+  const systems = active
+    .slice(0, cutIndex)
+    .map((record) => record.message)
+    .filter(
+      (message) => message.role === 'system' && Reflect.get(message, 'sections') !== undefined,
+    );
   const current = getCurrentSystemMessage(systems as unknown as SystemMessage[]);
   if (!current?.sections) return replacement;
-  const baseline = envelope({ change,
-    message: { role: 'system', content: '', sections: current.sections, timestamp: current.timestamp },
-    turnId: `${change.turnId}:compaction`, index: 1,
+  const baseline = envelope({
+    change,
+    message: {
+      role: 'system',
+      content: '',
+      sections: current.sections,
+      timestamp: current.timestamp,
+    },
+    turnId: `${change.turnId}:compaction`,
+    index: 1,
   });
   return [replacement[0], baseline, ...replacement.slice(1)];
 }

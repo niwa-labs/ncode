@@ -6,6 +6,8 @@
  * SSE reconnect, session handling, `McpSessionExpiredError`). Mcode behaviors
  * preserved through this facade:
  *
+ *   * `privateNetworkPolicy` — private-network / SSRF enforcement validates the
+ *     destination of every request and redirect hop (see `network-guard.ts`).
  *   * `protectHeadersOnRedirect` / `authProvider` — manual-redirect fetch
  *     wrapper ensures configured headers, runtime headers, credentials
  *     (`Authorization`, `Proxy-Authorization`, `Cookie`), and transport session
@@ -16,35 +18,21 @@
  *   * Bearer auth via pi `AuthProvider` — the pool bridges `tokenProvider`
  *     (mcode credentials, one copy per profile) into it.
  */
-import type { AuthProvider, McpFetch, McpTransport, StreamableHttpTransportOptions } from '@earendil-works/pi-mcp';
+import type {
+  AuthProvider,
+  McpFetch,
+  McpTransport,
+  StreamableHttpTransportOptions,
+} from '@earendil-works/pi-mcp';
 import { StreamableHttpTransport } from '@earendil-works/pi-mcp';
 import { isFlightRecorderEnabled, recordFlightEvent } from '@mavis/logging';
-import type {
-  HttpTransportConfig,
-  McpPrivateNetworkPolicy,
-  SseTransportConfig,
-} from '../types.js';
-import {
-  assertMcpUrlAllowed,
-  isLoopbackHost,
-  isPrivateAddress,
-  McpPrivateNetworkError,
-  resolveProjectPrivateNetworkPolicy,
-  type HostResolver,
-} from './private-network.js';
+import type { HttpTransportConfig, SseTransportConfig } from '../types.js';
+import { limitMcpFetch } from './message-limits.js';
+import { assertMcpTransportUrlAllowed, type McpPrivateNetworkPolicy } from './network-guard.js';
 import {
   createStandaloneSseLimitedFetch,
   type StandaloneSseOriginLimiter,
 } from './standalone-sse-limiter.js';
-
-export {
-  assertMcpUrlAllowed,
-  isLoopbackHost,
-  isPrivateAddress,
-  McpPrivateNetworkError,
-  resolveProjectPrivateNetworkPolicy,
-  type HostResolver,
-};
 
 export interface McpHttpTransportOptions {
   headers?: Record<string, string>;
@@ -52,8 +40,6 @@ export interface McpHttpTransportOptions {
   authProvider?: AuthProvider;
   /** Streamable HTTP only; bounds concurrent idle standalone GET SSE streams per origin. */
   standaloneSseLimiter?: StandaloneSseOriginLimiter;
-  /** Optional DNS resolver override for tests of `privateNetworkPolicy`. */
-  resolveHost?: HostResolver;
 }
 
 export function createHttpTransport(
@@ -77,13 +63,12 @@ export function createHttpTransport(
         url,
         headers,
         config.privateNetworkPolicy,
-        options?.resolveHost,
       )
-    : effectiveFetch;
+    : (effectiveFetch ?? fetch);
   const transportOptions: StreamableHttpTransportOptions = {
     url,
     ...(headers ? { headers } : {}),
-    ...(fetchImpl ? { fetch: fetchImpl as McpFetch } : {}),
+    fetch: limitMcpFetch(fetchImpl) as McpFetch,
     ...(options?.authProvider ? { authProvider: options.authProvider } : {}),
   };
   // pi-mcp speaks streamable HTTP. Legacy `sse` configs keep their historical
@@ -113,8 +98,7 @@ function protectConfiguredHeadersOnRedirect(
   fetchImpl: typeof fetch,
   serverUrl: URL,
   configuredHeaders: Record<string, string> | undefined,
-  privateNetworkPolicy?: McpPrivateNetworkPolicy,
-  resolveHost?: HostResolver,
+  privateNetworkPolicy: McpPrivateNetworkPolicy | undefined,
 ): typeof fetch {
   const protectedNames = new Set<string>(SENSITIVE_REDIRECT_HEADERS);
   for (const name of Object.keys(configuredHeaders ?? {})) {
@@ -125,7 +109,7 @@ function protectConfiguredHeadersOnRedirect(
     for (let redirects = 0; redirects <= 10; redirects += 1) {
       if (privateNetworkPolicy) {
         try {
-          await assertMcpUrlAllowed(request.url, privateNetworkPolicy, resolveHost);
+          await assertMcpTransportUrlAllowed(request.url, privateNetworkPolicy);
         } catch (error) {
           releaseUnusedRequestBody(request);
           throw error;
@@ -231,7 +215,10 @@ function releaseUnusedRequestBody(request: Request): void {
   }
 }
 
-async function releaseUnusedRequestBodies(request: Request, redirectSource: Request): Promise<void> {
+async function releaseUnusedRequestBodies(
+  request: Request,
+  redirectSource: Request,
+): Promise<void> {
   const canAwaitBoth =
     (!request.body || !request.body.locked) &&
     (!redirectSource.body || !redirectSource.body.locked);

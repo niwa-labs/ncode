@@ -109,7 +109,7 @@ export function agentLoopContinue(
 	return stream;
 }
 
-export async function runAgentLoop(
+export function runAgentLoop(
 	prompts: AgentMessage[],
 	context: AgentContext,
 	config: AgentLoopConfig,
@@ -118,11 +118,23 @@ export async function runAgentLoop(
 	streamFn: StreamFn,
 ): Promise<AgentMessage[]> {
 	const initialMessages = declareToolChanges(context, prompts);
-	const newMessages: AgentMessage[] = [...initialMessages];
 	const currentContext: AgentContext = {
 		...context,
 		messages: [...context.messages, ...initialMessages],
 	};
+	return executeAgentLoop(initialMessages, currentContext, config, emit, signal, streamFn);
+}
+
+/** Separate frame, so a long run does not keep the caller's original context alive. */
+async function executeAgentLoop(
+	initialMessages: AgentMessage[],
+	currentContext: AgentContext,
+	config: AgentLoopConfig,
+	emit: AgentEventSink,
+	signal: AbortSignal | undefined,
+	streamFn: StreamFn,
+): Promise<AgentMessage[]> {
+	const newMessages: AgentMessage[] = [...initialMessages];
 
 	await emit({ type: "agent_start" });
 	await emit({ type: "turn_start" });

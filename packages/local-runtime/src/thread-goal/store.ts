@@ -326,6 +326,7 @@ export class SqliteThreadGoalStore implements ThreadGoalStore {
           verifyTimeoutSeconds,
           verificationMode,
           replyFingerprint: null,
+    usageRecoveryAtMs: null,
           noProgressStreak: 0,
           noToolStreak: 0,
           lastVerification: undefined,

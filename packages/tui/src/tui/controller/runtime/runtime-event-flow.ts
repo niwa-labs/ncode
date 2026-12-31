@@ -147,8 +147,7 @@ export class TuiRuntimeEventFlow {
   private readonly endedTurnIds = new Set<string>();
   /** The latest Turn content review stopped; its terminal settles as that stop. */
   private reviewStoppedTurn:
-    | { readonly turnId: string; readonly variant: ContentReviewStopVariant }
-    | undefined;
+    { readonly turnId: string; readonly variant: ContentReviewStopVariant } | undefined;
   private staleRunTimer: ReturnType<typeof setInterval> | undefined;
   private staleRunCheck: Promise<boolean> | undefined;
   private staleRunGeneration = 0;
@@ -766,7 +765,10 @@ export class TuiRuntimeEventFlow {
     }
     if (matchesCurrentSession && event.type === 'session.compaction.progress') {
       this.setCompactingKey('progress', event.stage === 'preparing');
-      this.options.append(compactionProgressText(event.stage), event.stage === 'failed' ? 'warning' : undefined);
+      this.options.append(
+        compactionProgressText(event.stage),
+        event.stage === 'failed' ? 'warning' : undefined,
+      );
       this.options.onChanged();
       return true;
     }
@@ -798,7 +800,10 @@ export class TuiRuntimeEventFlow {
         this.options.controller.applyCompactionBuffer?.(event.sessionId, undefined);
       }
       if (visible) {
-        this.setCompactingKey(`compaction:${event.compactionId}`, event.type === 'session.compaction.started');
+        this.setCompactingKey(
+          `compaction:${event.compactionId}`,
+          event.type === 'session.compaction.started',
+        );
         if (event.type !== 'session.compaction.started') {
           this.setCompactingKey('progress', false);
         }
@@ -1098,7 +1103,11 @@ export class TuiRuntimeEventFlow {
 
   private applyLlmRetry(event: TuiLlmRetryEvent): void {
     const prior = this.llmRetryCalls.get(event.callId);
-    if (event.status === 'waiting' && event.error?.reason === 'usage_limit' && prior?.error?.reason !== 'usage_limit') {
+    if (
+      event.status === 'waiting' &&
+      event.error?.reason === 'usage_limit' &&
+      prior?.error?.reason !== 'usage_limit'
+    ) {
       this.options.append(subscriptionWaitText(event), 'warning');
     } else if (event.status === 'recovered' && prior?.error?.reason === 'usage_limit') {
       this.options.append(subscriptionWaitText(event));
@@ -1255,15 +1264,10 @@ export class TuiRuntimeEventFlow {
       projectedContinuationPending ||
       Boolean(
         deferredSettlement &&
-          (await runtimeSettlement.requiresQuestionnaireContinuation(deferredSettlement)),
+        (await runtimeSettlement.requiresQuestionnaireContinuation(deferredSettlement)),
       );
     if (ownsTerminal && event.turnId && !automationResultEnabled) {
-      await runtimeSettlement.settle(
-        sessionId,
-        event.turnId,
-        settledStatus,
-        liveTurnDurationMs,
-      );
+      await runtimeSettlement.settle(sessionId, event.turnId, settledStatus, liveTurnDurationMs);
     }
 
     this.options.runProjection.reconcileRuntimeTurn();
@@ -1274,9 +1278,7 @@ export class TuiRuntimeEventFlow {
     // the owner stopped left their typed messages stranded. Best-effort and
     // detached: the terminal projection must not wait on the queue resume.
     if (!continuationPending) {
-      void this.options
-        .resumeQueueAfterTurnTerminal?.()
-        .catch(() => undefined);
+      void this.options.resumeQueueAfterTurnTerminal?.().catch(() => undefined);
     }
     const keepOutcomeOnHistoryDegrade = this.options.keepAutomationOutcomeOnHistoryDegrade === true;
     const terminalReconciliationTimeoutMs =
@@ -1741,7 +1743,9 @@ function resolveTerminalReconciliationTimeoutMs(extended: boolean): number {
     process.env.MCODE_TUI_TERMINAL_RECONCILIATION_TIMEOUT_MS;
   const parsed = raw === undefined ? Number.NaN : Number(raw);
   if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-  return extended ? EXTENDED_TERMINAL_RECONCILIATION_TIMEOUT_MS : TERMINAL_RECONCILIATION_TIMEOUT_MS;
+  return extended
+    ? EXTENDED_TERMINAL_RECONCILIATION_TIMEOUT_MS
+    : TERMINAL_RECONCILIATION_TIMEOUT_MS;
 }
 
 function automationHistoryReconciliationError(

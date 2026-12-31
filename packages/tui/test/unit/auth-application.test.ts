@@ -15,6 +15,7 @@ import { createFakeAccountIdentityFetch } from '../helpers/fake-account-identity
 
 function sharedCore(status: 'anonymous' | 'authenticated' | 'logout_pending' = 'anonymous') {
   return {
+    getAccessToken: vi.fn(),
     getStatus: vi.fn(async () => ({
       status,
       generation: status === 'authenticated' ? 1 : 0,
@@ -85,14 +86,19 @@ describe('McodeAuthApplication', () => {
         const core = fixture.createManager();
         const { fetchImpl } = createFakeAccountIdentityFetch();
         const application = new McodeAuthApplication({
-          dataDir: fixture.dataDir, sharedAuthCore: core, region: 'cn', buildEnv: 'test',
+          dataDir: fixture.dataDir,
+          sharedAuthCore: core,
+          region: 'cn',
+          buildEnv: 'test',
           fetchImpl,
         });
         await application.login();
         const lease = await core.getAccessToken({ minValidityMs: 30_000 });
         fixture.setRefreshFailure(failure);
 
-        await expect(application.login()).resolves.toMatchObject({ state: 'already-authenticated' });
+        await expect(application.login()).resolves.toMatchObject({
+          state: 'already-authenticated',
+        });
         await expect(core.getAccessToken({ minValidityMs: 30_000 })).resolves.toEqual(lease);
         expect(fixture.calls).toEqual({ device: 1, refresh: 0, revoke: 0 });
       } finally {

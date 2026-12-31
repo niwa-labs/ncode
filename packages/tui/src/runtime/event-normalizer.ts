@@ -13,6 +13,8 @@ import type {
   GlobalMcpAuthState,
   GlobalMcpAuthTarget,
   GlobalThreadGoal,
+  GlobalThreadGoalLimits,
+  GlobalThreadGoalRequestAccounting,
   GlobalThreadGoalStatusReason,
   GlobalThreadGoalWaitReason,
 } from '@mavis/shared/global-events';
@@ -46,6 +48,7 @@ export function normalizeTuiRuntimeEvent(event: RawTuiRuntimeEvent): TuiRuntimeE
       turnId: readString(payload, ['turnId', 'turn_id']),
       taskId: readString(payload, ['taskId', 'task_id']),
       runSource: readString(payload, ['source']),
+      goalId: readString(payload, ['goalId', 'goal_id']),
       queueItemIds: readStringArray(payload, ['queueItemIds', 'queue_item_ids']) ?? [],
       error: readString(payload, ['error']),
       errorCode: readNumber(payload, ['errorCode', 'error_code']),
@@ -198,7 +201,11 @@ export function normalizeTuiRuntimeEvent(event: RawTuiRuntimeEvent): TuiRuntimeE
   if (event.type === 'session.compaction.progress') {
     const progressId = readString(payload, ['progressId']);
     const stage = readString(payload, ['stage']);
-    if (sessionId && progressId && (stage === 'preparing' || stage === 'installed' || stage === 'failed')) {
+    if (
+      sessionId &&
+      progressId &&
+      (stage === 'preparing' || stage === 'installed' || stage === 'failed')
+    ) {
       return { ...base, type: event.type, progressId, stage };
     }
   }
@@ -211,7 +218,10 @@ export function normalizeTuiRuntimeEvent(event: RawTuiRuntimeEvent): TuiRuntimeE
         status,
         steps: readNumber(payload, ['steps']),
         tokensBefore: readNumber(payload, ['tokensBefore', 'tokens_before']),
-        estimatedTokensAfter: readNumber(payload, ['estimatedTokensAfter', 'estimated_tokens_after']),
+        estimatedTokensAfter: readNumber(payload, [
+          'estimatedTokensAfter',
+          'estimated_tokens_after',
+        ]),
       });
     }
   }
@@ -471,6 +481,11 @@ function readThreadGoal(value: unknown): GlobalThreadGoal | undefined {
     executionWait: executionWait ?? null,
     ...(lastVerification !== undefined ? { lastVerification } : {}),
     hasKickoffAttachments: value.hasKickoffAttachments,
+    ...readThreadGoalRequestAccounting(value),
+    ...readThreadGoalTokenUsage(value.tokenUsage),
+    ...readThreadGoalLimits(value),
+    // Spec §7: a quota stop that resumes by itself says so; only `true` is sent.
+    ...(value.usageRecoveryScheduled === true ? { usageRecoveryScheduled: true } : {}),
   };
 }
 
@@ -482,10 +497,99 @@ function readNullableString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-function readThreadGoalVerificationMode(
-  value: unknown,
-): GlobalThreadGoal['verificationMode'] {
+function readThreadGoalVerificationMode(value: unknown): GlobalThreadGoal['verificationMode'] {
   return value === 'none' || value === 'evaluator' || value === 'subagent' ? value : null;
+}
+
+const THREAD_GOAL_REQUEST_COUNTERS = [
+  'accountingVersion',
+  'requestsUsed',
+  'workRequests',
+  'graceRequests',
+  'legacyTurns',
+  'reservedRequests',
+  'unknownRequests',
+] as const satisfies readonly (keyof GlobalThreadGoalRequestAccounting)[];
+
+/**
+ * Request accounting is optional on the wire: a Goal not counted in requests
+ * carries none of these fields, and none is synthesized from `turnsUsed`.
+ */
+function readThreadGoalRequestAccounting(
+  value: Record<string, unknown>,
+): GlobalThreadGoalRequestAccounting {
+  const accounting: GlobalThreadGoalRequestAccounting = {};
+  for (const key of THREAD_GOAL_REQUEST_COUNTERS) {
+    const field = value[key];
+    if (isFiniteNumber(field)) accounting[key] = field;
+  }
+  if (typeof value.usageIncomplete === 'boolean') {
+    accounting.usageIncomplete = value.usageIncomplete;
+  }
+  return accounting;
+}
+
+/**
+ * The four-part token breakdown travels only as a whole: a legacy or Cloud Goal
+ * carries none, and a partial or malformed breakdown is dropped rather than
+ * shown with made-up parts. The one part that may be absent is the cache
+ * write, which the runtime leaves out when the model route never reported it.
+ */
+function readThreadGoalTokenUsage(value: unknown): Pick<GlobalThreadGoal, 'tokenUsage'> {
+  if (!isRecord(value)) return {};
+  const { inputTokens, cacheWriteTokens, cacheReadTokens, outputTokens } = value;
+  if (
+    !isTokenCount(inputTokens) ||
+    (cacheWriteTokens !== undefined && !isTokenCount(cacheWriteTokens)) ||
+    !isTokenCount(cacheReadTokens) ||
+    !isTokenCount(outputTokens)
+  ) {
+    return {};
+  }
+  return {
+    tokenUsage: {
+      inputTokens,
+      ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+      cacheReadTokens,
+      outputTokens,
+    },
+  };
+}
+
+function isTokenCount(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0;
+}
+
+const THREAD_GOAL_LIMIT_FIELDS = [
+  'tokenLimit',
+  'requestLimit',
+  'activeSecondsLimit',
+] as const satisfies readonly (keyof NonNullable<GlobalThreadGoal['effectiveLimits']>)[];
+
+/**
+ * This Goal's own request and time limits, and the limits in force. Each value
+ * travels only when it is a non-negative integer; a missing `effectiveLimits`
+ * member means that dimension is unlimited, so a malformed one is dropped
+ * rather than guessed.
+ */
+function readThreadGoalLimits(value: Record<string, unknown>): GlobalThreadGoalLimits {
+  const limits: GlobalThreadGoalLimits = {};
+  if (isLimitValue(value.requestLimit)) limits.requestLimit = value.requestLimit;
+  if (isLimitValue(value.activeSecondsLimit)) limits.activeSecondsLimit = value.activeSecondsLimit;
+  if (isRecord(value.effectiveLimits)) {
+    const source = value.effectiveLimits;
+    const effectiveLimits: NonNullable<GlobalThreadGoalLimits['effectiveLimits']> = {};
+    for (const key of THREAD_GOAL_LIMIT_FIELDS) {
+      const field = source[key];
+      if (isLimitValue(field)) effectiveLimits[key] = field;
+    }
+    limits.effectiveLimits = effectiveLimits;
+  }
+  return limits;
+}
+
+function isLimitValue(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 const THREAD_GOAL_WAIT_REASONS: ReadonlySet<GlobalThreadGoalWaitReason> = new Set([
@@ -515,7 +619,38 @@ function readThreadGoalExecutionWait(
   ) {
     return undefined;
   }
-  return { reason: reason as GlobalThreadGoalWaitReason, sinceMs };
+  const waitedTasks = readThreadGoalWaitedTasks(value.waitedTasks ?? value.waited_tasks);
+  const finishedTaskCount = readNumber(value, ['finishedTaskCount', 'finished_task_count']);
+  const unreadable = readBoolean(value, [
+    'backgroundTasksUnreadable',
+    'background_tasks_unreadable',
+  ]);
+  return {
+    reason: reason as GlobalThreadGoalWaitReason,
+    sinceMs,
+    ...(waitedTasks ? { waitedTasks } : {}),
+    ...(finishedTaskCount !== undefined &&
+    Number.isSafeInteger(finishedTaskCount) &&
+    finishedTaskCount >= 0
+      ? { finishedTaskCount }
+      : {}),
+    ...(unreadable === true ? { backgroundTasksUnreadable: true } : {}),
+  };
+}
+
+/** Background tasks a waiting Goal depends on; malformed entries are dropped. */
+function readThreadGoalWaitedTasks(
+  value: unknown,
+): NonNullable<GlobalThreadGoal['executionWait']>['waitedTasks'] {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap((entry: unknown) => {
+    if (!isRecord(entry)) return [];
+    const taskId = readString(entry, ['taskId', 'task_id']);
+    const name = readString(entry, ['name']);
+    const startedAt = readNumber(entry, ['startedAt', 'started_at']);
+    if (taskId === undefined || name === undefined || startedAt === undefined) return [];
+    return [{ taskId, name, startedAt }];
+  });
 }
 
 function readThreadGoalStatus(value: unknown): GlobalThreadGoal['status'] | undefined {
@@ -576,7 +711,11 @@ function readThreadGoalLastVerification(
 ): GlobalThreadGoal['lastVerification'] | undefined {
   if (
     !isRecord(value) ||
-    !(value.backend === 'command' || value.backend === 'evaluator' || value.backend === 'subagent') ||
+    !(
+      value.backend === 'command' ||
+      value.backend === 'evaluator' ||
+      value.backend === 'subagent'
+    ) ||
     !(
       value.verdict === 'met' ||
       value.verdict === 'not_met' ||

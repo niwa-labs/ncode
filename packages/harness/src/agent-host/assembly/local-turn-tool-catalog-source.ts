@@ -1,4 +1,5 @@
 import type { RuntimeTool } from '@mavis/agent-core/tools';
+import { isAdvisorCallTimeoutMs, isAdvisorReviewIntervalMs } from '@mavis/shared/advisor-call';
 import type { ModelContextAssemblyCtx } from '@mavis/agent-runtime';
 import type { IModelCapabilities } from '@mavis/protocol';
 import { noBuiltinToolsFromEnv, type ResolvedAgentCapabilities } from '@mavis/config';
@@ -8,13 +9,13 @@ import {
   type AgentCoordinationConfig,
 } from '@mavis/shared/agent-coordination';
 
-import {
-  isMcodeContextMode,
-  type McodeContextMode,
-} from '@mavis/shared/mcode-context-mode';
+import { isMcodeContextMode, type McodeContextMode } from '@mavis/shared/mcode-context-mode';
 import type { ResolvedAdvisorModel } from '../preparation/contracts.js';
 import { readPromptOverrideTurnFacts } from '../preparation/prompt-override-turn-fields.js';
-import type { LocalTurnAgentProfileFacts } from './local-turn-tool-catalog.js';
+import {
+  filterAdmittedThreadGoalToolNames,
+  type LocalTurnAgentProfileFacts,
+} from './local-turn-tool-catalog.js';
 import type { AgentHostTurnCapabilityView } from './turn-capability-lifecycle.js';
 
 export interface LocalTurnToolCatalogSource {
@@ -47,6 +48,11 @@ export interface LocalTurnToolCatalogBuildInput {
    * Session dispatches. Changes only the @Plugin reminder wording, never the tools.
    */
   readonly computerUseGrantable?: boolean;
+  /**
+   * A trusted coordinator profile that blocks operator tools (Bunny): its own Turns never own
+   * Browser tools, so a Browser Use Plugin reference is answered with the delegation line.
+   */
+  readonly operatorToolsBlocked?: boolean;
   readonly workspaceDir: string;
   /** The Session runs in the default workspace; project hooks and PTC scripts skip it. */
   readonly isDefaultWorkspace?: boolean;
@@ -120,12 +126,13 @@ function readComputerUseCatalogFlags(
   agentConfig: Readonly<Record<string, unknown>>,
 ): Pick<
   LocalTurnToolCatalogBuildInput,
-  'computerUseActive' | 'hostCapabilityNeedsTools' | 'computerUseGrantable'
+  'computerUseActive' | 'hostCapabilityNeedsTools' | 'computerUseGrantable' | 'operatorToolsBlocked'
 > {
   return {
     computerUseActive: agentConfig.computerUseActive === true || agentConfig.cuModeActive === true,
     ...(agentConfig.hostCapabilityNeedsTools === true ? { hostCapabilityNeedsTools: true } : {}),
     ...(agentConfig.computerUseGrantable === true ? { computerUseGrantable: true } : {}),
+    ...(agentConfig.operatorToolsBlocked === true ? { operatorToolsBlocked: true } : {}),
   };
 }
 
@@ -134,7 +141,12 @@ function readTurnBindings(
   agentConfig: Readonly<Record<string, unknown>>,
 ): Pick<
   LocalTurnToolCatalogBuildInput,
-  'ptcEnabled' | 'advisorBound' | 'commitWindow' | 'isDefaultWorkspace' | 'remindersOff' | 'rootContextMode'
+  | 'ptcEnabled'
+  | 'advisorBound'
+  | 'commitWindow'
+  | 'isDefaultWorkspace'
+  | 'remindersOff'
+  | 'rootContextMode'
 > {
   const remindersOff = [...readPromptOverrideTurnFacts(agentConfig).remindersOff];
   const rootContextMode = readRootContextMode(agentConfig);
@@ -185,6 +197,32 @@ function readBuiltinCapabilities(
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as ResolvedAgentCapabilities)
     : undefined;
+}
+
+/** True when a built AgentConfig enables PTC for the Turn (the catalog's one PTC switch). */
+export function isPtcEnabledInAgentConfig(agentConfig: unknown): boolean {
+  return (
+    typeof agentConfig === 'object' &&
+    agentConfig !== null &&
+    !Array.isArray(agentConfig) &&
+    (agentConfig as Readonly<Record<string, unknown>>).ptc_enabled === true
+  );
+}
+
+/**
+ * Resolves which Thread Goal tool names (`get_goal`, `update_goal`) this Turn's
+ * AgentConfig admits, sharing the exact profile and selector gates of the catalog.
+ */
+export function resolveAdmittedThreadGoalToolNames(
+  agentConfig: unknown,
+  candidateNames: readonly string[],
+): string[] {
+  const record =
+    typeof agentConfig === 'object' && agentConfig !== null && !Array.isArray(agentConfig)
+      ? (agentConfig as Readonly<Record<string, unknown>>)
+      : {};
+  if (record.lightweightRoot === true) return [];
+  return filterAdmittedThreadGoalToolNames(readAgentProfile(record), candidateNames);
 }
 
 /** The Agent profile facts the tool catalog gates on, read from a built AgentConfig. */
@@ -378,6 +416,8 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
     horizonSteps,
     planStyle,
     maxCalls,
+    reviewIntervalMs,
+    timeoutMs,
   } = value;
   if (!isNonEmptyString(providerId) || !isNonEmptyString(modelId)) return undefined;
   if (!isPositiveNumber(contextWindow) || !isPositiveNumber(maxOutputTokens)) return undefined;
@@ -402,9 +442,9 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
     contextWindow,
     maxOutputTokens,
     ...(validMode ? { mode: validMode } : {}),
-    ...(Number.isSafeInteger(reviewEverySteps) && (reviewEverySteps as number) > 0
-      ? { reviewEverySteps: reviewEverySteps as number }
-      : {}),
+    ...(isPositiveSafeInteger(reviewEverySteps) ? { reviewEverySteps } : {}),
+    ...(isAdvisorReviewIntervalMs(reviewIntervalMs) ? { reviewIntervalMs } : {}),
+    ...(isAdvisorCallTimeoutMs(timeoutMs) ? { timeoutMs } : {}),
     ...(Number.isSafeInteger(cooldownSteps) && (cooldownSteps as number) >= 0
       ? { cooldownSteps: cooldownSteps as number }
       : {}),
@@ -421,18 +461,23 @@ export function readAdvisorBinding(value: unknown): ResolvedAdvisorModel | undef
 
 /**
  * The binding of a Turn that offers the `advisor` tool: an advisor in `tool` or `verify` mode.
- * In `proactive` mode the runtime consults the advisor itself and the main model
- * gets no tool and no guidance on calling it.
+ * In proactive mode (`reviewEverySteps` or `reviewIntervalMs`) the runtime consults the advisor
+ * itself and the main model gets no tool and no guidance on calling it.
  */
 export function readAdvisorToolBinding(value: unknown): ResolvedAdvisorModel | undefined {
   const binding = readAdvisorBinding(value);
   if (!binding) return undefined;
   if (binding.mode !== undefined) {
-    return binding.mode === 'tool' || binding.mode === 'verify'
-      ? binding
-      : undefined;
+    return binding.mode === 'tool' || binding.mode === 'verify' ? binding : undefined;
   }
-  return binding.reviewEverySteps === undefined ? binding : undefined;
+  return binding.reviewEverySteps === undefined && binding.reviewIntervalMs === undefined
+
+    ? binding
+    : undefined;
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
 }
 
 function isNonEmptyString(value: unknown): value is string {

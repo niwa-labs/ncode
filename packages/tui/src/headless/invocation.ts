@@ -5,6 +5,7 @@ import { basename, dirname, extname, isAbsolute, resolve } from 'node:path';
 import { noBuiltinToolsFromEnv } from '@mavis/config';
 
 import type { TuiAttachment } from '../application/invocation.js';
+import { resolveTuiRuntimeConfigPath } from './config.js';
 import { assertValidOutputSchema } from './contract.js';
 import { prepareDiagnosticsDirectory } from './diagnostics.js';
 import {
@@ -49,9 +50,7 @@ export function runtimePermissionMode(
   }
 }
 
-export interface RawTuiExecOptions
-  extends RawSystemPromptOptions,
-    RawContextStrategyCliOptions {
+export interface RawTuiExecOptions extends RawSystemPromptOptions, RawContextStrategyCliOptions {
   /** Internal command identity set by `mcode exec review`. */
   review?: true;
   input?: string;
@@ -255,10 +254,10 @@ export async function resolveTuiExecInvocation(
     maxSteps !== undefined &&
     Boolean(
       baseContextStrategyPayload?.structuralGuards === true ||
-        baseContextStrategyPayload?.advisorHorizonSteps !== undefined ||
-        (baseContextStrategyPayload?.structuralGuards !== false &&
-          process.env.NCODE_STRUCTURAL_GUARDS === '1') ||
-        process.env.NCODE_ADVISOR_HORIZON_STEPS !== undefined,
+      baseContextStrategyPayload?.advisorHorizonSteps !== undefined ||
+      (baseContextStrategyPayload?.structuralGuards !== false &&
+        process.env.NCODE_STRUCTURAL_GUARDS === '1') ||
+      process.env.NCODE_ADVISOR_HORIZON_STEPS !== undefined,
     );
   const contextStrategyPayload: SessionContextStrategyPayload | undefined =
     needsStepBudgetInStrategy
@@ -267,7 +266,7 @@ export async function resolveTuiExecInvocation(
   const configPath =
     options.config === undefined
       ? undefined
-      : await resolveFile(options.config, workspaceDir, '--config');
+      : await resolveTuiRuntimeConfigPath(options.config, workspaceDir);
   const outputSchema =
     options.outputSchema === undefined
       ? undefined
@@ -356,7 +355,7 @@ async function resolveTuiExecReviewInvocation(
   const configPath =
     options.config === undefined
       ? undefined
-      : await resolveFile(options.config, workspaceDir, '--config');
+      : await resolveTuiRuntimeConfigPath(options.config, workspaceDir);
   const outputLastMessagePath =
     options.outputLastMessage === undefined
       ? undefined
@@ -491,13 +490,6 @@ async function resolveDirectory(reference: string, option: string): Promise<stri
   const info = await stat(directory);
   if (!info.isDirectory()) throw invocationError(`${option} must reference a directory.`);
   return directory;
-}
-
-export async function resolveConfigFilePath(
-  reference: string,
-  workspaceDir: string,
-): Promise<string> {
-  return resolveFile(reference, workspaceDir, '--config');
 }
 
 async function resolveFile(

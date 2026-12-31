@@ -758,6 +758,7 @@ describe('automatic ContextCompactor failure diagnostics', () => {
       });
       throw rejection;
     });
+    const observe = vi.fn(async () => undefined);
     const hook = createAutomaticContextCompactionHook(
       {
         automatic: { compactBeforeLlm },
@@ -765,6 +766,7 @@ describe('automatic ContextCompactor failure diagnostics', () => {
           completeCommittedHistory: vi.fn(async () => undefined),
           failCommittedHistory: vi.fn(async () => undefined),
         },
+        observer: { observe },
       },
       context,
       'lease-diagnostics-failure',
@@ -797,6 +799,9 @@ describe('automatic ContextCompactor failure diagnostics', () => {
     );
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(
       'private Provider response detail',
+    );
+    expect(observe).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'failed', errorCode: 'INVALID_CHECKPOINT' }),
     );
   });
 
@@ -1596,6 +1601,7 @@ describe('automatic ContextCompactor observer and failure isolation', () => {
   it('projects a terminal abort when the parent Turn aborts after start', async () => {
     const controller = new AbortController();
     const root = new Error('Local context compaction was aborted.');
+    const logger = { info: vi.fn(), error: vi.fn() };
     const failCommittedHistory = vi.fn(async () => undefined);
     const observe = vi.fn(async () => undefined);
     const hook = createAutomaticContextCompactionHook(
@@ -1615,6 +1621,7 @@ describe('automatic ContextCompactor observer and failure isolation', () => {
       },
       context,
       'lease-automatic',
+      { logger },
     );
 
     await expect(hook(hookInput({ signal: controller.signal }))).resolves.toEqual({
@@ -1626,6 +1633,10 @@ describe('automatic ContextCompactor observer and failure isolation', () => {
       attemptId: expect.any(String),
       error: root,
     });
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ error_code: 'COMPACTION_ABORTED', error_stage: 'llm_checkpoint' }),
+      '[local-runtime-v2] context compaction failed',
+    );
     expect(observe).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({ status: 'started', reason: 'automatic' }),
@@ -1635,7 +1646,58 @@ describe('automatic ContextCompactor observer and failure isolation', () => {
       expect.objectContaining({
         status: 'aborted',
         reason: 'Local context compaction was aborted.',
+        errorCode: 'COMPACTION_ABORTED',
       }),
+    );
+  });
+
+});
+
+describe('automatic ContextCompactor abort classification consistency', () => {
+  it('classifies log and observation identically when the Turn aborts after checkpoint generation', async () => {
+    const controller = new AbortController();
+    const logger = { info: vi.fn(), error: vi.fn() };
+    const observe = vi.fn(async () => undefined);
+    const hook = createAutomaticContextCompactionHook(
+      {
+        automatic: {
+          compactBeforeLlm: vi.fn(async (_input, hooks) => {
+            hooks?.onStarted();
+            hooks?.onCheckpointGenerated?.({
+              responseContentKinds: ['text'],
+              stopReason: 'stop',
+              outputTokens: 12,
+            });
+            controller.abort('user-stop');
+            throw new Error('aborted while capturing subagents');
+          }),
+        },
+        lifecycle: {
+          completeCommittedHistory: vi.fn(async () => undefined),
+          failCommittedHistory: vi.fn(async () => undefined),
+        },
+        observer: { observe },
+      },
+      context,
+      'lease-post-checkpoint-abort',
+      { logger },
+    );
+
+    await expect(hook(hookInput({ signal: controller.signal }))).resolves.toEqual({
+      type: 'skip',
+      reason: 'context_compaction_failed',
+    });
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stop_reason: 'stop',
+        error_code: 'COMPACTION_ABORTED',
+        error_stage: 'llm_checkpoint',
+      }),
+      '[local-runtime-v2] context compaction failed',
+    );
+    expect(observe).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ status: 'aborted', errorCode: 'COMPACTION_ABORTED' }),
     );
   });
 });

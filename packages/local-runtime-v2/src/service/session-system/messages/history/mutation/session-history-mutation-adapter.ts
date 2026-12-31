@@ -1,7 +1,11 @@
 import { mkdir, lstat, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import { validateRetractTurnInput } from '@mavis/harness';
+import {
+  historyArtifactCodec,
+  storedHistoryGeneration,
+  validateRetractTurnInput,
+} from '@mavis/harness';
 
 import {
   canonicalActiveHistoryRevision,
@@ -17,7 +21,9 @@ import {
 } from '../canonical-history-materializer.js';
 import {
   assertPlannedLineage,
+  HistoryScannerError,
   scanCanonicalHistoryArtifacts,
+  verifyCompactionParent,
 } from './canonical-history-scanner.js';
 import { removeSupersededHistoryMutationReceipts } from '../../../retention/history-mutation-receipt-retention.js';
 import type { SessionRecord, SessionRepository } from '../../../sessions/repo/contract.js';
@@ -211,7 +217,7 @@ export interface SessionHistoryMutationAdapterOptions {
 export function createSessionHistoryMutationAdapter(
   options: SessionHistoryMutationAdapterOptions,
 ): SessionHistoryMutationCapability {
-  const files = createCanonicalHistoryFileAdapter();
+  const files = createCanonicalHistoryFileAdapter({ reuseDecodedRecords: true });
   const ioLane = options.ioLane ?? createSessionHistoryIoLane();
   const compactionBarrier = createSessionHistoryCompactionBarrier();
   const locations =
@@ -240,8 +246,10 @@ export function createSessionHistoryMutationAdapter(
       ),
     stageUnpersisted: (input) =>
       ioLane.run(input.target.sessionId, () => stageUnpersisted(context, input)),
-    settleTurnTail: (input) => ioLane.run(input.sessionId, () => settleTurnTail(input)),
-    closeReleasedToolRound: (input) => ioLane.run(input.sessionId, () => closeReleasedToolRound(input)),
+    settleTurnTail: (input) =>
+      ioLane.run(input.sessionId, () => settleTurnTailActiveHistory(context, input)),
+    closeReleasedToolRound: (input) =>
+      ioLane.run(input.sessionId, () => closeReleasedToolRoundActiveHistory(context, input)),
     retractTurn: (input) => ioLane.run(input.sessionId, () => retractTurn(input)),
     readForUserMessage: (input) => readForUserMessageBoundary(context, read, input),
     stageFork: (input) =>
@@ -276,81 +284,6 @@ export function createSessionHistoryMutationAdapter(
       }),
     resumeRewind: (input) => ioLane.run(input.sessionId, () => resumeStagedRewind(context, input)),
   };
-
-  async function settleTurnTail(
-    input: SettleTurnTailInput,
-  ): Promise<SessionTurnHistoryMutationCommit> {
-    const history = await read(input.sessionId);
-    const plan = planSettleTurnTail(history.active, {
-      ...input,
-      // The commit timestamp of synthesized abort records (incident 03):
-      // unknown-outcome results of an unclosed round are honest abort-time
-      // records, stamped when the reconcile publishes them.
-      timestampMs: input.timestampMs ?? Date.now(),
-    });
-    if (plan.status === 'unchanged') {
-      return toTurnHistoryMutationCommit({
-        status: plan.status,
-        generation: history.activeGeneration,
-        active: plan.active,
-        deletedMessageIds: plan.deletedMessageIds,
-      });
-    }
-    const session = await requireSession(options, input.sessionId);
-    const paths = await locations.ensure(session);
-    await files.replaceActive(paths.messages, plan.active);
-    await validatePublished(paths, input.sessionId, history.activeGeneration, false);
-    const committed = await files.readStrict(paths.messages);
-    options.activity?.notify(input.sessionId);
-    return toTurnHistoryMutationCommit({
-      status: 'committed',
-      generation: history.activeGeneration,
-      active: committed,
-      deletedMessageIds: plan.deletedMessageIds,
-    });
-  }
-
-  /**
-   * Recovery join of a released native task wait (§1.8, wave 3): closes the
-   * trailing open tool round with the KNOWN seam release results (the §2.2
-   * note) and honest unknown outcomes for the rest — exactly once (after the
-   * commit the round is closed, so a retried join reports `unchanged`).
-   */
-  async function closeReleasedToolRound(
-    input: CloseReleasedToolRoundInput,
-  ): Promise<SessionTurnHistoryMutationCommit & { readonly closed: readonly string[] }> {
-    const history = await read(input.sessionId);
-    const plan = planCloseReleasedToolRound(history.active, {
-      ...input,
-      timestampMs: input.timestampMs ?? Date.now(),
-    });
-    if (plan.status === 'unchanged') {
-      return {
-        ...toTurnHistoryMutationCommit({
-          status: plan.status,
-          generation: history.activeGeneration,
-          active: plan.active,
-          deletedMessageIds: [],
-        }),
-        closed: plan.closed,
-      };
-    }
-    const session = await requireSession(options, input.sessionId);
-    const paths = await locations.ensure(session);
-    await files.replaceActive(paths.messages, plan.active);
-    await validatePublished(paths, input.sessionId, history.activeGeneration, false);
-    const committed = await files.readStrict(paths.messages);
-    options.activity?.notify(input.sessionId);
-    return {
-      ...toTurnHistoryMutationCommit({
-        status: 'committed',
-        generation: history.activeGeneration,
-        active: committed,
-        deletedMessageIds: [],
-      }),
-      closed: plan.closed,
-    };
-  }
 
   async function retractTurn(input: RetractTurnInput): Promise<SessionTurnHistoryMutationCommit> {
     validateRetractTurnInput(input);
@@ -466,11 +399,90 @@ export function createSessionHistoryMutationAdapter(
   }
 }
 
-async function readHistory(
+async function settleTurnTailActiveHistory(
+  context: MutationAdapterContext,
+  input: SettleTurnTailInput,
+): Promise<SessionTurnHistoryMutationCommit> {
+  const { paths, active, generation } = await readActiveHistory(context, input.sessionId);
+  const plan = planSettleTurnTail(active, {
+    ...input,
+    // Synthesized abort records are stamped when the reconcile publishes them.
+    timestampMs: input.timestampMs ?? Date.now(),
+  });
+  if (plan.status === 'unchanged') {
+    return toTurnHistoryMutationCommit({
+      status: plan.status,
+      generation,
+      active: plan.active,
+      deletedMessageIds: plan.deletedMessageIds,
+    });
+  }
+  await verifyCompactionParent(
+    { activeRecords: plan.active, snapshotsPath: paths.snapshots },
+    context.files,
+  );
+  await context.files.replaceActive(paths.messages, plan.active);
+  const committed = await context.files.readStrict(paths.messages);
+  context.options.activity?.notify(input.sessionId);
+  return toTurnHistoryMutationCommit({
+    status: 'committed',
+    generation,
+    active: committed,
+    deletedMessageIds: plan.deletedMessageIds,
+  });
+}
+
+/**
+ * Recovery join of a released native task wait (§1.8, wave 3): closes the
+ * trailing open tool round with the KNOWN seam release results (the §2.2
+ * note) and honest unknown outcomes for the rest — exactly once (after the
+ * commit the round is closed, so a retried join reports `unchanged`).
+ */
+async function closeReleasedToolRoundActiveHistory(
+  context: MutationAdapterContext,
+  input: CloseReleasedToolRoundInput,
+): Promise<SessionTurnHistoryMutationCommit & { readonly closed: readonly string[] }> {
+  const { paths, active, generation } = await readActiveHistory(context, input.sessionId);
+  const plan = planCloseReleasedToolRound(active, {
+    ...input,
+    timestampMs: input.timestampMs ?? Date.now(),
+  });
+  if (plan.status === 'unchanged') {
+    return {
+      ...toTurnHistoryMutationCommit({
+        status: plan.status,
+        generation: generation,
+        active: plan.active,
+        deletedMessageIds: [],
+      }),
+      closed: plan.closed,
+    };
+  }
+  await verifyCompactionParent(
+    { activeRecords: plan.active, snapshotsPath: paths.snapshots },
+    context.files,
+  );
+  await context.files.replaceActive(paths.messages, plan.active);
+  const committed = await context.files.readStrict(paths.messages);
+  context.options.activity?.notify(input.sessionId);
+  return {
+    ...toTurnHistoryMutationCommit({
+      status: 'committed',
+      generation: generation,
+      active: committed,
+      deletedMessageIds: [],
+    }),
+    closed: plan.closed,
+  };
+}
+
+async function resolveActiveHistoryFile(
   { files, locations, options }: MutationAdapterContext,
   sessionId: string,
-  cleanupOrphans = true,
-) {
+): Promise<{
+  readonly paths: SessionHistoryPaths;
+  readonly active: readonly CanonicalHistoryEnvelope[] | undefined;
+}> {
   const session = await requireSession(options, sessionId);
   const paths = await locations.ensure(session);
   let active = await files.readTargetStrict(paths.messages);
@@ -487,29 +499,61 @@ async function readHistory(
         nowMs: Date.now,
       });
       active = await files.readActiveStrict(paths.messages);
-    } else {
-      return {
-        activeGeneration: 0,
-        active: [],
-        snapshots: [],
-        revision: canonicalActiveHistoryRevision([]),
-        activeSettled: true,
-      };
     }
   }
-  const scanned = await scan(paths, sessionId, { collectEntries: true });
+  return { paths, active };
+}
+
+async function readActiveHistory(
+  context: MutationAdapterContext,
+  sessionId: string,
+): Promise<{
+  readonly paths: SessionHistoryPaths;
+  readonly active: readonly CanonicalHistoryEnvelope[];
+  readonly generation: number;
+}> {
+  const { paths, active } = await resolveActiveHistoryFile(context, sessionId);
+  if (active === undefined) return { paths, active: [], generation: 0 };
+  const info = await lstat(paths.messages);
+  if (!info.isFile() || info.isSymbolicLink()) {
+    throw new HistoryScannerError('unsafe-artifact');
+  }
+  const generation = storedHistoryGeneration(active);
+  historyArtifactCodec.parentOf(active, generation, []);
+  return { paths, active, generation };
+}
+
+async function readHistory(
+  context: MutationAdapterContext,
+  sessionId: string,
+  cleanupOrphans = true,
+) {
+  const { paths, active } = await resolveActiveHistoryFile(context, sessionId);
+  if (active === undefined) {
+    return {
+      activeGeneration: 0,
+      active: [],
+      snapshots: [],
+      revision: canonicalActiveHistoryRevision([]),
+      activeSettled: true,
+    };
+  }
+  const scanned = await scan(
+    paths,
+    sessionId,
+    { collectEntries: true, verifiedActive: active },
+    context.files,
+  );
   if (cleanupOrphans) await cleanupOrphansBestEffort(paths, scanned.orphans);
   const snapshots = scanned.catalog.artifacts
     .filter((artifact) => artifact.kind === 'snapshot')
     .sort((left, right) => left.generation - right.generation)
-    .map(
-      (artifact): SessionHistorySnapshot => ({
-        generation: artifact.generation,
-        fileName: artifact.fileName,
-        revision: artifact.revision,
-        entries: scanned.snapshotEntries?.get(artifact.fileName) ?? [],
-      }),
-    );
+    .map((artifact): SessionHistorySnapshot => ({
+      generation: artifact.generation,
+      fileName: artifact.fileName,
+      revision: artifact.revision,
+      entries: scanned.snapshotEntries?.get(artifact.fileName) ?? [],
+    }));
   return {
     activeGeneration: scanned.catalog.activeGeneration,
     active,
@@ -1052,7 +1096,11 @@ async function cleanupOrphansBestEffort(
 function scan(
   paths: SessionHistoryPaths,
   sessionId: string,
-  options?: { readonly collectEntries?: boolean },
+  options?: {
+    readonly collectEntries?: boolean;
+    readonly verifiedActive?: readonly CanonicalHistoryEnvelope[];
+  },
+  files?: ReturnType<typeof createCanonicalHistoryFileAdapter>,
 ) {
   return scanCanonicalHistoryArtifacts(
     {
@@ -1060,7 +1108,7 @@ function scan(
       snapshotsPath: paths.snapshots,
       sessionId,
     },
-    undefined,
+    files,
     options,
   );
 }

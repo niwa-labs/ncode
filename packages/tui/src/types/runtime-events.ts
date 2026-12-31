@@ -29,6 +29,8 @@ export type TuiSessionLifecycleEvent = TuiRuntimeEventBase & {
   turnId?: string;
   taskId?: string;
   runSource?: string;
+  /** The Goal a `session.start` Turn runs for; absent on ordinary Turns. */
+  goalId?: string;
   queueItemIds: string[];
   error?: string;
   errorCode?: number;
@@ -117,6 +119,7 @@ export type TuiCompactionEvent = TuiRuntimeEventBase & {
 export type TuiContentLifecycleEvent =
   | (TuiRuntimeEventBase & {
       type: 'content.retry.exceeded';
+      /** The stopped Turn, when the Runtime reports it. */
       turnId?: string;
       /** `reply`：只删了被拦的最后一条回复，用户输入和之前的步骤都保留。 */
       variant: 'content' | 'network' | 'auth' | 'reply';
@@ -227,13 +230,18 @@ export type TuiUnknownRuntimeEvent = TuiRuntimeEventBase & {
 };
 
 export type TuiRuntimeEvent =
+  | TuiMcpProjectUpdatedEvent
   | TuiSessionLifecycleEvent
   | TuiQueueUpdatedEvent
   | TuiQuestionnaireEvent
   | TuiPermissionEvent
   | TuiSessionCatalogEvent
   | TuiCompactionEvent
-  | (TuiRuntimeEventBase & { type: 'session.compaction.progress'; progressId: string; stage: import('@mavis/shared/global-events').GlobalEventPayloadMap['session.compaction.progress']['stage'] })
+  | (TuiRuntimeEventBase & {
+      type: 'session.compaction.progress';
+      progressId: string;
+      stage: import('@mavis/shared/global-events').GlobalEventPayloadMap['session.compaction.progress']['stage'];
+    })
   | (TuiRuntimeEventBase & {
       type: 'session.compaction.buffer';
       status: 'idle' | 'preparing' | 'ready';
@@ -249,5 +257,4 @@ export type TuiRuntimeEvent =
   | TuiPromptSuggestionEvent
   | TuiPromptSuggestionStatusEvent
   | TuiMcpAuthEvent
-  | TuiMcpProjectUpdatedEvent
   | TuiUnknownRuntimeEvent;

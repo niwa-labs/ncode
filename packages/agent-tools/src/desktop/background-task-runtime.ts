@@ -11,8 +11,6 @@ import type {
 } from '@mavis/background-task/local';
 import type {
   LocalRuntimeToolContext,
-  LocalTaskBatchWaitOptions,
-  LocalTaskBatchWaitResult,
   LocalTaskOutputReadOptions,
   LocalTaskOutputReadResult,
   LocalBashAdapter,
@@ -81,11 +79,6 @@ export interface LocalBackgroundTaskService {
     taskIdOrOptions?: string | LocalTaskOutputReadOptions,
     readOptions?: LocalTaskOutputReadOptions,
   ): Promise<LocalTaskOutputReadResult>;
-  waitTasks?(
-    ctx: LocalRuntimeToolContext,
-    taskIds: readonly string[],
-    options?: LocalTaskBatchWaitOptions,
-  ): Promise<LocalTaskBatchWaitResult>;
   stop(
     ctxOrTaskId: LocalRuntimeToolContext | string,
     taskIdOrReason?: string,

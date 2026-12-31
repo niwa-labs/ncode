@@ -86,6 +86,7 @@ export class TuiInteractionAccess {
       // Composer-owned input: only interactive TUI turns may serve optional UI-only work.
       ...(this.interactiveSurface ? { interactiveSurface: true } : {}),
       ...(options.clientIntent ? { clientIntent: options.clientIntent } : {}),
+      ...(options.computerUse ? { computerUse: { ...options.computerUse } } : {}),
       ...(options.reviewRequest ? { reviewRequest: options.reviewRequest } : {}),
       ...(options.model
         ? {
@@ -270,6 +271,7 @@ function toTuiQueuedMessage(input: QueuedMessageItemView): TuiQueuedMessage {
     sessionId: input.sessionId,
     status: input.status,
     ...(input.source ? { source: input.source } : {}),
+    ...(input.computerUse ? { computerUse: { ...input.computerUse } } : {}),
     ...(input.reviewRequest?.scope === 'local_changes'
       ? { reviewRequest: { scope: 'local_changes' as const } }
       : {}),

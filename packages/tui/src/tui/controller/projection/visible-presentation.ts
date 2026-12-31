@@ -74,6 +74,8 @@ export interface ResolveTuiVisiblePresentationInput {
   readonly pendingAdvisorEverySteps?: number;
   /** Profile/local default auto-compaction settings used when the session has no override yet. */
   readonly autoCompactSettings?: TuiAutoCompactSettings;
+  /** Effective per-consultation timeout in ms (`advisor.timeoutMs`). */
+  readonly advisorTimeoutMs?: number;
   readonly permissionMode?: TuiPermissionModeSnapshot;
   readonly planMode?: TuiPlanModeSnapshot;
   /**
@@ -205,11 +207,14 @@ function resolveVisibleActivity(input: ResolveTuiVisiblePresentationInput): TuiA
       phase: 'retrying',
       runId,
       ...controls,
-      message: input.llmRetry.error?.reason === 'usage_limit' ? subscriptionWaitText(input.llmRetry) : `Retrying model request · ${String(input.llmRetry.retryAttempt)}/${String(
-        input.llmRetry.maxRetries,
-      )}${retryDelay !== undefined ? ` · next in ${formatRetryDelay(retryDelay)}` : ''}${
-        retryReason ? ` · ${retryReason}` : ''
-      }${retryCode !== undefined ? ` · code ${String(retryCode)}` : ''}`,
+      message:
+        input.llmRetry.error?.reason === 'usage_limit'
+          ? subscriptionWaitText(input.llmRetry)
+          : `Retrying model request · ${String(input.llmRetry.retryAttempt)}/${String(
+              input.llmRetry.maxRetries,
+            )}${retryDelay !== undefined ? ` · next in ${formatRetryDelay(retryDelay)}` : ''}${
+              retryReason ? ` · ${retryReason}` : ''
+            }${retryCode !== undefined ? ` · code ${String(retryCode)}` : ''}`,
     };
   }
   if (input.activePermission || input.activeQuestionnaire) return { phase: 'idle', runId };
@@ -254,7 +259,7 @@ function resolveAdvisorWait(
     ].filter((part): part is string => Boolean(part));
     detail = parts.length > 0 ? parts.join(' · ') : undefined;
   }
-  const limit = `max ${String(Math.round(ADVISOR_CALL_TIMEOUT_MS / 60_000))}min`;
+  const limit = formatAdvisorLimit(input.advisorTimeoutMs ?? ADVISOR_CALL_TIMEOUT_MS);
   return {
     label: detail ? `${action} · ${detail}` : action,
     stepStartedAtMs,
@@ -264,6 +269,14 @@ function resolveAdvisorWait(
       afterMs: ADVISOR_LIMIT_HINT_MS,
     },
   };
+}
+
+function formatAdvisorLimit(timeoutMs: number): string {
+  const safeMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : ADVISOR_CALL_TIMEOUT_MS;
+  if (safeMs >= 60_000 && safeMs % 60_000 === 0) {
+    return `max ${String(safeMs / 60_000)}min`;
+  }
+  return `max ${String(Math.max(1, Math.ceil(safeMs / 1_000)))}s`;
 }
 
 function formatRetryDelay(delayMs: number): string {
@@ -455,7 +468,7 @@ function resolveStableShell(input: ResolveTuiVisiblePresentationInput): TuiShell
     sessionCount: input.snapshot.sessions.length,
     sessionCacheReadRatio: sessionCacheMetrics?.cacheReadRatio,
     contextUsage: input.snapshot.contextSnapshot?.contextUsage,
-    ...(input.snapshot.compactionBuffer ?? input.snapshot.contextSnapshot?.compactionBuffer
+    ...((input.snapshot.compactionBuffer ?? input.snapshot.contextSnapshot?.compactionBuffer)
       ? {
           compactionBuffer:
             input.snapshot.compactionBuffer ?? input.snapshot.contextSnapshot?.compactionBuffer,
@@ -550,7 +563,6 @@ function resolveAdvisorShellState(
 function resolveWelcomeAccountStatus(account: TuiAccountStatus | undefined): string {
   if (!account) return 'Checking account';
   if (tuiAccountNeedsLoginPrompt(account)) return 'Sign in with /login';
-  if (account.accountHold?.onHold) return 'Account on hold';
   if (account.status === 'ready') return 'Account ready';
   if (account.status === 'warning') return 'Connected with warnings';
   return 'Account unavailable';

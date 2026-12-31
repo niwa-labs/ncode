@@ -1,10 +1,7 @@
+export { migrateSubscriptionGroups } from './management/migration-account-groups.js';
+export { importModelAccessApi } from './model-access/operations.js';
+export { ModelAccessRelist } from './model-access/relist.js';
 export type {
-  ApiKeyDraft,
-  ApiKeyDraftView,
-  ApiKeyInfo,
-  ApiKeyProbeResult,
-  ApiKeyRestReason,
-  ApiKeyRestState,
   ApiKeyView,
   LocalByokProviderConfig,
   ByokProviderPresetView,
@@ -28,15 +25,25 @@ export type {
   LocalModelProviderServiceDeps,
   ModelContextUpdateOutcome,
   ModelProviderTestOutcome,
-  ProviderApiKeyConfig,
-  ResolvedPoolApiKey,
+  ModelProviderOperationOptions,
+  ModelAccessOperationOptions,
+  ModelAccessBindingFacts,
+  ModelAccessProviderPort,
+  ModelAccessProviderView,
+  ModelAccessUsageView,
   SaveUserModelProviderCandidateOutcome,
   UserModelInputView,
   UserModelProviderCandidateView,
 } from './contracts.js';
-export type { LocalRuntimeAuthContext } from '../../infra/config/auth-context.js';
+export type {
+  LocalRuntimeAccountHold,
+  LocalRuntimeAuthContext,
+} from '../../infra/config/auth-context.js';
 export {
+  BYOK_MODEL_UNAVAILABLE_CODE,
+  isModelAccountOnHoldError,
   LocalModelProviderError,
+  ModelAccountOnHoldError,
   ModelLoginRequiredError,
   modelLoginRequiredMessage,
 } from './contracts.js';
@@ -54,6 +61,7 @@ export {
   isModelProviderApi,
   MANAGED_MINIMAX_PROVIDER_ID,
   MINIMAX_API_PROVIDER_ID,
+  MODEL_ACCESS_PROVIDER_KIND,
   MODEL_PROVIDER_APIS,
   MODEL_PROVIDER_SOURCES,
   OPENAI_CODEX_PROVIDER_ID,
@@ -66,43 +74,64 @@ export * from './catalog/list-models.js';
 export * from './catalog/model-cache.js';
 export * from './catalog/model-favorites.js';
 export * from './catalog/model-selection.js';
+export {
+  isModelAccessProvider,
+  readModelAccessMetadata,
+  type ModelAccessProviderMetadata,
+} from './model-access/projection.js';
 export * from './catalog/provider-views.js';
+export {
+  fetchCommonConfig,
+  type FetchCommonConfigOptions,
+} from './catalog/provider-presets/provider-presets.client.js';
+export {
+  createCommonConfigStore,
+  type CommonConfigStore,
+  type CommonConfigValue,
+} from './common-config-store.js';
+export {
+  COMPACTION_DEFAULT_MODEL_CONFIG_KEY,
+  createCompactionDefaultModelService,
+  parseCompactionDefaultModel,
+  type CompactionDefaultModelAppliedPatch,
+  type CompactionDefaultModelAppliedResult,
+  type CompactionDefaultModelChoice,
+  type CompactionDefaultModelCohortPort,
+  type CompactionDefaultModelCohortRecord,
+  type CompactionDefaultModelConfigState,
+  type CompactionDefaultModelConfigValue,
+  type CompactionDefaultModelLogSink,
+  type CompactionDefaultModelMetrics,
+  type CompactionDefaultModelService,
+  type CompactionDefaultModelServiceOptions,
+  type CompactionDefaultModelStoreFactory,
+} from './compaction-default/index.js';
+export {
+  SUBAGENT_MODEL_RULES_CONFIG_KEY,
+  createSubagentModelRuleRuntime,
+  decideSubagentModelRule,
+  matchSubagentModelRule,
+  parseSubagentModelRules,
+  readSubagentModelRules,
+  subagentModelRuleCatalog,
+  unknownSubagentModelRules,
+  type ParsedSubagentModelRules,
+  type SubagentModelRule,
+  type SubagentModelRuleCatalog,
+  type SubagentModelRuleConfigState,
+  type SubagentModelRuleDecision,
+  type SubagentModelRuleDrop,
+  type SubagentModelRuleDropReason,
+  type SubagentModelRuleLogSink,
+  type SubagentModelRuleModelOptions,
+  type SubagentModelRuleReason,
+  type SubagentModelRuleRuntime,
+} from './subagent-model-rules.js';
 export * from './connectivity/discover-models.js';
 export * from './connectivity/provider-request.js';
 export * from './connectivity/test-connection.js';
-// W06 (PORT-PI-1.3): pinned pi-ai classifier surface (JEV / Decisions /
-// llama.cpp) with host request policy.
-export * from './classifier/pi-classifier.js';
-export {
-  apiKeyId,
-  apiKeyLabel,
-  enabledApiKeys,
-  maskApiKey,
-  mergeApiKeyDrafts,
-  readApiKeys,
-  replaceFirstApiKey,
-  resolveApiKeyValue,
-  splitApiKeys,
-  writeApiKeys,
-  type StoredApiKey,
-} from './byok-keys/key-list.js';
 export * from './management/provider-key.js';
 export * from './management/service.js';
-export {
-  ByokKeyPool,
-  defaultByokKeyPool,
-  sharedByokKeyPool,
-  MAX_POOL_ENTRIES,
-  REPEAT_RESET_WINDOW_MS,
-  REST_AUTH_CAP_MS,
-  REST_BASE_MS,
-  REST_LIMIT_CAP_MS,
-} from './byok-keys/key-pool.js';
-export {
-  ByokApiKeysRestingError,
-  createByokKeyLifecycle,
-  type ByokCallKey,
-} from './byok-keys/key-lifecycle.js';
 export {
   LocalModelResolver,
   resolveLocalProviderCredentials,
@@ -113,11 +142,7 @@ export {
 } from '../../infra/config/model-catalog.js';
 export {
   capabilitiesFromModelConfig,
-  filterSelectorEffortOptions,
-  isDeepSeekModelRoute,
-  isDeepSeekReasoningModel,
   isGeminiRejectedEffort,
-  type SelectorEffortFilterInput,
   isMiniMaxM3ModelId,
   isMiniMaxM3ThinkingMode,
   MINIMAX_M3_MODEL_ID,
@@ -140,6 +165,7 @@ export {
   resolveEffectiveAgentModelSelection,
   previewAgentModelSelection,
   resolveAgentModelSelection,
+  selectableEfforts,
   type AgentModelSelectionDiagnostic,
   type AgentModelSelectionInput,
   type AgentModelSelectionSource,
@@ -160,29 +186,73 @@ export {
   parseProviderId,
   readRuntimeModelId,
 } from './resolution/model-key.js';
+export { resolveRuntimeModelKey } from './resolution/model-resolver-byok.js';
 
 export type { ManagedModelParameterSnapshot } from './resolution/model-ref.js';
 
-export {
-  fetchOfficialModelConfig,
-  OfficialModelConfigFetchError,
-  OfficialModelConfigSync,
-  resolveOfficialModelConfigUrl,
-} from './official-model-config-sync.js';
+export { fetchOfficialModelConfig } from './official-model-config-sync.js';
+export { OfficialModelConfigFetchError } from './official-model-config-sync.js';
+export { OfficialModelConfigSync } from './official-model-config-sync.js';
+export { resolveOfficialModelConfigUrl } from './official-model-config-sync.js';
 export { MANAGED_PROVIDER_API_KEY_PLACEHOLDER } from './resolution/local-model-resolver.js';
+export { OPENPLATFORM_THINKING_VARIANTS_CAPABILITY } from './stream/openplatform-thinking-patcher.js';
+export type { OpenPlatformThinkingVariants } from './stream/openplatform-thinking-patcher.js';
 export { normalizeLocalFileApiCapabilities } from './resolution/file-api-capabilities.js';
 export { resolveProviderInputLimit } from './resolution/dynamic-max-tokens.js';
 export { buildMessagesVideoPatcher } from './stream/messages-video-patcher.js';
-export {
-  buildOpenPlatformThinkingPatcher,
-  OPENPLATFORM_THINKING_VARIANTS_CAPABILITY,
-  type OpenPlatformThinkingVariants,
-} from './stream/openplatform-thinking-patcher.js';
+export { buildOpenPlatformThinkingPatcher } from './stream/openplatform-thinking-patcher.js';
+
 export { parseByokErrorStatus } from './resolution/byok-error-attribution.js';
-
-export * from './subagent-model-rules.js';
-
-
-export { resolveRuntimeModelKey } from './resolution/model-resolver-byok.js';
-
-export { createCommonConfigStore, type CommonConfigStore, type CommonConfigValue } from './common-config-store.js';
+export {
+  MIN_MODEL_CONTEXT_WINDOW,
+  MODEL_CONTEXT_WINDOW_TOO_SMALL_CODE,
+  ModelContextWindowTooSmallError,
+  formatModelContextWindowTooSmallMessage,
+  suggestContextWindowFromUnitTypo,
+  type ContextWindowUnitTypoSuggestion,
+} from './connectivity/context-window-floor.js';
+export type {
+  ApiKeyDraft,
+  ApiKeyDraftView,
+  ApiKeyInfo,
+  ApiKeyProbeResult,
+  ApiKeyRestReason,
+  ApiKeyRestState,
+  ProviderApiKeyConfig,
+  ResolvedPoolApiKey,
+} from './contracts.js';
+export * from './classifier/pi-classifier.js';
+export {
+  apiKeyId,
+  apiKeyLabel,
+  enabledApiKeys,
+  maskApiKey,
+  mergeApiKeyDrafts,
+  readApiKeys,
+  replaceFirstApiKey,
+  resolveApiKeyValue,
+  splitApiKeys,
+  writeApiKeys,
+  type StoredApiKey,
+} from './byok-keys/key-list.js';
+export {
+  ByokKeyPool,
+  defaultByokKeyPool,
+  sharedByokKeyPool,
+  MAX_POOL_ENTRIES,
+  REPEAT_RESET_WINDOW_MS,
+  REST_AUTH_CAP_MS,
+  REST_BASE_MS,
+  REST_LIMIT_CAP_MS,
+} from './byok-keys/key-pool.js';
+export {
+  ByokApiKeysRestingError,
+  createByokKeyLifecycle,
+  type ByokCallKey,
+} from './byok-keys/key-lifecycle.js';
+export {
+  filterSelectorEffortOptions,
+  isDeepSeekModelRoute,
+  isDeepSeekReasoningModel,
+  type SelectorEffortFilterInput,
+} from './resolution/model-ref.js';

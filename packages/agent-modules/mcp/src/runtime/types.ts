@@ -23,13 +23,9 @@ import type {
   ReadResourceResult,
   Tool,
 } from '@earendil-works/pi-mcp';
+import type { McpPrivateNetworkPolicy } from './transport/network-guard.js';
 
-export interface McpPrivateNetworkPolicy {
-  /** Block private/reserved/link-local/multicast IPs and DNS rebinding. */
-  mode: 'deny';
-  /** Allow requests and redirects only to this exact loopback origin when the initial URL is loopback. */
-  allowedLoopbackOrigin?: string;
-}
+export type StdioEnvPolicy = 'inherit' | 'minimal';
 
 export interface StdioTransportConfig {
   type: 'stdio';
@@ -38,8 +34,8 @@ export interface StdioTransportConfig {
   env?: Record<string, string>;
   /** Optional process working directory. Existing MCP sources retain the home-directory default. */
   cwd?: string;
-  /** `'minimal'` inherits only baseline OS/runtime vars for untrusted project MCP servers. */
-  envPolicy?: 'inherit' | 'minimal';
+  /** Base host environment policy; defaults to `'inherit'` for user/builtin compatibility. */
+  envPolicy?: StdioEnvPolicy;
 }
 
 export interface HttpTransportConfig {
@@ -48,7 +44,7 @@ export interface HttpTransportConfig {
   headers?: Record<string, string>;
   /** Prevent package-configured headers from following a cross-origin redirect. */
   protectHeadersOnRedirect?: boolean;
-  /** Block private-network / SSRF destinations on every request and redirect hop. */
+  /** Enforce private-network / loopback / cloud-metadata restrictions on requests and redirects. */
   privateNetworkPolicy?: McpPrivateNetworkPolicy;
 }
 
@@ -58,7 +54,7 @@ export interface SseTransportConfig {
   headers?: Record<string, string>;
   /** Prevent package-configured headers from following a cross-origin redirect. */
   protectHeadersOnRedirect?: boolean;
-  /** Block private-network / SSRF destinations on every request and redirect hop. */
+  /** Enforce private-network / loopback / cloud-metadata restrictions on requests and redirects. */
   privateNetworkPolicy?: McpPrivateNetworkPolicy;
 }
 
@@ -109,7 +105,8 @@ export type McpReadResourceResult = ReadResourceResult;
  */
 export type McpToolCallResult = CallToolResult;
 
-export type McpConnectionState = 'disconnected' | 'connecting' | 'connected' | 'error' | 'needs-auth';
+export type McpConnectionState =
+  'disconnected' | 'connecting' | 'connected' | 'error' | 'needs-auth';
 
 export type McpConnectionKey = string;
 

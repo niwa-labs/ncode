@@ -73,8 +73,7 @@ function createHarness(
       _sid?: string,
       steps?: number,
     ) => {
-      advisorMode =
-        mode === 'verify' ? 'verify' : mode === 'proactive' ? 'proactive' : 'tool';
+      advisorMode = mode === 'verify' ? 'verify' : mode === 'proactive' ? 'proactive' : 'tool';
       reviewEverySteps = steps;
     },
   );
@@ -336,7 +335,7 @@ describe('TuiAdvisorFlow', () => {
     expect(harness.flow.selected()).toEqual({ enabled: false });
   });
 
-  it("starts the advisor's row from its own saved effort and omits manual context-window selection", async () => {
+  it("starts the advisor's row from its own saved effort and window, not the main model's", async () => {
     const harness = createHarness({
       advisor: {
         enabled: true,
@@ -354,10 +353,8 @@ describe('TuiAdvisorFlow', () => {
 
     await harness.flow.show('');
     const picker = harness.shown[0];
-    const rendered = render(picker);
-    // An advisor stores effort only (max context window is chosen automatically): no Thinking or tab context step.
-    expect(rendered).not.toContain('Thinking');
-    expect(rendered).not.toContain('tab context');
+    // An advisor stores effort and window only, so the main model's Thinking switch is gone.
+    expect(render(picker)).not.toContain('Thinking');
     picker?.handleInput(ENTER);
 
     await waitFor(() =>
@@ -378,7 +375,7 @@ describe('TuiAdvisorFlow', () => {
     );
   });
 
-  it('copies a default that has a model into a new Session without contextLimit and never fails Session creation', async () => {
+  it('copies a default that has a model into a new Session and never fails Session creation', async () => {
     const saved = {
       enabled: false,
       providerId: 'custom_provider:acme',
@@ -386,16 +383,12 @@ describe('TuiAdvisorFlow', () => {
       thinking: { effort: 'high' },
       contextLimit: 200_000,
     };
+    const { contextLimit: _legacyWindow, ...expectedCopied } = saved;
     const withModel = createHarness({ advisor: saved });
     await withModel.flow.copyDefaultToSession('session-new');
     expect(withModel.runtime.getAdvisor).toHaveBeenCalledWith();
     expect(withModel.runtime.selectSessionAdvisor).toHaveBeenCalledWith(
-      {
-        enabled: false,
-        providerId: 'custom_provider:acme',
-        modelId: 'critic',
-        thinking: { effort: 'high' },
-      },
+      expectedCopied,
       'session-new',
     );
     expect(withModel.runtime.selectAdvisor).not.toHaveBeenCalled();
@@ -535,8 +528,6 @@ describe('projectAdvisorRoster', () => {
       thinkingConfig: { mode: 'forced_on' },
       effortOptions: ['low', 'high', 'max'],
     });
-    expect(on).not.toHaveProperty('contextWindowOptions');
-    expect(on).not.toHaveProperty('contextLimit');
     // The advisor request carries no variant, so the runtime runs this model without thinking and
     // drops any effort: the row offers none, even though one is stored.
     expect(off?.thinkingConfig?.mode).toBe('forced_off');
@@ -661,7 +652,12 @@ describe('TUI /advisor catalog gating, invalid usage, transcript labels & activi
 
     const presentation = resolveTuiVisiblePresentation({
       snapshot: {
-        session: { sessionId: 's-1', agentName: 'mavis', workspaceDir: '/tmp/ws', status: 'running' },
+        session: {
+          sessionId: 's-1',
+          agentName: 'mavis',
+          workspaceDir: '/tmp/ws',
+          status: 'running',
+        },
         sessions: [],
         activeTurnId: 'turn-1',
         status: 'running',
@@ -777,7 +773,12 @@ describe('TUI /advisor catalog gating, invalid usage, transcript labels & activi
     // Activity line mirrors the exact live summary while waiting for the advisor.
     const presentation = resolveTuiVisiblePresentation({
       snapshot: {
-        session: { sessionId: 's-1', agentName: 'mavis', workspaceDir: '/tmp/ws', status: 'running' },
+        session: {
+          sessionId: 's-1',
+          agentName: 'mavis',
+          workspaceDir: '/tmp/ws',
+          status: 'running',
+        },
         sessions: [],
         activeTurnId: 'turn-1',
         status: 'running',

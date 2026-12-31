@@ -5,13 +5,7 @@ import { TUI_COMMAND_DESCRIPTORS } from '../../application/command-descriptors.j
 import { sessionHistoryText, sessionMutationText } from '../features/session-mutation/copy.js';
 
 export type TuiCommandCategory =
-  | 'Session'
-  | 'Runtime'
-  | 'Capability'
-  | 'Input'
-  | 'Transcript'
-  | 'Decision'
-  | 'Application';
+  'Session' | 'Runtime' | 'Capability' | 'Input' | 'Transcript' | 'Decision' | 'Application';
 
 export type TuiCommandAudience = 'user' | 'internal';
 export type TuiCommandDiscoverability = 'primary' | 'contextual' | 'search-only';
@@ -236,15 +230,15 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
     unavailableReason: 'The current Session has no parent.',
   },
   {
-    name: 'btw',
-    aliases: ['side'],
+    name: 'side',
+    aliases: ['btw'],
     description: 'Ask a side question without interrupting the running task',
     category: 'Session',
     discoverability: 'contextual',
     // Deliberately not `runAvailability: 'idle'`. Asking a side question while
     // the main task runs is the primary use case, and a catalog command is
-    // excluded from steer/queue staging, so `/btw ...` cannot be sent to the
-    // running Turn by mistake.
+    // excluded from steer/queue staging, so `/side ...` / `/btw ...` cannot be
+    // sent to the running Turn by mistake.
     argumentHint: '[question]',
     visibleWhen: (context) => context.hasSession,
     unavailableReason: 'Open a Session before starting a side conversation.',
@@ -471,7 +465,7 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
   },
   {
     name: 'settings',
-    description: 'Configure the NCode terminal interface',
+    description: 'Configure TUI mode, suggestions, subagent concurrency, and other preferences',
     category: 'Application',
   },
   {

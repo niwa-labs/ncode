@@ -91,12 +91,8 @@ export function createProcessLocalApplication(
     skills: {
       listSkills: (input) => options.skills.listSkills(input),
       listRuntimeSkills: (input) => options.skills.listRuntimeSkills(input),
-      ...(options.skills.setSkillEnabled
-        ? {
-            setSkillEnabled: (input, enabled) =>
-              options.skills.setSkillEnabled!(input, enabled),
-          }
-        : {}),
+      getSkill: (input, getOptions) => options.skills.getSkill(input, getOptions),
+      setSkillEnabled: (input, enabled) => options.skills.setSkillEnabled(input, enabled),
     },
     plugins: options.plugins,
     ...(options.miniApps ? { miniApps: options.miniApps } : {}),
@@ -147,13 +143,12 @@ export function createProcessLocalApplication(
         ? {
             getSessionCacheWarmingStatus: (sessionId: string) =>
               options.cacheWarming?.describeStatus(sessionId),
-        }
+          }
         : {}),
       ...(options.publishStatus
         ? {
-            getSessionPublishStaleSessions: () =>
-              options.publishStatus?.staleSessions() ?? [],
-        }
+            getSessionPublishStaleSessions: () => options.publishStatus?.staleSessions() ?? [],
+          }
         : {}),
     },
     ...(options.instructions ? { instructions: options.instructions } : {}),
@@ -247,9 +242,7 @@ function toProviderRecord(provider: ModelProviderView): Record<string, unknown> 
   return { ...provider };
 }
 
-function toUserModelInputs(
-  models: readonly ProcessLocalModelInput[],
-): UserModelInputView[] {
+function toUserModelInputs(models: readonly ProcessLocalModelInput[]): UserModelInputView[] {
   return models.map(({ modalities, ...model }) => ({
     ...model,
     ...(modalities
@@ -267,8 +260,7 @@ function createModelsApplication(
   modelProvider: ProcessLocalApplicationOptions['modelProvider'],
 ): NonNullable<LocalRuntimeApplication['models']> {
   const favorites = modelProvider.favorites;
-  const list = (request: { sessionId?: string } = {}) =>
-    modelProvider.application.list(request);
+  const list = (request: { sessionId?: string } = {}) => modelProvider.application.list(request);
   const advisor = {
     getAdvisor: (request: { sessionId?: string } = {}) =>
       modelProvider.application.readAdvisor(request),

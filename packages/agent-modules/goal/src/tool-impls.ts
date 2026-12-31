@@ -106,6 +106,25 @@ export interface ThreadGoalTokenBudgetMutationPort {
 /** Resolves the limits in force for a Goal (its own value, else the host default). */
 export type ThreadGoalLimitsResolver = (goal: ThreadGoalState) => ThreadGoalBudgetLimits;
 
+/**
+ * Live single-turn context window status exposed on `get_goal` / `update_goal`
+ * so models do not mistake cumulative multi-turn `tokensUsed` or self-estimated
+ * remaining capacity for single-turn context exhaustion.
+ */
+export interface ThreadGoalContextWindowSnapshot {
+  readonly usedPromptTokens?: number;
+  readonly limitTokens: number;
+  readonly autoCompactionTriggerTokens: number;
+  readonly autoCompactionEnabled: true;
+}
+
+export type ThreadGoalContextWindowResolver = (
+  goal: ThreadGoalState,
+) =>
+  | Promise<ThreadGoalContextWindowSnapshot | undefined>
+  | ThreadGoalContextWindowSnapshot
+  | undefined;
+
 const LIMIT_NAME_BY_FIELD: Readonly<Record<UpdateGoalLimitField, ThreadGoalLimitName>> = {
   token_budget: 'tokenBudget',
   request_limit: 'requestLimit',
@@ -174,6 +193,7 @@ function endTurn(result: ToolResult): ToolResult {
 function serializeGoal(
   goal: ThreadGoalState,
   limitsOf?: ThreadGoalLimitsResolver,
+  contextWindow?: ThreadGoalContextWindowSnapshot,
 ): Record<string, unknown> {
   return {
     goalId: goal.goalId,
@@ -223,7 +243,21 @@ function serializeGoal(
         }
       : {}),
     ...(limitsOf ? { effectiveLimits: serializeEffectiveLimits(limitsOf(goal)) } : {}),
+    ...(contextWindow ? { contextWindow: serializeContextWindow(contextWindow) } : {}),
     ...(goal.accounting ? serializeRequestAccounting(goal.accounting) : {}),
+  };
+}
+
+function serializeContextWindow(
+  snapshot: ThreadGoalContextWindowSnapshot,
+): Record<string, unknown> {
+  return {
+    ...(typeof snapshot.usedPromptTokens === 'number'
+      ? { usedPromptTokens: snapshot.usedPromptTokens }
+      : {}),
+    limitTokens: snapshot.limitTokens,
+    autoCompactionTriggerTokens: snapshot.autoCompactionTriggerTokens,
+    autoCompactionEnabled: snapshot.autoCompactionEnabled,
   };
 }
 
@@ -325,6 +359,7 @@ export class UpdateGoalTool implements ToolImpl<
     private readonly collector: ThreadGoalSignalCollector,
     private readonly budgetMutation?: ThreadGoalTokenBudgetMutationPort,
     private readonly limitsOf?: ThreadGoalLimitsResolver,
+    private readonly contextWindowOf?: ThreadGoalContextWindowResolver,
   ) {}
 
   async execute(ctx: ToolExecutionContext, input: UpdateGoalToolInput): Promise<ToolResult> {
@@ -371,6 +406,7 @@ export class UpdateGoalTool implements ToolImpl<
       );
     }
 
+    const contextWindow = await this.contextWindowOf?.(existing);
     const summary = input.summary?.trim();
     const collection = this.collector.collect(ctx, {
       type: status === 'complete' ? 'completion_proposed' : 'block_proposed',
@@ -382,7 +418,7 @@ export class UpdateGoalTool implements ToolImpl<
       return err(
         UpdateGoalToolDef.name,
         'cannot update goal because this turn is not bound to the goal; continue handling the user request in this turn without updating goal status. This tool cannot resume a goal',
-        { reason: collection, currentGoal: serializeGoal(existing, this.limitsOf) },
+        { reason: collection, currentGoal: serializeGoal(existing, this.limitsOf, contextWindow) },
       );
     }
     if (collection === 'stale') {
@@ -390,7 +426,7 @@ export class UpdateGoalTool implements ToolImpl<
         err(
           UpdateGoalToolDef.name,
           'cannot update goal because the objective changed during this turn; stop the stale turn and continue with the updated goal before completing or blocking it',
-          { currentGoal: serializeGoal(existing, this.limitsOf) },
+          { currentGoal: serializeGoal(existing, this.limitsOf, contextWindow) },
         ),
       );
     }
@@ -412,7 +448,7 @@ export class UpdateGoalTool implements ToolImpl<
         accepted: true,
         settlement: 'pending_host_validation',
       },
-      goal: serializeGoal(existing, this.limitsOf),
+      goal: serializeGoal(existing, this.limitsOf, contextWindow),
       goalSnapshotPhase: 'before_host_settlement',
       ...(status === 'complete' ? { instruction: GOAL_FINAL_REPLY_INSTRUCTION } : {}),
     });
@@ -455,19 +491,23 @@ export class UpdateGoalTool implements ToolImpl<
       expectedUpdatedAt: input.expected_updated_at,
     });
     if (!result.updated) {
+      const currentContextWindow = result.currentGoal
+        ? await this.contextWindowOf?.(result.currentGoal)
+        : undefined;
       return err(UpdateGoalToolDef.name, result.error, {
         ...(result.currentGoal
-          ? { currentGoal: serializeGoal(result.currentGoal, this.limitsOf) }
+          ? { currentGoal: serializeGoal(result.currentGoal, this.limitsOf, currentContextWindow) }
           : {}),
       });
     }
     this.successfulBudgetUpdateTurns.add(turnKey);
+    const contextWindow = await this.contextWindowOf?.(result.goal);
     const kept = (result.kept ?? []).map((name) => FIELD_BY_LIMIT_NAME[name]);
     return ok(UpdateGoalToolDef.name, {
       updated: true,
       previousTokenBudget: result.previousTokenBudget,
       ...(result.previousLimits ? { previousLimits: result.previousLimits } : {}),
-      goal: serializeGoal(result.goal, this.limitsOf),
+      goal: serializeGoal(result.goal, this.limitsOf, contextWindow),
       resumed: result.resumed,
       ...(kept.length > 0
         ? {
@@ -484,6 +524,7 @@ export class GetGoalTool implements ToolImpl<typeof GetGoalToolDef.schema, ToolE
   constructor(
     private readonly store: ThreadGoalStore,
     private readonly limitsOf?: ThreadGoalLimitsResolver,
+    private readonly contextWindowOf?: ThreadGoalContextWindowResolver,
   ) {}
 
   async execute(ctx: ToolExecutionContext, _input: GetGoalToolInput): Promise<ToolResult> {
@@ -491,7 +532,8 @@ export class GetGoalTool implements ToolImpl<typeof GetGoalToolDef.schema, ToolE
     if (!goal) {
       return ok(GetGoalToolDef.name, { goal: null });
     }
-    return ok(GetGoalToolDef.name, { goal: serializeGoal(goal, this.limitsOf) });
+    const contextWindow = await this.contextWindowOf?.(goal);
+    return ok(GetGoalToolDef.name, { goal: serializeGoal(goal, this.limitsOf, contextWindow) });
   }
 }
 

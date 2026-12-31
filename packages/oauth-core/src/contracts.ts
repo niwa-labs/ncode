@@ -25,11 +25,3 @@ export interface UnauthorizedContext {
   generation: number;
   loginEpoch?: string;
 }
-
-export interface AuthRefreshGuard {
-  /**
-   * Register a callback invoked when host network connectivity recovers so
-   * exponential refresh backoff resets immediately.
-   */
-  onNetworkRecovered?: (listener: () => void) => (() => void) | void;
-}

@@ -17,6 +17,7 @@ export class TuiConversationAccess implements TuiConversationPort {
   constructor(
     private readonly service: CliService,
     private readonly interactiveSurface = true,
+    private readonly releaseComputerUse?: (sessionId?: string, turnId?: string) => void,
   ) {}
 
   async *sendMessage(
@@ -28,9 +29,7 @@ export class TuiConversationAccess implements TuiConversationPort {
     const context = signal ? { signal } : {};
     // Only interactive TUI windows own a composer and may trigger optional UI-only
     // work (next-message suggestion); headless exec/ACP clients never stamp this.
-    const marked = this.interactiveSurface
-      ? { ...req, interactiveSurface: true }
-      : req;
+    const marked = this.interactiveSurface ? { ...req, interactiveSurface: true } : req;
     const opened = options
       ? await this.service.sendMessage(marked, context, options)
       : await this.service.sendMessage(marked, context);
@@ -41,7 +40,10 @@ export class TuiConversationAccess implements TuiConversationPort {
       });
     }
     const source = asAsyncFrames(opened.source)[Symbol.asyncIterator]();
-    const close = () => void source.return?.(undefined);
+    const close = () => {
+      this.releaseComputerUse?.(req.id, req.turnId);
+      void source.return?.(undefined);
+    };
     signal?.addEventListener('abort', close, { once: true });
     try {
       for await (const frame of { [Symbol.asyncIterator]: () => source }) {
@@ -56,6 +58,7 @@ export class TuiConversationAccess implements TuiConversationPort {
   }
 
   async abortSession(req: AbortSessionReq): Promise<boolean> {
+    this.releaseComputerUse?.(req.id, req.turnId);
     return (await this.service.abortSession(req)).success === true;
   }
 
@@ -73,7 +76,10 @@ export class TuiConversationAccess implements TuiConversationPort {
       });
     }
     const source = asAsyncFrames(opened.source)[Symbol.asyncIterator]();
-    const close = () => void source.return?.(undefined);
+    const close = () => {
+      this.releaseComputerUse?.(req.id, fallbackTurnId);
+      void source.return?.(undefined);
+    };
     signal?.addEventListener('abort', close, { once: true });
     try {
       for await (const frame of { [Symbol.asyncIterator]: () => source }) {

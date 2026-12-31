@@ -254,6 +254,18 @@ export function createReadToolDefinition(
 	const autoResizeImages = options?.autoResizeImages ?? true;
 	const fallbackResizeOptions = options?.resizeOptions;
 	const ops = options?.operations ?? defaultReadOperations;
+	// Custom reads must not probe another filesystem before reaching ops.access.
+	// Keep the default F_OK probe unchanged for hosts without custom operations.
+	const pathExistenceProbe = options?.operations
+		? async (filePath: string): Promise<boolean> => {
+				try {
+					await ops.access(filePath);
+					return true;
+				} catch {
+					return false;
+				}
+			}
+		: undefined;
 	const caps = {
 		maxLines: options?.truncation?.maxLines ?? DEFAULT_MAX_LINES,
 		maxBytes: options?.truncation?.maxBytes ?? DEFAULT_MAX_BYTES,
@@ -289,7 +301,7 @@ export function createReadToolDefinition(
 
 					(async () => {
 						try {
-							const absolutePath = await resolveReadPathAsync(path, ctx?.cwd || cwd);
+							const absolutePath = await resolveReadPathAsync(path, ctx?.cwd || cwd, pathExistenceProbe);
 							if (aborted) return;
 							// Check if file exists and is readable.
 							await ops.access(absolutePath);

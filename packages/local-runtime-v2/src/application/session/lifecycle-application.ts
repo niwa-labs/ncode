@@ -1,19 +1,19 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID } from 'node:crypto';
 
 import {
   SessionKind as DesktopSessionKind,
   isMcodeContextMode,
-  type ArchiveSessionInput as ArchiveSessionReq,
-  type ArchiveSessionResult as ArchiveSessionResp,
-  type CompressSessionInput as CompressSessionReq,
-  type CompressSessionResult as CompressSessionResp,
-  type CreateSessionInput as CreateSessionReq,
-  type CreateSessionResult as CreateSessionResp,
-  type DeleteSessionInput as DeleteSessionReq,
-  type DeleteSessionResult as DeleteSessionResp,
-  type UpdateSessionInput as UpdateSessionReq,
-  type UpdateSessionResult as UpdateSessionResp,
-} from "@mavis/protocol/local";
+  type ArchiveSessionReq,
+  type ArchiveSessionResp,
+  type CompressSessionReq,
+  type CompressSessionResp,
+  type CreateSessionReq,
+  type CreateSessionResp,
+  type DeleteSessionReq,
+  type DeleteSessionResp,
+  type UpdateSessionReq,
+  type UpdateSessionResp,
+} from '@mavis/protocol/local';
 
 import {
   LocalRunLocationError,
@@ -29,20 +29,18 @@ import {
   type SessionKind,
   type SessionLifecycleService,
   type SessionRecord,
-} from "../../service/session-system/index.js";
+} from '../../service/session-system/index.js';
 import {
   LocalModelProviderError,
   AgentModelSelectionError,
-} from "../../service/model-system/index.js";
-import { AgentServiceError } from "../../service/agent/index.js";
-import type { ApplicationContext } from "../context.js";
-import { AppError } from "../errors.js";
-import { publishBestEffort, type GlobalEventPublisher } from "../events.js";
-import {
-  countApplicationMetric,
-  type ApplicationMetricsClient,
-} from "./metrics.js";
-import { toSessionInfoView } from "./wire.js";
+} from '../../service/model-system/index.js';
+import { AgentServiceError } from '../../service/agent/index.js';
+import type { ApplicationContext } from '../context.js';
+import { AppError } from '../errors.js';
+import { publishBestEffort, type GlobalEventPublisher } from '../events.js';
+import { countApplicationMetric, type ApplicationMetricsClient } from './metrics.js';
+import { readSessionAssignments, toSessionInfoView, type SessionAssignmentLookup } from './wire.js';
+import type { ReplacedModelReference } from './model-provider-contracts.js';
 
 export interface SessionDeletionApplicationPorts {
   readonly deletion: {
@@ -50,14 +48,10 @@ export interface SessionDeletionApplicationPorts {
   };
 }
 
-export interface SessionLifecycleApplicationOptions
-  extends SessionDeletionApplicationPorts {
+export interface SessionLifecycleApplicationOptions extends SessionDeletionApplicationPorts {
   readonly lifecycle: Pick<
     SessionLifecycleService,
-    | "createSession"
-    | "mutateSession"
-    | "archiveSession"
-    | "archiveSessionInMaintenanceLane"
+    'createSession' | 'mutateSession' | 'archiveSession' | 'archiveSessionInMaintenanceLane'
   >;
   /** Internal durable fork path for the TUI BTW side mode. */
   readonly sideFork?: {
@@ -73,19 +67,35 @@ export interface SessionLifecycleApplicationOptions
     sessionId: string,
     operation: () => Promise<T>,
   ) => Promise<T>;
-  readonly preparePluginHookSessionEnd?: (
-    sessionId: string,
-    reason: "archive",
-  ) => Promise<void>;
-  readonly endPluginHookSession?: (
-    sessionId: string,
-    reason: "archive",
-  ) => Promise<void>;
-  /** Cancels running background subagents/bash tasks and suppresses delivery on archive (§6b). */
-  readonly stopBackgroundTasksForArchive?: (sessionId: string) => Promise<void>;
+  readonly preparePluginHookSessionEnd?: (sessionId: string, reason: 'archive') => Promise<void>;
+  readonly endPluginHookSession?: (sessionId: string, reason: 'archive') => Promise<void>;
+  /**
+   * Pauses the Session's active Goal before an archive stops its Turn, so the
+   * Goal cannot start another Turn in an archived Session. Best effort.
+   *
+   * Unlike an explicit stop, this also pauses a Goal whose Turn another Runtime
+   * holds: archiving ends the Session for the user, and the pause is kept even
+   * when that Runtime's Turn makes the archive fail as busy. Its current Turn
+   * still runs to the end; only the next Goal Turn does not start.
+   */
+  readonly pauseActiveGoalForArchive?: (sessionId: string) => Promise<void>;
+  /**
+   * Stops the archived Session's in-flight background work (subagents and async bash) once
+   * `archived: true` has committed, so detached child work does not keep spending model quota.
+   */
+  readonly stopArchivedSessionBackgroundTasks?: (sessionId: string) => void;
   /** Rejects user initiated deletion for sessions with a stronger owner. */
   readonly assertSessionDeletionAllowed?: (sessionId: string) => Promise<void>;
   readonly metrics?: ApplicationMetricsClient;
+  /** Task-graph projection read for returned Session views. */
+  readonly assignments?: SessionAssignmentLookup;
+  /**
+   * Moves a local task between Project folders (UpdateSession `projectId`, `0` = no Project).
+   * A Runtime without it refuses `projectId` instead of ignoring it.
+   */
+  readonly projectMove?: {
+    move(sessionId: string, projectId: number): Promise<SessionRecord>;
+  };
 }
 
 export interface SessionLifecycleEventProjectorOptions {
@@ -97,11 +107,12 @@ const ARCHIVE_PLUGIN_HOOK_FOREGROUND_BUDGET_MS = 5_000;
 export function publishModelUpdated(
   publish: GlobalEventPublisher,
   session: SessionRecord,
+  replacedFrom?: ReplacedModelReference,
 ): void {
   const model = toSessionInfoView(session).model;
   if (!model?.providerId || !model.modelId) return;
   publishBestEffort(publish, {
-    type: "session.model_updated",
+    type: 'session.model_updated',
     payload: {
       sessionId: session.sessionId,
       agentName: session.agentName,
@@ -111,52 +122,48 @@ export function publishModelUpdated(
       ...(model.thinking?.effort !== undefined
         ? { thinking: { effort: model.thinking.effort } }
         : {}),
+      ...(replacedFrom ? { replacedFrom } : {}),
     },
   });
 }
 
-function publishSessionCreated(
-  publish: GlobalEventPublisher,
-  session: SessionRecord,
-): void {
+function publishSessionCreated(publish: GlobalEventPublisher, session: SessionRecord): void {
   publishBestEffort(publish, {
-    type: "session.created",
+    type: 'session.created',
     payload: {
       sessionId: session.sessionId,
       agentName: session.agentName,
       sessionType: session.sessionType,
       sessionKind: session.sessionKind,
-      visibility: session.visibility ?? "visible",
-      ...whenDefined("title", session.title),
-      ...whenDefined("parentSessionId", session.parentSessionId),
+      visibility: session.visibility ?? 'visible',
+      ...whenDefined('title', session.title),
+      ...whenDefined('parentSessionId', session.parentSessionId),
     },
   });
 }
 
 /** Projects only admitted public events from already-committed Session facts. */
 export class SessionLifecycleEventProjector implements SessionFactSink {
-  constructor(
-    private readonly options: SessionLifecycleEventProjectorOptions,
-  ) {}
+  constructor(private readonly options: SessionLifecycleEventProjectorOptions) {}
 
   handle(fact: SessionCommittedFact): void {
     switch (fact.kind) {
-      case "created":
+      case 'created':
         publishSessionCreated(this.options.publish, fact.session);
         break;
-      case "visibility-updated":
+      case 'visibility-updated':
         publishBestEffort(this.options.publish, {
-          type: "session.visibility_updated",
+          type: 'session.visibility_updated',
           payload: {
             sessionId: fact.session.sessionId,
             agentName: fact.session.agentName,
-            visibility: fact.session.visibility ?? "visible",
+            visibility: fact.session.visibility ?? 'visible',
           },
         });
         break;
-      case "title-updated":
+      case 'title-updated':
         publishBestEffort(this.options.publish, {
-          type: "session.title_updated",
+          type: 'session.title_updated',
           payload: {
             sessionId: fact.session.sessionId,
             agentName: fact.session.agentName,
@@ -164,41 +171,50 @@ export class SessionLifecycleEventProjector implements SessionFactSink {
           },
         });
         break;
-      case "model-updated":
-        publishModelUpdated(this.options.publish, fact.session);
+      case 'model-updated':
+        publishModelUpdated(this.options.publish, fact.session, fact.replacedFrom);
         break;
-      case "interaction-mode-updated":
+      case 'interaction-mode-updated':
         publishBestEffort(this.options.publish, {
-          type: "session.interaction_mode.changed",
+          type: 'session.interaction_mode.changed',
           payload: {
             sessionId: fact.session.sessionId,
-            interactionMode: fact.session.interactionMode ?? "default",
+            interactionMode: fact.session.interactionMode ?? 'default',
           },
         });
         break;
-      case "deleted":
+      case 'deleted':
         publishBestEffort(this.options.publish, {
-          type: "session.deleted",
-          payload: { sessionId: fact.sessionId },
+          type: 'session.deleted',
+          payload: { sessionId: fact.sessionId, previousMainSessionId: fact.previousMainSessionId },
         });
         break;
-      case "archive-changed":
+      case 'archive-changed':
         // No target consumer admits session.archive_changed.
         break;
     }
   }
 }
 
-/** Owns generated lifecycle mapping and the required fenced deletion workflow. */
+/**
+ * Process-local creation options. They are never mapped from the wire contract, so only an
+ * in-process caller (the CLI/ACP entry) can choose a Session identity.
+ */
 export interface SessionCreateOptions {
+  /**
+   * Identity reserved earlier with {@link SessionLifecycleApplication.newSessionId}, so a client
+   * that was handed this ID before anything was written keeps using it. An existing Session with
+   * the same ID makes creation fail; it is never overwritten.
+   */
   readonly sessionId?: string;
 }
 
 export type CreateSessionOptions = SessionCreateOptions;
-
+/** Owns generated lifecycle mapping and the required fenced deletion workflow. */
 export class SessionLifecycleApplication {
   constructor(private readonly options: SessionLifecycleApplicationOptions) {}
 
+  /** A fresh Session identity for a later {@link SessionCreateOptions.sessionId}; writes nothing. */
   newSessionId(): string {
     return createRuntimeSessionId();
   }
@@ -229,26 +245,26 @@ export class SessionLifecycleApplication {
     const reservedSessionId = options.sessionId;
     if (reservedSessionId !== undefined) {
       if (!isRuntimeSessionId(reservedSessionId)) {
-        throw new AppError(400, "VALIDATION_ERROR", "Reserved Session ID has an invalid format");
+        throw new AppError(400, 'VALIDATION_ERROR', 'Reserved Session ID has an invalid format');
       }
       if (isBtwSideSessionRequest(req)) {
         throw new AppError(
           400,
-          "VALIDATION_ERROR",
-          "BTW side sessions cannot use a reserved Session ID",
+          'VALIDATION_ERROR',
+          'BTW side sessions cannot use a reserved Session ID',
         );
       }
     }
-    return this.countBuiltinCommand("new", () =>
-      this.withSessionLifecycle("create", async () => {
+    return this.countBuiltinCommand('new', () =>
+      this.withSessionLifecycle('create', async () => {
         const created = await this.invoke(async () => {
           if (isBtwSideSessionRequest(req)) {
             const parentSessionId = req.parentSessionId;
             if (!parentSessionId || !this.options.sideFork) {
               throw new AppError(
                 400,
-                "BTW_SIDE_SESSION_UNAVAILABLE",
-                "BTW side sessions require a parent Session and Runtime Fork support",
+                'BTW_SIDE_SESSION_UNAVAILABLE',
+                'BTW side sessions require a parent Session and Runtime Fork support',
               );
             }
             return this.options.sideFork.create({
@@ -261,11 +277,9 @@ export class SessionLifecycleApplication {
           const input = toCreateInput(req);
           return this.options.lifecycle.createSession({
             ...input,
-            ...whenDefined("sessionId", reservedSessionId),
-            ...whenDefined("isDefaultWorkspace", isDefaultWorkspace),
-            agentName: await this.options.resolveAgentWriteTarget(
-              input.agentName,
-            ),
+            ...whenDefined('sessionId', reservedSessionId),
+            ...whenDefined('isDefaultWorkspace', isDefaultWorkspace),
+            agentName: await this.options.resolveAgentWriteTarget(input.agentName),
           });
         });
         return {
@@ -281,23 +295,57 @@ export class SessionLifecycleApplication {
     _context: ApplicationContext,
     req: UpdateSessionReq,
   ): Promise<UpdateSessionResp> {
-    const updated = await this.invoke(() =>
-      this.options.lifecycle.mutateSession(req.id, {
-        ...whenDefined("title", req.title),
-        ...whenDefined("memoryPolicy", req.memoryPolicy),
-        ...(req.promptMode !== undefined && isMcodeContextMode(req.promptMode)
-          ? { promptMode: req.promptMode }
-          : {}),
-      }),
-    );
-    return { session: toSessionInfoView(updated) };
+    const updated = await this.invoke(() => this.applySessionUpdate(req));
+    const assignments = await readSessionAssignments(this.options.assignments, [updated]);
+    return {
+      session: toSessionInfoView(updated, undefined, assignments.get(updated.sessionId)),
+    };
+  }
+
+  /**
+   * The move commits first and keeps the activity time; a title, memory policy or context
+   * mode in the same request is written afterwards with its own semantics.
+   */
+  private async applySessionUpdate(req: UpdateSessionReq): Promise<SessionRecord> {
+    const moved =
+      req.projectId === undefined
+        ? undefined
+        : await this.moveSessionToProject(req.id, req.projectId);
+    const promptMode =
+      req.promptMode !== undefined && isMcodeContextMode(req.promptMode)
+        ? req.promptMode
+        : undefined;
+    if (
+      moved &&
+      req.title === undefined &&
+      req.memoryPolicy === undefined &&
+      promptMode === undefined
+    ) {
+      return moved;
+    }
+    return this.options.lifecycle.mutateSession(req.id, {
+      ...whenDefined('title', req.title),
+      ...whenDefined('memoryPolicy', req.memoryPolicy),
+      ...whenDefined('promptMode', promptMode),
+    });
+  }
+
+  private async moveSessionToProject(sessionId: string, projectId: number): Promise<SessionRecord> {
+    if (!this.options.projectMove) {
+      throw new AppError(
+        400,
+        'SESSION_PROJECT_MOVE_UNSUPPORTED',
+        'Moving a Session to another project is unavailable in this Runtime',
+      );
+    }
+    return this.options.projectMove.move(sessionId, projectId);
   }
 
   async deleteSession(
     _context: ApplicationContext,
     req: DeleteSessionReq,
   ): Promise<DeleteSessionResp> {
-    return this.withSessionLifecycle("delete", async () => {
+    return this.withSessionLifecycle('delete', async () => {
       await this.deleteSessionById(req.id);
       return { success: true };
     });
@@ -308,7 +356,7 @@ export class SessionLifecycleApplication {
     req: ArchiveSessionReq,
   ): Promise<ArchiveSessionResp> {
     const archived = req.archived !== false;
-    return this.withSessionLifecycle(archived ? "archive" : "unarchive", () =>
+    return this.withSessionLifecycle(archived ? 'archive' : 'unarchive', () =>
       this.setArchived(req.id, archived),
     );
   }
@@ -331,6 +379,19 @@ export class SessionLifecycleApplication {
     await this.setArchived(sessionId, true, lane);
   }
 
+  /** Owner workflows may remove internal Sessions from ordinary task discovery. */
+  async hideSessionById(sessionId: string): Promise<void> {
+    await this.invoke(() =>
+      this.options.lifecycle.mutateSession(sessionId, { visibility: 'hidden' }),
+    );
+  }
+
+  async showSessionById(sessionId: string): Promise<void> {
+    await this.invoke(() =>
+      this.options.lifecycle.mutateSession(sessionId, { visibility: 'visible' }),
+    );
+  }
+
   async deleteSessionById(sessionId: string): Promise<void> {
     await this.options.assertSessionDeletionAllowed?.(sessionId);
     await this.invoke(() => this.options.deletion.deleteSession(sessionId));
@@ -346,36 +407,26 @@ export class SessionLifecycleApplication {
     archived: boolean,
     maintenanceLane?: MaintenanceMutationLane,
   ): Promise<{ readonly success: true }> {
+    if (archived) await this.pauseActiveGoalForArchive(sessionId);
     const operation = async (): Promise<{ readonly success: true }> => {
-      const pluginHookDeadlineAtMs =
-        Date.now() + ARCHIVE_PLUGIN_HOOK_FOREGROUND_BUDGET_MS;
+      const pluginHookDeadlineAtMs = Date.now() + ARCHIVE_PLUGIN_HOOK_FOREGROUND_BUDGET_MS;
       if (archived && this.options.preparePluginHookSessionEnd) {
         await waitWithinForegroundBudget(
-          this.options.preparePluginHookSessionEnd(sessionId, "archive"),
+          this.options.preparePluginHookSessionEnd(sessionId, 'archive'),
           pluginHookDeadlineAtMs,
         );
       }
-      if (archived && this.options.stopBackgroundTasksForArchive) {
-        try {
-          await waitWithinForegroundBudget(
-            this.options.stopBackgroundTasksForArchive(sessionId),
-            pluginHookDeadlineAtMs,
-          );
-        } catch {
-          // Best-effort cancel; archiving must still persist archived=true to block wake-ups.
-        }
-      }
       if (maintenanceLane) {
-        await this.options.lifecycle.archiveSessionInMaintenanceLane(
-          sessionId,
-          maintenanceLane,
-        );
+        await this.options.lifecycle.archiveSessionInMaintenanceLane(sessionId, maintenanceLane);
       } else {
         await this.options.lifecycle.archiveSession(sessionId, archived);
       }
+      if (archived) {
+        this.stopBackgroundTasksForArchive(sessionId);
+      }
       if (archived && this.options.endPluginHookSession) {
         await waitWithinForegroundBudget(
-          this.options.endPluginHookSession(sessionId, "archive"),
+          this.options.endPluginHookSession(sessionId, 'archive'),
           pluginHookDeadlineAtMs,
         );
       }
@@ -385,10 +436,24 @@ export class SessionLifecycleApplication {
       return await this.invoke(operation);
     }
     return await this.invoke(
-      () =>
-        this.options.runPluginHookSessionEndFence?.(sessionId, operation) ??
-        operation(),
+      () => this.options.runPluginHookSessionEndFence?.(sessionId, operation) ?? operation(),
     );
+  }
+
+  private async pauseActiveGoalForArchive(sessionId: string): Promise<void> {
+    try {
+      await this.options.pauseActiveGoalForArchive?.(sessionId);
+    } catch {
+      // Archiving is authoritative; pausing its Goal is a best-effort side effect.
+    }
+  }
+
+  private stopBackgroundTasksForArchive(sessionId: string): void {
+    try {
+      this.options.stopArchivedSessionBackgroundTasks?.(sessionId);
+    } catch {
+      // Archiving already committed; background task teardown stays best effort.
+    }
   }
 
   private async invoke<T>(operation: () => Promise<T>): Promise<T> {
@@ -399,45 +464,42 @@ export class SessionLifecycleApplication {
     }
   }
 
-  private async countBuiltinCommand<T>(
-    command: "new",
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    countApplicationMetric(this.options.metrics, "builtin_command_total", {
+  private async countBuiltinCommand<T>(command: 'new', operation: () => Promise<T>): Promise<T> {
+    countApplicationMetric(this.options.metrics, 'builtin_command_total', {
       command,
-      status: "started",
+      status: 'started',
     });
     try {
       const result = await operation();
-      countApplicationMetric(this.options.metrics, "builtin_command_total", {
+      countApplicationMetric(this.options.metrics, 'builtin_command_total', {
         command,
-        status: "succeeded",
+        status: 'succeeded',
       });
       return result;
     } catch (error) {
-      countApplicationMetric(this.options.metrics, "builtin_command_total", {
+      countApplicationMetric(this.options.metrics, 'builtin_command_total', {
         command,
-        status: "failed",
+        status: 'failed',
       });
       throw error;
     }
   }
 
   private async withSessionLifecycle<T>(
-    action: "create" | "delete" | "archive" | "unarchive",
+    action: 'create' | 'delete' | 'archive' | 'unarchive',
     operation: () => Promise<T>,
   ): Promise<T> {
     try {
       const result = await operation();
-      countApplicationMetric(this.options.metrics, "session_lifecycle_total", {
+      countApplicationMetric(this.options.metrics, 'session_lifecycle_total', {
         action,
-        status: "ok",
+        status: 'ok',
       });
       return result;
     } catch (error) {
-      countApplicationMetric(this.options.metrics, "session_lifecycle_total", {
+      countApplicationMetric(this.options.metrics, 'session_lifecycle_total', {
         action,
-        status: "error",
+        status: 'error',
       });
       throw error;
     }
@@ -463,7 +525,7 @@ async function waitWithinForegroundBudget(
   }
 }
 
-const BTW_SIDE_SESSION_PURPOSE = "peek_btw_session";
+const BTW_SIDE_SESSION_PURPOSE = 'peek_btw_session';
 
 function isBtwSideSessionRequest(req: CreateSessionReq): boolean {
   return req.purpose === BTW_SIDE_SESSION_PURPOSE;
@@ -473,64 +535,56 @@ function rejectUnsupportedProjectId(req: CreateSessionReq): void {
   if (req.projectId === undefined || req.projectId === 0) return;
   throw new AppError(
     400,
-    "VALIDATION_ERROR",
-    "project_id is not supported by desktop local-runtime",
+    'VALIDATION_ERROR',
+    'project_id is not supported by desktop local-runtime',
   );
 }
 
 function toCreateInput(req: CreateSessionReq): DomainSessionCreateInput {
   const sessionKind =
-    req.sessionKind === undefined
-      ? undefined
-      : fromDesktopSessionKind(req.sessionKind);
+    req.sessionKind === undefined ? undefined : fromDesktopSessionKind(req.sessionKind);
   if (req.sessionKind !== undefined && !sessionKind) {
     throw new AppError(
       400,
-      "INVALID_SESSION_KIND",
+      'INVALID_SESSION_KIND',
       `Unsupported Session kind: ${String(req.sessionKind)}`,
     );
   }
   const runLocation = readLocalRunLocationInput(req.runLocation);
   return {
     agentName: req.name,
-    ...whenDefined("workspaceDir", req.workspaceDir),
-    ...whenDefined("title", req.title),
-    ...whenDefined("parentSessionId", req.parentSessionId),
-    ...whenDefined("visibility", validVisibility(req.visibility)),
-    ...whenDefined("purpose", req.purpose),
-    ...whenDefined("sessionKind", sessionKind),
-    ...whenDefined("appMode", resolveRequestedAppMode(req.appMode)),
-    ...whenDefined("runLocation", runLocation),
-    ...whenDefined("model", toModelInput(req.model)),
+    ...whenDefined('workspaceDir', req.workspaceDir),
+    ...whenDefined('title', req.title),
+    ...whenDefined('parentSessionId', req.parentSessionId),
+    ...whenDefined('visibility', validVisibility(req.visibility)),
+    ...whenDefined('purpose', req.purpose),
+    ...whenDefined('sessionKind', sessionKind),
+    ...whenDefined('appMode', resolveRequestedAppMode(req.appMode)),
+    ...whenDefined('runLocation', runLocation),
+    ...whenDefined('model', toModelInput(req.model)),
   };
 }
 
-function validVisibility(
-  value: string | undefined,
-): "visible" | "hidden" | undefined {
-  return value === "visible" || value === "hidden" ? value : undefined;
+function validVisibility(value: string | undefined): 'visible' | 'hidden' | undefined {
+  return value === 'visible' || value === 'hidden' ? value : undefined;
 }
 
-function resolveRequestedAppMode(
-  value: string | undefined,
-): "work" | "coding" | undefined {
+function resolveRequestedAppMode(value: string | undefined): 'work' | 'coding' | undefined {
   if (value === undefined) return undefined;
-  return value === "work" ? "work" : "coding";
+  return value === 'work' ? 'work' : 'coding';
 }
 
 function toModelInput(
-  model: CreateSessionReq["model"],
-): DomainSessionCreateInput["model"] | undefined {
+  model: CreateSessionReq['model'],
+): DomainSessionCreateInput['model'] | undefined {
   if (!model) return undefined;
   return {
-    ...whenDefined("providerId", model.providerId),
-    ...whenDefined("modelId", model.modelId),
-    ...whenDefined("variant", model.variant ?? undefined),
-    ...whenDefined("reasoning", model.reasoning ?? undefined),
-    ...whenDefined("contextLimit", model.contextLimit ?? undefined),
-    ...(model.thinking?.effort == null
-      ? {}
-      : { thinking: { effort: model.thinking.effort } }),
+    ...whenDefined('providerId', model.providerId),
+    ...whenDefined('modelId', model.modelId),
+    ...whenDefined('variant', model.variant ?? undefined),
+    ...whenDefined('reasoning', model.reasoning ?? undefined),
+    ...whenDefined('contextLimit', model.contextLimit ?? undefined),
+    ...(model.thinking?.effort == null ? {} : { thinking: { effort: model.thinking.effort } }),
   };
 }
 
@@ -542,39 +596,29 @@ function whenDefined<Key extends string, Value>(
 }
 
 function fromDesktopSessionKind(value: unknown): SessionKind | undefined {
-  if (
-    typeof value === "string" &&
-    SESSION_KINDS.some((kind) => kind === value)
-  ) {
+  if (typeof value === 'string' && SESSION_KINDS.some((kind) => kind === value)) {
     return value as SessionKind;
   }
-  if (value === DesktopSessionKind.Unknown) return "unknown";
-  if (value === DesktopSessionKind.Conversation) return "conversation";
-  if (value === DesktopSessionKind.Task) return "task";
-  if (value === DesktopSessionKind.Peek) return "peek";
-  if (value === DesktopSessionKind.Channel) return "channel";
-  if (value === DesktopSessionKind.Cron) return "cron";
+  if (value === DesktopSessionKind.Unknown) return 'unknown';
+  if (value === DesktopSessionKind.Conversation) return 'conversation';
+  if (value === DesktopSessionKind.Task) return 'task';
+  if (value === DesktopSessionKind.Peek) return 'peek';
+  if (value === DesktopSessionKind.Channel) return 'channel';
+  if (value === DesktopSessionKind.Cron) return 'cron';
   return undefined;
 }
 
 function toApplicationError(error: unknown): Error {
   if (error instanceof AppError) return error;
-  if (
-    error instanceof LocalModelProviderError ||
-    error instanceof AgentModelSelectionError
-  ) {
-    return new AppError(400, "VALIDATION_ERROR", error.message);
+  if (error instanceof LocalModelProviderError || error instanceof AgentModelSelectionError) {
+    return new AppError(400, 'VALIDATION_ERROR', error.message);
   }
   if (error instanceof AgentServiceError) {
     return new AppError(error.status, error.code, error.message);
   }
   if (error instanceof SessionServiceError) {
     const mapping = lifecycleFailureMapping(error.reason);
-    return new AppError(
-      mapping.status,
-      error.detailCode ?? mapping.key,
-      error.message,
-    );
+    return new AppError(mapping.status, error.detailCode ?? mapping.key, error.message);
   }
   if (error instanceof LocalRunLocationError) {
     return new AppError(400, error.code, error.message);
@@ -584,36 +628,30 @@ function toApplicationError(error: unknown): Error {
 
 const LIFECYCLE_FAILURES: Readonly<
   Record<
-    SessionServiceError["reason"],
+    SessionServiceError['reason'],
     {
       readonly status: number;
       readonly key: string;
     }
   >
 > = {
-  "agent-not-found": { status: 404, key: "AGENT_NOT_FOUND" },
-  "workspace-required": { status: 400, key: "WORKSPACE_REQUIRED" },
-  "parent-not-found": { status: 404, key: "SESSION_PARENT_NOT_FOUND" },
-  "invalid-session-kind": { status: 400, key: "INVALID_SESSION_KIND" },
-  "parent-required": { status: 400, key: "SESSION_PARENT_REQUIRED" },
-  "session-not-found": { status: 404, key: "SESSION_NOT_FOUND" },
-  "session-busy": { status: 409, key: "SESSION_BUSY" },
-  "maintenance-lease-lost": {
-    status: 409,
-    key: "SESSION_MAINTENANCE_LEASE_LOST",
-  },
-  "content-policy-rejected": { status: 422, key: "CONTENT_POLICY_VIOLATION" },
-  "runtime-unsupported": { status: 409, key: "OPENCODE_MUTATION_UNAVAILABLE" },
-  "session-id-conflict": { status: 409, key: "SESSION_ID_CONFLICT" },
-  "memory-recall-locked": { status: 409, key: "MEMORY_RECALL_LOCKED" },
-  "run-location-invalid": { status: 400, key: "RUN_LOCATION_INVALID" },
-  "task-agent-capture-unavailable": {
-    status: 503,
-    key: "TASK_AGENT_CAPTURE_UNAVAILABLE",
-  },
+  'agent-not-found': { status: 404, key: 'AGENT_NOT_FOUND' },
+  'workspace-required': { status: 400, key: 'WORKSPACE_REQUIRED' },
+  'parent-not-found': { status: 404, key: 'SESSION_PARENT_NOT_FOUND' },
+  'invalid-session-kind': { status: 400, key: 'INVALID_SESSION_KIND' },
+  'parent-required': { status: 400, key: 'SESSION_PARENT_REQUIRED' },
+  'session-not-found': { status: 404, key: 'SESSION_NOT_FOUND' },
+  'session-busy': { status: 409, key: 'SESSION_BUSY' },
+  'maintenance-lease-lost': { status: 409, key: 'SESSION_MAINTENANCE_LEASE_LOST' },
+  'content-policy-rejected': { status: 422, key: 'CONTENT_POLICY_VIOLATION' },
+  'runtime-unsupported': { status: 409, key: 'OPENCODE_MUTATION_UNAVAILABLE' },
+  'session-id-conflict': { status: 409, key: 'SESSION_ID_CONFLICT' },
+  'memory-recall-locked': { status: 409, key: 'MEMORY_RECALL_LOCKED' },
+  'run-location-invalid': { status: 400, key: 'RUN_LOCATION_INVALID' },
+  'task-agent-capture-unavailable': { status: 503, key: 'TASK_AGENT_CAPTURE_UNAVAILABLE' },
 };
 
-function lifecycleFailureMapping(reason: SessionServiceError["reason"]): {
+function lifecycleFailureMapping(reason: SessionServiceError['reason']): {
   readonly status: number;
   readonly key: string;
 } {

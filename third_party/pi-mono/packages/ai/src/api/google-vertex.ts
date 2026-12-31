@@ -48,6 +48,8 @@ import {
 	toGoogleSdkThinkingLevel,
 	toGoogleThinkingLevel,
 	usesGoogleThinkingLevel,
+	createGooglePartGate,
+	getGeminiMajorVersion,
 } from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
@@ -63,6 +65,11 @@ export interface GoogleVertexOptions extends StreamOptions {
 }
 
 const API_VERSION = "v1";
+
+/** Gemini 4 is served only by the beta Vertex endpoint. */
+function getApiVersion(modelId: string): string {
+	return getGeminiMajorVersion(modelId) === 4 ? "v1beta1" : API_VERSION;
+}
 const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
 
 // Counter for generating unique tool call IDs
@@ -123,6 +130,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 			stream.push({ type: "start", partial: output });
 			let currentBlock: TextContent | ThinkingContent | null = null;
 			let receivedChunkCount = 0;
+			const releaseParts = createGooglePartGate();
 			let promptBlockError: string | undefined;
 			const blocks = output.content;
 			const blockIndex = () => blocks.length - 1;
@@ -136,8 +144,9 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 				// responseId is documented there as an output-only identifier for each response.
 				output.responseId ||= chunk.responseId;
 				const candidate = chunk.candidates?.[0];
-				if (candidate?.content?.parts) {
-					for (const part of candidate.content.parts) {
+				const parts = releaseParts(candidate);
+				if (parts.length > 0) {
+					for (const part of parts) {
 						if (part.text !== undefined) {
 							const isThinking = isThinkingPart(part);
 							if (
@@ -385,7 +394,7 @@ function createClient(
 		vertexai: true,
 		project,
 		location,
-		apiVersion: API_VERSION,
+		apiVersion: getApiVersion(model.id),
 		...(googleAuthOptions ? { googleAuthOptions } : {}),
 		httpOptions: buildHttpOptions(model, optionsHeaders, identity, fetch),
 	});
@@ -401,7 +410,7 @@ function createClientWithApiKey(
 	return new GoogleGenAI({
 		vertexai: true,
 		apiKey,
-		apiVersion: API_VERSION,
+		apiVersion: getApiVersion(model.id),
 		httpOptions: buildHttpOptions(model, optionsHeaders, identity, fetch),
 	});
 }

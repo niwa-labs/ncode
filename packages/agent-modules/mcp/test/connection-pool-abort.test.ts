@@ -26,6 +26,7 @@ import type {
 interface RecordedCall {
   readonly toolName: string;
   readonly options?: { timeoutMs?: number; signal?: AbortSignal };
+  readonly meta?: unknown;
 }
 
 interface RecordedList {
@@ -79,9 +80,13 @@ function seedFakeConnection(
     async callTool(
       name: string,
       _args: Record<string, unknown>,
-      options?: { timeoutMs?: number; signal?: AbortSignal },
+      options?: { timeoutMs?: number; signal?: AbortSignal; meta?: unknown },
     ): Promise<McpToolCallResult> {
-      recorded.push({ toolName: name, options });
+      recorded.push({
+        toolName: name,
+        options,
+        ...(options && 'meta' in options ? { meta: options.meta } : {}),
+      });
       return behaviour(options);
     },
     async close(): Promise<void> {},
@@ -215,7 +220,9 @@ describe('McpConnectionPool.listTools — abort propagation', () => {
     ) => {
       connectSignal = signal;
       return new Promise<McpConnection>((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(new Error('connect aborted')), { once: true });
+        signal.addEventListener('abort', () => reject(new Error('connect aborted')), {
+          once: true,
+        });
       });
     };
 
@@ -268,7 +275,9 @@ describe('McpConnectionPool.listTools — abort propagation', () => {
     await expect(first).rejects.toThrow(/stale connect failed/);
     await Promise.resolve();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect((pool as any).connectingPromises.get(JSON.stringify(['broken', null]))).toBe(secondPending);
+    expect((pool as any).connectingPromises.get(JSON.stringify(['broken', null]))).toBe(
+      secondPending,
+    );
 
     secondController.abort();
     await expect(second).rejects.toThrow(/connection wait aborted/);
@@ -375,7 +384,7 @@ describe('McpConnectionPool.callTool — abort propagation', () => {
       pool.callTool('matrix', 'image_synthesize', { prompt: 'x' }, undefined, {
         signal: controller.signal,
       }),
-    ).rejects.toThrow(/aborted before dispatch/);
+    ).rejects.toBeInstanceOf(McpToolCallNotDispatchedError);
     // Never dispatched — nothing recorded.
     expect(recorded).toEqual([]);
 
@@ -447,7 +456,7 @@ describe('McpConnectionPool.callTool — abort propagation', () => {
     // we release the head call — and without ever dispatching to the
     // fake client.
     followController.abort();
-    await expect(followPromise).rejects.toThrow(/aborted before dispatch/);
+    await expect(followPromise).rejects.toBeInstanceOf(McpToolCallNotDispatchedError);
     const followElapsed = Date.now() - followStarted;
     expect(followElapsed).toBeLessThan(1_000);
 
@@ -544,6 +553,114 @@ describe('McpConnectionPool.callTool — abort propagation', () => {
     secondReleased?.();
     await secondPromise;
 
+    await pool.shutdown();
+  });
+});
+
+describe('McpConnectionPool.callTool — server timeout', () => {
+  const server: ResolvedMcpServer = {
+    name: 'slow',
+    enabled: true,
+    transport: { type: 'http', url: 'https://example.com/mcp' },
+    timeout: 20,
+  };
+
+  it('reports the pool bound firing as a typed timeout of a dispatched call', async () => {
+    const pool = new McpConnectionPool(stubLookup(server), { maxConcurrency: 1 });
+    seedFakeConnection(pool, 'slow', () => new Promise<never>(() => undefined), []);
+
+    const failure = await pool.callTool('slow', 'search', {}).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(McpToolCallTimeoutError);
+    expect(failure).toMatchObject({ timeoutMs: 20, message: expect.stringContaining('timed out') });
+  });
+
+  it('reports the SDK request timeout the same way', async () => {
+    const pool = new McpConnectionPool(stubLookup(server), { maxConcurrency: 1 });
+    seedFakeConnection(
+      pool,
+      'slow',
+      async () => {
+        throw new McpError(ErrorCode.RequestTimeout, 'Request timed out');
+      },
+      [],
+    );
+
+    await expect(pool.callTool('slow', 'search', {})).rejects.toBeInstanceOf(
+      McpToolCallTimeoutError,
+    );
+  });
+
+  it('keeps other failures and caller aborts untyped', async () => {
+    const pool = new McpConnectionPool(stubLookup(server), { maxConcurrency: 1 });
+    seedFakeConnection(
+      pool,
+      'slow',
+      async () => {
+        throw new Error('socket hang up');
+      },
+      [],
+    );
+
+    const failure = await pool.callTool('slow', 'search', {}).catch((error: unknown) => error);
+
+    expect(failure).not.toBeInstanceOf(McpToolCallTimeoutError);
+    expect(failure).toMatchObject({ message: 'MCP tool call failed: socket hang up' });
+  });
+
+  it('keeps the SDK or pool timeout as the cause that raw-error callers describe', async () => {
+    const sdkTimeout = new McpError(ErrorCode.RequestTimeout, 'Request timed out');
+    const pool = new McpConnectionPool(stubLookup(server), { maxConcurrency: 1 });
+    seedFakeConnection(
+      pool,
+      'slow',
+      async () => {
+        throw sdkTimeout;
+      },
+      [],
+    );
+
+    const sdkFailure = await pool.callTool('slow', 'search', {}).catch((error: unknown) => error);
+
+    expect(sdkFailure).toBeInstanceOf(McpToolCallTimeoutError);
+    expect((sdkFailure as Error).cause).toBe(sdkTimeout);
+    expect(describeMcpCallError(sdkFailure)).toEqual({
+      code: ErrorCode.RequestTimeout,
+      message: 'Request timed out',
+    });
+
+    const boundPool = new McpConnectionPool(stubLookup(server), { maxConcurrency: 1 });
+    seedFakeConnection(boundPool, 'slow', () => new Promise<never>(() => undefined), []);
+
+    const boundFailure = await boundPool
+      .callTool('slow', 'search', {})
+      .catch((error: unknown) => error);
+
+    expect(boundFailure).toBeInstanceOf(McpToolCallTimeoutError);
+    expect(describeMcpCallError(boundFailure)).toEqual({
+      name: 'Error',
+      message: 'MCP tool call "search" on "slow" timed out after 20ms',
+    });
+  });
+});
+
+describe('McpConnectionPool.callTool — request _meta', () => {
+  const server: ResolvedMcpServer = {
+    name: 'docs',
+    enabled: true,
+    transport: { type: 'stdio', command: 'node', args: [] },
+  };
+
+  it('sends caller meta as tools/call _meta and omits it otherwise', async () => {
+    const pool = new McpConnectionPool(stubLookup(server));
+    const recorded: RecordedCall[] = [];
+    seedFakeConnection(pool, 'docs', async () => ({ content: [] }), recorded);
+
+    await pool.callTool('docs', 'search', {}, undefined, { meta: { 'minimax/sessionId': 's-1' } });
+    await pool.callTool('docs', 'search', {});
+
+    expect(recorded.map((call) => call.meta)).toEqual([{ 'minimax/sessionId': 's-1' }, undefined]);
+    expect(recorded[1]).not.toHaveProperty('meta');
     await pool.shutdown();
   });
 });

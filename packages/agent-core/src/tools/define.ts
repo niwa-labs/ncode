@@ -33,6 +33,7 @@ export function defineRuntimeTool<
     schema,
     loading,
     namespace,
+    discoverySkills,
     promptGuidelines,
     prepareArguments,
     executionMode,
@@ -49,6 +50,7 @@ export function defineRuntimeTool<
     schema,
     ...(loading !== undefined ? { loading } : {}),
     ...(namespace !== undefined ? { namespace } : {}),
+    ...(discoverySkills !== undefined ? { discoverySkills } : {}),
     ...(promptGuidelines !== undefined ? { promptGuidelines } : {}),
     ...(prepareArguments !== undefined
       ? { prepareArguments: prepareArguments as (args: unknown) => Static<S> }

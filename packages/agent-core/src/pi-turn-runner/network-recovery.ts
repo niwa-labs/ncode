@@ -56,14 +56,24 @@ export interface OfflineWaitHandle {
 
 export type LLMConnectivityVerdict = 'online' | 'offline' | 'congested';
 
+export interface LLMConnectivityCheckOptions {
+  /** User-configured BYOK endpoints keep bounded retries while the host device itself is online. */
+  readonly byokProvider?: boolean;
+}
+
 export interface LLMNetworkRecovery {
   readonly maxOfflineWaitMs: number;
   readonly maxCongestedWaitMs?: number;
   markReachable(url: string | undefined): void;
-  isOffline(url: string | undefined, signal?: AbortSignal): Promise<boolean>;
+  isOffline(
+    url: string | undefined,
+    signal?: AbortSignal,
+    options?: LLMConnectivityCheckOptions,
+  ): Promise<boolean>;
   classifyConnectivity?(
     baseUrl: string | undefined,
     signal?: AbortSignal,
+    options?: LLMConnectivityCheckOptions,
   ): Promise<LLMConnectivityVerdict>;
   onResume(listener: () => void): () => void;
   onOnline(listener: () => void): () => void;
@@ -83,7 +93,10 @@ export type NetworkRecoveryFetch = (
 ) => Promise<unknown>;
 
 export interface CreateNetworkRecoveryOptions {
-  readonly probe?: (endpoint: NetworkProbeEndpoint, signal?: AbortSignal) => Promise<NetworkProbeOutcome>;
+  readonly probe?: (
+    endpoint: NetworkProbeEndpoint,
+    signal?: AbortSignal,
+  ) => Promise<NetworkProbeOutcome>;
   readonly fetchImpl?: NetworkRecoveryFetch;
   readonly resumeDetector?: NetworkResumeDetector;
   readonly onlineDetector?: NetworkOnlineDetector;
@@ -106,7 +119,9 @@ export function hasRoutableInterface(
   );
 }
 
-export function parseNetworkProbeEndpoint(rawUrl: string | undefined): NetworkProbeEndpoint | undefined {
+export function parseNetworkProbeEndpoint(
+  rawUrl: string | undefined,
+): NetworkProbeEndpoint | undefined {
   if (!rawUrl) return undefined;
   let parsed: URL;
   try {
@@ -131,8 +146,7 @@ export function createHttpHeadProbe(
   } = {},
 ): (endpoint: NetworkProbeEndpoint, signal?: AbortSignal) => Promise<NetworkProbeOutcome> {
   const timeoutMs = options.timeoutMs ?? HTTP_PROBE_TIMEOUT_MS;
-  const lookupHost =
-    options.lookupHost ?? ((host: string) => dnsLookup(host, { all: true }));
+  const lookupHost = options.lookupHost ?? ((host: string) => dnsLookup(host, { all: true }));
   return async (endpoint, signal) => {
     if (signal?.aborted) return 'online';
     const controller = new AbortController();
@@ -178,7 +192,9 @@ async function isReachableHostError(
   return false;
 }
 
-function inspectHttpProbeError(error: unknown): true | readonly RefusedConnectionError[] | undefined {
+function inspectHttpProbeError(
+  error: unknown,
+): true | readonly RefusedConnectionError[] | undefined {
   let current: unknown = error;
   for (let depth = 0; current && depth < 4; depth += 1) {
     if (typeof current !== 'object') break;
@@ -200,7 +216,9 @@ function collectRefusedErrors(error: RefusedConnectionError): readonly RefusedCo
   if (!Array.isArray(nested) || nested.length === 0) return [error];
   return nested.filter(
     (entry): entry is RefusedConnectionError =>
-      typeof entry === 'object' && entry !== null && (entry as RefusedConnectionError).code === 'ECONNREFUSED',
+      typeof entry === 'object' &&
+      entry !== null &&
+      (entry as RefusedConnectionError).code === 'ECONNREFUSED',
   );
 }
 
@@ -283,11 +301,13 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
   }
 }
 
-export function createResumeDetector(options: {
-  readonly now?: () => number;
-  readonly tickMs?: number;
-  readonly driftMs?: number;
-} = {}): NetworkResumeDetector {
+export function createResumeDetector(
+  options: {
+    readonly now?: () => number;
+    readonly tickMs?: number;
+    readonly driftMs?: number;
+  } = {},
+): NetworkResumeDetector {
   const now = options.now ?? Date.now;
   const tickMs = options.tickMs ?? RESUME_TICK_MS;
   const driftMs = options.driftMs ?? RESUME_DRIFT_MS;
@@ -374,7 +394,8 @@ export function createNetworkRecovery(
   options: CreateNetworkRecoveryOptions = {},
 ): LLMNetworkRecovery {
   const probe =
-    options.probe ?? (options.fetchImpl ? createHttpHeadProbe(options.fetchImpl) : tcpConnectivityProbe);
+    options.probe ??
+    (options.fetchImpl ? createHttpHeadProbe(options.fetchImpl) : tcpConnectivityProbe);
   const resumeDetector = options.resumeDetector ?? createResumeDetector();
   const maxOfflineWaitMs = options.maxOfflineWaitMs ?? DEFAULT_MAX_OFFLINE_WAIT_MS;
   const nowMs = options.nowMs ?? Date.now;
@@ -477,7 +498,8 @@ function createOfflineWaitHandle(input: {
     await runObserverBestEffort(() => input.observer?.resolved?.(false));
     return false;
   };
-  const exceeded = (started: number) => isAborted() || input.nowMs() - started > input.maxOfflineWaitMs;
+  const exceeded = (started: number) =>
+    isAborted() || input.nowMs() - started > input.maxOfflineWaitMs;
 
   return {
     async untilOnline() {

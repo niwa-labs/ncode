@@ -1,6 +1,3 @@
-import type { PromptSnapshotSource } from '@mavis/agent-runtime';
-
-import { readPromptWithBuiltinFallback } from '../../../agent/index.js';
 import { SessionServiceError } from '../errors.js';
 import {
   SessionTitleConflictError,
@@ -20,13 +17,8 @@ import {
   type SessionTitleReviewDecision,
   type SessionTitleServiceOptions,
 } from './session-title-service.js';
-import {
-  SESSION_TITLE_REVIEW_PROMPT,
-  SESSION_TITLE_REVIEW_PROMPT_KEY,
-} from './session-title-review-prompt.js';
+import { SESSION_TITLE_REVIEW_PROMPT } from './session-title-review-prompt.js';
 import { TitleGenerationBudget } from './title-generation-budget.js';
-
-export { SESSION_TITLE_REVIEW_PROMPT_KEY };
 
 /** Replies that may try to name a Session still showing a fallback title. */
 export const MAX_TITLE_REVIEW_FALLBACK_ATTEMPTS = 3;
@@ -80,7 +72,6 @@ export interface SessionTitleReviewOptions {
     title: string,
     expected: SessionTitleExpectation & { readonly signal: AbortSignal },
   ) => Promise<void>;
-  readonly promptSnapshots?: PromptSnapshotSource;
   /** The UI locale; it decides the title language only when the user inputs have none. */
   readonly locale?: () => string | undefined;
   readonly timeoutMs?: number;
@@ -196,11 +187,7 @@ export class SessionTitleReviewService {
   ): Promise<void> {
     const { claimed } = attempt;
     if (!claimed) return;
-    const systemPrompt = await readPromptWithBuiltinFallback({
-      source: this.options.promptSnapshots,
-      key: SESSION_TITLE_REVIEW_PROMPT_KEY,
-      builtin: SESSION_TITLE_REVIEW_PROMPT,
-    });
+    const systemPrompt = SESSION_TITLE_REVIEW_PROMPT;
     const ask = (active: TitleGenerationBudget) =>
       this.requestDecision(claimed, prepared, systemPrompt, active);
     if (attempt.mode === 'review') {

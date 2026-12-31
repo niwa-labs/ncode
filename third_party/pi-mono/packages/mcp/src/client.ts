@@ -107,6 +107,8 @@ export interface McpRequestOptions {
 	timeoutMs?: number;
 	onProgress?: (progress: ProgressNotification) => void;
 	onExtensionResult?: McpExtensionResultHandler;
+	/** Sent as `_meta` of a `tools/call` request; a progress token is added to it, not replaced. */
+	meta?: Record<string, unknown>;
 }
 
 /** An open `subscriptions/listen` stream of a server on the stateless revision. */
@@ -598,7 +600,11 @@ export class McpClient {
 		args?: Record<string, unknown>,
 		options: McpRequestOptions = {},
 	): Promise<CallToolResult> {
-		const params = { name, ...(args === undefined ? {} : { arguments: args }) };
+		const params = {
+			name,
+			...(args === undefined ? {} : { arguments: args }),
+			...(options.meta ? { _meta: options.meta } : {}),
+		};
 		const call = async () => {
 			const bindings = this.toolHeaders.get(name);
 			const headers = bindings ? toolParamHeaders(bindings, args) : undefined;

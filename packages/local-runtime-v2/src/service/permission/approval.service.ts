@@ -1,6 +1,10 @@
+import os from 'node:os';
+import path from 'node:path';
 import { logger } from '../../infra/logging/logger.js';
+import { findProtectedDestinationDenial } from './protected-roots/runtime-state.js';
 import type { LocalPermissionRuleStore } from './rules/rules.js';
 import type { GlobalEventInput } from '@mavis/shared/global-events';
+import { resolveNcodeProfileDataDir } from '@mavis/shared/ncode-paths';
 import type {
   LocalPermissionDecision,
   LocalPermissionRequest,
@@ -8,7 +12,7 @@ import type {
   ChannelPermissionOutboundPort,
 } from './request-contracts.js';
 import { localPermissionRuleToolName } from './host-rules.js';
-import { serializePermissionRequest } from './request-contracts.js';
+import { permissionReason, serializePermissionRequest } from './request-contracts.js';
 import { makeId } from '../../infra/transport/host-http.js';
 import {
   emitAskReplyMetric,
@@ -21,6 +25,7 @@ import {
   type LocalPermissionRequestInput,
 } from './approval/permission-request-helpers.js';
 import type { MetricsClient } from '../../infra/logging/metrics.js';
+import { runUserInput, type UserInputInbox } from '../session-system/index.js';
 
 export interface LocalPermissionApprovalServiceDeps {
   agentName: string;
@@ -34,6 +39,15 @@ export interface LocalPermissionApprovalServiceDeps {
    * mode switch after startup labels later cards correctly.
    */
   permissionModeGetter?: () => string;
+  /**
+   * Where a coordinator's main conversation takes the user's decision before this service settles
+   * it (event-driven spec 5.1). Read at each submission; absent, every decision takes the path it
+   * always took.
+   */
+  userInputInbox?: () => UserInputInbox | undefined;
+  resolveRequestAttribution?: (
+    sessionId: string,
+  ) => { readonly taskSessionId?: string; readonly bunnyMainSessionId?: string } | undefined;
 }
 
 export interface LocalPermissionApprovalHandle {
@@ -52,12 +66,6 @@ type PermissionRequestLifecycle = 'pending' | 'settling';
 export class LocalPermissionApprovalService {
   private readonly pendingPermissionRequests = new Map<string, LocalPermissionRequest>();
   private readonly requestStates = new Map<string, PermissionRequestLifecycle>();
-  /**
-   * Tracks the active `reply()` batch owner (`Symbol`) per request id so
-   * concurrent batch replies with overlapping request ids claim each id
-   * atomically before awaiting rule persistence and never double-claim or
-   * tear a batch mid-flight.
-   */
   private readonly pendingReplyOwners = new Map<string, symbol>();
   private readonly origins = new Map<string, LocalPermissionRequestInput['origin']>();
   /**
@@ -67,16 +75,46 @@ export class LocalPermissionApprovalService {
    * reports `unknown`.
    */
   private readonly askLabels = new Map<string, AskMetricLabels>();
+  /** Exact per-session user approvals granted via card click (`allowOnce` or `allowAlways`). */
+  private readonly sessionUserApprovals = new Map<string, Set<string>>();
 
   constructor(private readonly deps: LocalPermissionApprovalServiceDeps) {}
 
+  hasSessionUserApproval(sessionId: string, toolName: string, target: string): boolean {
+    const approved = this.sessionUserApprovals.get(sessionId);
+    if (!approved) return false;
+    return approved.has(`${toolName}:${target}`) || approved.has(`fs:${target}`);
+  }
+
+  private recordSessionUserApprovals(
+    record: LocalPermissionRequest,
+    decision: LocalPermissionDecision,
+  ): void {
+    if ((decision !== 'allowOnce' && decision !== 'allowAlways') || !record.sessionId) return;
+    const bucket = this.ensureSessionApprovalBucket(record.sessionId);
+    const ruleTool = localPermissionRuleToolName(record.toolName);
+    for (const [idx, item] of record.ruleContents.entries()) {
+      const trimmed = readApprovedPathPattern(record, idx, item);
+      if (!trimmed) continue;
+      bucket.add(`${record.toolName}:${trimmed}`);
+      bucket.add(`${ruleTool}:${trimmed}`);
+    }
+  }
+
+  private ensureSessionApprovalBucket(sessionId: string): Set<string> {
+    const existing = this.sessionUserApprovals.get(sessionId);
+    if (existing) return existing;
+    if (this.sessionUserApprovals.size >= 256) {
+      const oldest = this.sessionUserApprovals.keys().next().value;
+      if (oldest !== undefined) this.sessionUserApprovals.delete(oldest);
+    }
+    const created = new Set<string>();
+    this.sessionUserApprovals.set(sessionId, created);
+    return created;
+  }
+
   begin(input: LocalPermissionRequestInput, signal?: AbortSignal): LocalPermissionApprovalHandle {
-    const existing = findPendingLocalPermissionRequest(
-      this.pendingPermissionRequests,
-      input,
-      (requestId) =>
-        this.requestStates.get(requestId) !== 'pending' || this.pendingReplyOwners.has(requestId),
-    );
+    const existing = findPendingLocalPermissionRequest(this.pendingPermissionRequests, input);
     if (existing) {
       logger.info(
         {
@@ -91,6 +129,7 @@ export class LocalPermissionApprovalService {
     }
 
     const requestId = makeId('perm');
+    const attribution = this.resolveAttribution(input.sessionId, input);
     const record: LocalPermissionRequest = {
       requestId,
       ...askFields(input),
@@ -103,6 +142,7 @@ export class LocalPermissionApprovalService {
       ...ptcRequestFields(input),
       reason: input.reason,
       createdAt: this.deps.nowMs(),
+      ...attribution,
       waiters: new Set<LocalPermissionRequestWaiter>(),
       resolve: (decision) => {
         if (this.claim(record)) this.settle(record, decision);
@@ -136,30 +176,86 @@ export class LocalPermissionApprovalService {
   }
 
   listPending(): ReturnType<typeof serializePermissionRequest>[] {
-    return [...this.pendingPermissionRequests.values()]
-      .filter(
-        (record) =>
-          this.requestStates.get(record.requestId) === 'pending' &&
-          !this.pendingReplyOwners.has(record.requestId),
-      )
-      .map((record) => serializePermissionRequest(record));
+    return [...this.pendingPermissionRequests.values()].map((record) =>
+      serializePermissionRequest({
+        ...record,
+        ...this.resolveAttribution(record.sessionId, record),
+      }),
+    );
   }
 
+  private resolveAttribution(
+    sessionId: string,
+    existing: { readonly taskSessionId?: string; readonly bunnyMainSessionId?: string },
+  ): { taskSessionId?: string; bunnyMainSessionId?: string } {
+    const resolved = this.deps.resolveRequestAttribution?.(sessionId);
+    const taskSessionId = existing.taskSessionId ?? resolved?.taskSessionId;
+    const bunnyMainSessionId = resolved?.bunnyMainSessionId ?? existing.bunnyMainSessionId;
+    return {
+      ...(taskSessionId ? { taskSessionId } : {}),
+      ...(bunnyMainSessionId ? { bunnyMainSessionId } : {}),
+    };
+  }
+
+  /**
+   * Settles the user's decision on every request it names. One submission may name several
+   * requests (event-driven spec 2.5, 5.1): each request of a coordinator's main conversation is
+   * written to its inbox, whose Worker then settles the whole submission once; the answer to the
+   * caller stays exactly what it was. Without such a request it is settled in this same tick.
+   */
   async reply(
     requestIds: readonly string[],
     decision: LocalPermissionDecision,
+    fromRemoteControl = false,
+  ): Promise<{ processed: string[]; skipped: string[] }> {
+    const replyToken = Symbol('permission-reply');
+    const ownedIds: string[] = [];
+    const submissions = requestIds.flatMap((requestId) => {
+      const record = this.pendingPermissionRequests.get(requestId);
+      if (
+        !record ||
+        this.requestStates.get(requestId) !== 'pending' ||
+        this.pendingReplyOwners.has(requestId)
+      ) {
+        return [];
+      }
+      this.pendingReplyOwners.set(requestId, replyToken);
+      ownedIds.push(requestId);
+      return [
+        {
+          kind: 'approval_result' as const,
+          targetSessionId: record.sessionId,
+          dedupeKey: `approval_result:${requestId}`,
+          // The submission as made: every request it names and the decision (spec 2.4, 2.5).
+          payload: { requestIds: [...requestIds], decision },
+        },
+      ];
+    });
+    try {
+      return await runUserInput(this.deps.userInputInbox?.(), submissions, () =>
+        this.settleReply(requestIds, decision, replyToken, fromRemoteControl),
+      );
+    } finally {
+      for (const requestId of ownedIds) {
+        if (this.pendingReplyOwners.get(requestId) === replyToken) {
+          this.pendingReplyOwners.delete(requestId);
+        }
+      }
+    }
+  }
+
+  private async settleReply(
+    requestIds: readonly string[],
+    decision: LocalPermissionDecision,
+    replyToken: symbol,
+    fromRemoteControl: boolean,
   ): Promise<{ processed: string[]; skipped: string[] }> {
     const processed: string[] = [];
     const skipped: string[] = [];
-    const claimed: LocalPermissionRequest[] = [];
-    const owner = Symbol('permission-reply');
-
-    // Claim every pending request in the batch synchronously before any await
-    // so concurrent batch replies with overlapping request ids never interleave
-    // or double-claim individual ids.
     for (const requestId of requestIds) {
       const record = this.pendingPermissionRequests.get(requestId);
-      if (!record || this.pendingReplyOwners.has(requestId) || !this.claim(record, owner)) {
+      const ownsReply = this.pendingReplyOwners.get(requestId) === replyToken;
+      if (!ownsReply || !record || !this.claim(record)) {
         skipped.push(requestId);
         logger.info(
           {
@@ -172,52 +268,38 @@ export class LocalPermissionApprovalService {
         );
         continue;
       }
-      claimed.push(record);
-    }
-
-    try {
-      for (const record of claimed) {
-        const { requestId } = record;
-        try {
+      try {
+        // A phone session approval without a concrete rule covers this request only.
+        if (shouldRememberReply(record, decision, fromRemoteControl)) {
           await this.persistReplyRules(record, decision);
-          emitAskReplyMetric(this.deps.metricsClient, decision, this.labelsOf(requestId));
-          if (record.announced) this.emitWait(record, 'replied');
-          this.settle(record, decision, owner);
-          processed.push(requestId);
-          logger.info(
-            {
-              request_id: requestId,
-              session_id: record.sessionId,
-              tool_name: record.toolName,
-              decision,
-              decision_source: 'user_reply',
-              result: 'processed',
-            },
-            'permission.processed',
-          );
-        } catch (error) {
-          logger.error(
-            {
-              request_id: requestId,
-              session_id: record.sessionId,
-              lifecycle: 'persistence_failed',
-              error: error instanceof Error ? error.message : String(error),
-            },
-            'permission.lifecycle',
-          );
-          this.settle(record, 'deny', owner);
+          this.recordSessionUserApprovals(record, decision);
         }
-      }
-    } finally {
-      for (const record of claimed) {
-        if (this.pendingReplyOwners.get(record.requestId) !== owner) continue;
-        this.pendingReplyOwners.delete(record.requestId);
-        if (
-          this.requestStates.get(record.requestId) === 'settling' &&
-          this.pendingPermissionRequests.has(record.requestId)
-        ) {
-          this.requestStates.set(record.requestId, 'pending');
-        }
+        emitAskReplyMetric(this.deps.metricsClient, decision, this.labelsOf(requestId));
+        if (record.announced) this.emitWait(record, 'replied');
+        this.settle(record, decision);
+        processed.push(requestId);
+        logger.info(
+          {
+            request_id: requestId,
+            session_id: record.sessionId,
+            tool_name: record.toolName,
+            decision,
+            decision_source: 'user_reply',
+            result: 'processed',
+          },
+          'permission.processed',
+        );
+      } catch (error) {
+        logger.error(
+          {
+            request_id: requestId,
+            session_id: record.sessionId,
+            lifecycle: 'persistence_failed',
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'permission.lifecycle',
+        );
+        this.settle(record, 'deny');
       }
     }
     return { processed, skipped };
@@ -252,6 +334,24 @@ export class LocalPermissionApprovalService {
           : { rule_content: ruleContent }),
       })),
     });
+    if (
+      global &&
+      record.sessionId &&
+      shouldMirrorProtectedAllowAlwaysToSession(record, this.labelsOf(record.requestId))
+    ) {
+      await this.deps.permissionRules.applyUpdate({
+        type: 'addRules',
+        source: 'session',
+        destination: record.sessionId,
+        behavior: 'allow',
+        rules: ruleContents.map((ruleContent, index) => ({
+          tool_name: localPermissionRuleToolName(record.toolName),
+          ...(record.ruleMatchers?.[index]
+            ? { matcher: record.ruleMatchers[index] }
+            : { rule_content: ruleContent }),
+        })),
+      });
+    }
     logger.info({ ...fields, lifecycle: 'rule_persisted' }, 'permission.lifecycle');
   }
 
@@ -269,6 +369,11 @@ export class LocalPermissionApprovalService {
     );
     this.settle(record, 'deny');
     return true;
+  }
+
+  deleteSession(sessionId: string): void {
+    this.abortSession(sessionId);
+    this.sessionUserApprovals.delete(sessionId);
   }
 
   abortSession(sessionId: string): void {
@@ -349,9 +454,7 @@ export class LocalPermissionApprovalService {
   ): Promise<void> {
     try {
       await outbound.onPermissionAsk({
-        isPending: () =>
-          this.pendingPermissionRequests.has(record.requestId) &&
-          !this.pendingReplyOwners.has(record.requestId),
+        isPending: () => this.pendingPermissionRequests.has(record.requestId),
         requestId: record.requestId,
         sessionId: record.sessionId,
         agentName: record.agentName,
@@ -364,7 +467,7 @@ export class LocalPermissionApprovalService {
           toolName: record.toolName,
           ...channelToolDescription(record),
           ...(record.toolInput ? { toolInput: record.toolInput } : {}),
-          reason: record.parentToolCallId ? `来自 PTC：${record.reason}` : record.reason,
+          reason: permissionReason(record),
           ruleContents: record.ruleContents,
           createdAt: record.createdAt,
         },
@@ -382,26 +485,14 @@ export class LocalPermissionApprovalService {
     }
   }
 
-  private claim(record: LocalPermissionRequest, owner?: symbol): boolean {
-    const currentOwner = this.pendingReplyOwners.get(record.requestId);
-    if (currentOwner !== undefined && currentOwner !== owner) return false;
+  private claim(record: LocalPermissionRequest): boolean {
     if (this.requestStates.get(record.requestId) !== 'pending') return false;
     this.requestStates.set(record.requestId, 'settling');
-    if (owner !== undefined) {
-      this.pendingReplyOwners.set(record.requestId, owner);
-    }
     return true;
   }
 
-  private settle(
-    record: LocalPermissionRequest,
-    decision: LocalPermissionDecision,
-    owner?: symbol,
-  ): void {
+  private settle(record: LocalPermissionRequest, decision: LocalPermissionDecision): void {
     if (this.requestStates.get(record.requestId) !== 'settling') return;
-    const currentOwner = this.pendingReplyOwners.get(record.requestId);
-    if (currentOwner !== undefined && currentOwner !== owner) return;
-    this.pendingReplyOwners.delete(record.requestId);
     this.requestStates.delete(record.requestId);
     this.pendingPermissionRequests.delete(record.requestId);
     this.origins.delete(record.requestId);
@@ -451,6 +542,105 @@ export class LocalPermissionApprovalService {
       else signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
+}
+
+function shouldRememberReply(
+  record: LocalPermissionRequest,
+  decision: LocalPermissionDecision,
+  fromRemoteControl: boolean,
+): boolean {
+  if (!fromRemoteControl || decision !== 'allowOnce') return true;
+  if (!record.sessionId.trim() || !record.toolName.trim() || !record.ruleContents.length)
+    return false;
+  return record.ruleContents.every((content, index) => {
+    const matcher = record.ruleMatchers?.[index];
+    if (matcher?.kind === 'tool') return false;
+    const pattern = (matcher?.pattern ?? content).trim();
+    return pattern.length > 0 && pattern !== '*';
+  });
+}
+
+function readApprovedPathPattern(
+  record: LocalPermissionRequest,
+  index: number,
+  fallback: string,
+): string | undefined {
+  const matcher = record.ruleMatchers?.[index];
+  const raw = matcher?.kind === 'path' ? matcher.pattern : fallback;
+  const trimmed = raw?.trim();
+  return trimmed && trimmed !== '*' ? trimmed : undefined;
+}
+
+function shouldMirrorProtectedAllowAlwaysToSession(
+  record: LocalPermissionRequest,
+  labels: AskMetricLabels,
+): boolean {
+  return (
+    hasExactProtectedPathMatcher(record) || hasExactProtectedBashCommandMatcher(record, labels)
+  );
+}
+
+function hasExactProtectedBashCommandMatcher(
+  record: LocalPermissionRequest,
+  labels: AskMetricLabels,
+): boolean {
+  if (record.toolName !== 'bash' || labels.source !== 'local_policy') return false;
+  if (record.ruleContents.length === 0) return false;
+  return record.ruleContents.every((content, idx) => {
+    const matcher = record.ruleMatchers?.[idx];
+    if (matcher && matcher.kind !== 'command') return false;
+    const pattern = (matcher?.kind === 'command' ? matcher.pattern : content).trim();
+    return Boolean(pattern) && pattern !== '*' && !pattern.endsWith('*');
+  });
+}
+
+function hasExactProtectedPathMatcher(record: LocalPermissionRequest): boolean {
+  const homeRoot = resolveNcodeProfileDataDir();
+  for (const [idx, item] of record.ruleContents.entries()) {
+    const pattern = readApprovedPathPattern(record, idx, item);
+    if (!pattern || /[*?]/.test(pattern)) continue;
+    const matcher = record.ruleMatchers?.[idx];
+    const isPathRule = matcher?.kind === 'path' || path.isAbsolute(pattern);
+    if (!isPathRule) continue;
+    const inferredRoot = inferProtectedDataRoot(pattern) ?? homeRoot;
+    const hitsAskRoot = Boolean(
+      findProtectedDestinationDenial(inferredRoot, pattern, undefined, {
+        allowProtectedAsk: false,
+      }),
+    );
+    if (hitsAskRoot) return true;
+  }
+  return false;
+}
+
+function inferProtectedDataRoot(exactPath: string): string | undefined {
+  const resolved = path.resolve(exactPath);
+  const base = path.basename(resolved).toLowerCase();
+  if (base === 'permission.json' || base.startsWith('permission.json.')) {
+    const parent = path.dirname(resolved);
+    const grand = path.basename(path.dirname(parent)).toLowerCase();
+    if (grand === 'agents' || grand === 'sessions') return path.dirname(path.dirname(parent));
+    return parent;
+  }
+  const normalized = resolved.replaceAll('\\', '/');
+  for (const marker of [
+    '/internal/prompts/',
+    '/auth/',
+    '/cli-auth/',
+    '/mcp-oauth/',
+    '/credentials/',
+  ]) {
+    const idx = normalized.toLowerCase().indexOf(marker);
+    if (idx > 0) return resolved.slice(0, idx);
+  }
+  if (
+    base === 'local-runtime.auth.json' ||
+    base === 'codex-auth.json' ||
+    base.endsWith('.auth.json')
+  ) {
+    return path.dirname(resolved);
+  }
+  return undefined;
 }
 
 function cloneRuleMatcher<T extends NonNullable<LocalPermissionRequest['ruleMatchers']>[number]>(

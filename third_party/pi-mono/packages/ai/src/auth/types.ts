@@ -215,6 +215,8 @@ export interface LoginOptions {
 	 * Codex originator. Defaults to pi's own name.
 	 */
 	agentName?: string;
+	/** When true, fail if the local callback server cannot bind instead of falling back to manual paste. */
+	requireLocalCallback?: boolean;
 }
 
 /**

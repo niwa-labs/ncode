@@ -45,6 +45,7 @@ export type CreateGoalToolInput = Static<typeof CreateGoalToolDef.schema>;
 
 export const UpdateGoalToolDef = {
   name: 'update_goal',
+  loading: 'on_demand',
   executionMode: 'sequential',
   description:
     'Propose a terminal status for the existing goal, or—only when explicitly requested by the user or explicitly written in the goal objective—update its limits (token budget, request limit, time limit). ' +
@@ -69,7 +70,8 @@ export const UpdateGoalToolDef = {
           "When all executable work is finished and only a passive wait for the user's next arbitrary message remains, treat the wait as a stop condition and set `complete`. " +
           'An explicit safety or policy refusal may be set to `blocked` immediately and does not require the three-turn threshold. ' +
           'For every other blocker, set to `blocked` only after the same blocking condition has recurred for at least three consecutive goal turns and the agent is at an impasse. ' +
-          'After a previously blocked goal is resumed, a safety/policy refusal remains immediate; every other blocker starts a fresh blocked audit.',
+          'After a previously blocked goal is resumed, a safety/policy refusal remains immediate; every other blocker starts a fresh blocked audit. ' +
+          'Context-window capacity is managed automatically by host compaction; never set status to `blocked` or stop calling tools because of estimated remaining context.',
       }),
     ),
     summary: Type.Optional(
@@ -190,6 +192,7 @@ export function resolveUpdateGoalMode(
 
 export const GetGoalToolDef = {
   name: 'get_goal',
+  loading: 'on_demand',
   executionMode: 'parallel',
   description:
     'Get the current thread goal (status, usage, budgets, effective limits, verification config, and last verification). Returns empty if no goal is set.',

@@ -218,7 +218,19 @@ export interface turnState<TCtx extends ToolExecutionContext = ToolExecutionCont
 }
 
 export function newTurn<TCtx extends ToolExecutionContext>(
+  rawInput: PiRunTurnInput<TCtx>,
+  deps: turnDeps,
+  precopiedInitialMessages?: AgentMessage[],
+): turnState<TCtx> {
+  const initialMessages = precopiedInitialMessages ?? [...(rawInput.history ?? [])];
+  const sanitizedInput: PiRunTurnInput<TCtx> =
+    rawInput.history === undefined ? rawInput : { ...rawInput, history: undefined };
+  return buildTurnState(sanitizedInput, initialMessages, deps);
+}
+
+function buildTurnState<TCtx extends ToolExecutionContext>(
   input: PiRunTurnInput<TCtx>,
+  initialMessages: AgentMessage[],
   deps: turnDeps,
 ): turnState<TCtx> {
   const resolved = input.llm;
@@ -264,6 +276,7 @@ export function newTurn<TCtx extends ToolExecutionContext>(
     const callerOnCallSettled = input.llmRetry?.onCallSettled;
     const lifecycle = resolved.callLifecycle ?? input.llmRetry?.lifecycle;
     const retryingStreamFn = withLLMRetry(metricsStreamFn, {
+      ...(scope === 'agent' && input.llmRetry ? { recoverThinkingStream: true } : {}),
       ...input.llmRetry,
       // A required lifecycle must also run when retries are disabled by the host.
       ...(!input.llmRetry && resolved.callLifecycle ? { policy: { maxRetries: 0 } } : {}),
@@ -503,7 +516,7 @@ export function newTurn<TCtx extends ToolExecutionContext>(
         }
       : {}),
     thinkingLevel: resolved.thinkingLevel ?? 'off',
-    initialMessages: [...(input.history ?? [])],
+    initialMessages,
     assistantMessageIds: new WeakMap(),
     blockedToolCalls: [],
     syntheticResponse,
