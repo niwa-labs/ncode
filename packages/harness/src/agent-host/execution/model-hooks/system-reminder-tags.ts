@@ -17,6 +17,7 @@ const UNTRUSTED_TOOL_RESULT_NAMES = new Set([
   'glob',
   'web_search',
   'web_fetch',
+  'images_understand',
   'tool_search',
   'run_code',
   'mcp_invoke',

@@ -290,6 +290,7 @@ const BUILTIN_TOOL_LABELS: ReadonlySet<string> = new Set([
   'todowrite',
   'web_fetch',
   'web_search',
+  'images_understand',
   'website_deploy',
   'task',
   'task_append',

@@ -100,6 +100,172 @@ describe('local native turn tools', () => {
     }
   });
 
+  describe('native images_understand', () => {
+    const image = Buffer.from('synthetic image bytes');
+    const names = (tools: readonly { def: { name: string } }[]) => tools.map((tool) => tool.def.name);
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+    async function withDirs(
+      run: (dirs: { root: string; workspaceRoot: string; attachment: string }) => Promise<void>,
+    ) {
+      vi.stubEnv('MAVIS_BUILD_ENV', 'test');
+      const root = await mkdtemp(join(tmpdir(), 'native-images-'));
+      try {
+        const workspaceRoot = join(root, 'workspace');
+        const attachment = join(root, 'data/v2/assets/2026/01/01/attached.png');
+        await mkdir(workspaceRoot, { recursive: true });
+        await mkdir(dirname(attachment), { recursive: true });
+        await writeFile(attachment, image);
+        await run({ root, workspaceRoot, attachment });
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+    const build = (root: string, options: Partial<Parameters<typeof buildLocalNativeRuntimeTools>[0]>) =>
+      buildLocalNativeRuntimeTools({
+        dataDir: join(root, 'data'),
+        workspaceRoot: join(root, 'workspace'),
+        agentName: 'mavis',
+        imagesUnderstandEnabled: true,
+        ...options,
+      });
+    const look = (tools: ReturnType<typeof build>, file_path: string) =>
+      tools
+        .find((tool) => tool.def.name === 'images_understand')!
+        .impl.execute({ sessionId: 's', turnId: 't' }, { image_info: [{ file_path }] });
+
+    it('needs the product gate and a credential of the endpoint in use', async () => {
+      await withDirs(async ({ root }) => {
+        const signedIn = { authContext: { accessToken: 'token' } };
+        expect(names(build(root, signedIn))).toContain('images_understand');
+        expect(names(build(root, {}))).not.toContain('images_understand');
+        expect(
+          names(build(root, { ...signedIn, imagesUnderstandEnabled: false })),
+        ).not.toContain('images_understand');
+        // The live sign-in decides, not a stale snapshot of it.
+        expect(
+          names(build(root, { ...signedIn, authContextGetter: () => undefined })),
+        ).not.toContain('images_understand');
+        // A custom endpoint never receives the MiniMax sign-in.
+        vi.stubEnv('MATRIX_BASE_URL', 'https://matrix.example');
+        expect(names(build(root, signedIn))).not.toContain('images_understand');
+        vi.stubEnv('MATRIX_TOKEN', 'custom-token');
+        expect(names(build(root, {}))).toContain('images_understand');
+      });
+    });
+
+    it('sends an attachment stored outside the workspace and refreshes a rejected sign-in', async () => {
+      await withDirs(async ({ root, attachment }) => {
+        let accessToken = 'token-expired';
+        const fetchImpl = vi.fn<typeof fetch>(async (_url, init) =>
+          new Headers(init?.headers).get('authorization') === 'Bearer token-fresh'
+            ? json({ code: 0, results: ['A cat'] })
+            : json({}, 401),
+        );
+        const tools = build(root, {
+          authContextGetter: () => ({ accessToken, loginEpoch: 'epoch' }),
+          authContextInvalidator: async () => {
+            accessToken = 'token-fresh';
+          },
+          fetchImpl,
+        });
+        const result = await look(tools, attachment);
+        expect(result.isError).not.toBe(true);
+        expect(result.text).toContain('A cat');
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+        const [url, request] = fetchImpl.mock.calls[1]!;
+        expect(String(url)).toMatch(/\/mavis\/api\/v1\/mcp\/images_understand$/);
+        expect(JSON.parse(request!.body as string)).toEqual({
+          image_info: [{ data: image.toString('base64'), mime_type: 'image/png' }],
+        });
+      });
+    });
+
+    it('refuses files outside the workspace and attachments before any request', async () => {
+      await withDirs(async ({ root }) => {
+        const outside = join(root, 'data', 'secret.png');
+        await writeFile(outside, image);
+        const fetchImpl = vi.fn<typeof fetch>();
+        const tools = build(root, { authContext: { accessToken: 'token' }, fetchImpl });
+        await expect(look(tools, outside)).resolves.toMatchObject({ isError: true });
+        expect(fetchImpl).not.toHaveBeenCalled();
+      });
+    });
+
+    it.each([
+      ['an HTTP failure', () => json({}, 500)],
+      ['a failure inside HTTP 200', () => json({ code: 402, message: 'No credits' })],
+    ])('reports %s as an error', async (_name, respond) => {
+      await withDirs(async ({ root, attachment }) => {
+        const tools = build(root, {
+          authContext: { accessToken: 'token' },
+          fetchImpl: vi.fn<typeof fetch>(async () => respond()),
+        });
+        const result = await look(tools, attachment);
+        expect(result.isError).toBe(true);
+        expect(result.programmatic).toBeUndefined();
+      });
+    });
+
+    it('reaches only models that cannot take images, also for built-in Agents with a tool list', async () => {
+      await withDirs(async ({ root }) => {
+        const nativeTools = build(root, { authContext: { accessToken: 'token' } });
+        const offered = (
+          support_image: boolean,
+          ceiling: Parameters<typeof resolveAgentCapabilities>[0] = {},
+        ) =>
+          names(
+            filterLocalTurnCapabilityInventory({
+              sources: {
+                nativeTools,
+                mcpEntries: [],
+                threadGoalTools: [],
+                cuRuntimeAvailable: false,
+              },
+              modelCapabilities: { support_image } as never,
+              agentProfile: {
+                trustedBuiltin: true,
+                canonicalRole: 'explore',
+                configSelection: { tools: ['read'] },
+                capabilityCeiling: resolveAgentCapabilities(ceiling),
+              } as never,
+            }).nativeTools,
+          ).includes('images_understand');
+        expect(offered(false)).toBe(true);
+        expect(offered(true)).toBe(false);
+        expect(offered(false, { builtinTools: [] })).toBe(false);
+      });
+    });
+
+    it('replaces its Matrix twin instead of listing the name twice', async () => {
+      await withDirs(async ({ root, workspaceRoot }) => {
+        const matrix = (name: string) => ({
+          tool: { def: { name, description: name, schema: {} } } as never,
+          source: 'builtin-matrix' as const,
+        });
+        const sources = await buildLocalTurnToolSources({
+          dataDir: join(root, 'data'),
+          workspaceRoot,
+          agentName: 'mavis',
+          sessionId: 'images-session',
+          toolsDisabled: false,
+          nativeImagesUnderstandEnabled: true,
+          authContext: { accessToken: 'token' },
+          mcpService: {
+            createMavisAdapter: () => undefined,
+            listToolEntriesForTurn: async () => [matrix('images_understand'), matrix('image_synthesize')],
+          } as never,
+          threadGoal: { runtimeToolsFor: async () => [] } as never,
+          emitBusEvent: vi.fn(),
+        });
+        expect(names(sources.nativeTools)).toContain('images_understand');
+        expect(names(sources.mcpEntries.map(({ tool }) => tool))).toEqual(['image_synthesize']);
+      });
+    });
+  });
+
   it('omits Memory from Custom and factless tool catalogs while retaining full Mavis Memory', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'local-native-memory-scope-'));
     try {
