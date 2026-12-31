@@ -745,6 +745,11 @@ export class TuiRuntimeAdapter implements TuiRuntime {
         ? { tokenPlanQuotaState: tokenPlan.quotaState }
         : {}),
       ...(tokenPlan.quota ? { tokenPlanQuota: tokenPlan.quota } : {}),
+      ...(tokenPlan.subscriptionType
+        ? { tokenPlanSubscriptionType: tokenPlan.subscriptionType }
+        : {}),
+      // Background reads omit the summary, but the status line needs the tier.
+      ...(tokenPlan.summary?.tier ? { tokenPlanTier: tokenPlan.summary.tier } : {}),
       ...(explicitUsageInspection && tokenPlan.summary
         ? { tokenPlanSummary: tokenPlan.summary }
         : {}),

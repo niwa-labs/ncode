@@ -1256,6 +1256,10 @@ export interface TuiAccountStatus {
   tokenPlanQuotaState?: 'available' | 'not-subscribed' | 'unavailable';
   tokenPlanSummary?: TuiTokenPlanSummary;
   tokenPlanQuota?: TuiTokenPlanQuota;
+  /** Membership `subscription_type`, e.g. `mplan` or `token_plan`. */
+  tokenPlanSubscriptionType?: string;
+  /** Membership plan tier, also present on reads that omit `tokenPlanSummary`. */
+  tokenPlanTier?: string;
   accountHold?: TuiAccountHoldStatus;
   /**
    * Profile label the SERVING daemon pins its data plane with (`null` = the

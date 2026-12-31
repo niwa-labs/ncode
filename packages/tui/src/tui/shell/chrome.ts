@@ -25,6 +25,7 @@ import type {
   TuiTokenPlanQuotaWindow,
   TuiWorkspaceGitMetadata,
 } from '../../runtime/port.js';
+import { shouldHideFiveHourQuota } from '../../account/quota-visibility.js';
 import { sanitizeTerminalText } from '../rendering/terminal-text.js';
 import { renderTuiEffortText } from '../features/model/effort.js';
 import type { TuiShellState } from './contracts.js';
@@ -135,7 +136,8 @@ export class TuiStatusLine implements Component {
     const hasQuotaData =
       this.state.tokenPlanQuotaState === 'available' &&
       this.state.tokenPlanQuota !== undefined &&
-      (hasQuotaWindowData(this.state.tokenPlanQuota.fiveHour) ||
+      ((!isFiveHourQuotaHidden(this.state) &&
+        hasQuotaWindowData(this.state.tokenPlanQuota.fiveHour)) ||
         hasQuotaWindowData(this.state.tokenPlanQuota.weekly));
     const wantsDashboardContext = !explicitItems
       ? hasWorkerData
@@ -400,9 +402,24 @@ function buildStatusSegment(
     case 'token-quota':
       return createStatusSegment(
         [
-          renderTokenPlanAlert(state.tokenPlanQuota, state.tokenPlanQuotaState),
-          renderTokenPlanAlert(state.tokenPlanQuota, state.tokenPlanQuotaState, 'compact'),
-          renderTokenPlanAlert(state.tokenPlanQuota, state.tokenPlanQuotaState, 'minimal'),
+          renderTokenPlanAlert(
+            state.tokenPlanQuota,
+            state.tokenPlanQuotaState,
+            'full',
+            isFiveHourQuotaHidden(state),
+          ),
+          renderTokenPlanAlert(
+            state.tokenPlanQuota,
+            state.tokenPlanQuotaState,
+            'compact',
+            isFiveHourQuotaHidden(state),
+          ),
+          renderTokenPlanAlert(
+            state.tokenPlanQuota,
+            state.tokenPlanQuotaState,
+            'minimal',
+            isFiveHourQuotaHidden(state),
+          ),
         ],
         { shrinkPriority: 45, dropPriority: 70 },
       );
@@ -824,10 +841,11 @@ function renderTokenPlanAlert(
   quota: TuiTokenPlanQuota | undefined,
   quotaState: TuiShellState['tokenPlanQuotaState'],
   density: 'full' | 'compact' | 'minimal' = 'full',
+  hideFiveHour = false,
 ): string {
   if (quotaState !== 'available' || !quota) return '';
   const constrained = [
-    quotaAlertWindow('5h', '5h', quota.fiveHour),
+    ...(hideFiveHour ? [] : [quotaAlertWindow('5h', '5h', quota.fiveHour)]),
     quotaAlertWindow('Week', 'W', quota.weekly),
   ].filter((window): window is TokenPlanAlertWindow => window !== undefined);
   if (constrained.length === 0) return '';
@@ -940,7 +958,10 @@ function renderTwoRowStatusDashboard(
   const hasContextStandby = !hasWorker && contextWindowTokens(state) !== undefined;
   const quota =
     showQuota && state.tokenPlanQuotaState === 'available' ? state.tokenPlanQuota : undefined;
-  const hasFiveHour = quota !== undefined && hasQuotaWindowData(quota.fiveHour);
+  const hasFiveHour =
+    quota !== undefined &&
+    !isFiveHourQuotaHidden(state) &&
+    hasQuotaWindowData(quota.fiveHour);
   const hasWeekly = quota !== undefined && hasQuotaWindowData(quota.weekly);
 
   const visibleItems = items
@@ -1537,6 +1558,15 @@ function renderDashboardContextWindow(state: TuiShellState, density: BarDensity)
         ? `${chalk.hex(colors.muted)('⛁')} ${chalk.bold.hex(colors.muted)('Ctx')}`
         : chalk.hex(colors.muted)('⛁');
   return `${prefix} ${chalk.hex(colors.text)(formatContextWindow(window))}`;
+}
+
+function isFiveHourQuotaHidden(state: TuiShellState): boolean {
+  return shouldHideFiveHourQuota({
+    fiveHour: state.tokenPlanQuota?.fiveHour,
+    subscriptionType: state.tokenPlanSubscriptionType,
+    tier: state.tokenPlanTier,
+    modelId: state.selectedModelId,
+  });
 }
 
 function hasQuotaWindowData(window: TuiTokenPlanQuotaWindow | undefined): boolean {

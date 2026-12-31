@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { subscriptionQuotaResetAtMs } from '../../src/account/matrix-account-client.js';
+import { shouldHideFiveHourQuota } from '../../src/account/quota-visibility.js';
 import {
   createEmbeddedRuntimeHost,
   toSubscriptionQuotaResult,
@@ -17,6 +18,68 @@ it('does not wait for a weekly window that still has quota', () => {
 it('does not invent reset timestamps for unavailable, stale or unlimited quota', () => {
   expect(subscriptionQuotaResetAtMs(undefined, 1000)).toBeUndefined();
   expect(subscriptionQuotaResetAtMs({ fiveHour: { unlimited: false, remainingPercent: 0, resetAtMs: 500 }, weekly: { unlimited: true, remainingPercent: 0, resetAtMs: 7000 } }, 1000)).toBeUndefined();
+});
+
+it('hides the 5-hour window when the server reports unlimited or no usable quota', () => {
+  const fiveHour = { unlimited: false, remainingPercent: 100, resetAtMs: 9_000 };
+  expect(shouldHideFiveHourQuota({ fiveHour: { unlimited: true, remainingPercent: 100 } })).toBe(true);
+  expect(shouldHideFiveHourQuota({ fiveHour: { unlimited: false } })).toBe(true);
+  expect(shouldHideFiveHourQuota({ fiveHour: undefined })).toBe(true);
+  // An exhausted window still carries a percentage and stays visible.
+  expect(shouldHideFiveHourQuota({ fiveHour: { unlimited: false, remainingPercent: 0 } })).toBe(false);
+  expect(shouldHideFiveHourQuota({ fiveHour })).toBe(false);
+});
+
+it('hides the 5-hour window on M Plan weekly-only tiers and models', () => {
+  const fiveHour = { unlimited: false, remainingPercent: 100, resetAtMs: 9_000 };
+  expect(
+    shouldHideFiveHourQuota({
+      fiveHour,
+      subscriptionType: 'mplan',
+      tier: 'Scale',
+      modelId: 'MiniMax-M3.1-Flash',
+    }),
+  ).toBe(true);
+  for (const modelId of ['DeepSeek-Flash', 'minimax/DeepSeek-Flash-1214', 'MiniMax-M4', 'H3-Image', 'H3-Video']) {
+    expect(
+      shouldHideFiveHourQuota({
+        fiveHour,
+        subscriptionType: 'mplan',
+        tier: 'Explore',
+        modelId,
+      }),
+    ).toBe(true);
+  }
+  expect(
+    shouldHideFiveHourQuota({
+      fiveHour,
+      subscriptionType: 'mplan',
+      tier: 'Go',
+      modelId: 'MiniMax-M3.1-Flash',
+    }),
+  ).toBe(false);
+  // Go / Explore / Build / Scale still identify M Plan when subscription_type is absent.
+  expect(
+    shouldHideFiveHourQuota({
+      fiveHour,
+      tier: 'M Plan Build',
+      modelId: 'DeepSeek-Flash',
+    }),
+  ).toBe(true);
+  expect(shouldHideFiveHourQuota({ fiveHour, subscriptionType: 'unknown', tier: 'Scale' })).toBe(true);
+});
+
+it('keeps the 5-hour window on legacy Token Plan plans', () => {
+  const fiveHour = { unlimited: false, remainingPercent: 100, resetAtMs: 9_000 };
+  expect(
+    shouldHideFiveHourQuota({
+      fiveHour,
+      subscriptionType: 'token_plan',
+      tier: 'Ultra Plan',
+      modelId: 'DeepSeek-Flash',
+    }),
+  ).toBe(false);
+  expect(shouldHideFiveHourQuota({ fiveHour, modelId: 'DeepSeek-Flash' })).toBe(false);
 });
 
 it('returns undefined when quota state is not-subscribed, unavailable, or missing', () => {

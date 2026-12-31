@@ -390,4 +390,66 @@ describe('MiniMax managed account-on-hold (P1-5)', () => {
     expect(status.quotaState).toBe('available');
     expect(quotaEntry?.[1].get('user-agent')).toBe(withNcodeUserAgent('MiniMaxCode'));
   });
+
+  it('reads subscription_type and tier from the scoped membership response', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      const target = String(url);
+      if (target.includes('/coding_plan/remains')) {
+        return Response.json({
+          base_resp: { status_code: 0 },
+          model_remains: [
+            {
+              model_name: 'general',
+              current_interval_remaining_percent: 100,
+              current_interval_status: 1,
+              end_time: 1_700_003_600_000,
+              current_weekly_remaining_percent: 90,
+              current_weekly_status: 1,
+              weekly_end_time: 1_700_600_000_000,
+            },
+          ],
+        });
+      }
+      if (target.includes('/user/info')) {
+        return Response.json({ statusInfo: { code: 0 }, data: { userInfo: { realUserID: 'uid-1' } } });
+      }
+      if (target.includes('/get_user_extra_info')) {
+        return Response.json({
+          statusInfo: { code: 0 },
+          data: {
+            workspaces: [
+              {
+                workspace_type: 0,
+                workspace_id: 'ws-1',
+                has_token_plan: true,
+                op_group_id: 'grp-1',
+                subscription_type: 'token_plan',
+                token_plan_tier: 'Ultra',
+              },
+            ],
+          },
+        });
+      }
+      return Response.json({
+        statusInfo: { code: 0 },
+        data: {
+          has_token_plan: true,
+          op_group_id: 'grp-1',
+          subscription_type: 'mplan',
+          token_plan_tier: 'Explore',
+        },
+      });
+    });
+
+    const client = new TuiMatrixAccountClient({
+      authContextGetter: () => ({ accessToken: 'managed-token-1', realUserID: 'uid-1' }),
+      region: 'en',
+      buildEnv: 'prod',
+      fetchImpl,
+    });
+
+    const status = await client.getTokenPlanAccountStatus(undefined, { forceRefresh: true });
+    expect(status.subscriptionType).toBe('mplan');
+    expect(status.summary?.tier).toBe('Explore');
+  });
 });

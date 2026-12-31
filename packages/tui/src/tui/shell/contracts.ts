@@ -86,6 +86,12 @@ export interface TuiShellState {
   planModeTransition?: 'next-message' | 'submitting';
   tokenPlanQuotaState?: 'available' | 'not-subscribed' | 'unavailable';
   tokenPlanQuota?: TuiTokenPlanQuota;
+  /** Membership `subscription_type` (`mplan` / `token_plan` / …), for quota visibility rules. */
+  tokenPlanSubscriptionType?: string;
+  /** Membership plan tier label (`Go` / `Explore` / `Build` / `Scale`). */
+  tokenPlanTier?: string;
+  /** Raw id of the selected model, for model-scoped quota visibility rules. */
+  selectedModelId?: string;
   /** Latest known context usage for the active Session. */
   contextUsage?: TuiShellContextUsage;
   /** Live background compaction buffer state (`preparing` / `ready` with step count). */

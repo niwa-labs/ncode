@@ -99,4 +99,57 @@ describe("NCode /status account presentation", () => {
       /5-hour: 100% left \u00b7 resets in <1m[\s\S]*Weekly: 99% left \u00b7 reset pending/u,
     );
   });
+
+  it("hides the 5-hour row on M Plan weekly-only models and shows it on M3.1 Flash", () => {
+    const base = {
+      provider: { id: "minimax", authMode: "managed-login" },
+      auth: { tokenPresent: true },
+      modelSource: "token-plan",
+      tokenPlanQuotaState: "available",
+      tokenPlanSubscriptionType: "mplan",
+      tokenPlanTier: "Explore",
+      tokenPlanQuota: {
+        fiveHour: { remainingPercent: 100, unlimited: false, resetAtMs: nowMs + 4 * 3600_000 },
+        weekly: { remainingPercent: 99, unlimited: false, resetAtMs: nowMs + 20 * 3600_000 },
+      },
+      warnings: [],
+    };
+    const weeklyOnly = formatTuiAccountStatus(
+      normalizeAccountStatus({ ...base, selection: { modelId: "DeepSeek-Flash" } }),
+    );
+    expect(weeklyOnly).not.toContain("5-hour:");
+    expect(weeklyOnly).toContain("Weekly:");
+
+    const bothWindows = formatTuiAccountStatus(
+      normalizeAccountStatus({ ...base, selection: { modelId: "MiniMax-M3.1-Flash" } }),
+    );
+    expect(bothWindows).toContain("5-hour:");
+    expect(bothWindows).toContain("Weekly:");
+
+    const legacyTokenPlan = formatTuiAccountStatus(
+      normalizeAccountStatus({
+        ...base,
+        tokenPlanSubscriptionType: "token_plan",
+        tokenPlanTier: "Ultra Plan",
+        selection: { modelId: "DeepSeek-Flash" },
+      }),
+    );
+    expect(legacyTokenPlan).toContain("5-hour:");
+
+    // Scale drops the 5-hour window for every model.
+    const scale = formatTuiAccountStatus({
+      status: "ready",
+      authMode: "managed-login",
+      managedTokenPresent: true,
+      modelSource: "token-plan",
+      modelId: "MiniMax-M3.1-Flash",
+      tokenPlanQuotaState: "available",
+      tokenPlanSubscriptionType: "mplan",
+      tokenPlanTier: "Scale",
+      tokenPlanQuota: base.tokenPlanQuota,
+      warnings: [],
+    });
+    expect(scale).not.toContain("5-hour:");
+    expect(scale).toContain("Weekly:");
+  });
 });

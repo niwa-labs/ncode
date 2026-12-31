@@ -11,6 +11,7 @@ import type {
   TuiWorkspaceGitMetadata,
   TuiInstructionSource,
 } from '../../../runtime/port.js';
+import { shouldHideFiveHourQuota } from '../../../account/quota-visibility.js';
 import {
   formatTuiPermissionMode,
   isDangerousTuiPermissionMode,
@@ -215,7 +216,10 @@ export function createTuiAccountStatusInspection(
         : [{ label: 'Instructions', value: options.instructionSources ? 'None' : 'Unavailable' }],
     });
   }
-  const quotaRows = createTokenPlanQuotaRows(account).filter((row) => row.label !== 'Video');
+  const quotaRows = createTokenPlanQuotaRows(
+    account,
+    options.model?.modelId ?? account?.modelId,
+  ).filter((row) => row.label !== 'Video');
   if (quotaRows.length > 0) sections.push({ title: 'Quota', rows: quotaRows });
   return {
     title: `NCode status${options.version ? ` · v${safeInline(options.version)}` : ''}`,
@@ -304,6 +308,7 @@ function createTokenPlanRows(
 
 function createTokenPlanQuotaRows(
   account: TuiAccountStatus | undefined,
+  modelId = account?.modelId,
 ): TranscriptUsageAccountRow[] {
   if (account?.tokenPlanQuotaState === 'not-subscribed') {
     return [{ label: 'Quota', value: 'No Token Plan subscription', tone: 'warning' }];
@@ -314,10 +319,16 @@ function createTokenPlanQuotaRows(
       ? [{ label: 'Quota', value: 'Temporarily unavailable', tone: 'warning' }]
       : [];
   }
+  const hideFiveHour = shouldHideFiveHourQuota({
+    fiveHour: quota.fiveHour,
+    subscriptionType: account?.tokenPlanSubscriptionType,
+    tier: account?.tokenPlanTier,
+    modelId,
+  });
   return [
-    // Plans without a 5-hour limit (coding_plan/remains status 3) have no 5-hour row,
-    // matching Desktop's isHiddenFiveHourQuota on every usage surface.
-    ...(quota.fiveHour.unlimited
+    // The 5-hour row is hidden when the plan/model has no 5-hour window:
+    // unlimited status, M Plan Scale, or a weekly-only model on M Plan.
+    ...(hideFiveHour
       ? []
       : [
           {
@@ -604,7 +615,7 @@ function resolveTuiUsagePresentation(
   options: TuiUsagePresentationOptions,
 ): TranscriptUsageVisualization | undefined {
   const summary = usage.summary;
-  const accountRows = createUsageAccountRows(options.account);
+  const accountRows = createUsageAccountRows(options.account, options.model?.modelId);
   if (!summary && accountRows.length === 0) return undefined;
 
   const contextUsage = options.context?.contextUsage;
@@ -641,6 +652,7 @@ function resolveTuiUsagePresentation(
 
 function createUsageAccountRows(
   account: TuiAccountStatus | undefined,
+  modelId?: string,
 ): TranscriptUsageAccountRow[] {
   if (!account) return [];
   const hasPlanInspection =
@@ -650,7 +662,10 @@ function createUsageAccountRows(
   const needsLogin =
     !hasPlanInspection &&
     (account.status === 'needs-login' || account.managedTokenPresent === false);
-  return [...createTokenPlanRows(account, needsLogin), ...createTokenPlanQuotaRows(account)];
+  return [
+    ...createTokenPlanRows(account, needsLogin),
+    ...createTokenPlanQuotaRows(account, modelId ?? account.modelId),
+  ];
 }
 
 function usageTitle(options: TuiUsagePresentationOptions): string {

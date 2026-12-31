@@ -1,3 +1,4 @@
+import { withKnownTokenPlan } from "../../src/tui/controller/projection/status-metrics-flow.js";
 import {
   requireTuiAgentAccess,
   requireTuiAccountLogin,
@@ -459,6 +460,37 @@ describe("TuiRuntimeAdapter product access", () => {
       profile: "cedar",
       dataDir: "/home/user/.minimax-cedar",
       loginEpoch: "epoch-cedar",
+    });
+  });
+
+  it("carries the plan type and tier on background reads without the plan summary", async () => {
+    const service = cliServiceFixture();
+    vi.mocked(service.getAccountStatus).mockResolvedValue({
+      selection: { defaultModel: "minimax/MiniMax-M3" },
+      provider: { id: "minimax", authMode: "managed-login" },
+      auth: { tokenPresent: true },
+      warnings: [],
+    });
+    const adapter = new TuiRuntimeAdapter(service, {
+      tokenPlanAccountStatusGetter: async () => ({
+        quotaState: "available" as const,
+        quota: {
+          fiveHour: { remainingPercent: 70, unlimited: false },
+          weekly: { remainingPercent: 60, unlimited: false },
+        },
+        subscriptionType: "mplan",
+        summary: { tier: "Scale" },
+      }),
+    });
+
+    const account = await adapter.getAccountStatus();
+    expect(account).toMatchObject({ tokenPlanSubscriptionType: "mplan", tokenPlanTier: "Scale" });
+    expect(account.tokenPlanSummary).toBeUndefined();
+    // A fast read without membership keeps both facts next to the known quota.
+    const fast = await adapter.getAccountStatus(undefined, { includeMembership: false });
+    expect(withKnownTokenPlan(account, fast)).toMatchObject({
+      tokenPlanSubscriptionType: "mplan",
+      tokenPlanTier: "Scale",
     });
   });
 

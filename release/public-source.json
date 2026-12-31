@@ -4955,6 +4955,7 @@
     "packages/tui/scripts/verify-tui-engine-baseline.mjs",
     "packages/tui/src/account/display-identity.ts",
     "packages/tui/src/account/matrix-account-client.ts",
+    "packages/tui/src/account/quota-visibility.ts",
     "packages/tui/src/acp/agent.ts",
     "packages/tui/src/acp/commands.ts",
     "packages/tui/src/acp/control-state.ts",

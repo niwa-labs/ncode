@@ -520,6 +520,9 @@ function resolveAccountShellState(
       ? (account.tokenPlanQuotaState ?? (account.tokenPlanQuota ? 'available' : 'unavailable'))
       : undefined,
     tokenPlanQuota: tokenPlan ? account.tokenPlanQuota : undefined,
+    tokenPlanSubscriptionType: tokenPlan ? account.tokenPlanSubscriptionType : undefined,
+    tokenPlanTier: tokenPlan ? account.tokenPlanTier : undefined,
+    selectedModelId: selectedModel?.modelId ?? account?.modelId,
   };
 }
 

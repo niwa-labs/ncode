@@ -79,6 +79,8 @@ export type TuiAccountIdentity = LocalRuntimeAuthContextSnapshot;
 export interface TuiTokenPlanMembership {
   readonly hasTokenPlan?: boolean;
   readonly opGroupId?: string;
+  /** Membership `subscription_type`: `mplan` / `token_plan` / `agent_plan` / `none` / `unknown`. */
+  readonly subscriptionType?: string;
   readonly summary?: TuiTokenPlanSummary;
 }
 
@@ -945,6 +947,7 @@ function projectMembership(body: Record<string, unknown>): TuiTokenPlanMembershi
   const data = asRecord(body.data);
   const hasTokenPlan = readBoolean(body, data, 'has_token_plan');
   const opGroupId = readString(body, data, 'op_group_id');
+  const subscriptionType = readString(body, data, 'subscription_type');
   const tier = readString(body, data, 'token_plan_tier');
   const expiresAtMs = readPositiveNumber(body, data, 'token_plan_expires_at');
   const creditSummary = asRecord(body.op_credit_summary) ?? asRecord(data?.op_credit_summary);
@@ -955,6 +958,7 @@ function projectMembership(body: Record<string, unknown>): TuiTokenPlanMembershi
   return {
     ...(hasTokenPlan !== undefined ? { hasTokenPlan } : {}),
     ...(opGroupId ? { opGroupId } : {}),
+    ...(subscriptionType ? { subscriptionType } : {}),
     ...(summary ? { summary } : {}),
   };
 }
@@ -992,11 +996,13 @@ function mergeMembership(
     ...personal.summary,
     ...scoped.summary,
   });
+  const subscriptionType = scoped.subscriptionType ?? personal.subscriptionType;
   return {
     ...(hasTokenPlan !== undefined ? { hasTokenPlan } : {}),
     ...(personal.opGroupId || scoped.opGroupId
       ? { opGroupId: personal.opGroupId ?? scoped.opGroupId }
       : {}),
+    ...(subscriptionType ? { subscriptionType } : {}),
     ...(summary ? { summary } : {}),
   };
 }

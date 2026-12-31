@@ -38,12 +38,20 @@ export function withKnownTokenPlan(
   if (previous.identity?.email !== next.identity?.email) return next;
   // A read that carries quota is a membership answer and is authoritative.
   if (next.tokenPlanQuota || !previous.tokenPlanQuotaState) return next;
-  const { tokenPlanQuotaState, tokenPlanQuota, tokenPlanSummary } = previous;
+  const {
+    tokenPlanQuotaState,
+    tokenPlanQuota,
+    tokenPlanSummary,
+    tokenPlanSubscriptionType,
+    tokenPlanTier,
+  } = previous;
   return {
     ...next,
     tokenPlanQuotaState,
     ...(tokenPlanQuota ? { tokenPlanQuota } : {}),
     ...(tokenPlanSummary ? { tokenPlanSummary } : {}),
+    ...(tokenPlanSubscriptionType ? { tokenPlanSubscriptionType } : {}),
+    ...(tokenPlanTier ? { tokenPlanTier } : {}),
   };
 }
 

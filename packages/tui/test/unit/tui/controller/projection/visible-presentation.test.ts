@@ -811,6 +811,8 @@ describe("visible presentation selector", () => {
           authMode: "managed-login",
           managedTokenPresent: true,
           modelSource: "token-plan",
+          tokenPlanSubscriptionType: "mplan",
+          tokenPlanTier: "Explore",
           tokenPlanQuota: {
             fiveHour: { unlimited: false, remainingPercent: 20 },
             weekly: { unlimited: false, remainingPercent: 50 },
@@ -822,8 +824,11 @@ describe("visible presentation selector", () => {
 
     expect(presentation.shell).toMatchObject({
       model: "m2.7#high",
+      selectedModelId: "MiniMax-M2.7",
       accountStatus: "Account ready",
       tokenPlanQuotaState: "available",
+      tokenPlanSubscriptionType: "mplan",
+      tokenPlanTier: "Explore",
       busy: true,
     });
     expect(JSON.stringify(presentation.shell)).not.toMatch(

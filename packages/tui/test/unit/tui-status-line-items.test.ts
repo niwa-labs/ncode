@@ -1055,6 +1055,66 @@ describe('2-row dashboard explicit item toggles', () => {
     expect(noQuota).not.toContain('Wk ');
   });
 
+  it('hides the 5h bar on M Plan weekly-only models and Scale while keeping the weekly bar', () => {
+    const now = Date.now();
+    const mplanState: TuiShellState = {
+      ...richState,
+      tokenPlanSubscriptionType: 'mplan',
+      tokenPlanTier: 'Explore',
+      selectedModelId: 'DeepSeek-Flash',
+      tokenPlanQuota: {
+        fiveHour: { remainingPercent: 100, resetAtMs: now + 4 * 60 * 60_000, unlimited: false },
+        weekly: { remainingPercent: 98, resetAtMs: now + 6 * 24 * 60 * 60_000, unlimited: false },
+      },
+    };
+    const deepSeek = stripAnsi(render(mplanState, 160));
+    expect(deepSeek).not.toContain('5h ');
+    expect(deepSeek).toContain('Wk ');
+
+    // M Plan keeps the 5-hour bar for models that consume that window.
+    const m31 = stripAnsi(render({ ...mplanState, selectedModelId: 'MiniMax-M3.1-Flash' }, 160));
+    expect(m31).toContain('5h ');
+    expect(m31).toContain('Wk ');
+
+    // Scale has a weekly window only, whatever the model.
+    const scale = stripAnsi(
+      render(
+        { ...mplanState, tokenPlanTier: 'Scale', selectedModelId: 'MiniMax-M3.1-Flash' },
+        160,
+      ),
+    );
+    expect(scale).not.toContain('5h ');
+    expect(scale).toContain('Wk ');
+
+    // Legacy Token Plan keeps its 5-hour bar on the same model.
+    const tokenPlan = stripAnsi(
+      render(
+        { ...mplanState, tokenPlanSubscriptionType: 'token_plan', tokenPlanTier: 'Ultra Plan' },
+        160,
+      ),
+    );
+    expect(tokenPlan).toContain('5h ');
+
+    // The server-reported unlimited window is hidden instead of rendering "5h unlimited".
+    const unlimited = stripAnsi(
+      render(
+        {
+          ...mplanState,
+          tokenPlanSubscriptionType: undefined,
+          tokenPlanTier: undefined,
+          selectedModelId: undefined,
+          tokenPlanQuota: {
+            ...mplanState.tokenPlanQuota!,
+            fiveHour: { unlimited: true },
+          },
+        },
+        160,
+      ),
+    );
+    expect(unlimited).not.toContain('5h ');
+    expect(unlimited).toContain('Wk ');
+  });
+
   it('keeps idle context bar clean without static threshold numbers and shows live buffer countdown when preparing/ready', () => {
     const fast400k: TuiShellState = {
       ...richState,
