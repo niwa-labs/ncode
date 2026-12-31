@@ -74,6 +74,8 @@ export interface ResumeSessionInput {
   readonly sessionId: string;
   readonly afterMsgId?: string;
   readonly afterCursor?: string;
+  /** The Turn being followed: its retained terminal is replayed even when it predates the resume. */
+  readonly turnId?: string;
   /** Internal first Side subscription; no public wire flag. */
   readonly replayFromStart?: boolean;
   /**
@@ -505,6 +507,14 @@ class SessionResumeIterator implements AsyncIterableIterator<SessionFrame> {
       (frame) =>
         frame.kind !== 'turn-terminal' || this.state.ring.isAfter(frame.cursor, initialWatermark),
     );
+    // The followed Turn may have ended before this resume. Nothing else will
+    // report that end, so hand its retained terminal to the reader.
+    const { turnId } = this.input;
+    if (turnId === undefined) return;
+    const terminal = initial.find(
+      ({ value: { frame } }) => frame.kind === 'turn-terminal' && frame.turnId === turnId,
+    );
+    if (terminal) this.replay.push(...toFrames([terminal]));
   }
 
   private filterLiveAfterReplay(entries: readonly SessionRingEntry[]): void {

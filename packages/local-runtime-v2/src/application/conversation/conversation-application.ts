@@ -372,6 +372,7 @@ export class ConversationApplication {
         sessionId: req.id,
         ...(req.afterMsgId ? { afterMsgId: req.afterMsgId } : {}),
         ...(req.afterCursor ? { afterCursor: req.afterCursor } : {}),
+        ...(turnId !== undefined ? { turnId } : {}),
         waitForTerminal: turnId === undefined
           ? shouldWaitForTerminal(req.drainQueued === true || req.continuePausedQueue === true, session.status)
           : activity?.outcome === undefined,
@@ -390,6 +391,7 @@ export class ConversationApplication {
       }
       return openV2SessionStream(frames, turnId === undefined ? undefined : {
         turnId,
+        ...(activity?.outcome !== undefined ? { settledStatus: activity.outcome } : {}),
         confirm: () => this.waitForTurnSettlement(req.id, turnId),
       });
     });

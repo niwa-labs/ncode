@@ -35,6 +35,8 @@ export function mapV2TurnStreamResult(
 
 interface TurnStreamBoundary {
   readonly turnId: string;
+  /** Recorded outcome of a Turn that had already settled when the stream opened. */
+  readonly settledStatus?: string;
   readonly confirm?: () => Promise<string | undefined>;
 }
 
@@ -54,6 +56,7 @@ function mapV2SessionFrames(
   let closed = false;
   let reading = false;
   let terminalStatus: string | undefined;
+  let replayGap = false;
   let closePromise: Promise<IteratorResult<SessionStreamFrameView>> | undefined;
 
   const done = (): IteratorResult<SessionStreamFrameView> => ({
@@ -83,7 +86,17 @@ function mapV2SessionFrames(
           // The stream is a reader. It can close while the daemon still holds the turn.
           if (terminalStatus === undefined) {
             closed = true;
-            return done();
+            // A settled Turn emits no further terminal. Report its recorded
+            // outcome, unless the reader must first recover from a replay gap.
+            if (turn.settledStatus === undefined || replayGap) return done();
+            queued.push({ dataJson: "[DONE]" });
+            return {
+              done: false,
+              value: jsonFrame({
+                type: "session_status",
+                session_status: terminalSessionStatus({ status: turn.settledStatus }),
+              }),
+            };
           }
           const settled = turn.confirm ? await turn.confirm() : terminalStatus;
           if (closed) return done();
@@ -100,6 +113,7 @@ function mapV2SessionFrames(
         if (result.value.turnId !== turn.turnId) continue;
         terminalStatus = recordString(result.value.data, "status");
       }
+      if (result.value.kind === "resync-required") replayGap = true;
       const data = mapV2Frame(result.value);
       const mapped = data.map((value, index) =>
         withCursor(result.value, value, index === data.length - 1),

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { openV2SessionStream } from "../../../application/conversation/session-stream-delivery.js";
 import { SessionStreamService } from "./session-stream-service.js";
 
 function fixture(maxItems = 2000) {
@@ -144,5 +145,111 @@ describe("session stream backpressure", () => {
     const pending = reserved.source.next();
     service.deleteSession("session");
     expect((await pending).done).toBe(true);
+  });
+});
+
+describe("long answer recovery", () => {
+  const answer = { msg_id: "answer", role: "assistant", msg_content: "done", turnId: "turn" };
+
+  function longAnswer() {
+    const service = new SessionStreamService({
+      messages: { listAfter: async () => ({ status: "ok", messages: [answer] }) },
+      ring: { maxItems: 20 },
+    });
+    let sequence = 0;
+    const write = (
+      kind: "message-committed" | "runtime-event" | "turn-terminal",
+      data: unknown,
+      turnId = "turn",
+    ) => service.write({ sessionId: "session", turnId, identity: String(++sequence), kind, data }).frame;
+    const chunk = (index: number) =>
+      write("runtime-event", { type: 3, agent_message_chunk: { msg_id: "answer", chunk_index: index } });
+    return { service, write, chunk };
+  }
+
+  async function payloads(source: AsyncIterable<{ readonly dataJson?: string }>) {
+    const result: unknown[] = [];
+    for await (const { dataJson } of source)
+      result.push(dataJson === "[DONE]" ? dataJson : JSON.parse(dataJson ?? "null"));
+    return result;
+  }
+
+  async function follow(
+    service: SessionStreamService,
+    options: { waitForTerminal: boolean; settledStatus?: string; afterMsgId?: string },
+  ) {
+    const opened = openV2SessionStream(
+      service.resume({
+        sessionId: "session",
+        turnId: "turn",
+        afterMsgId: options.afterMsgId ?? "user",
+        waitForTerminal: options.waitForTerminal,
+      }),
+      {
+        turnId: "turn",
+        ...(options.settledStatus ? { settledStatus: options.settledStatus } : {}),
+        confirm: async () => options.settledStatus ?? "completed",
+      },
+    );
+    if (!opened.ok) throw new Error("The stream did not open");
+    return payloads(opened.source);
+  }
+
+  it("keeps the unread tail when an answer longer than the ring completes", async () => {
+    const { service, write, chunk } = longAnswer();
+    const reader = service.reserve("session");
+    for (let index = 0; index < 30; index += 1) {
+      chunk(index);
+      if (index < 25) await reader.source.next();
+    }
+    write("message-committed", { messages: [answer] });
+    write("turn-terminal", { status: "completed" });
+    reader.complete();
+    const tail = (await consume(reader.source)) as { kind: string }[];
+    expect(tail.map(({ kind }) => kind)).toEqual([
+      ...Array.from({ length: 5 }, () => "runtime-event"),
+      "message-committed",
+      "turn-terminal",
+    ]);
+    service.dispose();
+  });
+
+  it.each([true, false])(
+    "replays the followed terminal that predates the resume (waiting: %s)",
+    async (waitForTerminal) => {
+      const { service, write } = longAnswer();
+      write("message-committed", { messages: [answer] });
+      write("turn-terminal", { status: "failed", error: "provider failure" });
+      write("message-committed", { messages: [{ msg_id: "next", role: "user" }] }, "next");
+      const frames = await follow(service, { waitForTerminal, settledStatus: "failed" });
+      expect(frames.slice(-2)).toEqual([
+        { type: "session_status", session_status: { type: "error", message: "provider failure" } },
+        "[DONE]",
+      ]);
+      expect(frames.filter((frame) => frame === "[DONE]")).toHaveLength(1);
+      service.dispose();
+    },
+  );
+
+  it("reports the recorded outcome when the terminal is no longer retained", async () => {
+    const { service } = longAnswer();
+    const frames = await follow(service, { waitForTerminal: false, settledStatus: "completed" });
+    expect(frames.slice(-2)).toEqual([
+      { type: "session_status", session_status: { type: "finished" } },
+      "[DONE]",
+    ]);
+    service.dispose();
+  });
+
+  it("does not confirm the end of an unsettled Turn or across a replay gap", async () => {
+    const { service } = longAnswer();
+    expect(await follow(service, { waitForTerminal: false })).not.toContain("[DONE]");
+    const gap = new SessionStreamService({
+      messages: { listAfter: async () => ({ status: "missing-anchor" }) },
+    });
+    const frames = await follow(gap, { waitForTerminal: false, settledStatus: "completed" });
+    expect(frames.at(-1)).toEqual({ type: "resume_overflow" });
+    service.dispose();
+    gap.dispose();
   });
 });

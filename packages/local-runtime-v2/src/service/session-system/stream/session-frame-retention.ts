@@ -61,7 +61,10 @@ export class SessionFrameRetention {
     const overBounds =
       snapshot.entries.length > snapshot.maxItems || snapshot.retainedBytes > snapshot.maxBytes;
     if (!overBounds) return 0;
-    return oldestCompleted ? oldestCompleted.lastIndex + 1 : 1;
+    // The newest group may still have an unread tail. Trim it frame by frame, so
+    // a reader that is only slightly behind keeps its place in a long answer.
+    if (!oldestCompleted || oldestCompleted.id === groups.at(-1)?.id) return 1;
+    return oldestCompleted.lastIndex + 1;
   }
 
   private activate(groupId: string | undefined, turnId: string | undefined): void {
