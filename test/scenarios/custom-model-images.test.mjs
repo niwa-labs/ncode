@@ -67,7 +67,7 @@ async function exec(world, ptc, model, file) {
   const result = await runCli(
     world,
     [
-      'exec', ptc ? '--ptc' : '--no-ptc', '--permission', 'full', '--output-format', 'json',
+      'exec', ptc ? '--ptc' : '--no-ptc', '--output-format', 'json',
       '--model', `custom_provider:${model}`, ...(file ? ['--file', file] : []), 'Look at the image',
     ],
     { timeoutMs: 40_000 },
@@ -161,6 +161,36 @@ for (const ptc of [false, true]) {
         for (const request of requests()) assert.deepEqual(imageUrls(request), []);
       },
     );
+  });
+
+  test(`a deny rule for reading a file also stops images_understand (${mode})`, async (t) => {
+    const world = await createWorld(t, { models: ['text-model'] });
+    authorizeImageTool(world);
+    const { onDisk } = writeImages(world);
+    world.writeData('permission.json', JSON.stringify({ deny: [`read(${onDisk})`] }), {
+      mode: 0o600,
+    });
+    const requests = scriptTurns(world, ptc, [
+      () => ({ name: 'images_understand', args: { image_info: [{ file_path: onDisk }] } }),
+    ]);
+    await exec(world, ptc, 'fixture/text-model');
+    assert.match(messagesText(requests()[1]), /Permission denied for images_understand/u);
+    assert.ok(!world.server.requests.some(({ pathname }) => pathname === IMAGE_TOOL_PATH));
+  });
+
+  test(`a MiniMax sign-in alone offers images_understand (${mode})`, async (t) => {
+    const world = await createWorld(t, { models: ['text-model'] });
+    world.seedAuth();
+    world.server.cloud.setUserInfo({ realUserID: 'uid-images' });
+    world.server.cloud.setFullState({
+      runtime_enabled: false, installations: [], effective_plugins: [],
+    });
+    const { attached } = writeImages(world);
+    const requests = scriptTurns(world, ptc, []);
+    await exec(world, ptc, 'fixture/text-model', attached);
+    const [first] = requests();
+    assert.match(JSON.stringify(first.body.tools), /images_understand/u);
+    assert.match(messagesText(first), ptc ? /tools\.images_understand\(/u : /call images_understand/u);
   });
 
   test(`a signed-out text-only custom model is told plainly that it cannot look (${mode})`, async (t) => {

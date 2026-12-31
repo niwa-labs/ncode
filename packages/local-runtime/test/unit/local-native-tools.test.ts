@@ -183,6 +183,29 @@ describe('local native turn tools', () => {
       });
     });
 
+    it('uploads an image too large to send inline and passes its URL', async () => {
+      await withDirs(async ({ root, attachment }) => {
+        await writeFile(attachment, Buffer.alloc(700 * 1024, 1));
+        const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+          if (String(url).endsWith('/get_upload_url')) {
+            return json({ code: 0, put_url: 'https://upload.example/put', cdn_url: 'https://cdn.example/a.png' });
+          }
+          return json({ code: 0, results: ['A cat'] });
+        });
+        const tools = build(root, { authContext: { accessToken: 'token' }, fetchImpl });
+        const result = await look(tools, attachment);
+        expect(result.isError).not.toBe(true);
+        expect(fetchImpl.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+          '/mavis/api/v1/mcp/get_upload_url',
+          '/put',
+          '/mavis/api/v1/mcp/images_understand',
+        ]);
+        expect(JSON.parse(fetchImpl.mock.calls[2]![1]!.body as string)).toEqual({
+          image_info: [{ url: 'https://cdn.example/a.png', mime_type: 'image/png' }],
+        });
+      });
+    });
+
     it('refuses files outside the workspace and attachments before any request', async () => {
       await withDirs(async ({ root }) => {
         const outside = join(root, 'data', 'secret.png');

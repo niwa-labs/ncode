@@ -1401,6 +1401,29 @@ describe('what the server lists about a model', () => {
     expect(JSON.stringify(savedModel(h))).not.toContain('"high"');
   });
 
+  it.each([
+    ['provider add', create],
+    ['a typed ID', save],
+    ['an import', (h: Harness) => save(h, {
+      configurationSource: 'discovered',
+      modalities: { input: ['text', 'image'] },
+      limit: { context: 8_000, output: 16_000 },
+      effortOptions: ['', 'no such level!'],
+    })],
+  ])('survives odd server values in %s', async (_name, add) => {
+    const h = makeHarness();
+    h.setDiscoverResult(
+      discovery({
+        ...listed,
+        contextWindow: 8_000,
+        maxOutputTokens: 16_000,
+        reasoningEfforts: ['', 'no such level!'],
+      }),
+    );
+    await add(h);
+    expect(savedModel(h)?.modalities?.input).toEqual(['text', 'image']);
+  });
+
   it('does not test again with parameters removed when the key is refused', async () => {
     const h = makeHarness();
     h.setDiscoverResult(discovery({ ...listed, reasoningEfforts: undefined }));
