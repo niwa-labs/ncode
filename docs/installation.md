@@ -138,7 +138,7 @@ minimaxServices:
 
 The variable accepts `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off`, and overrides `config.yaml`; another value is ignored. A running local daemon keeps the environment it started with, so prefer the config key when you use the daemon.
 
-The model of each turn decides, so switching models in a session or giving a sub-agent another model takes effect on that turn. Messages that a MiniMax model already received stay with MiniMax. A Matrix endpoint of your own, set with `MATRIX_BASE_URL` and `MATRIX_TOKEN`, counts as a choice for the Matrix tools only.
+The model of each turn decides, so switching models in a session or giving a sub-agent another model takes effect on that turn. Switching a session to a MiniMax model sends its earlier messages to that model. A Matrix endpoint of your own, set with `MATRIX_BASE_URL` and `MATRIX_TOKEN`, counts as a choice for the Matrix tools only.
 
 Signing in, `/usage`, feedback, plugin and account status, update checks, and opt-in [telemetry](telemetry.md) work the same with every model. So does a MiniMax model that you name yourself for another job, such as compaction or the advisor.
 

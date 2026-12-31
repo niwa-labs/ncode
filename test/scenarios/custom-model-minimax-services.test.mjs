@@ -68,7 +68,7 @@ const leaks = (requests) =>
 const scripts = new WeakMap();
 
 /** Runs one turn that calls `call` once and returns the requests it caused. */
-async function turn(world, { model, ptc, args = [], permission = 'smart', call, before }) {
+async function turn(world, { model, ptc, args = [], permission = 'smart', call, childCall, before }) {
   const start = world.server.requests.length;
   const since = () => world.server.requests.slice(start);
   const { name, args: toolArgs } = call ?? { name: 'bash', args: { command: COMMAND } };
@@ -77,8 +77,13 @@ async function turn(world, { model, ptc, args = [], permission = 'smart', call, 
   if (!scripts.has(world)) {
     world.server.llm.onPrompt(/.*/u, (request) => scripts.get(world)(request));
   }
-  scripts.set(world, async ({ systemPrompt }) => {
+  scripts.set(world, async ({ systemPrompt, lastUserText, toolResults }) => {
     if (isBackgroundTitlePrompt(systemPrompt)) return { text: 'Services' };
+    if (childCall && lastUserText.includes('CHILD_PROMPT')) {
+      return toolResults.length > 0
+        ? { text: 'CHILD_DONE' }
+        : { toolCalls: [{ id: `child-${start}`, ...childCall }] };
+    }
     calls += 1;
     if (calls > 1) {
       await before?.(since);
@@ -208,6 +213,30 @@ test('a sub-agent follows its own model, not its parent', async (t) => {
     for (const request of custom) assert.deepEqual(offered(request), []);
     for (const request of managed) assert.ok(offered(request).includes('web_search'));
   }
+});
+
+test('a check for a sub-agent on a custom model does not use the access of its parent', async (t) => {
+  const world = await createWorld(t, signedIn());
+  signIn(world);
+  const childAnswered = (requests) =>
+    llmRequests({ requests }).filter(isCustom).length >= 2;
+  const { requests } = await turn(world, {
+    model: MINIMAX,
+    ptc: false,
+    before: async (since) => {
+      for (let wait = 0; wait < 200 && !childAnswered(since()); wait += 1) await delay(100);
+    },
+    call: {
+      name: 'task',
+      args: {
+        description: 'Child', prompt: 'CHILD_PROMPT', agent_name: 'worker', model: CUSTOM,
+      },
+    },
+    childCall: { name: 'bash', args: { command: 'node -e 0 CHILD_COMMAND' } },
+  });
+  assert.ok(childAnswered(requests), 'The child must run its command');
+  const checks = requests.filter(({ pathname }) => pathname === PERMISSION_CHECK);
+  assert.ok(!checks.some(({ rawBody }) => /CHILD_COMMAND/u.test(rawBody)));
 });
 
 test('bash processes get the mcode-tools launcher only with access to the account', async (t) => {

@@ -288,6 +288,31 @@ describe('local native turn tools', () => {
       });
     });
 
+    it.skipIf(process.platform === 'win32')(
+      'gives its own shell the mcode-tools settings only with access to the account',
+      async () => {
+        await withDirs(async ({ root }) => {
+          vi.stubEnv('__MAVIS_MCODE_TOOLS_REGION', 'region-value');
+          const run = async (account: boolean) => {
+            const bash = build(root, {
+              builtinCapabilities: {
+                ...resolveAgentCapabilities(),
+                ...(account ? {} : { minimaxServices: { account, matrix: false } }),
+              },
+            }).find((tool) => tool.def.name === 'bash')!;
+            return JSON.stringify(
+              await bash.impl.execute(
+                { sessionId: 's', turnId: 't' },
+                { command: 'echo "[$__MAVIS_MCODE_TOOLS_REGION]"' },
+              ),
+            );
+          };
+          expect(await run(true)).toContain('[region-value]');
+          expect(await run(false)).toContain('[]');
+        });
+      },
+    );
+
     it('leaves out every Matrix tool when the Turn may not use Matrix', async () => {
       await withDirs(async ({ root, workspaceRoot }) => {
         const entry = (name: string, source: 'builtin-matrix' | 'user') => ({
