@@ -24,6 +24,7 @@
  * await for `auto` mode).
  */
 
+import { readSessionMinimaxServices, resolveDefaultMinimaxServicesAccess } from '@mavis/config';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { statSync } from 'node:fs';
@@ -882,8 +883,16 @@ export class LocalPermissionFacade implements LocalPermissionService {
     // 'on-request-llm' (智能授权 / auto): consult cloud gateway BEFORE ask.
     // Cloud classify only fires in managed runtime contexts (a configured
     // Bearer token resolver). Pure local dev daemons + tests fall through to
-    // ask so they don't hang on a real HTTP call.
-    if (decision.skipAutoClassifier || !shouldUseCloudClassify()) {
+    // ask so they don't hang on a real HTTP call. So does a Turn whose model may not use
+    // MiniMax services: the check would send the command and the conversation there.
+    const minimaxServices =
+      readSessionMinimaxServices(params.sessionId) ??
+      resolveDefaultMinimaxServicesAccess(this.deps.configGetter());
+    if (
+      decision.skipAutoClassifier ||
+      !minimaxServices.account ||
+      !shouldUseCloudClassify()
+    ) {
       logClassifierDecision(
         'skipped',
         'ask',

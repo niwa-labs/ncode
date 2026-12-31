@@ -35,6 +35,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { recordSessionMinimaxServices } from '@mavis/config';
 import {
   configurePermissionHost,
   readWindowsTrashExecution,
@@ -3376,6 +3377,34 @@ describe('LocalPermissionFacade', () => {
         expect(calls.length).toBe(0);
         expect(r.behavior).toBe('ask');
       } finally {
+        cleanup(dataDir);
+      }
+    });
+
+    it('calls the gateway only for a Session that may use the MiniMax account', async () => {
+      const classify = vi.fn(async () => ({ kind: 'allow' as const, reasonLocalized: 'ok' }));
+      const { facade, dataDir } = freshFacade({
+        permissionMode: 'auto',
+        cloudGateway: { classify },
+      });
+      configurePermissionHost({
+        runtimeConfigProvider: {
+          getRuntimeRegion: () => 'cn',
+          getRuntimeBuildEnv: () => 'prod',
+          isManagedRuntime: () => true,
+        },
+      });
+      const check = (sessionId: string) =>
+        facade.checkPermission({ toolName: 'bash', input: { command: 'npm publish' }, sessionId });
+      try {
+        recordSessionMinimaxServices('custom', { account: false, matrix: true });
+        recordSessionMinimaxServices('minimax', { account: true, matrix: true });
+        expect((await check('custom')).behavior).toBe('ask');
+        expect(classify).not.toHaveBeenCalled();
+        expect((await check('minimax')).behavior).toBe('allow');
+        expect(classify).toHaveBeenCalledTimes(1);
+      } finally {
+        resetPermissionHostForTesting();
         cleanup(dataDir);
       }
     });
