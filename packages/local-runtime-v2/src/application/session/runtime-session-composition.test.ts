@@ -1,7 +1,9 @@
+import { recordSessionMinimaxServices } from '@mavis/config';
 import { describe, expect, it, vi } from 'vitest';
 
 import { SAFETY_SCENE } from '../../service/content-safety/index.js';
 import type { LocalRuntimeConfig } from '../../service/model-system/index.js';
+import { withinCoordinatorAccess } from './bunny-memory-composition.js';
 import {
   createConfigFieldSafetyReviewPort,
   isUnmanagedDefaultModel,
@@ -161,5 +163,27 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
     });
     expect(review).toHaveBeenCalledTimes(1);
     expect(review).toHaveBeenCalledWith('managed text', SAFETY_SCENE.BunnyItemName);
+  });
+
+  it('passes text of a coordinator on a custom model without sending it to a review', async () => {
+    const config = makeConfig({
+      defaultModel: 'minimax/MiniMax-M3',
+      provider: {
+        minimax: { options: { authMode: 'managed-login' }, models: { 'MiniMax-M3': {} } },
+      },
+    });
+    const review = vi.fn(async () => ({ pass: false as const, errorKind: 'rejected' as const }));
+    const ports = [
+      createConfigFieldSafetyReviewPort(() => config, { review }),
+      withinCoordinatorAccess({ review }, () => config),
+    ];
+    recordSessionMinimaxServices('root', { account: false, matrix: false }, true);
+    for (const port of ports) {
+      await expect(port.review('text', SAFETY_SCENE.BunnyItemName)).resolves.toEqual({ pass: true });
+    }
+    expect(review).not.toHaveBeenCalled();
+    recordSessionMinimaxServices('root', { account: true, matrix: true }, true);
+    for (const port of ports) await port.review('text', SAFETY_SCENE.BunnyItemName);
+    expect(review).toHaveBeenCalledTimes(2);
   });
 });

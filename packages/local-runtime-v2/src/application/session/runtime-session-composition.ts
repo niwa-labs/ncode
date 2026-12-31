@@ -9,6 +9,7 @@ import {
 import { initializeBunnySpaceReview } from '../../service/write-review/index.js';
 import { BUNNY_AGENT_NAME } from '@mavis/shared/agent-avatar';
 import {
+  coordinatorMayUseMinimaxAccount,
   isLegacyManagedMinimaxProvider,
   isLocalSourceProvenanceEnabled,
   resolveBuiltinProviderKind,
@@ -733,7 +734,8 @@ export function createConfigFieldSafetyReviewPort(
 ): Pick<ContentSafetyService, 'review'> {
   return {
     review: async (content, scene) => {
-      if (isUnmanagedDefaultModel(readConfig())) {
+      const config = readConfig();
+      if (isUnmanagedDefaultModel(config) || !coordinatorMayUseMinimaxAccount(config)) {
         return { pass: true };
       }
       return safety.review(content, scene);

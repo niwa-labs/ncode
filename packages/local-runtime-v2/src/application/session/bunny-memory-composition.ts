@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  coordinatorMayUseMinimaxAccount,
   isBunnyEnabledInConfig,
   isBunnyHelperAgentsEnabledInConfig,
   isBunnyMemoryEnabledInConfig,
+  resolveDefaultMinimaxServicesAccess,
   type MemoryConfig,
 } from '@mavis/config';
 import type { PromptSnapshotSource } from '@mavis/agent-runtime';
@@ -91,6 +93,19 @@ function computerUseGrants(facts: ComputerUseSelectionResolver | undefined): {
   return store ? { computerUseGrants: store } : {};
 }
 
+/** The MiniMax review, passed without a request while Bunny may not use the account services. */
+export function withinCoordinatorAccess(
+  safety: Pick<ContentSafetyService, 'review'>,
+  readConfig: () => LocalRuntimeConfig,
+): Pick<ContentSafetyService, 'review'> {
+  return {
+    review: async (content, scene) =>
+      coordinatorMayUseMinimaxAccount(readConfig())
+        ? safety.review(content, scene)
+        : { pass: true },
+  };
+}
+
 /**
  * The ledger's pre-write review. A stored entry is replayed into every later turn's prompt, so
  * it is reviewed while the caller can still reword it. Without a safety service every write
@@ -103,7 +118,7 @@ type ReviewTelemetry = { failure(input: { scope: 'ledger'; error: unknown }): vo
  * as every Bunny write review's are.
  */
 function bunnyWriteReview(
-  input: { readonly safety?: ContentSafetyService },
+  input: { readonly safety?: Pick<ContentSafetyService, 'review'> },
   telemetry: ReviewTelemetry,
   scene: (typeof SAFETY_SCENE)[keyof typeof SAFETY_SCENE],
 ) {
@@ -126,7 +141,7 @@ function bunnyWriteReview(
  * scene of its own gets a gate of its own, and is then reviewed apart.
  */
 function taskWriteReviews(
-  input: { readonly safety?: ContentSafetyService },
+  input: { readonly safety?: Pick<ContentSafetyService, 'review'> },
   telemetry: ReviewTelemetry,
 ) {
   const dispatch = bunnyWriteReview(input, telemetry, SAFETY_SCENE.BunnyTaskDispatch);
@@ -182,7 +197,9 @@ export function composeBunnyWithMemory(
 ) {
   const state = input.bunnyState;
   const telemetry = state?.telemetry;
-  const writeReview = bunnyWriteReview(input, telemetry, SAFETY_SCENE.BunnyLedgerText);
+  const readConfig = input.product.preparation.configBuilder.config;
+  const reviewed = { safety: input.safety && withinCoordinatorAccess(input.safety, readConfig) };
+  const writeReview = bunnyWriteReview(reviewed, telemetry, SAFETY_SCENE.BunnyLedgerText);
   const workingState = initializeWorkingState({
     db: input.options.bunnyDb,
     messages: input.options.db,
@@ -223,8 +240,8 @@ export function composeBunnyWithMemory(
       // Reset and restore replace the memory directory; a restored memory over the limit is evicted.
       withMemoryLock: (run) => memory.service.store.withReplacement(run),
       workingState: workingState.service,
-      // Task records and reports are reviewed too, whatever model the Session runs.
-      writeReview: taskWriteReviews(input, telemetry),
+      // Task records and reports are reviewed too, under the same access.
+      writeReview: taskWriteReviews(reviewed, telemetry),
       ...(state
         ? {
             bunnyState: {
@@ -675,6 +692,13 @@ function initializeBunnyMemory(options: {
       return { status: 'skipped', reason: 'quota-below-20-percent' };
     const reasoningEffort = input.kind === 'capture' ? ('low' as const) : ('medium' as const);
     const selected = kind === 'capture' ? config().captureModel : config().consolidationModel;
+    // Nobody chose a memory model, so a MiniMax default must not read a custom model's Session.
+    if (
+      !selected &&
+      resolveDefaultMinimaxServicesAccess(options.config()).account &&
+      !coordinatorMayUseMinimaxAccount(options.config())
+    )
+      return { status: 'skipped', reason: 'model-unavailable' };
     try {
       const model = await completion.resolveModel({
         kind,
