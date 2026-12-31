@@ -198,6 +198,8 @@ export interface LocalConversationRuntimeConfig extends LocalRuntimeConfig {
   readonly requestMedia?: Config['requestMedia'];
   /** Post-turn next-message suggestion opt-in — see @mavis/config PromptSuggestionConfig. */
   readonly promptSuggestion?: Config['promptSuggestion'];
+  /** Opt-in to MiniMax services for custom models — see @mavis/config MinimaxServicesConfig. */
+  readonly minimaxServices?: Config['minimaxServices'];
   /** Effective Next Step card opt-in, filled at the host's config read boundary. */
   readonly nextStepBox?: Config['nextStepBox'];
   /** Startup plugin policy also gates frozen plugin Agent execution. */

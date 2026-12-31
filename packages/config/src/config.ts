@@ -156,6 +156,7 @@ import {
   parseAgentRuntimeConfig,
   type AgentRuntimeConfig,
 } from "./agent-runtime-config.js";
+import type { MinimaxServicesConfig } from "./minimax-services.js";
 import { readTrimmedNcodeEnv } from "@mavis/shared/env";
 import { getPrimaryDataDirPath, resolveDataDir } from "./data-dir.js";
 import { normalizeProfileSelector, readProfileEnv } from "./auth-profile.js";
@@ -1185,6 +1186,8 @@ export interface Config extends WorktreeConfig, PtcConfigFields, AdvisorConfigFi
    * `resolvePromptSuggestionEnabled`.
    */
   promptSuggestion: PromptSuggestionConfig;
+  /** MiniMax services for Turns on custom models; see `resolveMinimaxServicesAccess`. */
+  minimaxServices: MinimaxServicesConfig;
   productionParity: boolean;
   nextStepBox: NextStepBoxConfig;
   pluginRecommendation: ReturnType<typeof parsePluginRecommendationConfig>;
@@ -2040,6 +2043,7 @@ const DEFAULTS: Omit<
   promptSuggestion: {
     // Unset: the effective default is resolved with the remote policy.
   },
+  minimaxServices: {},
   productionParity: false,
   nextStepBox: {},
   pluginRecommendation: parsePluginRecommendationConfig({}),
@@ -2495,6 +2499,9 @@ export function resolveConfigFromRaw(
     sessionTitle: section("sessionTitle", (source) => parseSessionTitleConfig(source)),
     promptSuggestion: section("promptSuggestion", (source) =>
       parseExplicitEnabled(source.promptSuggestion),
+    ),
+    minimaxServices: section("minimaxServices", (source) =>
+      parseExplicitEnabled(source.minimaxServices),
     ),
     productionParity: raw.productionParity === true,
     nextStepBox: section("nextStepBox", (source) => parseExplicitEnabled(source.nextStepBox)),

@@ -114,6 +114,7 @@ export interface LocalRuntimeConfig {
   promptConfig?: Config['promptConfig'];
   runawayGuard?: Config['runawayGuard'];
   promptSuggestion?: Config['promptSuggestion'];
+  minimaxServices?: Config['minimaxServices'];
   nextStepBox?: Config['nextStepBox'];
   /** Settings > Storage smart cleanup switch; absent means on. */
   smartCleanup?: Config['smartCleanup'];

@@ -13,7 +13,7 @@ const SECTIONS = [
   'defaultLightModel', 'defaultModel', 'defaultModelContextWindow', 'defaultModelThinking',
   'defaultModelVariant', 'devPort', 'diagnostics', 'goal', 'logLevel', 'logRetentionDays',
   'mcpToolSearch', 'memory', 'mergeRequests', 'miniAppSuggestion', 'minimaxModelContextLimits',
-  'minimaxModelSource', 'minimax_api', 'nextStepBox', 'nexus', 'notifications', 'opencode',
+  'minimaxModelSource', 'minimaxServices', 'minimax_api', 'nextStepBox', 'nexus', 'notifications', 'opencode',
   'permission', 'permissionMode', 'pluginAppearanceStartupFault', 'pluginRecommendation', 'plugins',
   'promptConfig',
   'promptSuggestion', 'provider', 'quotaAutoResume', 'requestMedia', 'review', 'runawayGuard',
