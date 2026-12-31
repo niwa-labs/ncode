@@ -19,7 +19,9 @@ const VISION = {
 };
 const IMAGE_TOOL_PATH = '/mavis/api/v1/mcp/images_understand';
 const ANSWER = 'A RED SQUARE WITH THE WORD NCODE';
-const NO_OCR = /Do not write your own OCR/u;
+/** The hint states facts: what the model cannot see and, if offered, the tool that can. */
+const PROHIBITION = /do not|OCR|switch to|ask (?:the user|them)|no tool in this turn/iu;
+const imageNotes = (text) => text.match(/^.*current model cannot (?:view|read).*$/gmu) ?? [];
 
 const imageUrls = (request) =>
   request.body.messages
@@ -140,10 +142,10 @@ for (const ptc of [false, true]) {
 
         const [first, second, third, fourth] = requests();
         assert.equal(toolNames(first).includes('images_understand'), !ptc);
-        const hint = ptc ? /tools\.images_understand\(/u : /call images_understand/u;
+        const hint = ptc ? /tools\.images_understand\(/u : /images_understand can read it/u;
         assert.match(messagesText(first), /current model cannot read this image inline/u);
         assert.match(messagesText(first), hint);
-        assert.doesNotMatch(messagesText(first), NO_OCR);
+        assert.doesNotMatch(imageNotes(messagesText(first)).join('\n'), PROHIBITION);
         assert.ok(!attachmentPath(first).startsWith(world.workspace));
 
         const calls = world.server.requests.filter(({ pathname }) => pathname === IMAGE_TOOL_PATH);
@@ -190,10 +192,10 @@ for (const ptc of [false, true]) {
     await exec(world, ptc, 'fixture/text-model', attached);
     const [first] = requests();
     assert.match(JSON.stringify(first.body.tools), /images_understand/u);
-    assert.match(messagesText(first), ptc ? /tools\.images_understand\(/u : /call images_understand/u);
+    assert.match(messagesText(first), ptc ? /tools\.images_understand\(/u : /images_understand can read it/u);
   });
 
-  test(`a signed-out text-only custom model is told plainly that it cannot look (${mode})`, async (t) => {
+  test(`a signed-out text-only custom model only gets the bare fact and the path (${mode})`, async (t) => {
     const world = await createWorld(t, { models: ['text-model'] });
     const { attached, onDisk } = writeImages(world);
     const requests = scriptTurns(world, ptc, [
@@ -203,8 +205,12 @@ for (const ptc of [false, true]) {
 
     const [first, second] = requests();
     assert.ok(!JSON.stringify(second.body).includes('images_understand'));
-    assert.match(messagesText(first), NO_OCR);
-    assert.match(messagesText(second).slice(messagesText(first).length), NO_OCR);
+    assert.equal(fs.existsSync(attachmentPath(first)), true);
+    const notes = imageNotes(messagesText(second));
+    assert.equal(notes.length, 2, notes.join('\n'));
+    assert.match(notes[0], /cannot read this image inline\.(?:<|$)/u);
+    assert.match(notes[1], /cannot view (?:this image|them)\.\]/u);
+    assert.doesNotMatch(notes.join('\n'), PROHIBITION);
   });
 }
 

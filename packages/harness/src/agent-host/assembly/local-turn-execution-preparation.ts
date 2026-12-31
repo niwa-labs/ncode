@@ -32,7 +32,7 @@ import { isBtwSideSession } from '../runner/policy/tool-call-gate/side-session-a
 import { LocalTurnInputPreparer } from './local-turn-input-preparation.js';
 import { readTrustedBuiltinAgentProfileIdentity } from './local-turn-tool-catalog-source.js';
 import { isTrustedCoordinator } from './local-turn-tool-authority.js';
-import { imagesUnderstandCall, unseenImageAdvice } from './unseen-image-advice.js';
+import { unseenImageHint } from './unseen-image-hint.js';
 import {
   detectReferencedOfficialHostCapabilityPlugins,
   matcherAliasesFor,
@@ -115,7 +115,7 @@ export class NativeLocalTurnExecutionPreparationSource<
       input.execution.request.executionMode,
       historyMessages,
     );
-    const imagesUnderstand = imagesUnderstandCall(input.execution.assembly.tools);
+    const imageHint = unseenImageHint(input.execution.assembly.tools);
     const prepared = await this.inputPreparer.prepare({
       lease: input.execution.lease,
       session: input.execution.session,
@@ -132,7 +132,7 @@ export class NativeLocalTurnExecutionPreparationSource<
         ? { desktopCapabilities: input.execution.desktopCapabilities }
         : {}),
       history: historyMessages,
-      ...(imagesUnderstand ? { imagesUnderstand } : {}),
+      ...(imageHint ? { unseenImageHint: imageHint } : {}),
       ...coordinatorInput(receiverIsCoordinator),
     });
     const askUserReminder = isForkedChildFirstTurn
@@ -204,7 +204,7 @@ export class NativeLocalTurnExecutionPreparationSource<
             (tool) => tool.def.name.startsWith('computer_'),
           ),
           desktopCapabilities: input.execution.desktopCapabilities,
-          ...(imagesUnderstand ? { imagesUnderstand } : {}),
+          ...(imageHint ? { unseenImageHint: imageHint } : {}),
           ...coordinatorInput(receiverIsCoordinator),
         });
         browserAssets.push(...(preparedSteering.browserAssets ?? []));
@@ -528,8 +528,9 @@ function unseenReadImageNote(
   ) {
     return {};
   }
-  const advice = unseenImageAdvice(imagesUnderstandCall(tools));
-  return { unseenImageNote: `[Note: the current model cannot view this image. ${advice}]` };
+  return {
+    unseenImageNote: `[Note: the current model cannot view this image.${unseenImageHint(tools)}]`,
+  };
 }
 
 /**

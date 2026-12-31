@@ -24,8 +24,8 @@ export interface PtcOuterMediaProjection {
 export function projectPtcOuterMedia(
   media: readonly PtcMediaDelivery[],
   capabilities: MultimodalAttachmentCapabilities | undefined,
-  /** What a model that cannot view the images should do about them. */
-  imageAdvice?: string,
+  /** Names the tool that can read images the model cannot view. */
+  unseenImageHint?: string,
 ): PtcOuterMediaProjection {
   const candidates = media.flatMap((delivery, index) => {
     const content = delivery.content;
@@ -76,7 +76,7 @@ export function projectPtcOuterMedia(
       status: state.status,
       ...(state.refs.length > 0 ? { refs: state.refs } : {}),
     })),
-    notes: multimodalDemotionTextNotes(selected.demoted, imageAdvice),
+    notes: multimodalDemotionTextNotes(selected.demoted, unseenImageHint),
   };
 }
 

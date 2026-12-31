@@ -314,26 +314,24 @@ export function multimodalDemotionReasonCounts(
 
 export function multimodalDemotionTextNotes(
   demoted: readonly DemotedMultimodalAttachment<MultimodalAttachmentCandidate>[],
-  /** What a model that cannot view images should do about them; a host that knows its tools sets it. */
-  imageAdvice?: string,
+  /** Names the tool that can read images the model cannot view; appended to their note. */
+  unseenImageHint = '',
 ): string[] {
   if (demoted.length === 0) return [];
   const counts = multimodalDemotionReasonCounts(demoted);
   const notes: string[] = [];
-  const unseenImages =
-    imageAdvice === undefined
-      ? 0
-      : demoted.filter((item) => item.reason === 'unsupported_model' && item.kind === 'image')
-          .length;
+  const unseenImages = demoted.filter(
+    (item) => item.reason === 'unsupported_model' && item.kind === 'image',
+  ).length;
   if (unseenImages > 0) {
     notes.push(
-      `[Note: ${unseenImages} image(s) were received but the current model cannot view them. ${imageAdvice}]`,
+      `[Note: ${unseenImages} image(s) were received but the current model cannot view them.${unseenImageHint}]`,
     );
   }
   const unsupported = (counts.get('unsupported_model') ?? 0) - unseenImages;
   if (unsupported > 0) {
     notes.push(
-      `[Note: ${unsupported} media attachment(s) were received but the current model cannot view their modality. Ask the user for a text description if needed.]`,
+      `[Note: ${unsupported} media attachment(s) were received but the current model cannot view their modality.]`,
     );
   }
   const capped =
