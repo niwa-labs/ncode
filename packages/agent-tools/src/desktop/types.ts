@@ -88,6 +88,11 @@ export interface LocalRuntimeToolContext extends ToolExecutionContext {
    * stripped by the daemon at attach time and again at spawn.
    */
   readonly toolEnv?: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>> };
+  /**
+   * Frozen from the final Turn catalog when the model cannot take images: what
+   * `read` adds to an image the model will not see.
+   */
+  readonly unseenImageNote?: string;
   /** Frozen from the final Turn catalog; false keeps ordinary Bash synchronous. */
   readonly allowBashAutoPromotion?: boolean;
   /**

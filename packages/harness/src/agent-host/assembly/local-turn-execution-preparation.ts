@@ -13,6 +13,7 @@ import {
   computerUseGrantRoute,
   reconcileSteeredComputerUseGrant,
 } from '../preparation/computer-use-grant-policy.js';
+import { modelCapabilities } from '../preparation/system-prompt/reminder-blocks.js';
 import { resolveTurnWakeLabel } from '../preparation/turn-wake-reasons.js';
 import {
   resolveAskUserReminder,
@@ -31,6 +32,7 @@ import { isBtwSideSession } from '../runner/policy/tool-call-gate/side-session-a
 import { LocalTurnInputPreparer } from './local-turn-input-preparation.js';
 import { readTrustedBuiltinAgentProfileIdentity } from './local-turn-tool-catalog-source.js';
 import { isTrustedCoordinator } from './local-turn-tool-authority.js';
+import { imagesUnderstandCall, unseenImageAdvice } from './unseen-image-advice.js';
 import {
   detectReferencedOfficialHostCapabilityPlugins,
   matcherAliasesFor,
@@ -113,6 +115,7 @@ export class NativeLocalTurnExecutionPreparationSource<
       input.execution.request.executionMode,
       historyMessages,
     );
+    const imagesUnderstand = imagesUnderstandCall(input.execution.assembly.tools);
     const prepared = await this.inputPreparer.prepare({
       lease: input.execution.lease,
       session: input.execution.session,
@@ -129,6 +132,7 @@ export class NativeLocalTurnExecutionPreparationSource<
         ? { desktopCapabilities: input.execution.desktopCapabilities }
         : {}),
       history: historyMessages,
+      ...(imagesUnderstand ? { imagesUnderstand } : {}),
       ...coordinatorInput(receiverIsCoordinator),
     });
     const askUserReminder = isForkedChildFirstTurn
@@ -200,6 +204,7 @@ export class NativeLocalTurnExecutionPreparationSource<
             (tool) => tool.def.name.startsWith('computer_'),
           ),
           desktopCapabilities: input.execution.desktopCapabilities,
+          ...(imagesUnderstand ? { imagesUnderstand } : {}),
           ...coordinatorInput(receiverIsCoordinator),
         });
         browserAssets.push(...(preparedSteering.browserAssets ?? []));
@@ -508,7 +513,23 @@ function createToolContext(
     ...(isForkChild ? { isForkChild: true } : {}),
     ...(forkBoilerplateInHistory ? { forkBoilerplateInHistory: true } : {}),
     ...reportReplyChannel(execution.request),
+    ...unseenReadImageNote(execution),
   };
+}
+
+/** Only for a `read` the model calls itself; run_code reports the images of its children. */
+function unseenReadImageNote(
+  execution: LocalTurnExecutionInput,
+): Pick<LocalRuntimeTurnToolContext, 'unseenImageNote'> {
+  const { tools } = execution.assembly;
+  if (
+    modelCapabilities(execution.preparation.agentConfig)?.support_image === true ||
+    !tools.some((tool) => tool.def.name === 'read')
+  ) {
+    return {};
+  }
+  const advice = unseenImageAdvice(imagesUnderstandCall(tools));
+  return { unseenImageNote: `[Note: the current model cannot view this image. ${advice}]` };
 }
 
 /**

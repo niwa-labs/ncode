@@ -36,6 +36,7 @@ import { assertAgentHostCapabilityAvailable } from '../empty-dependencies.js';
 import { rootSessionContextMode } from '../preparation/session-read.js';
 import { messagesCarrySessionId } from '../compaction/session-identity.js';
 import { escapeXmlAttribute } from '../xml-attribute.js';
+import { unseenImageAdvice, type ImagesUnderstandCall } from './unseen-image-advice.js';
 import {
   prepareLocalInlineMedia,
   type LocalAttachmentImageEncoding,
@@ -239,6 +240,8 @@ export interface LocalTurnInputPreparationRequest {
    * tells it so instead of naming the tool.
    */
   readonly receiverIsCoordinator?: boolean;
+  /** How this Turn reaches images_understand; absent when its tools do not include it. */
+  readonly imagesUnderstand?: ImagesUnderstandCall;
 }
 
 export interface PreparedLocalTurnInput {
@@ -345,6 +348,7 @@ export class LocalTurnInputPreparer {
       selectedMedia.inlinedKeys,
       capabilities,
       selectedMedia,
+      input.imagesUnderstand,
     );
     const skillBlock =
       contextMode === 'mini' || contextMode === 'core' || contextMode === 'deep'
@@ -525,6 +529,8 @@ export class LocalTurnInputPreparer {
     readonly provenance: AgentHostTurnProvenance;
     readonly messageIndexOffset: number;
     readonly computerUseAvailable?: boolean;
+    /** As on `LocalTurnInputPreparationRequest`. */
+    readonly imagesUnderstand?: ImagesUnderstandCall;
     readonly desktopCapabilities?: AgentHostTurnCapabilityView;
     /** As on `LocalTurnInputPreparationRequest`. */
     readonly receiverIsCoordinator?: boolean;
@@ -554,7 +560,13 @@ export class LocalTurnInputPreparer {
       this.options.inlineMediaFs ?? this.options.fs,
     );
     const reminderBlocks = [
-      buildAttachmentReminder(attachments, selectedMedia.inlinedKeys, capabilities, selectedMedia),
+      buildAttachmentReminder(
+        attachments,
+        selectedMedia.inlinedKeys,
+        capabilities,
+        selectedMedia,
+        input.imagesUnderstand,
+      ),
       buildSlashSkillReminder(canonical, input.preparation.agentConfig),
     ].filter((block): block is string => Boolean(block));
     const projected = await this.projectCanonicalUserInput({
@@ -895,6 +907,8 @@ interface AttachmentReminderContext {
   readonly dimensionNotes: ReadonlyMap<string, string>;
   /** Why the model provider would reject media that was therefore not inlined. */
   readonly rejectedReasons: ReadonlyMap<string, string>;
+  /** How this Turn reaches images_understand, for images the model cannot take. */
+  readonly imagesUnderstand: ImagesUnderstandCall | undefined;
   /** Running count of inline media, shared across the attachment elements of one reminder. */
   inlineCount: number;
 }
@@ -909,6 +923,7 @@ function buildAttachmentReminder(
   inlinedKeys: ReadonlySet<string>,
   capabilities: LocalMultimodalAttachmentCapabilities | undefined,
   mediaNotes: AttachmentMediaNotes = {},
+  imagesUnderstand?: ImagesUnderstandCall,
 ): string {
   if (entries.length === 0) return '';
   // 内联序号按清单里 inline="true" 的条目顺序从 1 开始，与模型收到的媒体顺序一致。一次发多条消息
@@ -918,6 +933,7 @@ function buildAttachmentReminder(
     capabilities,
     dimensionNotes: mediaNotes.dimensionNotes ?? new Map(),
     rejectedReasons: mediaNotes.rejectedReasons ?? new Map(),
+    imagesUnderstand,
     inlineCount: 0,
   };
   const lines = entries.map((entry) => renderAttachmentElement(entry, context));
@@ -1011,7 +1027,12 @@ function preparedAttachmentElement(
   return [
     `<attachment name="${escapeXmlAttribute(prepared.fileName)}" mime="${escapeXmlAttribute(prepared.mimeType)}" path="${escapeXmlAttribute(prepared.filePath)}" message_index="${entry.messageIndex + 1}" kind="${prepared.kind}" inline="${inline}">`,
     rejectedReason === undefined
-      ? attachmentWorkflowInstruction(prepared.kind, inlineIndex, context.capabilities)
+      ? attachmentWorkflowInstruction(
+          prepared.kind,
+          inlineIndex,
+          context.capabilities,
+          context.imagesUnderstand,
+        )
       : rejectedMediaInstruction(prepared.kind, rejectedReason),
     ...(dimensionNote ? [dimensionNote] : []),
     '</attachment>',
@@ -1059,6 +1080,7 @@ function attachmentWorkflowInstruction(
   kind: LocalTurnPreparedAttachment['kind'],
   inlineIndex: number | undefined,
   capabilities: LocalMultimodalAttachmentCapabilities | undefined,
+  imagesUnderstand: ImagesUnderstandCall | undefined,
 ): string {
   if (inlineIndex !== undefined) {
     const position = `This media attachment is also provided inline as media item ${inlineIndex} of this message.`;
@@ -1067,7 +1089,7 @@ function attachmentWorkflowInstruction(
       : position;
   }
   if (kind === 'image' && capabilities?.support_image !== true) {
-    return 'The current model cannot read this image inline. Do not use the read tool to infer its visual contents. If images_understand is available, pass the exact path to it; otherwise explain the limitation and ask the user to switch to a multimodal model or provide a text description.';
+    return `The current model cannot read this image inline, and the read tool cannot show it either. ${unseenImageAdvice(imagesUnderstand)}`;
   }
   if (kind === 'video' && capabilities?.support_video !== true) {
     return 'The current model cannot read this video inline. Do not use the read tool to infer its visual contents. If videos_understand is available, pass the exact path to it; otherwise explain the limitation and ask the user to switch to a multimodal model or provide a text description.';

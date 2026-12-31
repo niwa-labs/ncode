@@ -88,6 +88,7 @@ import {
   mediaDeliverySummary,
   projectPtcOuterMedia,
 } from '../runner/ptc/media-projection.js';
+import { includesImagesUnderstand, unseenImageAdvice } from './unseen-image-advice.js';
 import { buildOuterText, withReturnSpill } from '../runner/ptc/outer-result-text.js';
 import {
   createPtcProgramTiming,
@@ -917,7 +918,11 @@ export function createPtcRunCodeTool(
               finalBatch,
             );
 
-            const media = projectPtcOuterMedia(snapshotMedia, modelCapabilities(finalCtx));
+            const media = projectPtcOuterMedia(
+              snapshotMedia,
+              modelCapabilities(finalCtx),
+              unseenImageAdvice(includesImagesUnderstand(childTools) ? 'run_code' : undefined),
+            );
             const toolNames = new Map<string, string>(
               snapshotChildCalls.map((call) => [call.child_tool_call_id, call.tool_name] as const),
             );

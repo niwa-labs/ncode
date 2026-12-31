@@ -252,7 +252,12 @@ export class LocalReadTool implements ToolImpl<
       const version = seen.reached ? seen.observed : observed;
       if (version && !signal?.aborted) rememberFileVersion(ctx.sessionId, version);
     }
-    return appendNestedDirectoryInstructions(result, instructionScope, readAbs, signal);
+    return appendNestedDirectoryInstructions(
+      withUnseenImageNote(result, ctx.unseenImageNote),
+      instructionScope,
+      readAbs,
+      signal,
+    );
   }
 
   /**
@@ -289,6 +294,15 @@ export class LocalReadTool implements ToolImpl<
       throw err;
     }
   }
+}
+
+function withUnseenImageNote(result: ToolResult, note: string | undefined): ToolResult {
+  const { content } = result;
+  if (!note || !Array.isArray(content)) return result;
+  const hasImage = content.some(
+    (block) => block.type === 'image' && block.mimeType?.startsWith('image/') === true,
+  );
+  return hasImage ? { ...result, content: [...content, { type: 'text', text: note }] } : result;
 }
 
 /**
