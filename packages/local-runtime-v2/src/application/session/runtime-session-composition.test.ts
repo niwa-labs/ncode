@@ -1,9 +1,9 @@
-import { recordSessionMinimaxServices } from '@mavis/config';
+import { coordinatorMayUseMinimaxAccount, recordSessionMinimaxServices } from '@mavis/config';
 import { describe, expect, it, vi } from 'vitest';
 
 import { SAFETY_SCENE } from '../../service/content-safety/index.js';
 import type { LocalRuntimeConfig } from '../../service/model-system/index.js';
-import { withinCoordinatorAccess } from './bunny-memory-composition.js';
+import { createCoordinatorAccess, withinCoordinatorAccess } from './bunny-memory-composition.js';
 import {
   createConfigFieldSafetyReviewPort,
   isUnmanagedDefaultModel,
@@ -175,7 +175,7 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
     const review = vi.fn(async () => ({ pass: false as const, errorKind: 'rejected' as const }));
     const ports = [
       createConfigFieldSafetyReviewPort(() => config, { review }),
-      withinCoordinatorAccess({ review }, () => config),
+      withinCoordinatorAccess({ review }, async () => coordinatorMayUseMinimaxAccount(config)),
     ];
     recordSessionMinimaxServices('root', { account: false, matrix: false }, true);
     for (const port of ports) {
@@ -185,5 +185,19 @@ describe('isUnmanagedDefaultModel and createConfigFieldSafetyReviewPort', () => 
     recordSessionMinimaxServices('root', { account: true, matrix: true }, true);
     for (const port of ports) await port.review('text', SAFETY_SCENE.BunnyItemName);
     expect(review).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets the saved model of a restored coordinator decide before its first Turn', async () => {
+    const access = (id: string, model: string | null) =>
+      createCoordinatorAccess({
+        config: () => makeConfig({ defaultModel: 'minimax/MiniMax-M3' }),
+        mainSessionId: () => id,
+        savedModel: async () => model,
+      })();
+    await expect(access('unknown', null)).resolves.toBe(true);
+    await expect(access('restored', 'minimax/MiniMax-M3')).resolves.toBe(true);
+    await expect(access('restored-custom', 'custom_provider:own/m')).resolves.toBe(false);
+    recordSessionMinimaxServices('restored-custom', { account: true, matrix: true }, true);
+    await expect(access('restored-custom', 'custom_provider:own/m')).resolves.toBe(true);
   });
 });

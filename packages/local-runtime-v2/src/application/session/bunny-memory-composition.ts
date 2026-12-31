@@ -5,7 +5,10 @@ import {
   isBunnyEnabledInConfig,
   isBunnyHelperAgentsEnabledInConfig,
   isBunnyMemoryEnabledInConfig,
+  readSessionMinimaxServices,
+  recordSessionMinimaxServices,
   resolveDefaultMinimaxServicesAccess,
+  resolveMinimaxServicesAccess,
   type MemoryConfig,
 } from '@mavis/config';
 import type { PromptSnapshotSource } from '@mavis/agent-runtime';
@@ -96,13 +99,37 @@ function computerUseGrants(facts: ComputerUseSelectionResolver | undefined): {
 /** The MiniMax review, passed without a request while Bunny may not use the account services. */
 export function withinCoordinatorAccess(
   safety: Pick<ContentSafetyService, 'review'>,
-  readConfig: () => LocalRuntimeConfig,
+  mayUseAccount: () => Promise<boolean>,
 ): Pick<ContentSafetyService, 'review'> {
   return {
     review: async (content, scene) =>
-      coordinatorMayUseMinimaxAccount(readConfig())
-        ? safety.review(content, scene)
-        : { pass: true },
+      (await mayUseAccount()) ? safety.review(content, scene) : { pass: true },
+  };
+}
+
+/**
+ * Whether Bunny may use the account services. After a restart its saved conversation has run no
+ * Turn yet, so the model saved with the conversation decides until the next one.
+ */
+export function createCoordinatorAccess(input: {
+  readonly config: () => Pick<LocalRuntimeConfig, 'defaultModel' | 'minimaxServices'>;
+  readonly mainSessionId: () => string | undefined;
+  readonly savedModel: (sessionId: string) => Promise<string | null | undefined>;
+}): () => Promise<boolean> {
+  return async () => {
+    const sessionId = input.mainSessionId();
+    if (sessionId && !readSessionMinimaxServices(sessionId)) {
+      const saved = await input.savedModel(sessionId);
+      const providerId = saved?.split('/', 1)[0];
+      // A Turn that started meanwhile knows better.
+      if (providerId && !readSessionMinimaxServices(sessionId))
+        recordSessionMinimaxServices(
+          sessionId,
+          resolveMinimaxServicesAccess({ providerId, config: input.config() }),
+          true,
+        );
+    }
+    return coordinatorMayUseMinimaxAccount(input.config());
   };
 }
 
@@ -198,7 +225,13 @@ export function composeBunnyWithMemory(
   const state = input.bunnyState;
   const telemetry = state?.telemetry;
   const readConfig = input.product.preparation.configBuilder.config;
-  const reviewed = { safety: input.safety && withinCoordinatorAccess(input.safety, readConfig) };
+  const mayUseAccount = createCoordinatorAccess({
+    config: readConfig,
+    mainSessionId: () => memory.conversationSearch.currentMainSessionId(),
+    savedModel: async (sessionId) =>
+      (await input.sessionSystem.repositories.sessions.get(sessionId))?.effectiveModel,
+  });
+  const reviewed = { safety: input.safety && withinCoordinatorAccess(input.safety, mayUseAccount) };
   const writeReview = bunnyWriteReview(reviewed, telemetry, SAFETY_SCENE.BunnyLedgerText);
   const workingState = initializeWorkingState({
     db: input.options.bunnyDb,
@@ -212,6 +245,7 @@ export function composeBunnyWithMemory(
   });
   let spaceTidy: BunnySpaceTidyService | undefined;
   const memory = initializeRuntimeBunnyMemory(input, files, {
+    mayUseAccount,
     // The ledger tool shares remember's main-conversation check and user-message source.
     tools: (source) => (identity) => workingState.tools(source, identity),
     readWorkingState: () => workingState.service.renderEvidence(),
@@ -385,6 +419,8 @@ export function initializeRuntimeBunnyMemory(
   },
   files: Pick<WorkspaceFileService, 'bindSaveInterceptor'>,
   extras: {
+    /** Whether text of Bunny's conversation may reach a MiniMax model nobody chose. */
+    readonly mayUseAccount?: () => Promise<boolean>;
     /** Further Bunny product tools that read the main conversation through the memory source. */
     readonly tools?: (
       source: BunnyMemorySessionSource,
@@ -415,6 +451,7 @@ export function initializeRuntimeBunnyMemory(
   });
   const memory = initializeBunnyMemory({
     readWorkingState: extras.readWorkingState,
+    mayUseAccount: extras.mayUseAccount,
     ...(extras.afterLint ? { afterLint: extras.afterLint } : {}),
     ...input.options,
     preparation: input.preparation,
@@ -611,6 +648,7 @@ function initializeBunnyMemory(options: {
   memoryWritten: (write: BunnyMemoryWrite) => void;
   readWorkingState?: () => string;
   search?: ConstructorParameters<typeof BunnyMemoryService>[0]['search'];
+  mayUseAccount?: () => Promise<boolean>;
   /** Upkeep run in the daily idle window after memory: the space context tidy. */
   afterLint?: { run(): Promise<unknown>; stop(): void };
 }) {
@@ -696,7 +734,7 @@ function initializeBunnyMemory(options: {
     if (
       !selected &&
       resolveDefaultMinimaxServicesAccess(options.config()).account &&
-      !coordinatorMayUseMinimaxAccount(options.config())
+      (await options.mayUseAccount?.()) === false
     )
       return { status: 'skipped', reason: 'model-unavailable' };
     try {
