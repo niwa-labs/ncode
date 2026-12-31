@@ -37,6 +37,21 @@ The coding-agent subprocess loader (`src/experimental/source-resolver.ts`) resol
 
 All `src/**`, `test/**`, docs, and asset files under `packages/{agent,ai,coding-agent,tui}` are byte-identical to the pinned upstream trees except where a ledger entry below records the delta: packaging adaptations (per-package `package.json`, vendor-root `tsconfig.base.json`) and behavior patches re-applied per the §5.1 patch registry (`state/w01-patch-registry.md`).
 
+### 2026-12-31 — vendored Pi changes of MiniMax Code 0.9.4, applied to the 1.9.0 pin
+
+- Reason: MiniMax Code 0.9.2-0.9.4 patches an older vendored Pi. Each patch the newer pin does not already contain is re-applied here; the rest are covered by the pin.
+- Change:
+  - `packages/coding-agent/src/utils/{shell.ts,windows-job-object.ts}`, `src/core/tools/bash.ts` (registry №11, №41, №42, №45): graceful tree termination before the forced kill, one parent-death guardian per host process, Git Bash lookup and `SystemRoot` resolution, and a per-invocation Windows Job Object through the optional native helper. `prewarmWindowsJobHost` is exported from the package.
+  - `packages/coding-agent/src/core/tools/{edit,write,read}.ts`: hosts may supply `realpath` for the file mutation queue, and custom read operations are not probed through the local filesystem.
+  - `packages/ai/src/api/{google-shared,google-generative-ai,google-vertex}.ts`: consecutive user parts share one user turn, tool media Gemini cannot nest follows the function responses, unsigned current-turn calls carry the documented placeholder on the Gemini Developer API only, function calls wait until the response can no longer fail (`createGooglePartGate`), and Gemini 4 uses the beta Vertex endpoint.
+  - `packages/ai/src/auth/{types.ts,oauth/openai-codex.ts}`: `requireLocalCallback` fails a browser login whose callback port is taken, and the callback server closes when the authorization URL cannot be shown.
+  - `packages/ai/src/utils/headers.ts`: header iteration works with `Headers` implementations without `entries()`.
+  - `packages/agent/src/{agent-loop,agent}.ts`: `runAgentLoop` delegates to `executeAgentLoop`, so a long run does not keep the caller's original context alive.
+  - `packages/mcp/src/client.ts`: `callTool` accepts request `_meta`.
+- Not applied: the `output_limit` stop of the Bash tool and the multi-hop Gemini 4 continuation.
+- Test: `packages/coding-agent/test/{bash-process-observation,graceful-terminate,file-mutation-queue}.test.ts`, `packages/ai/test/{google-shared-*,google-vertex-api-key-resolution,openai-codex-oauth,overflow,anthropic-eager-tool-input-compat}.test.ts`, `packages/agent/test/{agent,agent-loop}.test.ts`.
+- Removal condition: upstream Pi ships equivalent behavior.
+
 ### 2026-12-11 — preserve replaced `beforeToolCall` `args`, settle rejecting `onUpdate` promises, and enforce active JS `maxComputeMs` (`packages/agent/src/agent-loop.ts`, `packages/codemode`)
 
 - Reason:

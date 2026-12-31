@@ -433,8 +433,7 @@ weakens those checks.
 `requestMedia.image.max_width`, `max_height` and `max_base64_bytes` set the size every
 image entering the conversation is encoded to, for tool results and attachments alike,
 and it is the only resize applied to Read tool images, attached images and browser
-screenshots. `requestMedia.recoveryDivisor` sets how much of the images a rejected
-request keeps when it is resent. Invalid values fall back to the defaults field by field.
+screenshots. Invalid values fall back to the defaults field by field.
 
 Each request also stays within an image-count and request-body budget. When a provider
 rejects a request for carrying too many images or too many bytes, the turn drops the

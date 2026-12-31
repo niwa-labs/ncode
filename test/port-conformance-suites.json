@@ -453,7 +453,9 @@
         "third_party/pi-mono/packages/coding-agent/test/exif-orientation.test.ts",
         "third_party/pi-mono/packages/coding-agent/test/suite/regressions/11613-bash-timeout-after-shell-exit.test.ts",
         "third_party/pi-mono/packages/coding-agent/test/read-truncation-options.test.ts",
-        "third_party/pi-mono/packages/coding-agent/test/windows-encoding.test.ts"
+        "third_party/pi-mono/packages/coding-agent/test/windows-encoding.test.ts",
+        "third_party/pi-mono/packages/coding-agent/test/bash-process-observation.test.ts",
+        "third_party/pi-mono/packages/coding-agent/test/graceful-terminate.test.ts"
       ]
     }
   },
@@ -1141,6 +1143,7 @@
       "third_party/pi-mono/packages/coding-agent/test/bash-close-hang-windows.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/bash-execution-width.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/bash-executor-truncation.test.ts",
+      "third_party/pi-mono/packages/coding-agent/test/bash-process-observation.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/block-images.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/branch-summarization.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/branch-summary-extensions.test.ts",
@@ -1218,6 +1221,7 @@
       "third_party/pi-mono/packages/coding-agent/test/git-merge-and-resolve-extension.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/git-ssh-url.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/git-update.test.ts",
+      "third_party/pi-mono/packages/coding-agent/test/graceful-terminate.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/grep-operations.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/http-dispatcher.test.ts",
       "third_party/pi-mono/packages/coding-agent/test/image-process.test.ts",
