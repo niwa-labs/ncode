@@ -50,6 +50,14 @@ const systemText = ({ body }) =>
 const offered = (request) =>
   [...new Set(`${JSON.stringify(request.body.tools)}${systemText(request)}`.match(SERVICE_NAMES))]
     .sort();
+/** A request without the messages of earlier turns, which keep the reminder of their own model. */
+function currentTurn({ body }) {
+  const start = body.messages.findLastIndex(
+    (message) => message.role === 'user' && /_PROMPT/u.test(JSON.stringify(message)),
+  );
+  const messages = body.messages.filter(({ role }, index) => role === 'system' || index >= start);
+  return JSON.stringify({ ...body, messages });
+}
 /** Requests that brought text of the session to a MiniMax host, apart from its own model's. */
 const leaks = (requests) =>
   requests
@@ -105,7 +113,9 @@ async function turn(world, { model, ptc, args = [], permission = 'smart', call, 
 function assertWithheld({ requests, models }) {
   assert.ok(models.length >= 2 && models.every(isCustom));
   assert.match(models[0].rawBody, /CANARY_PROMPT/u);
-  for (const request of models) assert.deepEqual(offered(request), []);
+  for (const request of models) {
+    assert.deepEqual(currentTurn(request).match(SERVICE_NAMES), null);
+  }
   assert.deepEqual(leaks(requests), []);
   assert.ok(!requests.some(({ pathname }) => pathname.startsWith(MODEL_PATH)));
 }
@@ -113,7 +123,8 @@ function assertWithheld({ requests, models }) {
 function assertOffered({ requests, models }) {
     // A MiniMax model takes images itself, so it never gets images_understand.
   const tools = isCustom(models[0]) ? ['images_understand'] : [];
-  for (const name of [...tools, 'web_search', 'website_deploy', 'mcode-tools']) assert.ok(offered(models[0]).includes(name), `${name} is missing`);
+  for (const name of [...tools, 'web_search', 'website_deploy']) assert.ok(offered(models[0]).includes(name), `${name} is missing`);
+  assert.match(models[0].rawBody, /- mcode-tools-master:/u);
   assert.ok(leaks(requests).includes(PERMISSION_CHECK), 'The permission check was not used');
 }
 
@@ -125,7 +136,6 @@ for (const ptc of [false, true]) {
       signIn(world);
       const result = await turn(world, { model: CUSTOM, ptc });
       assertWithheld(result);
-      for (const { rawBody } of result.models) assert.doesNotMatch(rawBody, SERVICE_NAMES);
       assert.match(
         result.models[1].rawBody,
         /PERMISSION_CONFIRMATION_UNAVAILABLE|Permission denied by user/u,
