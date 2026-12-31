@@ -338,7 +338,7 @@ test('KV-CACHE-2a: main turn -> compaction shares exact KV-cache prefix at xhigh
       {
         id: 'fixture-model',
         reasoning: true,
-        limit: { context: 16384, output: 2048 },
+        limit: { context: 32768, output: 2048 },
         compat: { supportsLongCacheRetention: true },
         thinking: {
           effortOptions: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
@@ -375,7 +375,7 @@ test('KV-CACHE-2a: main turn -> compaction shares exact KV-cache prefix at xhigh
           {
             id: 'bash-big-1',
             name: 'bash',
-            args: { command: 'node -e "console.log(\'ALPHA_LINE \'.repeat(3000))"' },
+            args: { command: 'node -e "console.log(\'ALPHA_LINE \'.repeat(6000))"' },
           },
         ],
       };
@@ -383,10 +383,10 @@ test('KV-CACHE-2a: main turn -> compaction shares exact KV-cache prefix at xhigh
     if (step === 2) {
       return {
         usage: {
-          prompt_tokens: 10500,
+          prompt_tokens: 21000,
           completion_tokens: 60,
-          total_tokens: 10560,
-          prompt_tokens_details: { cached_tokens: 8000 },
+          total_tokens: 21060,
+          prompt_tokens_details: { cached_tokens: 16000 },
         },
         text: `FIRST_BIG_ACK\n${LARGE_PAYLOAD.slice(0, 2000)}`,
       };
@@ -496,7 +496,7 @@ test('KV-CACHE-2b: main turn -> compaction shares prefix and strips trailing cac
         models: {
           'anthropic-fixture-model': {
             reasoning: true,
-            limit: { context: 16384, output: 2048 },
+            limit: { context: 32768, output: 2048 },
             thinking: {
               effortOptions: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
               defaultEffort: 'medium',
@@ -533,7 +533,7 @@ test('KV-CACHE-2b: main turn -> compaction shares prefix and strips trailing cac
           {
             id: 'bash-anth-big',
             name: 'bash',
-            args: { command: 'node -e "console.log(\'BETA_LINE \'.repeat(3000))"' },
+            args: { command: 'node -e "console.log(\'BETA_LINE \'.repeat(6000))"' },
           },
         ],
       };
@@ -541,8 +541,8 @@ test('KV-CACHE-2b: main turn -> compaction shares prefix and strips trailing cac
     if (step === 2) {
       return {
         usage: {
-          input_tokens: 2500,
-          cache_read_input_tokens: 8000,
+          input_tokens: 5000,
+          cache_read_input_tokens: 16000,
           cache_creation_input_tokens: 0,
           output_tokens: 60,
         },

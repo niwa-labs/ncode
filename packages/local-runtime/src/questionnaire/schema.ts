@@ -29,4 +29,14 @@ export const QUESTIONNAIRE_MIGRATIONS: Migration[] = [
       ALTER TABLE questionnaire_requests ADD COLUMN origin_channel_context_json TEXT;
     `,
   },
+  {
+    // Same ledger, version and DDL as local-runtime-v2's copy of this list. V2
+    // reads the column through its own connection and does not run its copy when
+    // this package opened the database, so the column has to be added here too.
+    // Questionnaires owned by this package leave it NULL.
+    version: 36,
+    sql: `
+      ALTER TABLE questionnaire_requests ADD COLUMN response_mode TEXT;
+    `,
+  },
 ];

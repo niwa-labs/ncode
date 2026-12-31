@@ -4425,6 +4425,7 @@
     "packages/local-runtime-v2/test/integration/session-stop-cascade.integration.test.ts",
     "packages/local-runtime-v2/test/integration/session-system-project-list-query.integration.test.ts",
     "packages/local-runtime-v2/test/integration/session-system-queue-repository.integration.test.ts",
+    "packages/local-runtime-v2/test/integration/shared-database-schema.integration.test.ts",
     "packages/local-runtime-v2/test/integration/steering-delegation.e2e.test.ts",
     "packages/local-runtime-v2/test/integration/turn-done-inventory.e2e.test.ts",
     "packages/local-runtime-v2/test/integration/unified-compaction-durable-ready.e2e.test.ts",
