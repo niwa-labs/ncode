@@ -7,7 +7,7 @@ installers and registry packages.
 
 | Concern | Version or revision |
 | --- | --- |
-| Ncode CLI and workspace | 0.6.0 |
+| Ncode CLI and workspace | 0.6.1 |
 | Upstream MCode | 0.9.4 |
 | Git fork base | `17405ed74dc78f592f16e0e486ec6330f31879fc` |
 | Earlier upstream source extraction | `9b9885e42a3cf1a3df1cfa52a46e4fdb034cfcee` in `release/extraction.json` |

@@ -1,5 +1,10 @@
 # Ncode changelog
 
+## 0.6.1 · 2027-01-01
+
+- **Fixed**: after a terminal was closed while Ncode was starting its background process, later launches exited with a `spawn.lock` error. The leftover lock is now removed on the next launch.
+- **Context sizes look the same everywhere**: a custom model with a 1048576 token window is listed as `1M`, in line with `400K` and `512K`.
+
 ## 0.6.0 · 2027-01-01
 
 - **MiniMax Code 0.9.4**: Ncode is now based on upstream 0.9.4. New here are plugin marketplaces (`/plugins`, `ncode plugin marketplace`), external assistants, storage smart cleanup, moving a Session to another project, model failover, the `review-link` status item, a limit on pasted text, faster Bunny, and runtime texts in Russian, German, Spanish and Brazilian Portuguese.
