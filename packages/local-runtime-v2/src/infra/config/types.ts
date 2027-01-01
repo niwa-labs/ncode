@@ -126,6 +126,7 @@ export interface LocalRuntimeConfig {
   productionParity?: Config['productionParity'];
   miniAppSuggestion?: Config['miniAppSuggestion'];
   minimaxServices?: Config['minimaxServices'];
+  toolGroups?: Config['toolGroups'];
   nextStepBox?: Config['nextStepBox'];
   genUi?: Config['genUi'];
   /** Settings > Storage smart cleanup switch; absent means on. */

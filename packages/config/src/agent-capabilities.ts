@@ -1,4 +1,8 @@
-import type { MinimaxServicesAccess } from './minimax-services.js';
+import {
+  isToolGroupOn,
+  mayUseAccountTools,
+  type MinimaxServicesAccess,
+} from './minimax-services.js';
 
 export const AGENT_BUILTIN_TOOL_IDS = [
   'read',
@@ -164,7 +168,7 @@ export interface ResolvedAgentCapabilities {
     delegation: boolean;
     webSearch: boolean;
   };
-  /** Set only for a Turn that may not reach every MiniMax service; see `withMinimaxServicesAccess`. */
+  /** Set only for a Turn with something off limits; see `withMinimaxServicesAccess`. */
   minimaxServices?: MinimaxServicesAccess;
 }
 
@@ -406,7 +410,9 @@ export function isAgentBuiltinToolEnabled(
   capabilities: ResolvedAgentCapabilities,
   toolName: AgentBuiltinToolId,
 ): boolean {
-  if (toolName === 'website_deploy' && capabilities.minimaxServices?.account === false) return false;
+  const access = capabilities.minimaxServices;
+  if (toolName === 'website_deploy' && !mayUseAccountTools(access)) return false;
+  if (toolName === 'web_fetch' && !isToolGroupOn(access, 'webFetch')) return false;
   return capabilities.tools === undefined || capabilities.tools.includes(toolName);
 }
 

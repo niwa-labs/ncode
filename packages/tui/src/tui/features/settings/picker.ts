@@ -100,6 +100,8 @@ export class TuiSettingsPicker implements Component {
   private editingNumber: NumberEditState | undefined;
   private readonly onChanged: () => void;
   private readonly onClosedFailure: ((message: string) => void) | undefined;
+  private readonly panel: { readonly title: string; readonly intro: string } | undefined;
+  private readonly rereadAfterWrite: boolean;
   private closed = false;
 
   constructor(
@@ -109,13 +111,19 @@ export class TuiSettingsPicker implements Component {
     options: {
       readonly switches?: readonly TuiSettingsSwitch[];
       readonly numbers?: readonly TuiSettingsNumber[];
+      /** A panel of switches only: its title and first line, without the TUI mode rows. */
+      readonly panel?: { readonly title: string; readonly intro: string };
+      /** Switches whose notes depend on each other are read again after a write. */
+      readonly rereadAfterWrite?: boolean;
       /** Called when an async read or write changed what the picker shows. */
       readonly onChanged?: () => void;
       /** Reports a write that failed after the picker closed, where no row can show it. */
       readonly onClosedFailure?: (message: string) => void;
     } = {},
   ) {
-    this.selectedIndex = TUI_MODES.indexOf(currentMode);
+    this.panel = options.panel;
+    this.rereadAfterWrite = options.rereadAfterWrite === true;
+    this.selectedIndex = this.panel ? 0 : TUI_MODES.indexOf(currentMode);
     this.switches = options.switches ?? [];
     this.numbers = options.numbers ?? [];
     this.onChanged = options.onChanged ?? (() => undefined);
@@ -205,6 +213,15 @@ export class TuiSettingsPicker implements Component {
       }
       return [];
     });
+    const footer = footerText(safeWidth, {
+      hasPreferences: preferenceRows.length > 0,
+      focusedKind: focusedRow?.kind ?? 'mode',
+      editingNumber: Boolean(this.editingNumber),
+    });
+    if (this.panel) {
+      const body = [chalk.hex(colors.muted)(this.panel.intro), '', ...preferenceRows];
+      return renderQuestionnaireFrame({ title: this.panel.title, body, footer }, safeWidth, 'signal');
+    }
     return renderQuestionnaireFrame(
       {
         title: safeWidth < 42 ? `Settings · ${currentMode}` : 'Settings',
@@ -230,11 +247,7 @@ export class TuiSettingsPicker implements Component {
             ? ['', chalk.hex(colors.muted)('Preferences'), ...preferenceRows]
             : []),
         ],
-        footer: footerText(safeWidth, {
-          hasPreferences: preferenceRows.length > 0,
-          focusedKind: focusedRow?.kind ?? 'mode',
-          editingNumber: Boolean(this.editingNumber),
-        }),
+        footer,
       },
       safeWidth,
       'signal',
@@ -243,7 +256,7 @@ export class TuiSettingsPicker implements Component {
 
   private rows(): SettingsRow[] {
     return [
-      ...TUI_MODES.map((mode) => ({ kind: 'mode' as const, mode })),
+      ...(this.panel ? [] : TUI_MODES.map((mode) => ({ kind: 'mode' as const, mode }))),
       ...this.switches
         .filter((item) => !this.hidden.has(`switch:${item.id}`))
         .map((item) => ({ kind: 'switch' as const, item })),
@@ -333,6 +346,13 @@ export class TuiSettingsPicker implements Component {
       this.views.set(item.id, next);
     }
     this.notify();
+    if (this.rereadAfterWrite && next?.kind === 'ready') {
+      await Promise.all(
+        this.switches
+          .filter((other) => other !== item && this.views.get(other.id)?.kind === 'ready')
+          .map((other) => this.load(other)),
+      );
+    }
   }
 
   private async activateNumber(item: TuiSettingsNumber): Promise<void> {

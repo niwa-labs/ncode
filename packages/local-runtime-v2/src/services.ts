@@ -49,6 +49,7 @@ import {
   currentBetaResolutionContext,
   getRuntimeRegion,
   isLocalSourceProvenanceEnabled,
+  releaseSessionMinimaxServices,
   resolveBetaFeature,
 } from '@mavis/config';
 import type { RuntimeConversation } from '@mavis/conversation-contract';
@@ -1906,6 +1907,7 @@ async function initializeRuntimeTurnSystem(
           input.sessionContextStrategies.release(sessionId);
           input.sessionAuxiliaryUsage.release(sessionId);
           input.sessionPtcModes.release(sessionId);
+          releaseSessionMinimaxServices(sessionId);
           input.compactionBuffers.delete(sessionId);
           input.activeTurnPrefixes.releaseChild(sessionId);
           input.advisorCoordinationGuard.clearSession(sessionId);

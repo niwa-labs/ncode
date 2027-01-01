@@ -1640,6 +1640,24 @@ export class RemoteCliService implements RemoteCliSurface {
 	): Promise<Awaited<ReturnType<CliService['setPromptSuggestionEnabled']>>> {
 		return this.invoke('setPromptSuggestionEnabled', ...params);
 	}
+	getToolSettings(
+		...params: RemoteCallParams<'getToolSettings'>
+	): Promise<Awaited<ReturnType<CliService['getToolSettings']>>> {
+		return this.invoke('getToolSettings', ...params);
+	}
+
+	setToolSetting(
+		...params: RemoteCallParams<'setToolSetting'>
+	): Promise<Awaited<ReturnType<CliService['setToolSetting']>>> {
+		return this.invoke('setToolSetting', ...params);
+	}
+
+	setSessionMinimaxServices(
+		...params: RemoteCallParams<'setSessionMinimaxServices'>
+	): Promise<Awaited<ReturnType<CliService['setSessionMinimaxServices']>>> {
+		return this.invoke('setSessionMinimaxServices', ...params);
+	}
+
 	getPtcEnabled(
 		...params: RemoteCallParams<'getPtcEnabled'>
 	): Promise<Awaited<ReturnType<CliService['getPtcEnabled']>>> {

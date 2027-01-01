@@ -101,7 +101,6 @@ describe('Minimax Code TUI command catalog', () => {
       'paste-image',
       'diff',
       'tool',
-      'tools',
     ]) {
       expect(catalog.discoverableCommands.map((command) => command.name)).not.toContain(
         forbiddenCommand,

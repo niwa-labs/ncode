@@ -239,6 +239,9 @@ export async function runTuiAcpCommand(
       surface: 'acp' as const,
       ...(contextMode === 'mini' && ptc !== true ? {} : { ptcDefaultOn: true }),
       ...(ptc !== undefined ? { ptcLaunchOverride: ptc } : {}),
+      ...(acpLaunchOverrides?.minimaxServices !== undefined
+        ? { minimaxServicesOverride: acpLaunchOverrides.minimaxServices }
+        : {}),
       // ACP clients choose a mode per process; it must not change Desktop or other
       // Runtimes that share this profile's config.yaml.
       permissionModeScope: 'process' as const,

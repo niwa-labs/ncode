@@ -149,6 +149,7 @@ export interface LaunchTuiOptions {
   contextMode?: McodeContextMode;
   contextStrategyPayload?: SessionContextStrategyPayload;
   ptc?: boolean;
+  minimaxServices?: boolean;
   lane?: string;
   /** Explicit `--profile <name>`; travels with the request into the daemon targets. */
   profile?: string;
@@ -182,6 +183,7 @@ interface RuntimeLifecycleModule {
       defaultAgentName: string;
       ptcDefaultOn?: boolean;
       ptcLaunchOverride?: boolean;
+      minimaxServicesOverride?: boolean;
       observability: TuiObservability;
       contextMode?: McodeContextMode;
       contextStrategyPayload?: SessionContextStrategyPayload;
@@ -498,6 +500,9 @@ export async function launchTui(
             : { ptcDefaultOn: true }),
           ...(effectivePtcLaunchOverride !== undefined
             ? { ptcLaunchOverride: effectivePtcLaunchOverride }
+            : {}),
+          ...(options.minimaxServices !== undefined
+            ? { minimaxServicesOverride: options.minimaxServices }
             : {}),
           observability,
           diagnosticUploadsEnabled,
@@ -1225,7 +1230,8 @@ export function resolveRestartArguments(
   const environmentArgs = startupEnvironment ? ['--env', startupEnvironment] : [];
   const profileArgs = resolveExplicitProfileArgs(userArgs);
   const bunnyArgs = bunnyRestartArguments(userArgs);
-  const ptcArgs = resolveExplicitPtcArgs(userArgs);
+  const ptcArgs = resolveExplicitSwitchArgs(userArgs, 'ptc');
+  const minimaxServicesArgs = resolveExplicitSwitchArgs(userArgs, 'minimax-services');
   const resumeArgs = sessionId ? ['--session', sessionId] : [];
   const systemPromptArgs = systemPromptRestartArguments(userArgs);
   const promptArgs = initialPrompt ? [initialPrompt] : [];
@@ -1235,6 +1241,7 @@ export function resolveRestartArguments(
       ...environmentArgs,
       ...bunnyArgs,
       ...ptcArgs,
+      ...minimaxServicesArgs,
       ...systemPromptArgs,
       ...resumeArgs,
       ...promptArgs,
@@ -1250,6 +1257,7 @@ export function resolveRestartArguments(
     ...environmentArgs,
     ...bunnyArgs,
     ...ptcArgs,
+    ...minimaxServicesArgs,
     ...systemPromptArgs,
     ...resumeArgs,
     ...promptArgs,
@@ -1299,7 +1307,10 @@ function resolveExplicitProfileArgs(argv: readonly string[]): string[] {
 
 const VALUE_TAKING_ROOT_FLAGS = new Set([...RESTART_OPTIONS_WITH_REQUIRED_VALUES, '--session']);
 
-function resolveExplicitPtcArgs(argv: readonly string[]): string[] {
+function resolveExplicitSwitchArgs(
+  argv: readonly string[],
+  name: 'ptc' | 'minimax-services',
+): string[] {
   let skipNextValue = false;
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -1309,7 +1320,7 @@ function resolveExplicitPtcArgs(argv: readonly string[]): string[] {
       continue;
     }
     if (argument === '--') break;
-    if (argument === '--ptc' || argument === '--no-ptc') return [argument];
+    if (argument === `--${name}` || argument === `--no-${name}`) return [argument];
     if (VALUE_TAKING_ROOT_FLAGS.has(argument)) {
       // `--session` can omit its value when followed by another flag; only skip
       // the next token if it is not itself a flag.

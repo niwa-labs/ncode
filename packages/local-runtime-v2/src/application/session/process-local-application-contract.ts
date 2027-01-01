@@ -11,7 +11,7 @@ import type {
 } from '@mavis/shared/questionnaire';
 import type { QuestionnaireRequestRecord } from '../../service/questionnaire/index.js';
 import type { LocalSkillService } from '../../service/skill/index.js';
-import type { SandboxFilesystemMode } from '@mavis/config';
+import type { SandboxFilesystemMode, ToolSettingId, ToolSettings } from '@mavis/config';
 import type { LocalMcpPublicFacade, McpAuthFacade } from '../../service/mcp/index.js';
 import type { AdvisorSelectionView, SelectAdvisorInput } from './model-provider-contracts.js';
 import type {
@@ -734,6 +734,14 @@ export interface LocalRuntimeApplication {
     getPtcEnabled?(): Promise<boolean>;
     /** Persists `beta.ptc` in config.yaml and returns the effective value. */
     setPtcEnabled?(input: { enabled: boolean }): Promise<boolean>;
+    /** Built-in tool groups and the MiniMax services choice, as a custom model's Turn sees them. */
+    getToolSettings?(input: { sessionId?: string }): Promise<ToolSettings>;
+    /** Persists one of them in config.yaml; the next Turn follows it, in `sessionId` always. */
+    setToolSetting?(input: {
+      id: ToolSettingId;
+      enabled: boolean;
+      sessionId?: string;
+    }): Promise<ToolSettings>;
     /** Effective global advisor switch, as this host's config projection sees it. */
     getAdvisorEnabled?(): Promise<boolean>;
     /** Persists `advisor.enabled` in config.yaml and returns the effective value. */

@@ -60,6 +60,8 @@ const FLAG_CLASSIFICATION = {
   '--permission': 'daemonParityRequired',
   '--ptc': 'daemonParityRequired',
   '--no-ptc': 'daemonParityRequired',
+  '--minimax-services': 'daemonParityRequired',
+  '--no-minimax-services': 'daemonParityRequired',
   '--model': 'daemonParityRequired',
   '--effort': 'daemonParityRequired',
   '--advisor': 'daemonParityRequired',
@@ -174,7 +176,9 @@ test('flag-completeness: every published CLI flag is classified and non-exempt f
     '\n' +
     (scenarioSources.get('session-isolation.test.mjs') ?? '') +
     '\n' +
-    (scenarioSources.get('auth-broker-lifecycle.test.mjs') ?? '');
+    (scenarioSources.get('auth-broker-lifecycle.test.mjs') ?? '') +
+    '\n' +
+    (scenarioSources.get('custom-model-minimax-services.test.mjs') ?? '');
 
   const missingCoverage = [];
   for (const flag of discoveredFlags) {
@@ -187,7 +191,7 @@ test('flag-completeness: every published CLI flag is classified and non-exempt f
     if (category === 'daemonParityRequired') {
       assert.ok(
         parityAndCloudSources.includes(flag) || parityAndCloudSources.includes(`'${bare}'`),
-        `daemonParityRequired flag ${flag} must be covered in daemon-flags-parity / cloud-identity-plugins / session-isolation / auth-broker-lifecycle`,
+        `daemonParityRequired flag ${flag} must be covered in daemon-flags-parity / cloud-identity-plugins / session-isolation / auth-broker-lifecycle / custom-model-minimax-services`,
       );
     }
   }

@@ -1,13 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveAgentCapabilities } from '../src/agent-capabilities.js';
+import { isAgentBuiltinToolEnabled, resolveAgentCapabilities } from '../src/agent-capabilities.js';
 import { resolveConfigFromRaw } from '../src/config.js';
 import {
   coordinatorMayUseMinimaxAccount,
   isSkillWithinMinimaxServices,
+  linkSessionMinimaxServices,
+  mayUseAccountTools,
   readSessionMinimaxServices,
+  readToolSettings,
   recordSessionMinimaxServices,
+  releaseSessionMinimaxServices,
   resolveDefaultMinimaxServicesAccess,
   resolveMinimaxServicesAccess,
+  setSessionMinimaxServicesOverride,
   withMinimaxServicesAccess,
 } from '../src/minimax-services.js';
 
@@ -100,5 +105,70 @@ describe('MiniMax services access', () => {
     expect(coordinatorMayUseMinimaxAccount({})).toBe(true);
     expect(readSessionMinimaxServices('own')).toEqual(NONE);
     expect(readSessionMinimaxServices('unknown')).toBeUndefined();
+  });
+
+  it('puts the choice of a launch before the environment and the config file', () => {
+    const access = (sessionId: string, value?: string, enabled?: boolean) =>
+      resolveMinimaxServicesAccess({
+        providerId: CUSTOM,
+        sessionId,
+        config: { minimaxServices: { enabled } },
+        env: { NCODE_MINIMAX_SERVICES: value },
+      }).account;
+    setSessionMinimaxServicesOverride('launched', true);
+    linkSessionMinimaxServices('child', 'launched');
+    linkSessionMinimaxServices('grandchild', 'child');
+    expect(access('launched', '0', false)).toBe(true);
+    expect(access('grandchild', '0', false)).toBe(true);
+    expect(access('other', '0', false)).toBe(false);
+
+    setSessionMinimaxServicesOverride('launched', false);
+    expect(access('launched', '1', true)).toBe(false);
+    expect(access('grandchild', '1', true)).toBe(false);
+
+    // Resumed without the flag: the saved choice is back, whatever the parent was launched with.
+    setSessionMinimaxServicesOverride('child', undefined);
+    expect(access('child', undefined, true)).toBe(true);
+    releaseSessionMinimaxServices('launched');
+    expect(access('launched', undefined, true)).toBe(true);
+  });
+
+  it('takes away the tools of a group that is off, on every model', () => {
+    const narrowed = (toolGroups: Record<string, boolean>, providerId = 'minimax') =>
+      withMinimaxServicesAccess(
+        resolveAgentCapabilities(),
+        resolveMinimaxServicesAccess({ providerId, config: { toolGroups }, env: {} }),
+      );
+    expect(narrowed({ webSearch: false }).features.webSearch).toBe(false);
+    expect(narrowed({ webSearch: false }).builtinTools).toBeUndefined();
+    expect(narrowed({ media: false }).builtinTools).toEqual([]);
+    expect(narrowed({ subagents: false }).features.delegation).toBe(false);
+    const pages = narrowed({ webFetch: false });
+    expect(isAgentBuiltinToolEnabled(pages, 'web_fetch')).toBe(false);
+    expect(isAgentBuiltinToolEnabled(pages, 'read')).toBe(true);
+    expect(isSkillWithinMinimaxServices('x-link-reader', pages.minimaxServices)).toBe(false);
+    const cloud = narrowed({ cloudTools: false });
+    expect(isAgentBuiltinToolEnabled(cloud, 'website_deploy')).toBe(false);
+    expect(mayUseAccountTools(cloud.minimaxServices)).toBe(false);
+    // Permission checks and reviews are not tools, so they stay.
+    expect(cloud.minimaxServices?.account).toBe(true);
+    // A group that is on gives a custom model no access to MiniMax.
+    expect(narrowed({ webSearch: true }, CUSTOM).features.webSearch).toBe(false);
+    expect(narrowed({}).minimaxServices).toBeUndefined();
+  });
+
+  it('reads the saved groups and says where the MiniMax choice comes from', () => {
+    const config = resolveConfigFromRaw(
+      { toolGroups: { media: false, webFetch: 'no', future: false } },
+      '/tmp/minimax-services',
+    );
+    expect(config.toolGroups).toEqual({ media: false });
+    expect(readToolSettings(config, undefined, {})).toEqual({
+      minimaxServices: { enabled: false, saved: false, source: 'config' },
+      groups: { webSearch: true, media: false, cloudTools: true, webFetch: true, subagents: true },
+    });
+    expect(
+      readToolSettings(config, undefined, { NCODE_MINIMAX_SERVICES: '1' }).minimaxServices,
+    ).toEqual({ enabled: true, saved: false, source: 'environment' });
   });
 });

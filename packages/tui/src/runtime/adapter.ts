@@ -113,7 +113,12 @@ import { resolveTuiEffortChoice } from '../application/model-effort.js';
 import type { TuiObservability } from '../observability/index.js';
 import type { TuiTokenPlanAccountStatus } from '../account/matrix-account-client.js';
 import type { TuiDailyCheckinOutcome } from '../checkin/application.js';
-import { getConfig, shouldSuppressDefaultPtcForModel } from '@mavis/config';
+import {
+  getConfig,
+  shouldSuppressDefaultPtcForModel,
+  type ToolSettingId,
+  type ToolSettings,
+} from '@mavis/config';
 import {
   sessionPurposeForContextMode,
   type McodeContextMode,
@@ -171,6 +176,8 @@ export interface TuiRuntimeAdapterOptions {
   contextStrategyPayload?: SessionContextStrategyPayload;
   /** `--ptc` (`true`) or `--no-ptc` (`false`) overrode PTC for this process. */
   ptcLaunchOverride?: boolean;
+  /** `--minimax-services` (`true`) or `--no-minimax-services` (`false`) for this process. */
+  minimaxServicesOverride?: boolean;
   /**
    * Reads `beta.ptc` from config.yaml without the `--ptc` / `--no-ptc` override; the
    * Runtime only sees the overridden value. Required with `ptcLaunchOverride`.
@@ -225,6 +232,9 @@ export class TuiRuntimeAdapter implements TuiRuntime {
   private readonly contextStrategyPayload: SessionContextStrategyPayload | undefined;
   private readonly ptcLaunchOverride: boolean;
   private ptcDefaultOverride: boolean | undefined;
+  private minimaxServicesOverride: boolean | undefined;
+  /** Sessions whose Runtime already knows that this process made no choice for them. */
+  private readonly minimaxServicesSynced = new Set<string>();
   private readonly ptcSessionOverrides = new Map<string, boolean>();
   private readonly readSavedPtc: (() => boolean) | undefined;
   private readonly writeProcessPermissionMode: TuiRuntimeAdapterOptions['writeProcessPermissionMode'];
@@ -246,6 +256,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     this.contextStrategyPayload = options.contextStrategyPayload;
     this.ptcLaunchOverride = options.ptcLaunchOverride !== undefined;
     this.ptcDefaultOverride = options.ptcLaunchOverride;
+    this.minimaxServicesOverride = options.minimaxServicesOverride;
     this.readSavedPtc = options.readSavedPtc;
     this.writeProcessPermissionMode = options.writeProcessPermissionMode;
     this.conversationAccess = new TuiConversationAccess(
@@ -300,10 +311,16 @@ export class TuiRuntimeAdapter implements TuiRuntime {
           }
         : req;
     const ptcOverride = this.ptcSessionOverrides.get(effectiveReq.id) ?? this.ptcDefaultOverride;
-    if (ptcOverride !== undefined) {
+    const syncMinimaxServices = this.needsMinimaxServicesSync(effectiveReq.id)
+      ? () => this.syncMinimaxServices(effectiveReq.id)
+      : undefined;
+    if (ptcOverride !== undefined || syncMinimaxServices) {
       const { cliService, conversationAccess } = this;
       return (async function* (): AsyncGenerator<TuiStreamEvent> {
-        await cliService.setSessionPtcMode?.(effectiveReq.id, ptcOverride);
+        if (ptcOverride !== undefined) {
+          await cliService.setSessionPtcMode?.(effectiveReq.id, ptcOverride);
+        }
+        await syncMinimaxServices?.();
         yield* conversationAccess.sendMessage(effectiveReq, signal, options);
       })();
     }
@@ -421,6 +438,7 @@ export class TuiRuntimeAdapter implements TuiRuntime {
         ...(effort ? { thinking: { effort } } : {}),
       });
     }
+    await this.syncMinimaxServices(session.sessionId);
     if (this.ptcDefaultOverride !== undefined) {
       this.ptcSessionOverrides.set(session.sessionId, this.ptcDefaultOverride);
       await this.cliService.setSessionPtcMode?.(session.sessionId, this.ptcDefaultOverride);
@@ -855,6 +873,67 @@ export class TuiRuntimeAdapter implements TuiRuntime {
     this.ptcDefaultOverride = enabled;
     return enabled;
   }
+  async getToolSettings(sessionId?: string): Promise<ToolSettings | undefined> {
+    // Until the next message the Runtime may still hold the choice of an earlier launch.
+    const known = sessionId && !this.needsMinimaxServicesSync(sessionId) ? sessionId : undefined;
+    const settings = await this.productAccess.getToolSettings(known);
+    const choice = this.minimaxServicesOverride;
+    if (!settings || choice === undefined) return settings;
+    const minimaxServices = { ...settings.minimaxServices, enabled: choice, source: 'session' };
+    return { ...settings, minimaxServices } as ToolSettings;
+  }
+
+  async setToolSetting(
+    id: ToolSettingId,
+    enabled: boolean,
+    sessionId?: string,
+  ): Promise<ToolSettings | undefined> {
+    const settings = await this.productAccess.setToolSetting({
+      id,
+      enabled,
+      ...(sessionId ? { sessionId } : {}),
+    });
+    if (id === 'minimaxServices' && settings) {
+      // The saved choice replaces the launch flag. Only a daemon whose environment says otherwise
+      // still has to be told for every Session of this process.
+      const { enabled: effective, source } = settings.minimaxServices;
+      this.minimaxServicesOverride =
+        source === 'session' || effective !== enabled ? enabled : undefined;
+      this.minimaxServicesSynced.clear();
+      if (sessionId) await this.syncMinimaxServices(sessionId);
+    }
+    return settings;
+  }
+
+  private needsMinimaxServicesSync(sessionId: string): boolean {
+    return (
+      this.minimaxServicesOverride !== undefined || !this.minimaxServicesSynced.has(sessionId)
+    );
+  }
+
+  /**
+   * States this process's choice for a Session before its next Turn. Without a choice that is
+   * said once, so a Session started with the flag does not keep it when resumed without one.
+   */
+  private async syncMinimaxServices(sessionId: string): Promise<void> {
+    if (!this.needsMinimaxServicesSync(sessionId)) return;
+    const choice = this.minimaxServicesOverride;
+    try {
+      const set = this.cliService.setSessionMinimaxServices?.bind(this.cliService);
+      if (!set && choice !== undefined) throw new Error('the Runtime does not support it');
+      await set?.(sessionId, choice);
+    } catch (error) {
+      // An older daemon has no such choice to clear, but must not ignore one that was made.
+      if (choice !== undefined) {
+        throw new Error(
+          `Couldn't turn MiniMax services ${choice ? 'on' : 'off'} for this Session. Restart the NCode daemon, then retry.`,
+          { cause: error },
+        );
+      }
+    }
+    this.minimaxServicesSynced.add(sessionId);
+  }
+
   async getPtcSetting(): Promise<TuiPtcSetting | undefined> {
     return this.projectPtcSetting(await this.productAccess.getPtcEnabled());
   }

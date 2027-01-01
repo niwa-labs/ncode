@@ -28,6 +28,12 @@ import {
   type TuiSettingsSwitch,
   type TuiSettingsSwitchState,
 } from '../../features/settings/picker.js';
+import {
+  formatToolSettings,
+  projectToolSetting,
+  TUI_TOOL_SETTINGS,
+  type TuiToolSetting,
+} from '../../features/settings/tool-settings.js';
 import { TuiHotkeysPicker } from '../../features/settings/hotkeys-picker.js';
 import {
   submittedEditorContent,
@@ -53,7 +59,7 @@ import type { TuiGoalFlow } from './goal-flow.js';
 import type { TuiPlanModeFlow } from '../interaction/plan-mode-flow.js';
 import type { TuiPermissionModeFlow } from '../interaction/permission-mode-flow.js';
 import type { TuiSandboxPolicyFlow } from '../interaction/sandbox-policy-flow.js';
-import type { MavisRegion } from '@mavis/config';
+import type { MavisRegion, ToolSettingId, ToolSettings } from '@mavis/config';
 import type { McodeAuthPort } from '../../../auth/application.js';
 import { markTuiAuthorizationUrl } from '../../../auth/authorization-url.js';
 import type { TuiMode } from '../../engine/public.js';
@@ -150,6 +156,11 @@ export interface TuiCommandFlowOptions {
   readonly subagentConcurrencySetting?: {
     read(): Promise<number | undefined>;
     write(limit: number): Promise<number | undefined>;
+  };
+  /** Built-in tool groups and MiniMax services (`/tools`); absent when the Runtime has none. */
+  readonly toolSetting?: {
+    read(): Promise<ToolSettings | undefined>;
+    write(id: ToolSettingId, enabled: boolean): Promise<ToolSettings | undefined>;
   };
   readonly auth?: McodeAuthPort;
   readonly openExternalTarget?: TuiExternalTargetOpener;
@@ -256,6 +267,7 @@ export class TuiCommandFlow {
   private deleteGuardPicker: TuiDeleteGuardPicker | undefined;
   private sandboxPicker: TuiSandboxPicker | undefined;
   private settingsPicker: TuiSettingsPicker | undefined;
+  private toolsPicker: TuiSettingsPicker | undefined;
   private hotkeysPicker: TuiHotkeysPicker | undefined;
   private submissionCounter = 0;
   private preparingMessages = 0;
@@ -1655,6 +1667,7 @@ export class TuiCommandFlow {
         }
         await flow.setDeleteGuardEnabled(action === 'on');
       },
+      tools: ({ args }) => this.runToolsCommand(args),
       sandbox: async ({ args }) => {
         if (!this.options.sandboxPolicyFlow) {
           this.options.append('Sandbox is unavailable in this host.', 'warning');
@@ -2179,6 +2192,98 @@ export class TuiCommandFlow {
       this.options.onChanged,
     );
     this.sandboxPicker = picker;
+    this.options.surface.show(picker);
+  }
+
+  private async runToolsCommand(args: string): Promise<'retained' | void> {
+    const setting = this.options.toolSetting;
+    if (!setting) {
+      this.options.append('Tool groups are unavailable in this host.', 'warning');
+      return;
+    }
+    const words = args.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+    if (words.length === 0) {
+      this.showToolsPicker(setting);
+      return;
+    }
+    const model = () => this.options.featureFlow.selectedModel()?.providerId;
+    if (words.length === 1 && words[0] === 'status') {
+      const settings = await setting.read();
+      this.options.append(
+        settings
+          ? formatToolSettings(settings, model())
+          : 'Tool groups are unavailable in this host.',
+      );
+      return;
+    }
+    const [name, action] = words;
+    const item = TUI_TOOL_SETTINGS.find((candidate) => candidate.name === name);
+    if (!item || words.length !== 2 || (action !== 'on' && action !== 'off')) {
+      this.options.append(
+        `Usage: /tools [status | <group> on | <group> off]. Groups: ${TUI_TOOL_SETTINGS.map((candidate) => candidate.name).join(', ')}`,
+        'warning',
+      );
+      return 'retained';
+    }
+    let settings: ToolSettings | undefined;
+    try {
+      settings = await setting.write(item.id, action === 'on');
+    } catch (error) {
+      this.options.append(
+        formatTuiActionFailure(error, {
+          summary: `Couldn't save "${item.label}".`,
+          nextStep: 'Check config.yaml, then retry /tools.',
+          preservation: 'The setting was not changed.',
+        }),
+        'warning',
+      );
+      return;
+    }
+    if (!settings) {
+      this.options.append('Tool groups are unavailable in this host.', 'warning');
+      return;
+    }
+    const { enabled, note } = projectToolSetting(item, settings, model());
+    this.options.append(
+      `${item.label}: ${enabled ? 'on' : 'off'}. Saved; applies from the next message.${note ? ` ${note}` : ''}`,
+    );
+  }
+
+  private showToolsPicker(setting: NonNullable<TuiCommandFlowOptions['toolSetting']>): void {
+    if (this.toolsPicker) {
+      this.options.surface.close(this.toolsPicker);
+      this.toolsPicker = undefined;
+    }
+    const project = (item: TuiToolSetting, settings: ToolSettings | undefined) =>
+      settings &&
+      projectToolSetting(item, settings, this.options.featureFlow.selectedModel()?.providerId);
+    const picker = new TuiSettingsPicker(
+      this.options.surfaceHost.getChatMode(),
+      () => false,
+      () => {
+        this.options.surface.close(picker);
+        if (this.toolsPicker === picker) this.toolsPicker = undefined;
+      },
+      {
+        panel: {
+          title: 'Tools',
+          intro: 'Built-in tools the Agent may use. Saved; applies from the next message.',
+        },
+        rereadAfterWrite: true,
+        switches: TUI_TOOL_SETTINGS.map((item) => ({
+          id: item.id,
+          label: item.label,
+          description: item.description,
+          read: async () => project(item, await setting.read()),
+          write: async (enabled) => project(item, await setting.write(item.id, enabled)),
+          describeFailure: (action) =>
+            `Couldn't ${action === 'read' ? 'read' : 'save'} this setting. Check config.yaml, then retry.`,
+        })),
+        onChanged: () => this.options.onChanged(),
+        onClosedFailure: (message) => this.options.append(message, 'warning'),
+      },
+    );
+    this.toolsPicker = picker;
     this.options.surface.show(picker);
   }
 

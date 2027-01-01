@@ -117,6 +117,11 @@ import type {
   SessionContextStrategyEntry,
   SessionContextStrategyRegistry,
 } from '../service/turn-system/session-strategy.js';
+import {
+  setSessionMinimaxServicesOverride,
+  type ToolSettingId,
+  type ToolSettings,
+} from '@mavis/config';
 import type { SessionPtcModeRegistry } from '../service/turn-system/agent-host/codemode-gate.js';
 import type { StorageSmartCleanupService } from '../infra/storage-retention/sqlite-backup-expiry.js';
 import { validateProtectedSessionIds } from '../infra/storage-retention/index.js';
@@ -1179,6 +1184,29 @@ export class CliService {
     if (!config.setPromptSuggestionEnabled) return undefined;
     const enabled = typeof input === 'boolean' ? input : input.enabled;
     return config.setPromptSuggestionEnabled({ enabled });
+  }
+
+  async getToolSettings(sessionId?: string): Promise<ToolSettings | undefined> {
+    const config = this.requireCapability('configuration', 'Configuration');
+    return config.getToolSettings?.(sessionId ? { sessionId } : {});
+  }
+
+  async setToolSetting(input: {
+    id: ToolSettingId;
+    enabled: boolean;
+    sessionId?: string;
+  }): Promise<ToolSettings | undefined> {
+    const config = this.requireCapability('configuration', 'Configuration');
+    return config.setToolSetting?.(input);
+  }
+
+  /**
+   * `--minimax-services` / `--no-minimax-services` for one Session in this process; `undefined`
+   * states that the client opened the Session without a choice. config.yaml is unchanged.
+   */
+  async setSessionMinimaxServices(sessionId: string, enabled: boolean | undefined): Promise<void> {
+    // Positional `undefined` arrives as `null` over JSON-RPC.
+    setSessionMinimaxServicesOverride(sessionId, enabled ?? undefined);
   }
 
   async getPtcEnabled(): Promise<boolean | undefined> {

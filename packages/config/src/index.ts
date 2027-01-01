@@ -581,15 +581,32 @@ export {
 } from './agent-capabilities.js';
 export {
   coordinatorMayUseMinimaxAccount,
+  isMinimaxProviderId,
+  isRestrictedAccess,
   isSkillWithinMinimaxServices,
+  isToolGroupOn,
+  linkSessionMinimaxServices,
+  mayUseAccountTools,
   NCODE_MINIMAX_SERVICES_ENV,
   readSessionMinimaxServices,
+  readToolSettings,
   recordSessionMinimaxServices,
+  releaseSessionMinimaxServices,
   resolveDefaultMinimaxServicesAccess,
   resolveMinimaxServicesAccess,
+  setSessionMinimaxServicesOverride,
+  TOOL_SETTING_CONFIG_FIELDS,
+  toolSettingConfigField,
   withMinimaxServicesAccess,
 } from './minimax-services.js';
-export type { MinimaxServicesAccess, MinimaxServicesConfig } from './minimax-services.js';
+export type {
+  MinimaxServicesAccess,
+  MinimaxServicesConfig,
+  ToolSettingId,
+  ToolSettings,
+} from './minimax-services.js';
+export { isToolGroupId, TOOL_GROUP_IDS } from './tool-groups.js';
+export type { ToolGroupId, ToolGroupsConfig } from './tool-groups.js';
 export {
   ACP_SESSION_TOOL_POLICY_META_KEY,
   effectiveSessionToolNames,

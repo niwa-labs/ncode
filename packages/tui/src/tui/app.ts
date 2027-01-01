@@ -4,6 +4,7 @@ import {
   getConfig,
   readConversationStopConfig,
   resolveAdvisorTimeoutMs,
+  type ToolSettingId,
 } from '@mavis/config';
 
 import { disposeComponents } from './rendering/component.js';
@@ -1039,6 +1040,16 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
           },
         }
       : undefined;
+  const readToolSettings = options.runtime.getToolSettings?.bind(options.runtime);
+  const writeToolSetting = options.runtime.setToolSetting?.bind(options.runtime);
+  const toolSetting =
+    readToolSettings && writeToolSetting
+      ? {
+          read: () => readToolSettings(controller.snapshot().session?.sessionId),
+          write: (id: ToolSettingId, enabled: boolean) =>
+            writeToolSetting(id, enabled, controller.snapshot().session?.sessionId),
+        }
+      : undefined;
   const readSubagentConcurrency = options.runtime.getSubagentConcurrencyLimit?.bind(
     options.runtime,
   );
@@ -1090,6 +1101,7 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
       : {}),
     ...(advisorSetting ? { advisorSetting } : {}),
     ...(ptcSetting ? { ptcSetting } : {}),
+    ...(toolSetting ? { toolSetting } : {}),
     ...(subagentConcurrencySetting ? { subagentConcurrencySetting } : {}),
     ...(options.auth ? { auth: options.auth } : {}),
     openExternalTarget: options.openExternalTarget,

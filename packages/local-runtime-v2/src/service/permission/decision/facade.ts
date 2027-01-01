@@ -896,7 +896,7 @@ export class LocalPermissionFacade implements LocalPermissionService {
     // MiniMax services: the check would send the command and the conversation there.
     const minimaxServices =
       readSessionMinimaxServices(params.sessionId) ??
-      resolveDefaultMinimaxServicesAccess(this.deps.configGetter());
+      resolveDefaultMinimaxServicesAccess(this.deps.configGetter(), params.sessionId);
     if (
       decision.skipAutoClassifier ||
       !minimaxServices.account ||

@@ -28,6 +28,8 @@ import {
   isSkillWithinMinimaxServices,
   noBuiltinToolsFromEnv,
   resolveAgentCapabilities,
+  isRestrictedAccess,
+  linkSessionMinimaxServices,
   resolveMinimaxServicesAccess,
   withMinimaxServicesAccess,
   type MinimaxServicesAccess,
@@ -366,12 +368,14 @@ export class LocalAgentConfigBuilder {
     );
     // The Agent may choose the model, so the profile is rendered before the model is known and
     // once more, without the MiniMax sections, when the model may not use those services.
+    linkSessionMinimaxServices(input.session.sessionId, input.session.parentSessionId);
     const minimaxServices = resolveMinimaxServicesAccess({
+      sessionId: input.session.sessionId,
       providerId: selectedModel.provider,
       config,
       ownMatrixEndpoint: getLocalMatrixEndpoint().explicitToken !== undefined,
     });
-    const restricted = !minimaxServices.account || !minimaxServices.matrix;
+    const restricted = isRestrictedAccess(minimaxServices);
     const runtimeFacts = restricted
       ? withRestrictedMinimaxServices(configuredFacts, minimaxServices)
       : configuredFacts;
@@ -499,7 +503,14 @@ export class LocalAgentConfigBuilder {
       commit: input.commitSkillCatalog === true,
       ...(input.preview ? { predictNextTurn: true } : {}),
       ...(scope.minimaxServices
-        ? { scopeKey: `minimax:${scope.minimaxServices.account}:${scope.minimaxServices.matrix}` }
+        ? {
+            scopeKey: [
+              'minimax',
+              scope.minimaxServices.account,
+              scope.minimaxServices.matrix,
+              ...(scope.minimaxServices.disabledGroups ?? []),
+            ].join(':'),
+          }
         : {}),
       freeze: scope.config.skills?.freezeCatalog !== false,
       nowMs: this.nowMs(),

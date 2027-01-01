@@ -10,6 +10,7 @@ import {
   isPluginRecommendationPluginName,
   isWorktreeKeepCount,
   PLUGIN_RECOMMENDATION_DISMISSED_MAX,
+  TOOL_SETTING_CONFIG_FIELDS,
 } from '@mavis/config';
 
 import { LocalConfigValidationError } from './raw-config.js';
@@ -108,6 +109,7 @@ const EXACT_DOTTED_MUTABLE_FIELDS = new Set([
   'pluginRecommendation.dismissedPlugins',
   'subagent.maxConcurrentPerSession',
   'smartCleanup.enabled',
+  ...TOOL_SETTING_CONFIG_FIELDS,
 ]);
 
 const LOCAL_PERMISSION_MODES = new Set([
@@ -234,6 +236,10 @@ const LOCAL_CONFIG_VALUE_VALIDATORS = new Map<string, (value: unknown, field: st
     'quotaAutoResume.enabled',
     (value) => validateBoolean(value, 'quotaAutoResume.enabled must be a boolean'),
   ],
+  ...TOOL_SETTING_CONFIG_FIELDS.map(
+    (field) =>
+      [field, (value: unknown) => validateBoolean(value, `${field} must be a boolean`)] as const,
+  ),
   ['bunny.enabled', (value) => validateBoolean(value, 'bunny.enabled must be a boolean')],
   [
     'bunny.externalHarness',

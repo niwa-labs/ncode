@@ -18,6 +18,7 @@ import {
   buildContextStrategyPayloadFromCli,
   hasExtendedContextStrategyFields,
   inheritProfileOption,
+  inheritMinimaxServicesOption,
   inheritPtcOption,
   mergeContextStrategyCliOptions,
   parseContextMode,
@@ -73,6 +74,7 @@ export interface AcpLaunchOverrides {
   readonly defaultEffort?: string;
   readonly defaultContextLimit?: number;
   readonly configPath?: string;
+  readonly minimaxServices?: boolean;
 }
 
 export interface CreateTuiProgramOptions {
@@ -209,6 +211,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
         RawContextStrategyCliOptions & { readonly mode?: string; readonly prompt?: string }
       >();
       const ptc = inheritPtcOption(exec, commandOptions);
+      const minimaxServices = inheritMinimaxServicesOption(exec, commandOptions);
       const resolved = inheritSystemPromptOptions(exec, {
         ...commandOptions,
         ...mergeContextStrategyCliOptions(commandOptions, rootOpts),
@@ -219,6 +222,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
           ? { prompt: rootOpts.prompt }
           : {}),
         ...(ptc !== undefined ? { ptc } : {}),
+        ...(minimaxServices !== undefined ? { minimaxServices } : {}),
         ...(commandOptions.profile === undefined && activeProfile !== undefined
           ? { profile: activeProfile }
           : {}),
@@ -288,6 +292,7 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       const rawMode = commandOptions.mode ?? rootOpts.mode;
       const resolvedMode = rawMode !== undefined ? resolveCliTaskMode(rawMode) : undefined;
       const explicitPtc = inheritPtcOption(command, commandOptions);
+      const minimaxServices = inheritMinimaxServicesOption(command, commandOptions);
       const ptc = explicitPtc !== undefined ? explicitPtc : resolvedMode?.ptc;
       const explicitPrompt = commandOptions.prompt ?? rootOpts.prompt;
       const effectivePrompt =
@@ -320,8 +325,10 @@ export function createTuiProgram(options: CreateTuiProgramOptions): Command {
       const acpLaunchOverrides: AcpLaunchOverrides | undefined =
         resolvedMode !== undefined ||
         effectivePrompt !== undefined ||
-        commandOptions.config !== undefined
+        commandOptions.config !== undefined ||
+        minimaxServices !== undefined
           ? {
+              ...(minimaxServices !== undefined ? { minimaxServices } : {}),
               ...(resolvedMode !== undefined ? { mode: resolvedMode.id } : {}),
               ...(effectivePrompt !== undefined ? { prompt: effectivePrompt } : {}),
               ...(commandOptions.config !== undefined ? { configPath: commandOptions.config } : {}),

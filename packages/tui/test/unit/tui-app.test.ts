@@ -1,3 +1,4 @@
+import type { ToolSettingId, ToolSettings } from '@mavis/config';
 import { waitFor } from '../helpers/wait-for.js';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
@@ -4457,7 +4458,7 @@ describe('createTuiApp', () => {
       '/commands',
       '/diff',
       '/tool',
-      '/tools',
+      '/toolsx',
       '/resumex',
       '/renamex Renamed by a typo',
       '/clearx',
@@ -16750,6 +16751,58 @@ describe('TUI next-message suggestion', () => {
     panel = app.surfaceHost.render(100).join('\n');
     expect(panel).toContain('● on');
     expect(enabled).toBe(true);
+    await app.stop();
+  });
+
+  it('switches tool groups in /tools and with its arguments', async () => {
+    let settings: ToolSettings = {
+      minimaxServices: { enabled: false, saved: false, source: 'config' },
+      groups: { webSearch: true, media: true, cloudTools: true, webFetch: true, subagents: true },
+    };
+    const setToolSetting = vi.fn(async (id: ToolSettingId, enabled: boolean) => {
+      settings =
+        id === 'minimaxServices'
+          ? { ...settings, minimaxServices: { enabled, saved: enabled, source: 'config' } }
+          : { ...settings, groups: { ...settings.groups, [id]: enabled } };
+      return settings;
+    });
+    const { app, terminal } = startWithEventFeed({
+      configure: (runtime) => {
+        const listModels = vi.mocked(runtime.listModels).getMockImplementation()!;
+        vi.mocked(runtime.listModels).mockImplementation(async (sessionId) =>
+          (await listModels(sessionId)).map((model) => ({ ...model, providerId: 'custom' })),
+        );
+        runtime.getToolSettings = vi.fn(async () => settings);
+        runtime.setToolSetting = setToolSetting;
+      },
+    });
+    const panel = () => app.surfaceHost.render(100).join('\n');
+    app.start();
+    await app.ready;
+
+    await app.submit('/tools');
+    await waitFor(() => expect(panel()).toContain('Needs MiniMax services, which are off.'));
+    expect(panel()).not.toContain('fullscreen');
+    terminal.input?.('\r');
+    await waitFor(() => expect(setToolSetting.mock.calls[0]?.slice(0, 2)).toEqual(['minimaxServices', true]));
+    // The other rows depend on this one and are read again.
+    await waitFor(() => expect(panel()).not.toContain('Needs MiniMax'));
+    terminal.input?.('\u001b[B');
+    terminal.input?.(' ');
+    await waitFor(() => expect(settings.groups.webSearch).toBe(false));
+    terminal.input?.('\u001b');
+    await waitFor(() => expect(app.interaction.isActive()).toBe(false));
+
+    await app.submit('/tools minimax off');
+    await app.submit('/tools subagents off');
+    expect(settings.minimaxServices.enabled).toBe(false);
+    expect(settings.groups.subagents).toBe(false);
+    await app.submit('/tools status');
+    expect(renderTerminalViewport(app, terminal)).toContain('Sub-agents (subagents): off');
+    setToolSetting.mockClear();
+    await app.submit('/tools browser off');
+    expect(setToolSetting).not.toHaveBeenCalled();
+    expect(renderTerminalViewport(app, terminal)).toContain('Usage: /tools');
     await app.stop();
   });
 

@@ -117,6 +117,8 @@ export interface CreateTuiRuntimeOptions {
    * mode regardless of `beta.ptc`. Held in memory only; config.yaml is never rewritten by it.
    */
   ptcLaunchOverride?: boolean;
+  /** `--minimax-services` / `--no-minimax-services`; held in memory only. */
+  minimaxServicesOverride?: boolean;
   /**
    * The interactive TUI and `mcode exec`: PTC (`beta.ptc`) and its saved scripts and session
    * store (`beta.ptcScripts`, `beta.ptcStore`) default to on in every build, the public
@@ -912,6 +914,9 @@ export async function createTuiRuntime(
             // follows this surface's default.
             readSavedPtc: () => resolveEffectivePtc(getConfig()).mode === 'ptc',
           }
+        : {}),
+      ...(options.minimaxServicesOverride !== undefined
+        ? { minimaxServicesOverride: options.minimaxServicesOverride }
         : {}),
       ...(options.contextMode ? { contextMode: options.contextMode } : {}),
       ...(options.defaultModelOverride

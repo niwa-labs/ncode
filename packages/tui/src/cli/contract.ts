@@ -555,6 +555,8 @@ export interface TuiInteractiveLaunchRequest {
    * process only; absent leaves config.yaml and the surface default in charge.
    */
   readonly ptc?: boolean;
+  /** `--minimax-services` / `--no-minimax-services` for the Sessions this process sends to. */
+  readonly minimaxServices?: boolean;
   readonly lane?: string;
   /** Explicit `--profile <name>`; travels with the request into the daemon targets. */
   readonly profile?: string;
@@ -579,6 +581,8 @@ export interface RawTuiInteractiveOptions
   readonly tuiMode?: TuiMode;
   readonly prompt?: string;
   readonly ptc?: boolean;
+  /** `--minimax-services` / `--no-minimax-services` for the Sessions this process sends to. */
+  readonly minimaxServices?: boolean;
   readonly lane?: string;
   readonly profile?: string;
   readonly env?: TuiBuildEnvironment;
@@ -645,6 +649,7 @@ export function applyInteractiveCliContract(
       ),
     );
   applyPtcCliOptions(configured);
+  applyMinimaxServicesCliOptions(configured);
   applyProfileCliOption(configured);
   applySystemPromptCliOptions(configured).allowExcessArguments(false).showHelpAfterError();
   if (options.allowStartupEnvironmentSelection) {
@@ -762,6 +767,9 @@ export function resolveInteractiveLaunchRequest(
       : {}),
     ...(contextStrategyPayload ? { contextStrategyPayload } : {}),
     ...(typeof effectivePtc === 'boolean' ? { ptc: effectivePtc } : {}),
+    ...(typeof commandOptions.minimaxServices === 'boolean'
+      ? { minimaxServices: commandOptions.minimaxServices }
+      : {}),
     ...(commandOptions.lane ? { lane: commandOptions.lane } : {}),
     ...(commandOptions.profile ? { profile: commandOptions.profile } : {}),
     ...(commandOptions.daemon === false ? { noDaemon: true } : {}),
@@ -841,6 +849,7 @@ export function applyExecCliContract(
       ),
     );
   applyPtcCliOptions(configured);
+  applyMinimaxServicesCliOptions(configured);
   applyProfileCliOption(configured);
   return applySystemPromptCliOptions(configured);
 }
@@ -878,6 +887,8 @@ export function applyExecReviewCliContract(command: Command): Command {
 export interface RawTuiAcpOptions extends RawSystemPromptOptions {
   readonly config?: string;
   readonly ptc?: boolean;
+  /** `--minimax-services` / `--no-minimax-services` for the Sessions this process sends to. */
+  readonly minimaxServices?: boolean;
 }
 
 export function applyAcpCliContract(command: Command): Command {
@@ -885,6 +896,7 @@ export function applyAcpCliContract(command: Command): Command {
     new Option('--config <path>', 'use an explicit Runtime config file for this process'),
   );
   applyPtcCliOptions(configured);
+  applyMinimaxServicesCliOptions(configured);
   applyProfileCliOption(configured);
   return applySystemPromptCliOptions(configured).allowExcessArguments(false);
 }
@@ -898,7 +910,25 @@ export function applyPtcCliOptions(command: Command): Command {
         'call tools directly instead of through run_code for Sessions this process creates or compacts; config.yaml is unchanged',
       ),
     );
-  rejectCombinedPtcFlags(command);
+  rejectCombinedFlags(command, 'ptc');
+  return command;
+}
+
+export function applyMinimaxServicesCliOptions(command: Command): Command {
+  command
+    .addOption(
+      new Option(
+        '--minimax-services',
+        'let custom models use MiniMax services (web search, media, cloud tools and checks) in Sessions this process sends to; config.yaml is unchanged',
+      ),
+    )
+    .addOption(
+      new Option(
+        '--no-minimax-services',
+        'keep custom models away from MiniMax services in Sessions this process sends to; config.yaml is unchanged',
+      ),
+    );
+  rejectCombinedFlags(command, 'minimax-services');
   return command;
 }
 
@@ -906,10 +936,26 @@ export function inheritPtcOption(
   command: Command,
   options: { readonly ptc?: boolean },
 ): boolean | undefined {
-  if (command.getOptionValueSource('ptc') === 'cli') return options.ptc;
+  return inheritSwitchOption(command, 'ptc', options.ptc);
+}
+
+export function inheritMinimaxServicesOption(
+  command: Command,
+  options: { readonly minimaxServices?: boolean },
+): boolean | undefined {
+  return inheritSwitchOption(command, 'minimaxServices', options.minimaxServices);
+}
+
+/** A switch given before the subcommand counts for it, unless the subcommand repeats it. */
+function inheritSwitchOption(
+  command: Command,
+  key: 'ptc' | 'minimaxServices',
+  own: boolean | undefined,
+): boolean | undefined {
+  if (command.getOptionValueSource(key) === 'cli') return own;
   for (let parent = command.parent; parent; parent = parent.parent) {
-    if (parent.getOptionValueSource('ptc') === 'cli') {
-      return parent.getOptionValue('ptc') as boolean;
+    if (parent.getOptionValueSource(key) === 'cli') {
+      return parent.getOptionValue(key) as boolean;
     }
   }
   return undefined;
@@ -931,21 +977,21 @@ export function inheritProfileOption(command: Command): string | undefined {
 }
 
 /**
- * `--ptc` and `--no-ptc` share one value, so Commander alone would let the last one win;
+ * `--<name>` and `--no-<name>` share one value, so Commander alone would let the last one win;
  * passing both is a mistake to report instead of a choice to guess.
  */
-function rejectCombinedPtcFlags(command: Command): void {
+function rejectCombinedFlags(command: Command, name: 'ptc' | 'minimax-services'): void {
   const seen = new Set<string>();
-  const record = (flag: '--ptc' | '--no-ptc'): void => {
+  const record = (flag: string): void => {
     seen.add(flag);
     if (seen.size > 1) {
-      command.error("error: options '--ptc' and '--no-ptc' cannot be used together", {
+      command.error(`error: options '--${name}' and '--no-${name}' cannot be used together`, {
         code: 'commander.conflictingOption',
       });
     }
   };
-  command.on('option:ptc', () => record('--ptc'));
-  command.on('option:no-ptc', () => record('--no-ptc'));
+  command.on(`option:${name}`, () => record(`--${name}`));
+  command.on(`option:no-${name}`, () => record(`--no-${name}`));
 }
 
 function parseTuiMode(value: string): TuiMode {

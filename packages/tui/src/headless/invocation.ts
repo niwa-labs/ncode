@@ -64,6 +64,7 @@ export interface RawTuiExecOptions extends RawSystemPromptOptions, RawContextStr
   session?: string;
   continue?: boolean;
   ptc?: boolean;
+  minimaxServices?: boolean;
   config?: string;
   permission?: string;
   timeout?: string;
@@ -98,6 +99,8 @@ export interface ResolvedTuiExecInvocation {
    * config.yaml is unchanged.
    */
   ptc?: boolean;
+  /** `--minimax-services` (true) or `--no-minimax-services` (false) for this Run's Session. */
+  minimaxServices?: boolean;
   sessionId?: string;
   continueSession: boolean;
   configPath?: string;
@@ -297,6 +300,9 @@ export async function resolveTuiExecInvocation(
     ...(contextMode !== 'full' ? { contextMode } : {}),
     ...(contextStrategyPayload ? { contextStrategyPayload } : {}),
     ...(typeof effectivePtc === 'boolean' ? { ptc: effectivePtc } : {}),
+    ...(typeof options.minimaxServices === 'boolean'
+      ? { minimaxServices: options.minimaxServices }
+      : {}),
     ...(options.session?.trim() ? { sessionId: options.session.trim() } : {}),
     continueSession: options.continue === true,
     ...(configPath ? { configPath } : {}),

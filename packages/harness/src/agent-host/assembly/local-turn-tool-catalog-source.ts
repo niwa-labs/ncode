@@ -3,6 +3,7 @@ import { isAdvisorCallTimeoutMs, isAdvisorReviewIntervalMs } from '@mavis/shared
 import type { ModelContextAssemblyCtx } from '@mavis/agent-runtime';
 import type { IModelCapabilities } from '@mavis/protocol';
 import {
+  mayUseAccountTools,
   noBuiltinToolsFromEnv,
   type MinimaxServicesAccess,
   type ResolvedAgentCapabilities,
@@ -138,7 +139,7 @@ function withinMinimaxServices(
   view: AgentHostTurnCapabilityView,
   access: MinimaxServicesAccess | undefined,
 ): AgentHostTurnCapabilityView {
-  if (access?.account !== false) return view;
+  if (mayUseAccountTools(access)) return view;
   const appTools = new Set(
     view.runtimeToolBindings.filter((binding) => binding.kind === 'app').map(({ tool }) => tool),
   );

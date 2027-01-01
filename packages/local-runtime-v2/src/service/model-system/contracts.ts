@@ -212,6 +212,8 @@ export interface LocalConversationRuntimeConfig extends LocalRuntimeConfig {
   readonly miniAppSuggestion?: Config['miniAppSuggestion'];
   /** Opt-in to MiniMax services for custom models — see @mavis/config MinimaxServicesConfig. */
   readonly minimaxServices?: Config['minimaxServices'];
+  /** Built-in tool groups the user switched off. */
+  readonly toolGroups?: Config['toolGroups'];
   /** Effective Next Step card opt-in, filled at the host's config read boundary. */
   readonly nextStepBox?: Config['nextStepBox'];
   /** Effective GenUI opt-in, filled at the host's config read boundary. */

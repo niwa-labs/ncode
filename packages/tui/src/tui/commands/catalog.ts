@@ -2,6 +2,7 @@ import type { SlashCommand } from '../widgets/autocomplete.js';
 import { fuzzyFilter } from '../engine/public.js';
 import { TuiContributionRegistry } from '../../contributions/index.js';
 import { TUI_COMMAND_DESCRIPTORS } from '../../application/command-descriptors.js';
+import { TUI_TOOL_SETTINGS } from '../features/settings/tool-settings.js';
 import { sessionHistoryText, sessionMutationText } from '../features/session-mutation/copy.js';
 
 export type TuiCommandCategory =
@@ -380,6 +381,23 @@ const COMMAND_SOURCES: readonly TuiCommandSource[] = [
       ['status', 'Show the current delete guard'],
       ['on', 'Keep deletes recoverable (trash)'],
       ['off', 'Let deletes run permanently'],
+    ]),
+  },
+  {
+    name: 'tools',
+    description: 'Turn built-in tool groups and MiniMax services on or off',
+    category: 'Capability',
+    argumentHint: '[status | <group> on | <group> off]',
+    submitOnEnter: true,
+    getArgumentCompletions: argumentCompleter([
+      ['status', 'Show which groups are on'],
+      ...TUI_TOOL_SETTINGS.flatMap(
+        ({ name, label }) =>
+          [
+            [`${name} on`, `Turn on: ${label}`],
+            [`${name} off`, `Turn off: ${label}`],
+          ] as [string, string][],
+      ),
     ]),
   },
   {

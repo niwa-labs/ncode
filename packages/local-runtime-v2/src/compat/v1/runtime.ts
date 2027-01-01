@@ -4,9 +4,12 @@ import {
   getRuntimeRegion,
   isManagedRuntime,
   parseSubagentConfig,
+  readToolSettings,
   replaceLocalManagedMinimaxProvider,
   resolveEffectivePtc,
   resolvePromptSuggestionEnabled,
+  setSessionMinimaxServicesOverride,
+  toolSettingConfigField,
 } from '@mavis/config';
 import {
   backgroundTaskNotificationReceiptId,
@@ -831,6 +834,24 @@ function createPeripheralApplication(
         });
         return parseSubagentConfig((host.apiHost.configGetter() as any).subagent)
           .maxConcurrentPerSession;
+      },
+      getToolSettings: async ({ sessionId }) =>
+        readToolSettings(host.apiHost.configGetter(), sessionId),
+      setToolSetting: async ({ id, enabled, sessionId }) => {
+        await host.apiHost.updateConfig({
+          field: toolSettingConfigField(id),
+          set: enabled,
+        });
+        if (id === 'minimaxServices' && sessionId) {
+          // The user has just chosen, so the launch flag gives way. Only an environment variable
+          // that says otherwise still needs an answer for this Session.
+          setSessionMinimaxServicesOverride(sessionId, undefined);
+          const settings = readToolSettings(host.apiHost.configGetter(), sessionId);
+          if (settings.minimaxServices.enabled !== enabled) {
+            setSessionMinimaxServicesOverride(sessionId, enabled);
+          }
+        }
+        return readToolSettings(host.apiHost.configGetter(), sessionId);
       },
       getPtcEnabled: async () => readEffectivePtc(host),
       setPtcEnabled: async ({ enabled }) => {

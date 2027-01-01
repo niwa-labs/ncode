@@ -4,7 +4,7 @@ import {
   type RuntimeEvent,
 } from "@mavis/agent-core/protocol";
 import { createHookExtension, type AgentExtension } from "@mavis/agent-runtime";
-import type { ResolvedAgentCapabilities } from "@mavis/config";
+import { mayUseAccountTools, type ResolvedAgentCapabilities } from "@mavis/config";
 import { normalizeSkillCatalogSource } from "@mavis/context-manager";
 import type {
   CreatedLocalRuntimeHost,
@@ -749,7 +749,7 @@ function readModelId(
 /** A built Turn states its access only when something is off limits. */
 function hasMinimaxAccountServices(agentConfig: Readonly<Record<string, unknown>>): boolean {
   const capabilities = agentConfig.builtinCapabilities as ResolvedAgentCapabilities | undefined;
-  return capabilities?.minimaxServices?.account !== false;
+  return mayUseAccountTools(capabilities?.minimaxServices);
 }
 
 function systemReminderModel(agentConfig: Readonly<Record<string, unknown>>):

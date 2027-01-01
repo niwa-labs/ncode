@@ -657,6 +657,7 @@
       "packages/tui/test/unit/checkin-auto-daily.test.ts",
       "packages/tui/test/unit/cli-auth-command.test.ts",
       "packages/tui/test/unit/cli-bunny-enablement.test.ts",
+      "packages/tui/test/unit/cli-minimax-services-flag.test.ts",
       "packages/tui/test/unit/cli-mode-flag.test.ts",
       "packages/tui/test/unit/cli-profile-flag.test.ts",
       "packages/tui/test/unit/cli-provider-command.test.ts",

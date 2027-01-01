@@ -124,7 +124,11 @@ While a MiniMax sign-in is active, a turn on a MiniMax model (Token Plan or Mini
 - Auto permission mode does not send the command and conversation to the MiniMax permission check. It asks you instead; an unattended run gets the usual outcome for a command nobody can confirm.
 - Reviews of coordinator records and memory are skipped.
 
-To opt in, use either switch:
+To opt in, use any of these:
+
+- `/tools` in the TUI, first row: saves the choice to `config.yaml`; it applies from the next message. `/tools minimax on` and `/tools minimax off` do the same without the menu.
+- `--minimax-services` for one launch of `ncode`, `ncode exec` or `ncode acp`. `--no-minimax-services` keeps one launch away from MiniMax services when they are on. The flag is not saved, and sub-agents of that launch follow it.
+- The environment or the config file:
 
 ```bash
 NCODE_MINIMAX_SERVICES=1 ncode
@@ -136,11 +140,33 @@ minimaxServices:
   enabled: true
 ```
 
-The variable accepts `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off`, and overrides `config.yaml`; another value is ignored. A running local daemon keeps the environment it started with, so prefer the config key when you use the daemon.
+The variable accepts `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off`, and overrides `config.yaml`; another value is ignored. A launch flag overrides both, and a later change in `/tools` replaces the flag and the variable for that Session. A running local daemon keeps the environment it started with, so prefer the flag, `/tools` or the config key when you use the daemon.
 
 The model of each turn decides, so switching models in a session or giving a sub-agent another model takes effect on that turn. Switching a session to a MiniMax model sends its earlier messages to that model. A Matrix endpoint of your own, set with `MATRIX_BASE_URL` and `MATRIX_TOKEN`, counts as a choice for the Matrix tools only.
 
 Signing in, `/usage`, feedback, plugin and account status, update checks, and opt-in [telemetry](telemetry.md) work the same with every model. So does a MiniMax model that you name yourself for another job, such as compaction or the advisor.
+
+### Built-in tool groups
+
+`/tools` also switches groups of built-in tools on and off. A group that is off is absent from the next turn on every model, MiniMax models included:
+
+| Group | Name in `/tools` | Key in `toolGroups` |
+| --- | --- | --- |
+| Web search | `web-search` | `webSearch` |
+| Images, audio and video | `media` | `media` |
+| Site publishing, plugin connectors and mcode-tools | `cloud-tools` | `cloudTools` |
+| Reading web pages (`web_fetch`) | `web-fetch` | `webFetch` |
+| Sub-agents | `subagents` | `subagents` |
+
+`/tools` opens the menu, `/tools status` lists the groups, and `/tools web-search off` switches one. All groups are on by default, and the choice is saved per profile:
+
+```yaml
+# config.yaml
+toolGroups:
+  webSearch: false
+```
+
+A group never grants access to MiniMax services: with a custom model, web search, media and cloud tools also need the first row on.
 
 ## macOS terminal shortcuts: Ghostty Option+M
 

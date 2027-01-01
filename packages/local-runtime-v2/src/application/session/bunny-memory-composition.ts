@@ -154,7 +154,7 @@ export function createCoordinatorAccess(input: {
       if (providerId && !readSessionMinimaxServices(sessionId))
         recordSessionMinimaxServices(
           sessionId,
-          resolveMinimaxServicesAccess({ providerId, config: input.config() }),
+          resolveMinimaxServicesAccess({ providerId, config: input.config(), sessionId }),
           true,
         );
     }

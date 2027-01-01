@@ -1,3 +1,4 @@
+import type { ToolSettingId, ToolSettings } from '@mavis/config';
 import type { TuiAttachment, TuiTransportAttachment } from '../types/invocation.js';
 import type { GlobalThreadGoal } from '@mavis/shared/global-events';
 import type {
@@ -418,6 +419,14 @@ export interface TuiConfigurationPort extends McodeProviderRuntimePort {
    * undefined when the Runtime cannot persist it.
    */
   setPromptSuggestionEnabled?(enabled: boolean): Promise<boolean | undefined>;
+  /** Built-in tool groups and the MiniMax services choice; undefined when the Runtime has none. */
+  getToolSettings?(sessionId?: string): Promise<ToolSettings | undefined>;
+  /** Persists one of them; it applies from the next Turn. */
+  setToolSetting?(
+    id: ToolSettingId,
+    enabled: boolean,
+    sessionId?: string,
+  ): Promise<ToolSettings | undefined>;
   /** Effective PTC switch for new Sessions; undefined when the Runtime has none. */
   getPtcSetting?(): Promise<TuiPtcSetting | undefined>;
   /**

@@ -173,6 +173,39 @@ for (const ptc of [false, true]) {
     assertWithheld(await turn(optedOut, { model: CUSTOM, ptc }));
   });
 
+  test(`the launch flag opts one launch in and out (${mode})`, async (t) => {
+    await runInBothRoutes(t, `services-flag-${ptc}`, signedIn(), async (_route, world) => {
+      signIn(world);
+      assertOffered(await turn(world, { model: CUSTOM, ptc, args: ['--minimax-services'] }));
+      // The next launch names website_deploy once, as a tool that is gone.
+      const next = await turn(world, { model: CUSTOM, ptc, args: ['--continue'] });
+      for (const request of next.models) assert.deepEqual(offered(request), []);
+      assert.deepEqual(leaks(next.requests), []);
+    });
+    const config = { minimaxServices: { enabled: true } };
+    await runInBothRoutes(t, `services-no-flag-${ptc}`, signedIn({ config }), async (_route, world) => {
+      signIn(world);
+      assertWithheld(await turn(world, { model: CUSTOM, ptc, args: ['--no-minimax-services'] }));
+    });
+  });
+
+  test(`a tool group that is off is absent from the turn (${mode})`, async (t) => {
+    const groups = [
+      ['webSearch', 'web_search', 'images_understand'],
+      ['media', 'images_understand', 'web_search'],
+      ['cloudTools', 'mcode-tools', 'web_search'],
+    ];
+    await Promise.all(groups.map(async ([group, gone, kept]) => {
+      const world = await createWorld(t, signedIn({
+        config: { minimaxServices: { enabled: true }, toolGroups: { [group]: false } },
+      }));
+      signIn(world);
+      const { models } = await turn(world, { model: CUSTOM, ptc });
+      assert.ok(!offered(models[0]).includes(gone), `${gone} is still offered`);
+      assert.ok(offered(models[0]).includes(kept), `${kept} is missing`);
+    }));
+  });
+
   test(`a session follows its current model both ways (${mode})`, async (t) => {
     await runInBothRoutes(t, `services-switch-${ptc}`, signedIn(), async (_route, world) => {
       signIn(world);

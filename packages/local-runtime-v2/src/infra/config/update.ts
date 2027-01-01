@@ -7,6 +7,7 @@ import {
   parseConfigText,
   resetConfig,
   serializeConfigPreservingComments,
+  TOOL_SETTING_CONFIG_FIELDS,
 } from '@mavis/config';
 import lockfile from 'proper-lockfile';
 
@@ -376,6 +377,7 @@ const PUT_REJECTED_LEAF_FIELDS = new Set([
   'subagent.maxConcurrentPerSession',
   'mergeRequests.createAsDraft',
   'mergeRequests.githubMergeMethod',
+  ...TOOL_SETTING_CONFIG_FIELDS,
 ]);
 
 type RecordValidator = (record: Record<string, unknown>) => Record<string, unknown>;

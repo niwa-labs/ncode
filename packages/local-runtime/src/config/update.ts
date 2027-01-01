@@ -7,6 +7,7 @@ import {
   minimaxApiModels,
   resetConfig,
   SANDBOX_FILESYSTEM_MODE_NAMES,
+  TOOL_SETTING_CONFIG_FIELDS,
   updateLocalDefaultAdvisor,
 } from '@mavis/config';
 
@@ -85,6 +86,7 @@ const SCALAR_ONLY_CONFIG_FIELDS = new Set([
   'smartCleanup.enabled',
   'advisor.enabled',
   'promptSuggestion.enabled',
+  ...TOOL_SETTING_CONFIG_FIELDS,
 ]);
 
 class LocalConfigValidationError extends Error {
@@ -417,7 +419,8 @@ function assertMutableConfigField(field: string): void {
     field === 'sandbox.filesystem.policy.mode' ||
     field === 'smartCleanup.enabled' ||
     field === 'advisor.enabled' ||
-    field === 'promptSuggestion.enabled'
+    field === 'promptSuggestion.enabled' ||
+    TOOL_SETTING_CONFIG_FIELDS.includes(field)
   ) {
     return;
   }
@@ -513,6 +516,10 @@ function validateLocalConfigValue(field: string, value: unknown): unknown {
   if (field === 'advisor.enabled') {
     if (typeof value === 'boolean') return value;
     throw new LocalConfigValidationError('advisor.enabled must be a boolean');
+  }
+  if (TOOL_SETTING_CONFIG_FIELDS.includes(field)) {
+    if (typeof value === 'boolean') return value;
+    throw new LocalConfigValidationError(`${field} must be a boolean`);
   }
   if (field === 'promptSuggestion.enabled') {
     if (typeof value === 'boolean') return value;

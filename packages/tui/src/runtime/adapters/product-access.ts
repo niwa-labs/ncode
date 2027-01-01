@@ -1,4 +1,8 @@
-import { isLegacyManagedMinimaxProvider } from '@mavis/config';
+import {
+  isLegacyManagedMinimaxProvider,
+  type ToolSettingId,
+  type ToolSettings,
+} from '@mavis/config';
 import {
   normalizeDangerousCommandGateEnabled,
   normalizeTuiPermissionMode,
@@ -139,6 +143,20 @@ export class TuiProductAccess {
   /** Undefined when this Runtime cannot persist the switch. */
   async setAdvisorEnabled(enabled: boolean): Promise<boolean | undefined> {
     return this.context.service('config.advisor.write').setAdvisorEnabled(enabled);
+  }
+
+  /** Undefined when this Runtime has no such settings. */
+  async getToolSettings(sessionId?: string): Promise<ToolSettings | undefined> {
+    return this.context.service('config.tools.read').getToolSettings(sessionId);
+  }
+
+  /** Undefined when this Runtime cannot persist the setting. */
+  async setToolSetting(input: {
+    id: ToolSettingId;
+    enabled: boolean;
+    sessionId?: string;
+  }): Promise<ToolSettings | undefined> {
+    return this.context.service('config.tools.write').setToolSetting(input);
   }
 
   /** Undefined when this Runtime cannot read the switch. */

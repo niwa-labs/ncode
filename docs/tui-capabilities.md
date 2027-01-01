@@ -373,6 +373,13 @@ are not added to the uploaded ZIP. Offline tests cover persisted tool histories,
 archives, concurrent parent output, side-session cleanup and local diagnostics;
 this does not establish native-terminal or live-model acceptance.
 
+## Built-in tool groups
+
+`/tools` opens a menu that switches groups of built-in tools on and off and decides
+whether custom models may use MiniMax services. Changes are saved and apply from the
+next message. See [Built-in tool groups](installation.md#built-in-tool-groups) and
+[MiniMax services with a custom model](installation.md#minimax-services-with-a-custom-model).
+
 ## Programmatic Tool Calling
 
 Programmatic Tool Calling (PTC, beta) lets the Agent write a `run_code` program that

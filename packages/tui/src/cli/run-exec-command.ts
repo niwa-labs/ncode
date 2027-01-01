@@ -177,6 +177,9 @@ export async function runTuiExecCommand(
         ...(effectivePtcLaunchOverride !== undefined
           ? { ptcLaunchOverride: effectivePtcLaunchOverride }
           : {}),
+        ...(invocation.minimaxServices !== undefined
+          ? { minimaxServicesOverride: invocation.minimaxServices }
+          : {}),
         ...(invocation.systemPromptOverrides
           ? { systemPromptOverrides: invocation.systemPromptOverrides }
           : {}),

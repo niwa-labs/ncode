@@ -10,6 +10,7 @@ import {
   resetConfig,
   setLegacyByokProviderMigrationEnabled,
   setManagedPresetBaseUrlSyncEnabled,
+  TOOL_SETTING_CONFIG_FIELDS,
 } from '@mavis/config';
 import yaml from 'js-yaml';
 
@@ -313,6 +314,32 @@ describe('local config update hardening and promptSuggestion', () => {
     await expect(
       updateLocalConfigFile({ field: 'promptSuggestion.killSwitch', set: true }),
     ).rejects.toThrow('Local runtime cannot update config field "promptSuggestion.killSwitch"');
+  });
+
+  it('saves every switch of the /tools menu and nothing else in those trees', async () => {
+    const configPath = setupConfigFile();
+    for (const field of TOOL_SETTING_CONFIG_FIELDS) {
+      await updateLocalConfigFile({ field, set: false });
+      await expect(updateLocalConfigFile({ field, set: 'false' })).rejects.toThrow(
+        `${field} must be a boolean`,
+      );
+      await expect(updateLocalConfigFile({ field, put: { bad: true } })).rejects.toThrow(
+        `Unsupported config update operation for ${field}`,
+      );
+    }
+    expect(yaml.load(readFileSync(configPath, 'utf8'))).toEqual({
+      minimaxServices: { enabled: false },
+      toolGroups: {
+        webSearch: false,
+        media: false,
+        cloudTools: false,
+        webFetch: false,
+        subagents: false,
+      },
+    });
+    await expect(updateLocalConfigFile({ field: 'toolGroups.shell', set: true })).rejects.toThrow(
+      'Local runtime cannot update config field "toolGroups.shell"',
+    );
   });
 
   it('rejects prototype-pollution keys in field paths and put patches', async () => {

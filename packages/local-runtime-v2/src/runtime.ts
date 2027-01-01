@@ -1,4 +1,5 @@
 import {
+  mayUseAccountTools,
   readSessionMinimaxServices,
   resolveBrowserReadV2,
   resolveEffectivePtc,
@@ -320,7 +321,7 @@ async function createLocalRuntimeHostV2Internal(
         options.dataDir,
         undefined,
         () => plan?.nativeDelete !== true,
-        readSessionMinimaxServices(sessionId)?.account !== false,
+        mayUseAccountTools(readSessionMinimaxServices(sessionId)),
       ),
   );
   const agentTelemetry = createDeferredAgentRuntimeTelemetry();

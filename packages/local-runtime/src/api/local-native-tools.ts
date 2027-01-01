@@ -31,6 +31,8 @@ import { openCas } from '@mavis/cas';
 import {
   getConfig,
   isBunnyVerdictGateEnabledInConfig,
+  isToolGroupOn,
+  mayUseAccountTools,
   resolveAgentCapabilities,
   resolveCasRootForDataDir,
   type AgentBuiltinMcpToolId,
@@ -245,7 +247,7 @@ export function buildLocalNativeRuntimeTools(input: {
                 input.sessionKind === 'task' ||
                 (input.configGetter ?? getConfig)().permission?.dangerousCommandGateEnabled !==
                   false,
-          capabilities.minimaxServices?.account !== false,
+          mayUseAccountTools(capabilities.minimaxServices),
         ),
       webFetchAdapter,
       webSearchAdapter,
@@ -396,7 +398,10 @@ export async function buildLocalTurnToolSources(
     routingContextGetter: input.routingContextGetter,
     fetchImpl: input.fetchImpl,
     webSearchEnabled: input.nativeWebSearchEnabled === true && matrixAllowed,
-    imagesUnderstandEnabled: input.nativeImagesUnderstandEnabled === true && matrixAllowed,
+    imagesUnderstandEnabled: 
+      input.nativeImagesUnderstandEnabled === true &&
+      matrixAllowed &&
+      isToolGroupOn(builtinCapabilities.minimaxServices, 'media'),
     taskAdapter: delegationEntryPointsEnabled ? input.taskAdapter : undefined,
     taskAppendAdapter: delegationEntryPointsEnabled ? input.taskAppendAdapter : undefined,
     taskToolReactive: input.taskToolReactive,
