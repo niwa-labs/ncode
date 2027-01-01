@@ -308,7 +308,7 @@ describe('context window capacity', () => {
   it.each([
     [1_000_000, '1M'],
     [512_000, '512K'],
-    [128_001, '128001'],
+    [128_001, '128K'],
   ] as const)('shows %d tokens by default before any usage is available', (tokens, label) => {
     expect(stripAnsi(render({ ...BASE_STATE, contextWindowTokens: tokens }))).toContain(
       `Context ${label}`,
