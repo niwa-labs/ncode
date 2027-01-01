@@ -17,7 +17,8 @@
  * @module
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -55,6 +56,10 @@ describe('resolveTuiServerMode', () => {
     expect(() => resolveTuiServerMode({ MCODE_SERVER_MODE: 'whenever' })).toThrow();
   });
 });
+
+function deadPid(): number {
+  return spawnSync(process.execPath, ['-e', '']).pid;
+}
 
 describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
   function rig(aliveSequence: boolean[]) {
@@ -124,6 +129,28 @@ describe('createDaemonAutoSpawnHook (§4.6.2 п.2)', () => {
     } finally {
       lock.release();
     }
+  });
+
+  it.each([
+    ['names a dead process', () => JSON.stringify({ pid: deadPid(), startedAtMs: 0 })],
+    ['is unreadable', () => ''],
+  ])('two windows start one daemon over a leftover spawn.lock that %s', async (_name, contents) => {
+    const controlRoot = mkdtempSync(join(tmpdir(), 'w4-spawn-leftover-'));
+    const lockPath = join(controlRoot, 'spawn.lock');
+    writeFileSync(lockPath, contents());
+    let alive = false;
+    const spawnSpy = vi.fn(() => {
+      alive = true;
+      return { unref: () => undefined };
+    });
+    const open = () =>
+      createDaemonAutoSpawnHook({
+        targets: { controlRoot, dataDir: controlRoot, profile: undefined },
+        seams: { daemonAlive: async () => alive, spawnDaemon: spawnSpy, sleep: async () => undefined },
+      })();
+    await expect(Promise.all([open(), open()])).resolves.toEqual([true, false]);
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(existsSync(lockPath)).toBe(false);
   });
 
   it('a live daemon is never spawned over', async () => {

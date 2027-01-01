@@ -55,10 +55,12 @@ import {
 import {
   CrashLoopWatchdog,
   FileLockHeldError,
+  FileLockStaleError,
   McodedClient,
   McodedRemoteError,
   RemoteCliService,
   type DaemonTargets,
+  type FileLock,
   type McodedClientHandshake,
   type McodedClientOptions,
   type McodedClientState,
@@ -67,6 +69,7 @@ import {
   type SessionToolEnv,
   MCODED_LOG_DIR_BASENAME,
   acquireFileLock,
+  acquireFileLockSelfHealing,
   helloDaemon,
   isSessionOwnershipNotice,
   openDaemonLogFd,
@@ -196,6 +199,20 @@ const SPAWN_READY_TIMEOUT_MS = 20_000;
 const SPAWN_PROBE_INTERVAL_MS = 200;
 
 /**
+ * Takes `spawn.lock`, removing one left by a window that was killed while it
+ * started the daemon. When a sibling window removes the same leftover first,
+ * the plain retry either wins the freed path or reports the sibling as holder.
+ */
+function acquireSpawnLock(lockPath: string): FileLock {
+  try {
+    return acquireFileLockSelfHealing(lockPath).lock;
+  } catch (error) {
+    if (!(error instanceof FileLockStaleError)) throw error;
+    return acquireFileLock(lockPath);
+  }
+}
+
+/**
  * The §4.6.2 п.2 dance: `spawn.lock` (CAS) → re-probe → spawn detached.
  * A {@link FileLockHeldError} means another window is already spawning —
  * the caller just retries its connect, so the hook resolves quietly.
@@ -278,7 +295,7 @@ export function createDaemonAutoSpawnHook(
     }
     let lock;
     try {
-      lock = acquireFileLock(path.join(options.targets.controlRoot, SPAWN_LOCK_BASENAME));
+      lock = acquireSpawnLock(path.join(options.targets.controlRoot, SPAWN_LOCK_BASENAME));
     } catch (error) {
       if (error instanceof FileLockHeldError) return false; // a sibling window is spawning
       throw error;
