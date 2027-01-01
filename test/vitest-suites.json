@@ -664,6 +664,7 @@
       "packages/tui/test/unit/cli-ptc-flag.test.ts",
       "packages/tui/test/unit/colors.test.ts",
       "packages/tui/test/unit/context-strategy-cli-forwarding.test.ts",
+      "packages/tui/test/unit/context-window-label.test.ts",
       "packages/tui/test/unit/daily-checkin-application.test.ts",
       "packages/tui/test/unit/daily-checkin-http-gateway.test.ts",
       "packages/tui/test/unit/exec-config-notice.test.ts",
