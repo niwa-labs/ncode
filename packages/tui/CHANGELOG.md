@@ -1,5 +1,16 @@
 # Ncode changelog
 
+## 0.6.0 · 2027-01-01
+
+- **MiniMax Code 0.9.4**: Ncode is now based on upstream 0.9.4. New here are plugin marketplaces (`/plugins`, `ncode plugin marketplace`), external assistants, storage smart cleanup, moving a Session to another project, model failover, the `review-link` status item, a limit on pasted text, faster Bunny, and runtime texts in Russian, German, Spanish and Brazilian Portuguese.
+- **Custom models keep your data away from MiniMax**: while you are signed in to MiniMax, a turn on any other model no longer uses MiniMax web search, media tools, site publishing, connectors, mcode-tools or the cloud permission check. Turn them on with `/tools`, with `--minimax-services` for one launch, or with `minimaxServices.enabled` in `config.yaml`.
+- **`/tools` menu**: switch groups of built-in tools on and off: web search, media, cloud tools, web pages and sub-agents. The choice is saved and applies from the next message.
+- **Images with custom models**: Ncode learns from the server whether a custom model reads images and sends them directly. A model that cannot see images gets the `images_understand` tool when MiniMax services are on.
+- **More reliable tools**: PTC programs are checked before they run, and syntax errors point at the line. Tools with `$ref` schemas, Gemini tool calls and Windows process cleanup work more reliably, and `/advisor` completes its arguments.
+- **Fixed**: an empty fullscreen body after a footer update, repeated background-task notices, a lost result of a background command whose process died, an MCP approval that kept failing after `.mcp.json` changed, and a Codex login port that stayed open.
+- **Changed**: models with a context window below 32,000 tokens are refused with an error, SQLite backups are kept for 3 days, and at most 24 images are sent when the model declares no limit.
+- Based on MCode 0.9.4 (`17405ed74d`, with embedded `mcode-tools` 0.0.8) and Pi 1.9.0 (with Pi `5262a58d` / 1.10.0 TUI engine adaptations).
+
 ## 0.5.17 · 2026-12-31
 
 - **Fix false "The turn window closed" errors after long answers**: an answer of more than about 2,000 streamed chunks, reasoning included, could end with "The turn window closed before the turn ended" although it had completed and was saved. The view now keeps its place while such an answer finishes.

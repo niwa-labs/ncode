@@ -1,5 +1,16 @@
 # Ncode 更新日志
 
+## 0.6.0 · 2027-01-01
+
+- **MiniMax Code 0.9.4**：Ncode 现基于上游 0.9.4。新增插件市场（`/plugins`、`ncode plugin marketplace`）、外部助手、存储智能清理、会话移动到其他项目、模型故障切换、`review-link` 状态栏项、粘贴长度限制、更快的 Bunny，以及俄语、德语、西班牙语和巴西葡萄牙语运行时文案。
+- **使用自定义模型时，数据不再发送给 MiniMax**：登录 MiniMax 后，使用其他模型的回合不再调用 MiniMax 的网页搜索、媒体工具、网站发布、连接器、mcode-tools 和云端权限检查。可通过 `/tools` 开启，用 `--minimax-services` 仅为本次启动开启，或在 `config.yaml` 中设置 `minimaxServices.enabled`。
+- **`/tools` 菜单**：按组开关内置工具：网页搜索、媒体、云端工具、网页读取和子代理。选择会保存，并从下一条消息起生效。
+- **自定义模型支持图片**：Ncode 会从服务器获知自定义模型能否读取图片，并直接发送图片。无法识别图片的模型在开启 MiniMax 服务后可使用 `images_understand` 工具。
+- **工具更可靠**：PTC 程序在运行前先检查，语法错误会指出所在行。含 `$ref` 的工具 schema、Gemini 工具调用和 Windows 进程清理更可靠，`/advisor` 支持参数补全。
+- **修复**：页脚更新后全屏正文为空；后台任务重复通知；进程终止的后台命令丢失结果；`.mcp.json` 变更后 MCP 审批一直失败；Codex 登录端口未释放。
+- **变更**：上下文窗口小于 32,000 token 的模型会被拒绝并显示错误；SQLite 备份保留 3 天；模型未声明上限时最多发送 24 张图片。
+- 基于 MCode 0.9.4（`17405ed74d`，内置 `mcode-tools` 0.0.8），内置 Pi 1.9.0（含 Pi `5262a58d` / 1.10.0 TUI 引擎适配）。
+
 ## 0.5.17 · 2026-12-31
 
 - **修复长回答结束后误报 “The turn window closed” 的问题**：当一次回答（含推理内容）超过约 2,000 个流式片段时，即使回答已完成并保存，也可能显示 “The turn window closed before the turn ended”。现在，界面会在此类回答收尾时保持读取位置。
